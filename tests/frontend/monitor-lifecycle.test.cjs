@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { loadGlobalFrontend, response, deferred } = require('./helpers.cjs');
 global.document = { getElementById: () => null };
 global.WebSocket = { OPEN: 1 };
-loadGlobalFrontend(['monitor/logs', 'monitor/core', 'monitor/artifacts-render', 'shared/realtime']);
+loadGlobalFrontend(['monitor/logs', 'monitor/core', 'monitor/artifacts-render', 'shared/realtime', 'training/run-control']);
 
 function app(overrides = {}) {
   const value = Object.create(window.monitorCoreMixin);
@@ -22,6 +22,24 @@ function app(overrides = {}) {
 const snapshot = (id = 'A') => ({
   tasks: { managed: [{ id, status: 'RUNNING' }] },
   monitor: { detail: true, state: 'RUNNING', active_task: { id }, step: 15 },
+});
+
+test('only training log rows supply speed samples and control polling preserves log timing', () => {
+  const a = app();
+  const row = 'steps: 10%|##| 60/600 [02:36<23:29, 2.61s/it, avr_loss=0.0657]';
+  a.applyRealtimeMonitorSnapshot({monitor: {...snapshot().monitor, step: 60, total_steps: 600,
+    speed: '2.61s/it', eta: '23:29', elapsed: '02:36', log_lines: [row], log_total: 336}});
+  window.trainingControlMixin.applyTrainingControl.call(a, 'A', {updated_at: 1,
+    progress: {step: 61, speed: '1.64s/it', eta: '14:44', elapsed: '03:00'}});
+  assert.deepEqual([a.monitorData.step, a.monitorData.speed, a.monitorData.eta, a.monitorData.elapsed],
+    [61, '2.61s/it', '23:29', '02:36']);
+  assert.deepEqual(a.monitorPerfSamples.map(s => [s.step, s.speed]), [[60, '2.61s/it']]);
+  a.handleRealtimeTaskLog({data: {offset: 336, log_total: 338, lines: [
+    'downloading: 80%|#| 8/10 [00:40<00:10, 5.00s/it]',
+    'steps: 10%|##| 61/600 [02:37<04:29, 2.00it/s]',
+  ]}});
+  assert.deepEqual(a.monitorPerfSamples.map(s => [s.step, s.speed, s.speedSec]),
+    [[60, '2.61s/it', 2.61], [61, '2.00it/s', 0.5]]);
 });
 
 test('page switches retain the task subscription and history does not overwrite live curves', () => {

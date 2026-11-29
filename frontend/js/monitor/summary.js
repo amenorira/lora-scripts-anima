@@ -111,21 +111,14 @@ window.monitorSummaryMixin = {
       if (lrRange) lrRangeEl.textContent = t('lrPeak') + ' ' + this._formatLearningRate(lrMax, '—');
     }
     set('lr-meta', this._summarySchedulerMeta(t, total) || (lrRange && completed && lrLatest === 0 ? t('schedulerFinished') : ''));
-    set('speed', d.speed || '—');
-    const wait = !isHistory && running ? liveControl?.timing?.data_wait_ratio : null;
     const telemetrySamples = this._summaryTelemetrySamples(isHistory).samples;
+    const latestSpeed = telemetrySamples.at(-1)?.speed;
+    set('speed', latestSpeed || '—');
     const validSpeeds = telemetrySamples.map(sample => sample.speedSec).filter(value => Number.isFinite(value) && value > 0);
     const avgSpeedSec = validSpeeds.length >= 2 ? validSpeeds.reduce((sum, value) => sum + value, 0) / validSpeeds.length : null;
-    const speedLabel = Number.isFinite(wait)
-      ? t('speedComputeWait').replace('{compute}', Math.round((1 - Math.max(0, Math.min(1, wait))) * 100)).replace('{wait}', Math.round(Math.max(0, Math.min(1, wait)) * 100))
-      : (avgSpeedSec ? t('speedAvgShort').replace('{v}', this._formatSpeedFromSeconds(avgSpeedSec, d.speed)) : t(!isHistory && running && !paused ? 'currentSpeed' : 'lastSpeed'));
+    const speedLabel = avgSpeedSec ? t('speedAvgShort').replace('{v}', this._formatSpeedFromSeconds(avgSpeedSec, latestSpeed))
+      : t(!isHistory && running && !paused ? 'currentSpeed' : 'lastSpeed');
     set('speed-meta', speedLabel);
-    const speedMeta = root.querySelector('[data-summary-field="speed-meta"]');
-    if (speedMeta) {
-      speedMeta.title = Number.isFinite(wait)
-        ? this.t('control.waitShare').replace('{pct}', (wait * 100).toFixed(1) + '%') + '\n' + this.t('control.waitHint')
-        : '';
-    }
     this._patchSummaryTime(root, d, t, isHistory, animate);
     const progress = root.querySelector('[data-overview-progress]');
     if (progress) {
@@ -141,7 +134,7 @@ window.monitorSummaryMixin = {
       this._patchSummaryTimeViz(root, d, total, step, percent, completed, live, t, animate);
     }
     this._bindSummaryVizInteractions(root);
-    this._patchSummaryTelemetry(root, t, isHistory, wait, running && !paused);
+    this._patchSummaryTelemetry(root, t, isHistory, live);
     this._patchTrainingDiagnostics(root, t, d, isHistory);
   },
 
@@ -751,19 +744,17 @@ window.monitorSummaryMixin = {
     this._restoreSummaryVizHover(host);
   },
 
-  // 翠绿 · 右下底边漫入式细竖脉冲纹（平稳时呈柔和渐升绿纹，卡顿掉速即明显凹陷标黄）+ 实时等待占比底边细线
-  _patchSummaryTelemetry(root, t, isHistory, waitRatio = null, isLiveRunning = false) {
+  // 近期速度趋势，掉速的采样点标黄。
+  _patchSummaryTelemetry(root, t, isHistory, isLiveRunning) {
     const telemetry = this._summaryTelemetrySamples(isHistory);
-    const waitKey = Number.isFinite(waitRatio) ? Math.round(waitRatio * 1000) : 'none';
-    const version = [telemetry.version, waitKey, isLiveRunning ? 1 : 0, this._shellLocale || ''].join('|');
+    const version = [telemetry.version, isLiveRunning ? 1 : 0, this._shellLocale || ''].join('|');
     if (root.dataset.telemetryVersion === version) return;
     root.dataset.telemetryVersion = version;
     const host = root.querySelector('[data-summary-viz="speed"]');
     if (!host) return;
     const samples = telemetry.samples.filter(s => Number.isFinite(s.speedSec) && s.speedSec > 0).slice(-26);
-    const hasWait = Number.isFinite(waitRatio);
     const tile = host.closest?.('.m-live-metric');
-    if (samples.length < 2 && !hasWait) {
+    if (samples.length < 2) {
       host.hidden = true;
       host.innerHTML = '';
       delete host._speedStep;
@@ -774,107 +765,80 @@ window.monitorSummaryMixin = {
     let svg = host.querySelector('.m-speed-profile-svg');
     host._hudIndexChars = String(samples.at(-1)?.step || 0).length;
     host._hudValueChars = 0;
-    if (samples.length >= 2) {
-      const sampleSpeedText = this.selectedRunDir ? this.runDetailData?.speed : this.monitorData?.speed;
-      const rates = samples.map(s => 1 / s.speedSec);
-      const avgRate = rates.reduce((sum, rate) => sum + rate, 0) / rates.length;
-      const vbW = 200, vbH = 92;
-      const floorY = hasWait ? 82 : 92;
-      const maxBarH = hasWait ? 54 : 62;
-      const baseBarH = hasWait ? 38 : 44;
-      const count = rates.length;
-      const barW = 3.8;
-      const xRight = 188;
-      const stepX = Math.min(7.2, (xRight - 10) / Math.max(1, count - 1));
-      const xStart = xRight - stepX * (count - 1);
-      const gradId = 'm-speed-bar-grad-' + (isHistory ? 'h' : 'l');
-      const slowGradId = 'm-speed-slow-grad-' + (isHistory ? 'h' : 'l');
-      if (!svg) {
-        host.insertAdjacentHTML('afterbegin', `<svg class="m-viz-svg m-speed-profile-svg" viewBox="0 0 ${vbW} ${vbH}" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
-        <defs>
-          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--speed-viz-color)" stop-opacity=".72"/>
-            <stop offset="68%" stop-color="var(--speed-viz-color)" stop-opacity=".24"/>
-            <stop offset="100%" stop-color="var(--speed-viz-color)" stop-opacity="0"/>
-          </linearGradient>
-          <linearGradient id="${slowGradId}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--warning)" stop-opacity=".8"/>
-            <stop offset="68%" stop-color="var(--warning)" stop-opacity=".24"/>
-            <stop offset="100%" stop-color="var(--warning)" stop-opacity="0"/>
-          </linearGradient>
-        </defs>
-        <g data-speed-bars></g>
-      </svg>`);
-        svg = host.querySelector('.m-speed-profile-svg');
-      }
-      svg.classList.toggle('is-live', isLiveRunning);
-      const bars = svg.querySelector('[data-speed-bars]');
-      const keys = samples.map(s => String(s.step));
-      const visible = new Set(keys);
-      for (const item of Array.from(bars.children)) {
-        if (!visible.has(item._sampleKey)) item.remove();
-      }
-      const previous = new Map(Array.from(bars.children, bar => [bar._sampleKey, bar]));
-      let next = bars.firstElementChild;
-      samples.forEach((sample, idx) => {
-        const key = keys[idx];
-        let item = previous.get(key);
-        if (!item) {
-          item = document.createElementNS(svg.namespaceURI, 'g');
-          item.setAttribute('class', 'm-viz-item m-speed-bar-item');
-          item.dataset.vizKind = 'step';
-          item._sampleKey = key;
-          item.innerHTML = `<rect class="m-viz-hit" y="10"/><rect class="m-speed-bar" x="${-barW / 2}" width="${barW}" rx="1.9"/><circle class="m-speed-hover-dot" cx="0" r="2"/>`;
-        }
-        if (item === next) next = next.nextElementSibling;
-        else bars.insertBefore(item, next);
-        const rel = rates[idx] / Math.max(avgRate, 1e-6);
-        const barH = Math.max(12, Math.min(maxBarH, baseBarH + (rel - 1) * baseBarH * 1.45));
-        const y = floorY - barH;
-        const value = this._formatSpeedFromSeconds(sample.speedSec, sampleSpeedText);
-        const [hit, bar, dot] = item.children;
-        item.style.transform = `translateX(${(xStart + idx * stepX).toFixed(1)}px)`;
-        item.classList.toggle('is-latest', idx === count - 1);
-        item.classList.toggle('is-slow', rel < 0.8);
-        item.dataset.vizIdx = String(idx);
-        item.dataset.vizNum = String(Math.round(sample.step));
-        item.dataset.vizVal = value;
-        host._hudValueChars = Math.max(host._hudValueChars, value.length);
-        hit.setAttribute('x', (-stepX / 2).toFixed(1));
-        hit.setAttribute('width', Math.max(stepX, barW + 2).toFixed(1));
-        hit.setAttribute('height', String(floorY - 10));
-        bar.setAttribute('y', y.toFixed(1));
-        bar.setAttribute('height', barH.toFixed(1));
-        bar.setAttribute('fill', `url(#${rel < 0.8 ? slowGradId : gradId})`);
-        bar.style.setProperty('--bar-alpha', (0.46 + idx / (count - 1) * 0.52).toFixed(2));
-        dot.setAttribute('cy', Math.max(12, y - 5).toFixed(1));
-      });
-    } else {
-      svg?.remove();
+    const rates = samples.map(s => 1 / s.speedSec);
+    const avgRate = rates.reduce((sum, rate) => sum + rate, 0) / rates.length;
+    const vbW = 200, vbH = 92;
+    const maxBarH = 62;
+    const baseBarH = 44;
+    const count = rates.length;
+    const barW = 3.8;
+    const xRight = 188;
+    const stepX = Math.min(7.2, (xRight - 10) / Math.max(1, count - 1));
+    const xStart = xRight - stepX * (count - 1);
+    const gradId = 'm-speed-bar-grad-' + (isHistory ? 'h' : 'l');
+    const slowGradId = 'm-speed-slow-grad-' + (isHistory ? 'h' : 'l');
+    if (!svg) {
+      host.insertAdjacentHTML('afterbegin', `<svg class="m-viz-svg m-speed-profile-svg" viewBox="0 0 ${vbW} ${vbH}" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--speed-viz-color)" stop-opacity=".72"/>
+          <stop offset="68%" stop-color="var(--speed-viz-color)" stop-opacity=".24"/>
+          <stop offset="100%" stop-color="var(--speed-viz-color)" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="${slowGradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--warning)" stop-opacity=".8"/>
+          <stop offset="68%" stop-color="var(--warning)" stop-opacity=".24"/>
+          <stop offset="100%" stop-color="var(--warning)" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <g data-speed-bars></g>
+    </svg>`);
+      svg = host.querySelector('.m-speed-profile-svg');
     }
-
+    svg.classList.toggle('is-live', isLiveRunning);
+    const bars = svg.querySelector('[data-speed-bars]');
+    const keys = samples.map(s => String(s.step));
+    const visible = new Set(keys);
+    for (const item of Array.from(bars.children)) {
+      if (!visible.has(item._sampleKey)) item.remove();
+    }
+    const previous = new Map(Array.from(bars.children, bar => [bar._sampleKey, bar]));
+    let next = bars.firstElementChild;
+    samples.forEach((sample, idx) => {
+      const key = keys[idx];
+      let item = previous.get(key);
+      if (!item) {
+        item = document.createElementNS(svg.namespaceURI, 'g');
+        item.setAttribute('class', 'm-viz-item m-speed-bar-item');
+        item.dataset.vizKind = 'step';
+        item._sampleKey = key;
+        item.innerHTML = `<rect class="m-viz-hit" y="10"/><rect class="m-speed-bar" x="${-barW / 2}" width="${barW}" rx="1.9"/><circle class="m-speed-hover-dot" cx="0" r="2"/>`;
+      }
+      if (item === next) next = next.nextElementSibling;
+      else bars.insertBefore(item, next);
+      const rel = rates[idx] / Math.max(avgRate, 1e-6);
+      const barH = Math.max(12, Math.min(maxBarH, baseBarH + (rel - 1) * baseBarH * 1.45));
+      const y = vbH - barH;
+      const value = sample.speed;
+      const [hit, bar, dot] = item.children;
+      item.style.transform = `translateX(${(xStart + idx * stepX).toFixed(1)}px)`;
+      item.classList.toggle('is-latest', idx === count - 1);
+      item.classList.toggle('is-slow', rel < 0.8);
+      item.dataset.vizIdx = String(idx);
+      item.dataset.vizNum = String(Math.round(sample.step));
+      item.dataset.vizVal = value;
+      host._hudValueChars = Math.max(host._hudValueChars, value.length);
+      hit.setAttribute('x', (-stepX / 2).toFixed(1));
+      hit.setAttribute('width', Math.max(stepX, barW + 2).toFixed(1));
+      hit.setAttribute('height', String(vbH - 10));
+      bar.setAttribute('y', y.toFixed(1));
+      bar.setAttribute('height', barH.toFixed(1));
+      bar.setAttribute('fill', `url(#${rel < 0.8 ? slowGradId : gradId})`);
+      bar.style.setProperty('--bar-alpha', (0.46 + idx / (count - 1) * 0.52).toFixed(2));
+      dot.setAttribute('cy', Math.max(12, y - 5).toFixed(1));
+    });
     host.hidden = false;
-    let waitEl = host.querySelector('.m-speed-wait-bar');
-    if (hasWait) {
-      const clampedWait = Math.max(0, Math.min(1, waitRatio));
-      const computePct = Math.round((1 - clampedWait) * 100);
-      const waitPct = Math.round(clampedWait * 100);
-      const tip = t('speedComputeWait').replace('{compute}', computePct).replace('{wait}', waitPct);
-      const waitKeyLabel = t('speedComputeShort') + ' / ' + t('speedWaitShort');
-      if (!waitEl) {
-        host.insertAdjacentHTML('beforeend', '<div class="m-speed-wait-bar" data-viz-idx="wait"><i class="m-speed-wait-compute"></i><i class="m-speed-wait-io"></i></div>');
-        waitEl = host.querySelector('.m-speed-wait-bar');
-      }
-      waitEl.dataset.vizKey = waitKeyLabel;
-      waitEl.dataset.vizVal = `${computePct}% / ${waitPct}%`;
-      waitEl.title = tip;
-      waitEl.querySelector('.m-speed-wait-compute').style.width = (100 - clampedWait * 100).toFixed(1) + '%';
-      waitEl.querySelector('.m-speed-wait-io').style.width = (clampedWait * 100).toFixed(1) + '%';
-      if (tile) tile.setAttribute('title', samples.length >= 2 ? t('speedCadenceHint') : tip);
-    } else {
-      waitEl?.remove();
-      tile?.setAttribute('title', t('speedCadenceHint'));
-    }
+    tile?.setAttribute('title', t('speedCadenceHint'));
     this._restoreSummaryVizHover(host);
     const latestStep = samples.at(-1)?.step;
     if (isLiveRunning && latestStep > host._speedStep && this._monitorMotionAllowed()) {
@@ -1206,7 +1170,7 @@ window.monitorSummaryMixin = {
     const valKind = item.dataset.vizValKind || '';
     const value = item.dataset.vizVal || '';
     const label = kind === 'step' ? this.tMonitor('stepLabel')
-      : kind === 'epoch' ? this.tMonitor('epoch') : (item.dataset.vizKey || '');
+      : kind === 'epoch' ? this.tMonitor('epoch') : '';
     const indexWidth = (host._hudIndexChars || 1) + 'ch';
     hud.style.setProperty('--m-index-slot', kind === 'step' ? `max(var(--m-step-slot, 1ch), ${indexWidth})` : indexWidth);
     hud.style.setProperty('--m-value-slot', (host._hudValueChars || 1) + 'ch');

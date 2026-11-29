@@ -218,7 +218,7 @@ class TrainingControl:
                 if not args.get("deepspeed") and not (args.get("blocks_to_swap") and args.get("block_swap_h2d_only")):
                     allowed.append("pause")
         view = {"state": state, "allowed": allowed, "command": command, "new_prompt": new_prompt,
-                "progress": reported_progress(status), "timing": status.get("timing"),
+                "progress": reported_progress(status),
                 "replica": bool(args.get("replica_devices")), "updated_at": status.get("updated_at")}
         for key in ("last_checkpoint", "last_state"):
             saved = status.get(key)

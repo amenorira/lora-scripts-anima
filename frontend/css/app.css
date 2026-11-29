@@ -3238,9 +3238,6 @@ input[type="range"]::-webkit-slider-thumb {
 .m-speed-bar-item.is-hovered .m-speed-bar { opacity: 1; filter: brightness(1.3); }
 .m-speed-bar-item:hover .m-speed-hover-dot,
 .m-speed-bar-item.is-hovered .m-speed-hover-dot { opacity: 1; }
-.m-speed-wait-bar { position: absolute; right: 12px; bottom: 7px; width: 112px; display: flex; height: 2.5px; border-radius: var(--radius-pill); overflow: hidden; background: var(--bg-sunken); gap: 1px; cursor: pointer; z-index: 2; }
-.m-speed-wait-compute { display: block; height: 100%; background: var(--speed-viz-color); transition: width .28s var(--ease-out); }
-.m-speed-wait-io { display: block; height: 100%; background: var(--warning); transition: width .28s var(--ease-out); }
 
 /* 迅雷式轮次方块矩阵（右下角贴底落位，与另外三卡统一底边基线，自适应一轮一格，严格 1:1 正方形） */
 .m-metric-viz-time {
@@ -3309,7 +3306,6 @@ input[type="range"]::-webkit-slider-thumb {
   }
   .m-metric-viz-time { height: auto; }
   .m-block-matrix { justify-content: start; }
-  .m-speed-wait-bar { right: 0; bottom: 0; width: 100%; }
   .m-live-metric small { padding-top: 8px; }
 }
 @container (max-width: 150px) {
@@ -3521,7 +3517,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 @media (prefers-reduced-motion: reduce) {
   .m-loss-pulse, .m-lr-pulse, .m-latest-pulse, .m-best-ring, .m-chart-preview-pop { animation: none !important; }
-  .m-gauge-fill, .m-diagnostic-metric-gauge, .m-epoch-fill, .m-speed-wait-compute, .m-speed-wait-io, .m-training-diagnostics, .m-chart-overlays, .m-window-mean-label, .m-chart-axes text { transition: none !important; }
+  .m-gauge-fill, .m-diagnostic-metric-gauge, .m-epoch-fill, .m-training-diagnostics, .m-chart-overlays, .m-window-mean-label, .m-chart-axes text { transition: none !important; }
 }
 .m-console-card .m-card-heading,
 .m-console-card .m-card-heading * { line-height: 1.2; }

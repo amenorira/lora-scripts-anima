@@ -43,7 +43,7 @@ function detailHarness(source) {
     startProgress() {}, finishProgress() {}, toast() {},
     refreshMonitorRealtimeDetail: fixture.core.refreshMonitorRealtimeDetail,
     _saveRealtimeInstanceId() {},
-    _observeMonitorClock() {}, _ingestMonitorPerfSamples() {}, _recordMonitorPerfSample() {},
+    _observeMonitorClock() {}, _ingestMonitorPerfSamples() {},
     _applyMonitorLogSnapshot() {},
   });
   if (source === 'history') app.selectedRunDir = 'output/A';

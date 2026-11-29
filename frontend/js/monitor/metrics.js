@@ -90,18 +90,9 @@ window.monitorMetricsMixin = {
     return true;
   },
 
-  _recordMonitorPerfSample(progress) {
-    const step = Number(progress && progress.step);
-    if (!Number.isFinite(step) || step <= 0) return;
-    const sample = { step, speedSec: this._monitorSpeedSeconds(progress.speed),
-      elapsedSec: this._monitorDurationSeconds(progress.elapsed), remainingSec: this._monitorDurationSeconds(progress.eta) };
-    if (sample.speedSec === null && sample.elapsedSec === null) return;
-    this._ingestMonitorPerfSamples([sample]);
-  },
-
-  _ingestMonitorPerfSamples(incoming) {
+  _ingestMonitorPerfSamples(incoming, reset = false) {
     const previous = this.monitorPerfSamples || [];
-    const merged = this._mergeMonitorPerfSamples(previous, incoming);
+    const merged = this._mergeMonitorPerfSamples(reset ? [] : previous, incoming);
     if (merged === previous) return;
     this.monitorPerfSamples = merged;
     this._monitorPerfVersion++;
@@ -109,36 +100,26 @@ window.monitorMetricsMixin = {
 
   _mergeMonitorPerfSamples(previous, incoming) {
     if (!incoming.length) return previous;
-    const sigOf = sample => JSON.stringify([sample.step, sample.elapsedSec, sample.speedSec, sample.remainingSec]);
     const byStep = new Map(previous.map(sample => [sample.step, sample]));
-    const previousSigs = new Map(previous.map(sample => [sample.step, sigOf(sample)]));
     for (const sample of incoming) {
       const existing = byStep.get(sample.step);
-      byStep.set(sample.step, existing ? {
-        step: sample.step,
-        speedSec: sample.speedSec ?? existing.speedSec,
-        elapsedSec: sample.elapsedSec ?? existing.elapsedSec,
-        remainingSec: sample.remainingSec ?? existing.remainingSec,
-      } : sample);
+      if (!existing || sample.line > existing.line) byStep.set(sample.step, sample);
     }
     const samples = [...byStep.values()].sort((a, b) => a.step - b.step);
     const visible = samples.slice(-80);
-    return visible.length !== previous.length || visible.some(sample => previousSigs.get(sample.step) !== sigOf(sample))
+    return visible.length !== previous.length || visible.some((sample, i) => sample !== previous[i])
       ? visible : previous;
   },
 
-  _parseMonitorPerfLogs(lines = [], totalSteps = 0) {
+  _parseMonitorPerfLogs(lines = [], offset = 0) {
     const samples = [];
-    const expectedTotal = Number(totalSteps) || 0;
-    for (const line of lines || []) {
-      const match = /steps:\s*\d{1,3}%\|[^\n]*?\|\s*(\d+)\s*\/\s*(\d+)\s*\[([^<,\]]+)(?:<([^,\]]+))?/i.exec(line);
+    for (const [i, line] of (lines || []).entries()) {
+      const match = /\bsteps:\s*\d{1,3}%\|[^|]*\|\s*(\d+)\s*\/\s*\d+\s*\[[^\]]*?,\s*(\d+(?:\.\d+)?)\s*(s\/it|it\/s)\b/i.exec(line);
       if (!match || Number(match[1]) <= 0) continue;
-      const logTotal = Number(match[2]) || 0;
-      const stepOffset = expectedTotal > logTotal && logTotal > 0 ? expectedTotal - logTotal : 0;
-      const speed = /(\d+(?:\.\d+)?)\s*(s\/it|it\/s)(?!\w)/i.exec(line.slice(match.index));
-      const sample = { step: Number(match[1]) + stepOffset, elapsedSec: this._monitorDurationSeconds(match[3]),
-        remainingSec: this._monitorDurationSeconds(match[4]), speedSec: this._monitorSpeedSeconds(speed?.[0]) };
-      if (sample.elapsedSec !== null || sample.speedSec !== null) samples.push(sample);
+      const [, step, amount, unit] = match;
+      const rate = Number(amount);
+      const speedSec = unit.toLowerCase() === 'it/s' ? (rate > 0 ? 1 / rate : null) : rate;
+      samples.push({step: Number(step), line: offset + i, speed: amount + unit, speedSec});
     }
     return samples;
   },
@@ -194,13 +175,6 @@ window.monitorMetricsMixin = {
   },
 
   // ── Dashboard bootstrap + realtime subscriptions ───────
-  _monitorSpeedSeconds(value) {
-    const match = /^\s*(\d+(?:\.\d+)?)\s*(s\/it|it\/s)\s*$/i.exec(String(value || ''));
-    if (!match) return null;
-    const amount = Number(match[1]);
-    return amount > 0 ? (match[2].toLowerCase() === 'it/s' ? 1 / amount : amount) : null;
-  },
-
   _monitorDurationSeconds(value) {
     const raw = String(value == null ? '' : value).trim();
     let seconds = null;

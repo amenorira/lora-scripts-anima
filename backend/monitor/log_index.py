@@ -10,6 +10,7 @@ from itertools import count
 from pathlib import Path
 import os
 import threading
+from weakref import WeakValueDictionary
 
 from backend.monitor.log_parser import clean_bytes, record_frames, MAX_SEARCH_MATCHES
 
@@ -25,19 +26,28 @@ class LogIndex:
 
 
 _indexes: OrderedDict[str, LogIndex] = OrderedDict()
+_open_indexes: WeakValueDictionary[str, LogIndex] = WeakValueDictionary()
 _lock = threading.RLock()
 _generations = count(1)
 _SEARCH_CHUNK_BYTES = 512 * 1024
 
 
-def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *, tail_cursor=None) -> dict:
+def get_log_index(path: Path) -> LogIndex:
+    """Reuse a live reader's index even after it leaves the four-file cache."""
     key = str(path.resolve())
     with _lock:
-        index = _indexes.setdefault(key, LogIndex())
+        index = _open_indexes.get(key)
+        if index is None:
+            index = _open_indexes[key] = LogIndex()
+        _indexes[key] = index
         _indexes.move_to_end(key)
         while len(_indexes) > 4:
             _indexes.popitem(last=False)
+        return index
 
+
+def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *, index: LogIndex,
+                  tail_cursor=None) -> dict:
     with index.lock:
         with path.open("rb") as handle:
             stat = os.fstat(handle.fileno())

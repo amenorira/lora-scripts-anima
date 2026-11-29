@@ -236,6 +236,44 @@ class RunRegistryTests(CrossDriveSandbox):
             self.assertTrue(reset["reset"])
             self.assertEqual((reset["offset"], reset["lines"]), (0, ["replacement"]))
 
+    def test_history_page_eviction_preserves_active_and_last_finished_indexes(self):
+        from backend.monitor.live_snapshot import read_run_log_progress
+        from backend.monitor.log_files import read_log_slice
+
+        log = self.output / "train_live.log"
+        log.write_text("steps: 1%| | 5/600 [00:11<21:50, 2.20s/it]\n")
+        monitor = TaskMonitor()
+        read_run_log_progress(self.output, 2, monitor.live_log("live"))
+        generation = read_log_slice(log)["generation"]
+        for finished in (False, True):
+            if finished:
+                monitor._cleanup_task("live")
+            for i in range(5):
+                history_log = self.root / f"history{i}.log"
+                history_log.write_text("other run\n")
+                read_log_slice(history_log)
+            self.assertEqual(read_log_slice(log)["generation"], generation)
+
+    def test_truncated_log_resets_stream_after_path_cache_expires(self):
+        from backend.monitor import log_files
+
+        task_id = "11223344-abcd"
+        log = self.output / "train_11223344.log"
+        log.write_text("training\n")
+        monitor = TaskMonitor()
+        with (patch.object(log_files, "OUTPUT_DIR", self.output),
+              patch.object(log_files, "_log_file_cache", {}),
+              patch.object(log_files.time, "time", return_value=100) as clock):
+            monitor._read_log_delta(task_id, self.output)
+            generation = log_files.read_log_slice(log)["generation"]
+            clock.return_value += log_files._LOG_FILE_CACHE_TTL + 1
+            log.write_bytes(b"")
+            delta = monitor._read_log_delta(task_id, self.output)
+            self.assertIsNotNone(delta)
+            self.assertEqual((delta["reset"], delta["total"], delta["lines"]), (True, 0, []))
+            self.assertGreater(log_files.read_log_slice(log)["generation"], generation)
+            self.assertIsNone(monitor._read_log_delta(task_id, self.output))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -407,7 +407,7 @@ window.monitorCoreMixin = {
     const liveStep = Number(current.step) || 0, snapshotStep = Number(next.step) || 0;
     const progressChanged = versions?.progress != null && versions.progress !== this._monitorProgressVersion;
     if (sameTask && (liveStep > snapshotStep || (progressChanged && liveStep === snapshotStep))) {
-      for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed', 'speed']) {
+      for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed']) {
         if (current[key] != null && current[key] !== '') next[key] = current[key];
       }
     }
@@ -417,8 +417,9 @@ window.monitorCoreMixin = {
     }
     this.monitorData = next;
     this._observeMonitorClock(next);
-    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(next.log_lines, next.total_steps));
-    this._recordMonitorPerfSample(next);
+    const tail = next.log_lines || [];
+    const offset = Math.max(0, (next.log_total || 0) - tail.length);
+    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(tail, offset));
     if (next.gpu) this.gpuInfo = next.gpu;
     if (next.system) this.sysInfo = next.system;
     if (hasMonitorDetail) {
@@ -548,7 +549,7 @@ window.monitorCoreMixin = {
     // 只合并事件中实际存在的有效字段，避免增量日志用 null 清空旧状态。
     if (this.monitorData) {
       let changed = false;
-      const fields = ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed', 'speed', 'has_error', 'error_msg'];
+      const fields = ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed', 'has_error', 'error_msg'];
       fields.forEach(key => {
         if (Object.prototype.hasOwnProperty.call(progress, key) && progress[key] != null && progress[key] !== '') {
           if (this.monitorData[key] !== progress[key]) changed = true;
@@ -557,7 +558,6 @@ window.monitorCoreMixin = {
       });
       if (changed) this._monitorProgressVersion++;
       this._observeMonitorClock(this.monitorData);
-      this._recordMonitorPerfSample(this.monitorData);
     }
     if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') this.scheduleRender();
   },
@@ -566,7 +566,7 @@ window.monitorCoreMixin = {
     if (!data || !data.data) return;
     const logData = data.data;
     if (!Number.isInteger(logData.log_total) || logData.log_total < 0 || !Number.isInteger(logData.offset) || logData.offset < 0) return;
-    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(logData.lines, this.monitorData?.total_steps));
+    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(logData.lines, logData.offset), logData.reset);
     if (this.selectedRunDir) return;
     this._logObservationVersion = (this._logObservationVersion || 0) + 1;
     const eventSourceKey = this._monitorRealtimeTopic || '';

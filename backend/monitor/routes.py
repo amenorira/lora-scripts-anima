@@ -38,6 +38,7 @@ from backend.training.checkpoint_state import is_distributed_state_member
 from backend.monitor.history import scan_history
 from backend.monitor.log_files import find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
+from backend.monitor.monitor import task_monitor
 from backend.monitor.run_registry import (
     read_run_config,
     find_run_record_by_task_id,
@@ -295,10 +296,10 @@ async def monitor_run_detail(run_dir: str = Query("")):
     async def _noop(value):
         return value
 
-    need_saved_state = False
-    if record["artifact_available"]:
-        task = tm.get_task(record["task_id"]) if record.get("task_id") else None
-        need_saved_state = task is None or task.snapshot()["status"] not in {"CREATED", "RUNNING"}
+    task = tm.get_task(record["task_id"]) if record.get("task_id") else None
+    active = task is not None and task.snapshot()["status"] in {"CREATED", "RUNNING"}
+    live_log = task_monitor.live_log(record["task_id"]) if active else None
+    need_saved_state = record["artifact_available"] and not active
 
     (
         params,
@@ -321,7 +322,7 @@ async def monitor_run_detail(run_dir: str = Query("")):
         ),
         asyncio.to_thread(read_output_summary, str(artifact_dir)) if record["artifact_available"] else _noop(None),
         asyncio.to_thread(has_dataset_diagnostics, abs_run_dir),
-        asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES),
+        asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES, live_log),
         asyncio.to_thread(_read_meta_files, abs_run_dir),
         asyncio.to_thread(
             saved_training_state, abs_run_dir / "log" / ".run-control", artifact_dir, abs_run_dir
