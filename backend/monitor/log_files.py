@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from backend.constants import OUTPUT_DIR
 from backend.monitor.log_parser import clean_bytes
-from backend.monitor.log_index import indexed_slice
+from backend.monitor.log_index import LogIndex, get_log_index, indexed_slice
 
 
 # ── 训练日志读取 ──────────────────────────────────────────
@@ -47,7 +48,7 @@ _LOG_FILE_CACHE_TTL = 10.0
 _LOG_FILE_CACHE_MAX = 50  # 防止无限增长
 
 
-def find_train_log_path(task_id: str, output_dir: Path | None = None) -> Path | None:
+def find_train_log_path(task_id: str, output_dir: Path | None = None, *, tracked_path: Path | None = None) -> Path | None:
     """查找训练日志文件路径（不读取内容）。
     优先从指定 output_dir 查找，否则扫描 output/ 子目录。结果写入路径缓存。"""
     now = time.time()
@@ -66,29 +67,29 @@ def find_train_log_path(task_id: str, output_dir: Path | None = None) -> Path | 
             cache_time, cached_path = _log_file_cache[task_id]
             if now - cache_time < _LOG_FILE_CACHE_TTL and cached_path.exists():
                 return cached_path
+            if tracked_path is None:
+                tracked_path = cached_path
 
-    # 在指定目录查找
-    if output_dir and output_dir.exists():
-        for log_file in sorted(output_dir.glob(f"train_{task_id_short}*.log"),
+    def find_in(run_dir: Path) -> Path | None:
+        for log_file in sorted(run_dir.glob(f"train_{task_id_short}*.log"),
                                key=lambda p: p.stat().st_mtime, reverse=True):
-            if log_file.stat().st_size > 0:
+            # 已跟踪文件被清空也要交给索引检测截断。
+            if log_file == tracked_path or log_file.stat().st_size > 0:
                 with _log_file_cache_lock:
                     _cache_log_path(task_id, log_file)
                 return log_file
+        return None
+
+    if output_dir and (log_file := find_in(output_dir)):
+        return log_file
 
     # 回退：扫描所有运行子目录
     if OUTPUT_DIR.exists():
         for run_dir in sorted(OUTPUT_DIR.iterdir(),
                               key=lambda p: p.stat().st_mtime if p.is_dir() else 0,
                               reverse=True):
-            if not run_dir.is_dir():
-                continue
-            for log_file in sorted(run_dir.glob(f"train_{task_id_short}*.log"),
-                                   key=lambda p: p.stat().st_mtime, reverse=True):
-                if log_file.stat().st_size > 0:
-                    with _log_file_cache_lock:
-                        _cache_log_path(task_id, log_file)
-                    return log_file
+            if run_dir.is_dir() and (log_file := find_in(run_dir)):
+                return log_file
 
     return None
 
@@ -104,8 +105,16 @@ def find_run_log_path(run_dir_path: Path) -> Path | None:
     return None
 
 
+@dataclass
+class LiveRunLog:
+    """Held by one active task and shared by its snapshots and progress stream."""
+    index: LogIndex | None = None
+    cursor: dict | None = None  # Only the progress stream advances the log cursor.
+
+
 def read_log_slice(log_path: Path, offset: int = 0, limit: int = 1000,
-                   query: str = "", tail: bool = False, *, tail_cursor: tuple[int, int] | None = None) -> dict:
+                   query: str = "", tail: bool = False, *, tail_cursor: tuple[int, int] | None = None,
+                   live: LiveRunLog | None = None) -> dict:
     """读取日志文件的指定行区间（分页）+ 可选全文件搜索。
 
     磁盘文件是完整日志的真相源：使用换行字节偏移索引定位页面，仅读取当前页
@@ -122,8 +131,11 @@ def read_log_slice(log_path: Path, offset: int = 0, limit: int = 1000,
     empty = {"total": 0, "offset": offset, "limit": limit, "generation": 0,
              "lines": [], "query": query, "match_indices": []}
     try:
-        if not log_path or not log_path.exists() or log_path.stat().st_size == 0:
+        if not log_path:
             return empty
-        return indexed_slice(log_path, offset, limit, query, tail, tail_cursor=tail_cursor)
+        index = get_log_index(log_path)
+        if live is not None:
+            live.index = index
+        return indexed_slice(log_path, offset, limit, query, tail, index=index, tail_cursor=tail_cursor)
     except FileNotFoundError:
         return empty

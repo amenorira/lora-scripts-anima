@@ -4,6 +4,11 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1129.13b58 - 2026-11-29
+
+- Fixed a mismatch between the training log and the monitor’s speed readout and trend chart. The monitor now shows the speed and unit logged for each step. Removed the compute percentage and ratio bar from the speed card.
+- Fixed control polling overwriting elapsed time and estimated time remaining from the training log.
+
 ## v26.1129.0fbe4 - 2026-11-29
 
 This release fixes several training monitor and console display issues from the previous version.

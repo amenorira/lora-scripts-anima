@@ -24,7 +24,7 @@ from backend.utils.file_io import is_fuse_or_network_fs
 from backend.monitor.hardware import gpu_info, system_info
 from backend.monitor.training import parse_log_progress, primary_learning_rate_tag, read_tensorboard_incremental
 from backend.monitor.artifacts import newest_previews, read_output_summary
-from backend.monitor.log_files import find_train_log_path, read_log_slice
+from backend.monitor.log_files import LiveRunLog, find_train_log_path, read_log_slice
 from backend.monitor.run_control import reported_progress
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
 from backend.tasks import tm
@@ -159,8 +159,9 @@ class TaskMonitor:
         self._sample_interval = resolve_monitor_interval()  # 真实采样间隔（秒）
         self._active_run_dir: Path | None = None
         self._last_status: dict[str, str] = {}  # task_id -> last_status
-        self._last_log_cursor: dict[str, dict] = {}  # 与分页共用规范化行号，包含可被覆盖的末行。
         self._last_progress: dict[str, dict[str, Any]] = {}  # task_id -> 最近一次有效字段
+        self._live_logs: dict[str, LiveRunLog] = {}
+        self._last_finished_index = None
         self._output_names: dict[str, str] = {}
         self._primary_lr_tag: dict[str, str] = {}
         self._last_artifact_check: dict[str, float] = {}
@@ -172,6 +173,9 @@ class TaskMonitor:
         self._progress_active_task: str | None = None  # 当前显示进度的 task_id
         self._last_plain_progress_at: float | None = None
         self._plain_progress_completed: bool = False
+
+    def live_log(self, task_id: str) -> LiveRunLog:
+        return self._live_logs.setdefault(task_id, LiveRunLog())
 
     async def start(self) -> None:
         """启动监控器"""
@@ -497,18 +501,21 @@ class TaskMonitor:
     def _read_log_delta(self, task_id: str, output_dir_path: Path | None = None) -> dict | None:
         """从分页索引取得新增/被覆盖的行及文件总数，不靠推送批次长度累计计数。"""
         try:
-            log_path = find_train_log_path(task_id, output_dir_path)
+            live = self.live_log(task_id)
+            previous = live.cursor
+            tracked_path = Path(previous["stamp"][0]) if previous else None
+            log_path = find_train_log_path(task_id, output_dir_path, tracked_path=tracked_path)
             if not log_path:
                 return None
 
             stat = log_path.stat()
             stamp = (str(log_path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            previous = self._last_log_cursor.get(task_id)
             if previous and previous["stamp"] == stamp:
                 return None
             same_file = previous and stamp[:3] == previous["stamp"][:3]
             cursor = (max(0, previous["total"] - 2), previous["generation"]) if same_file else None
-            page = read_log_slice(log_path, limit=_MAX_REALTIME_LOG_LINES, tail=True, tail_cursor=cursor)
+            page = read_log_slice(log_path, limit=_MAX_REALTIME_LOG_LINES, tail=True, tail_cursor=cursor,
+                                  live=live)
             total, lines = page["total"], page["lines"]
             reset = bool(previous and (stamp[:3] != previous["stamp"][:3]
                          or page["generation"] != previous["generation"]))
@@ -521,7 +528,7 @@ class TaskMonitor:
                 while delta and old_start <= offset < previous["total"] and delta[0] == previous["tail"][offset - old_start]:
                     delta = delta[1:]
                     offset += 1
-            self._last_log_cursor[task_id] = {"stamp": stamp, "generation": page["generation"], "total": total, "tail": lines[-2:]}
+            live.cursor = {"stamp": stamp, "generation": page["generation"], "total": total, "tail": lines[-2:]}
             if not delta and not reset and (not previous or total == previous["total"]):
                 return None
             return {"lines": delta, "offset": offset, "total": total, "reset": reset, "truncated": truncated}
@@ -593,7 +600,10 @@ class TaskMonitor:
         """清理任务状态"""
         # 保留终态，避免任务仍在 TaskManager 中保留期间，每一轮轮询都
         # 被误判为一次新的状态变化并重复发送终态事件。
-        self._last_log_cursor.pop(task_id, None)
+        live = self._live_logs.pop(task_id, None)
+        if live is not None and live.index is not None:
+            # 面板会继续显示刚结束的任务。只为这一次训练保留索引，历史分页仍可复用它。
+            self._last_finished_index = live.index
         self._last_progress.pop(task_id, None)
         self._output_names.pop(task_id, None)
         self._primary_lr_tag.pop(task_id, None)

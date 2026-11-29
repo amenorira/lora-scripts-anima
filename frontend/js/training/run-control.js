@@ -43,7 +43,9 @@ window.trainingControlMixin = {
           || last?.id !== state?.command?.id || last?.status !== state?.command?.status
           || last?.phase !== state?.command?.phase)) this.scheduleRender();
     if (refreshed && !this.selectedRunDir && this.liveTaskId === id && state?.progress && this.monitorData) {
-      this.handleRealtimeTaskProgress({data: state.progress});
+      // 面板的计时来自训练日志，控制轮询只同步其余进度字段。
+      const {speed, eta, elapsed, ...progress} = state.progress;
+      this.handleRealtimeTaskProgress({data: progress});
     }
     const cmd = state?.command;
     if (cmd && cmd.status !== 'pending' && this.controlReceipt !== cmd.id) {

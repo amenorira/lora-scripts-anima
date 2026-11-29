@@ -177,7 +177,9 @@
         d.speed=(5.1+(d.step%7)*.07).toFixed(2)+' s/it';
         d.elapsed=this._formatMonitorDuration('',2601+(d.step-518)*5);
         d.eta=this._formatMonitorDuration('',1114-(d.step-518)*5);
-        this._recordMonitorPerfSample(d);
+        const row=`steps: ${Math.round(d.percent)}%|####| ${d.step}/${d.total_steps} [${d.elapsed}<${d.eta}, ${d.speed}]`;
+        logs.push(row);
+        this.handleRealtimeTaskLog({data:{lines:[row],offset:logs.length-1,log_total:logs.length}});
         const current=this.lossSeries.find(s=>s.tag==='loss/current');
         const previous=current.points.at(-1).value;
         current.points.push({step:d.step,value:previous*(d.step%2?1.038:.962)});

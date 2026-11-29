@@ -1433,29 +1433,24 @@ test('the summary LR sparkline keeps early 30-point spacing when totalSteps is u
   });
 });
 
-test('perf samples deduplicate by step and align resumed tqdm totals', () => {
+test('speed samples use the latest log row per step and retain resumed tqdm step numbers', () => {
   const view = makeOverview({ monitorData: { total_steps: 800 } });
   const initial = view._mergeMonitorPerfSamples([], [
-    { step: 65, speedSec: 2.27, elapsedSec: 147, remainingSec: 1665 },
-    { step: 66, speedSec: 1.44, elapsedSec: 180, remainingSec: 1649 },
+    { step: 65, line: 0, speed: '2.27s/it', speedSec: 2.27 },
+    { step: 66, line: 1, speed: '1.44s/it', speedSec: 1.44 },
   ]);
   const updated = view._mergeMonitorPerfSamples(initial, [
-    { step: 66, speedSec: 2.25, elapsedSec: 148, remainingSec: 1653 },
+    { step: 66, line: 2, speed: '2.25s/it', speedSec: 2.25 },
   ]);
   assert.equal(updated.length, 2);
   assert.deepEqual(updated.map(s => [s.step, s.speedSec]), [[65, 2.27], [66, 2.25]]);
 
   const resumed = view._parseMonitorPerfLogs([
     'steps:   1%| | 5/600 [00:11<21:50,  2.20s/it, avr_loss=0.06]',
-  ], 800);
+  ]);
   assert.equal(resumed.length, 1);
-  assert.equal(resumed[0].step, 205);
+  assert.equal(resumed[0].step, 5);
   assert.equal(resumed[0].speedSec, 2.2);
 
-  // Viewing a longer history run must not shift live log samples when live total_steps is passed explicitly.
-  const whileViewingHistory = makeOverview({ selectedRunDir: 'output/old', runDetailData: { total_steps: 2000 } });
-  const live = whileViewingHistory._parseMonitorPerfLogs([
-    'steps:   8%| | 66/800 [02:28<27:33,  2.25s/it]',
-  ], 800);
-  assert.equal(live[0].step, 66);
+  assert.equal(view._mergeMonitorPerfSamples(updated, initial), updated);
 });
