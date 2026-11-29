@@ -25,6 +25,14 @@ def resolve_dir(dir_path: str) -> Path:
     return resolve_training_path(dir_path)
 
 
+def is_within(path: Path, root: Path, *, resolved: bool = False) -> bool:
+    """Return True if path is located inside root (inclusive)."""
+    if not resolved:
+        path = path.resolve()
+        root = root.resolve()
+    return path.is_relative_to(root)
+
+
 def find_caption(img_path: Path) -> Path | None:
     """查找图片对应的标签文件 (.txt / .caption)"""
     for ext in CAPTION_EXTENSIONS:
@@ -136,11 +144,8 @@ def scan_dataset(dir_path: Path, recursive: bool = True) -> tuple[list[dict], li
     images = []
     counter: Counter = Counter()
     glob_method = dir_path.rglob if recursive else dir_path.glob
-    img_exts = set(IMAGE_EXTENSIONS)
     for p in glob_method("*"):
-        if not p.is_file() or p.name.startswith("."):
-            continue
-        if p.suffix.lower() not in img_exts:
+        if p.name.startswith(".") or p.suffix.lower() not in IMAGE_EXTENSIONS or not p.is_file():
             continue
         entry = build_image_entry(p, dir_path)
         counter.update(tag_list(entry["tags"]))
@@ -185,16 +190,11 @@ def scan_selected_images(dir_path: Path, selected_paths: set[str]) -> list[dict]
     """Read tags for the selected images only."""
     dir_resolved = dir_path.resolve()
     images = []
-    img_exts = set(IMAGE_EXTENSIONS)
     for spath in selected_paths:
         p = Path(spath).resolve()
-        if not p.is_file() or p.name.startswith("."):
+        if p.name.startswith(".") or p.suffix.lower() not in IMAGE_EXTENSIONS or not p.is_file():
             continue
-        if p.suffix.lower() not in img_exts:
-            continue
-        try:
-            p.relative_to(dir_resolved)
-        except ValueError:
+        if not is_within(p, dir_resolved, resolved=True):
             continue
         images.append(build_image_entry(p, dir_resolved))
     images.sort(key=lambda x: x["name"])

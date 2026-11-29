@@ -13,7 +13,7 @@ from PIL import Image
 
 from backend.constants import REPO_ROOT
 from backend.tasks import tm, TaskStatus, kill_proc_tree
-from backend.utils.file_io import read_text
+from backend.utils.file_io import atomic_write_bytes, read_text
 from . import storage
 from .planning import CANDIDATE_HEADER, Settings, CaptionSelectionError, scan, identity, choose_output, make_items, extend_items, random_seed, actual_prompt, clean_caption, numbered_filename
 
@@ -443,7 +443,7 @@ def cancel(task_id):
     current = summary(root)
     if current["status"] not in _ACTIVE:
         return current
-    storage.atomic_write(root / ".cancel", b"cancel")
+    atomic_write_bytes(root / ".cancel", b"cancel")
     def terminate_later():
         value = _tasks.get(task_id, {})
         task = value.get("task")

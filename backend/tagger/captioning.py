@@ -202,7 +202,7 @@ def read_result(sidecar: Path, image: Path) -> dict:
         raise ValueError(f"Invalid result JSON / 生成记录 JSON 无效: {sidecar.name}: {exc}") from exc
 
 
-def output_state(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> dict:
+def _output_state_with_sidecar(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> tuple[dict, dict]:
     # The workspace validates each distinct parent directory once per scan.
     # lstat detects links before following them; ordinary and missing outputs
     # need no expensive realpath walk on Windows.
@@ -223,7 +223,7 @@ def output_state(path: Path, options: dict, cached: dict | None = None, *, paren
             return False
     fingerprint = (stamp(output), stamp(sidecar), stamp(reference), tuple(options[key] for key in ("caption_extension", "sidecar_suffix", "reference_extension", "separator")))
     if cached and not cached.get("read_error") and cached.get("fingerprint") == fingerprint:
-        return cached
+        return cached, {}
     kind = "unreadable" if fingerprint[0] is False else "missing"
     if fingerprint[0]:
         try:
@@ -237,19 +237,25 @@ def output_state(path: Path, options: dict, cached: dict | None = None, *, paren
         return None if stamp is False else stamp is not None
     sidecar_valid = False
     sidecar_error = ""
+    sidecar_data: dict = {}
     if fingerprint[1]:
         try:
-            read_result(sidecar, path)
+            sidecar_data = read_result(sidecar, path)
             sidecar_valid = True
         except (ValueError, OSError) as exc:
             sidecar_error = str(exc)
             if isinstance(exc, OSError):
                 errors.append(str(exc))
-    return {"fingerprint": fingerprint, "has_caption": present(fingerprint[0]),
-            "has_sidecar": present(fingerprint[1]), "has_reference": present(fingerprint[2]),
-            "sidecar_valid": sidecar_valid, "sidecar_error": sidecar_error,
-            "caption_kind": kind, "updated_at": fingerprint[0][0] / 1e9 if fingerprint[0] else None,
-            **({"read_error": "\n".join(errors)} if errors else {})}
+    state = {"fingerprint": fingerprint, "has_caption": present(fingerprint[0]),
+             "has_sidecar": present(fingerprint[1]), "has_reference": present(fingerprint[2]),
+             "sidecar_valid": sidecar_valid, "sidecar_error": sidecar_error,
+             "caption_kind": kind, "updated_at": fingerprint[0][0] / 1e9 if fingerprint[0] else None,
+             **({"read_error": "\n".join(errors)} if errors else {})}
+    return state, sidecar_data
+
+
+def output_state(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> dict:
+    return _output_state_with_sidecar(path, options, cached, parent=parent)[0]
 
 
 def output_counts(states: list[dict]) -> dict:

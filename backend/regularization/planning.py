@@ -190,17 +190,19 @@ def scan(settings: Settings, overrides=None):
         scan_roots = [(root, repeats)] if repeats > 0 else []
     paths = [(path, repeats) for directory, repeats in scan_roots for path in directory.iterdir()]
     for path, repeats in sorted(paths, key=lambda pair: str(pair[0]).casefold()):
+        if path.suffix.lower() not in extensions:
+            continue
+        if path.stem.casefold().endswith(("_mask", "_alpha", "_depth")):
+            continue
         relative = path.relative_to(root)
-        if not path.is_file() or path.suffix.lower() not in extensions or path.is_symlink():
+        if any(p.casefold() in {"cache", "caches", "masks", "mask", "excluded", ".cache"} or p.startswith(".") for p in relative.parts[:-1]):
+            continue
+        if path.is_symlink() or not path.is_file():
             continue
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
             continue
         if resolved.is_relative_to(output_root):
-            continue
-        if any(p.casefold() in {"cache", "caches", "masks", "mask", "excluded", ".cache"} or p.startswith(".") for p in relative.parts[:-1]):
-            continue
-        if path.stem.casefold().endswith(("_mask", "_alpha", "_depth")):
             continue
         item = {"source": str(path), "relative": relative.as_posix(), "repeats": repeats,
                 "original_caption": "", "caption": "", "prompt": "", "reason": "", "stamp": source_stamp(path)}

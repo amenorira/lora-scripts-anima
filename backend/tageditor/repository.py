@@ -5,9 +5,11 @@ from pathlib import Path
 from typing import Callable
 
 from backend.tageditor.core import (
+    CAPTION_EXTENSIONS,
     caption_candidates,
     caption_revision,
     dataset_lock,
+    is_within,
     read_caption_snapshot,
     restore_caption_state,
     write_tags,
@@ -22,14 +24,6 @@ class TimelineConflict(ValueError):
     def __init__(self, count: int):
         super().__init__(f"Timeline restore conflict: {count} tag file(s) changed / 时间线恢复冲突: {count} 个标签文件已变化")
         self.count = count
-
-
-def _within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
 
 
 def _rollback_restores(applied: list[tuple[Path, bool, str]], error: Exception) -> None:
@@ -71,7 +65,7 @@ def save_caption_transaction(
             if not image_path.is_file():
                 failed.append({"path": raw_path, "reason": "图片不存在", "error_code": "tageditor_image_missing"})
                 continue
-            if not _within(image_path, dataset_dir):
+            if not is_within(image_path, dataset_dir, resolved=True):
                 failed.append({"path": raw_path, "reason": "图片不在数据集目录内", "error_code": "tageditor_outside_dataset"})
                 continue
             candidates = caption_candidates(image_path)
@@ -211,28 +205,32 @@ def restore_timeline_event(dataset_dir: Path, event_id: str) -> dict:
     restore_changes: list[dict] = []
     with dataset_lock(dataset_dir):
         conflicts: list[dict[str, str]] = []
+        resolved_entries: list[tuple[dict, Path]] = []
+        state_cache: dict[Path, tuple[bool, str]] = {}
         for source in source_changes:
             target = (dataset_dir / source["rel_path"]).resolve()
-            if not _within(target, dataset_dir):
+            if not is_within(target, dataset_dir, resolved=True):
                 raise ValueError("Timeline contains an out-of-bounds path / 时间线包含越界路径")
-            current_exists = target.exists()
-            current_text = read_caption_snapshot(target)[0] if current_exists else ""
+            if target not in state_cache:
+                current_exists = target.exists()
+                current_text = read_caption_snapshot(target)[0] if current_exists else ""
+                state_cache[target] = (current_exists, current_text)
+            else:
+                current_exists, current_text = state_cache[target]
             expected_exists = bool(source["after_exists"])
             expected_text = source["after_text"] or ""
             if current_exists != expected_exists or (current_exists and current_text != expected_text):
                 conflicts.append({"path": str(target), "reason": "标签文件在该保存事件后已被修改"})
+            resolved_entries.append((source, target))
         if conflicts:
             raise TimelineConflict(len(conflicts))
         try:
-            for source in reversed(source_changes):
-                target = (dataset_dir / source["rel_path"]).resolve()
-                if not _within(target, dataset_dir):
-                    raise ValueError("Timeline contains an out-of-bounds path / 时间线包含越界路径")
-                current_exists = target.exists()
-                current_text = read_caption_snapshot(target)[0] if current_exists else ""
+            for source, target in reversed(resolved_entries):
+                current_exists, current_text = state_cache[target]
                 desired_exists = bool(source["before_exists"])
                 desired_text = source["before_text"] or ""
                 restore_caption_state(target, desired_exists, desired_text)
+                state_cache[target] = (desired_exists, desired_text if desired_exists else "")
                 applied.append((target, current_exists, current_text))
                 restore_changes.append({
                     "rel_path": source["rel_path"],
@@ -260,10 +258,10 @@ def restore_legacy_backups(dataset_dir: Path) -> dict:
     changes: list[dict] = []
     applied: list[tuple[Path, bool, str]] = []
     with dataset_lock(dataset_dir):
-        for extension in (".txt", ".caption"):
+        for extension in CAPTION_EXTENSIONS:
             for backup in sorted(dataset_dir.rglob(f"*{extension}.bak")):
                 target = backup.with_suffix("").resolve()
-                if not _within(target, dataset_dir):
+                if not is_within(target, dataset_dir, resolved=True):
                     continue
                 before_exists = target.exists()
                 before_text = read_caption_snapshot(target)[0] if before_exists else ""

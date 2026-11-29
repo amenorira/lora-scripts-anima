@@ -122,7 +122,7 @@ class Interrogator:
         else:
             ordered = dict(sorted(picked.items(), key=lambda item: item[1], reverse=True))
 
-        underscore_exempt = replace_underscore_excludes or []
+        underscore_exempt = set(replace_underscore_excludes or ())
         rendered: Dict[str, float] = {}
         for name, confidence in ordered.items():
             text = name

@@ -18,9 +18,9 @@ from PIL import Image, PngImagePlugin
 
 from backend.constants import REPO_ROOT, SD_SCRIPTS_DIR
 from backend.launch_utils import app_version
-from backend.utils.file_io import read_text
+from backend.utils.file_io import atomic_write_bytes, read_text
 from .sampling import sample, sampling_sigmas, schedule
-from .storage import atomic_write, item_path, read_manifest, save_manifest, manifest_summary, save_progress
+from .storage import item_path, read_manifest, save_manifest, manifest_summary, save_progress
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +250,8 @@ def run(root: Path, runner_factory=None):
                 check()
                 # Publish caption first: an interrupted save can leave an
                 # orphan txt, but never a new trainable image without its txt.
-                atomic_write(item_path(root, item, ".txt"), item["caption"].encode("utf-8"))
-                atomic_write(item_path(root, item), buffer.getvalue())
+                atomic_write_bytes(item_path(root, item, ".txt"), item["caption"].encode("utf-8"))
+                atomic_write_bytes(item_path(root, item), buffer.getvalue())
                 with Image.open(item_path(root, item)) as saved:
                     saved.verify()
                 if read_text(item_path(root, item, ".txt")) != item["caption"]:

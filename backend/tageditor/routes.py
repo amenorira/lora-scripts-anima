@@ -229,13 +229,10 @@ async def get_dataset_stats(dir: str = Query(""), recursive: bool = Query(True))
     if dir_path is None:
         return {"status": "error", "message": f"Directory does not exist / 目录不存在: {dir}"}
 
-    images = await asyncio.to_thread(get_cached_scan_images, dir_path, recursive)
+    images, tags_data = await asyncio.to_thread(get_cached_scan_dataset, dir_path, recursive)
     total = len(images)
     with_caption = sum(1 for i in images if i.get("has_caption"))
     without_caption = total - with_caption
-    all_tags: set[str] = set()
-    for img in images:
-        all_tags.update(tag_list(img.get("tags", "")))
 
     return {
         "status": "success",
@@ -243,7 +240,7 @@ async def get_dataset_stats(dir: str = Query(""), recursive: bool = Query(True))
             "total_images": total,
             "with_caption": with_caption,
             "without_caption": without_caption,
-            "unique_tags": len(all_tags),
+            "unique_tags": len(tags_data),
         }
     }
 
@@ -385,6 +382,8 @@ async def batch_edit_tags(data: dict):
     if error is not None:
         return error
 
+    fresh_scan = data.get("scope", "all") in {"selected", "filtered"}
+
     def _apply_batch() -> tuple[list[dict], list[str]]:
         changes = []
         operation_errors: list[str] = []
@@ -392,13 +391,17 @@ async def batch_edit_tags(data: dict):
             img_path_str = img.get("path", "")
             if not img_path_str:
                 continue
-            p = Path(img_path_str)
-            cap = find_caption(p) or p.with_suffix(".txt")
-            try:
-                tags, revision, _ = read_caption_snapshot(cap)
-            except (OSError, UnicodeError) as exc:
-                operation_errors.append(f"{img.get('name', '?')}: {exc}")
-                continue
+            if fresh_scan and "tags" in img and "caption_revision" in img:
+                tags = img["tags"]
+                revision = img["caption_revision"]
+            else:
+                p = Path(img_path_str)
+                cap = find_caption(p) or p.with_suffix(".txt")
+                try:
+                    tags, revision, _ = read_caption_snapshot(cap)
+                except (OSError, UnicodeError) as exc:
+                    operation_errors.append(f"{img.get('name', '?')}: {exc}")
+                    continue
             new_tags, operation_error = apply_operation(tags, operation, args)
             if operation_error:
                 operation_errors.append(f"{img.get('name', '?')}: {operation_error}")
@@ -433,15 +436,19 @@ async def preview_batch_edit(data: dict):
     if error is not None:
         return error
 
+    fresh_scan = data.get("scope", "all") in {"selected", "filtered"}
+
     def _build_preview() -> list[dict]:
         preview_items = []
         for img in target_images:
             cap_path = img.get("path", "")
             if not cap_path:
                 continue
-            p = Path(cap_path)
-            cap = find_caption(p) or p.with_suffix(".txt")
-            tags = read_tags(cap) if cap.exists() else ""
+            if fresh_scan and "tags" in img:
+                tags = img["tags"]
+            else:
+                cap = find_caption(Path(cap_path))
+                tags = read_tags(cap) if cap else ""
             new_tags, operation_error = apply_operation(tags, operation, args)
             if operation_error:
                 continue
@@ -511,7 +518,7 @@ async def download_dataset_zip(dir: str = Query("")):
                 seen.add(arcname)
                 collected.append((resolved_img, arcname))
             cap = find_caption(img)
-            if cap and cap.exists():
+            if cap:
                 try:
                     resolved_cap = cap.resolve()
                     cap_parts = resolved_cap.relative_to(resolved_root).parts

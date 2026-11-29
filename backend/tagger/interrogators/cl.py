@@ -75,23 +75,26 @@ def _collect_tags(probs, labels: LabelData) -> Dict[str, List[Tuple[str, float]]
     """把输出概率整理成 {分类: [(标签, 置信度), ...]}，各分类内按置信度降序。"""
     import numpy as np
 
+    names = labels.names
+    num_probs = len(probs)
     result: Dict[str, List[Tuple[str, float]]] = {name: [] for name in CATEGORY_NAMES}
     for category in CATEGORY_NAMES:
         indices = labels.category_indices[category]
-        valid = indices[indices < len(probs)]
+        valid = indices[indices < num_probs]
         if len(valid) == 0:
             continue
         scores = probs[valid]
         if category in _SINGLETON_CATEGORIES:
             best = int(np.argmax(scores))
-            name = labels.names[valid[best]]
+            name = names[int(valid[best])]
             if name is not None:
                 result[category].append((name, float(scores[best])))
         else:
-            for idx, score in zip(valid, scores):
-                name = labels.names[idx]
-                if name is not None:
-                    result[category].append((name, float(score)))
+            result[category] = [
+                (name, score)
+                for idx, score in zip(valid.tolist(), scores.tolist())
+                if (name := names[idx]) is not None
+            ]
     for entries in result.values():
         entries.sort(key=lambda item: item[1], reverse=True)
     return result
