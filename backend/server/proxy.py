@@ -8,6 +8,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
+from backend.constants import normalize_root_path
 from backend.tensorboard_service import PREFIX, service
 
 router = APIRouter()
@@ -18,19 +19,8 @@ _HOP_BY_HOP = frozenset({
 })
 
 
-def _normalize_root_path(value: str | None) -> str:
-    if not value:
-        return ""
-    cleaned = value.strip().rstrip("/")
-    if not cleaned:
-        return ""
-    if not cleaned.startswith("/"):
-        cleaned = "/" + cleaned
-    return cleaned
-
-
 def _request_root_path(request: Request) -> str:
-    return _normalize_root_path(
+    return normalize_root_path(
         request.scope.get("root_path") or os.environ.get("ANIMA_ROOT_PATH", "")
     )
 

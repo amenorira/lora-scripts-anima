@@ -133,6 +133,7 @@ class RealtimeHub:
     def __init__(self) -> None:
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = defaultdict(set)
         self._history: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
+        self._history_sizes: dict[str, deque[int]] = defaultdict(deque)
         self._history_bytes: dict[str, int] = defaultdict(int)
         self._next_seq: dict[str, int] = defaultdict(int)
         self._terminal_topics: dict[str, float] = {}
@@ -150,6 +151,7 @@ class RealtimeHub:
                 continue
             self._sequence_floor = max(self._sequence_floor, self._next_seq.pop(topic, 0))
             self._history.pop(topic, None)
+            self._history_sizes.pop(topic, None)
             self._history_bytes.pop(topic, None)
             self._terminal_topics.pop(topic, None)
 
@@ -169,13 +171,17 @@ class RealtimeHub:
             "payload": payload,
         }
         history = self._history[topic]
+        sizes = self._history_sizes[topic]
+        event_size = _json_size(event)
         history.append(event)
-        self._history_bytes[topic] += _json_size(event)
+        sizes.append(event_size)
+        self._history_bytes[topic] += event_size
         while history and (
             len(history) > (1 if topic == "hardware" else _MAX_HISTORY_EVENTS)
             or self._history_bytes[topic] > _MAX_HISTORY_BYTES
         ):
-            self._history_bytes[topic] -= _json_size(history.popleft())
+            history.popleft()
+            self._history_bytes[topic] -= sizes.popleft()
 
         if topic.startswith("task:") and event_type in {"task.status", "task.result"}:
             if payload.get("status") in _TERMINAL_TASK_STATUSES:
@@ -190,8 +196,10 @@ class RealtimeHub:
         if total > _MAX_TOTAL_HISTORY_BYTES:
             for oldest_topic in sorted(self._history, key=lambda key: self._history[key][0]["emitted_at"] if self._history[key] else emitted_at):
                 history = self._history[oldest_topic]
+                sizes = self._history_sizes[oldest_topic]
                 while history and total > _MAX_TOTAL_HISTORY_BYTES:
-                    size = _json_size(history.popleft())
+                    history.popleft()
+                    size = sizes.popleft()
                     self._history_bytes[oldest_topic] -= size
                     total -= size
 

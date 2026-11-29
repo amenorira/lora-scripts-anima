@@ -27,6 +27,7 @@ class LogIndex:
 _indexes: OrderedDict[str, LogIndex] = OrderedDict()
 _lock = threading.RLock()
 _generations = count(1)
+_SEARCH_CHUNK_BYTES = 512 * 1024
 
 
 def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *, tail_cursor=None) -> dict:
@@ -86,13 +87,20 @@ def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *
                 offset = max(0, min(offset, total))
             end = min(total, offset + limit)
 
-            def row(number):
-                start = index.offsets[number]
-                stop = index.offsets[number + 1] if number + 1 < total else stat.st_size
-                handle.seek(start)
-                return clean_bytes(handle.read(stop - start).rstrip(b"\r\n"))
-
-            lines = [row(n) for n in range(offset, end)]
+            offsets = index.offsets
+            file_size = stat.st_size
+            lines: list[str] = []
+            if offset < end:
+                base = offsets[offset]
+                stop = offsets[end] if end < total else file_size
+                handle.seek(base)
+                buf = handle.read(stop - base)
+                lines = [
+                    clean_bytes(
+                        buf[offsets[n] - base : (offsets[n + 1] if n + 1 < total else file_size) - base].rstrip(b"\r\n")
+                    )
+                    for n in range(offset, end)
+                ]
             matches = []
             truncated = False
             if query:
@@ -101,14 +109,32 @@ def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *
                 if index.search and index.search[0] == needle:
                     _, cached, truncated, scanned = index.search
                     matches = list(cached)
-                for n in range(scanned, total) if not truncated else ():
-                    if needle in row(n).lower():
-                        if len(matches) == MAX_SEARCH_MATCHES:
-                            truncated = True
-                            scanned = n
+                if not truncated:
+                    chunk_start = scanned
+                    while chunk_start < total:
+                        base = offsets[chunk_start]
+                        chunk_end = chunk_start + 1
+                        while chunk_end < total:
+                            next_stop = offsets[chunk_end + 1] if chunk_end + 1 < total else file_size
+                            if next_stop - base > _SEARCH_CHUNK_BYTES:
+                                break
+                            chunk_end += 1
+                        stop = offsets[chunk_end] if chunk_end < total else file_size
+                        handle.seek(base)
+                        buf = handle.read(stop - base)
+                        for n in range(chunk_start, chunk_end):
+                            row_stop = offsets[n + 1] if n + 1 < total else file_size
+                            line = clean_bytes(buf[offsets[n] - base : row_stop - base].rstrip(b"\r\n"))
+                            if needle in line.lower():
+                                if len(matches) == MAX_SEARCH_MATCHES:
+                                    truncated = True
+                                    scanned = n
+                                    break
+                                matches.append(n)
+                            scanned = n + 1
+                        if truncated:
                             break
-                        matches.append(n)
-                    scanned = n + 1
+                        chunk_start = chunk_end
                 index.search = (needle, matches, truncated, scanned)
             return {"total": total, "offset": offset, "limit": limit, "lines": lines, "generation": index.generation,
                     "query": query, "match_indices": matches, "matches_truncated": truncated}

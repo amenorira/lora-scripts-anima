@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import posixpath
 import re
+import threading
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -15,7 +17,7 @@ from markdown.extensions.toc import slugify_unicode
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 
-from backend.constants import DOCS_DIR, with_root_path
+from backend.constants import DOCS_DIR, get_root_path, with_root_path
 from backend.server.models import APIResponseSuccess
 
 
@@ -258,18 +260,38 @@ async def list_docs(locale: str = Query(_DEFAULT_LOCALE)):
     return APIResponseSuccess(data={"documents": documents, "locale": selected_locale})
 
 
+_DOC_CACHE_LOCK = threading.Lock()
+_DOC_CACHE: dict[tuple[str, int, int, str], tuple[str, str]] = {}
+_DOC_CACHE_MAX = 64
+
+
+def _load_doc(slug: str, locale: str) -> tuple[str, str]:
+    path = _document_path(slug, locale)
+    st = path.stat()
+    cache_key = (str(path), st.st_mtime_ns, st.st_size, get_root_path())
+    with _DOC_CACHE_LOCK:
+        cached = _DOC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    source = path.read_text(encoding="utf-8")
+    relative_path = PurePosixPath(path.relative_to(DOCS_DIR.resolve()).as_posix())
+    rendered = _render_markdown(source, relative_path)
+    with _DOC_CACHE_LOCK:
+        if len(_DOC_CACHE) >= _DOC_CACHE_MAX:
+            _DOC_CACHE.clear()
+        _DOC_CACHE[cache_key] = rendered
+    return rendered
+
+
 @router.get("/docs/assets/{asset_path:path}", response_class=FileResponse, include_in_schema=False)
 async def get_doc_asset(asset_path: str):
-    return FileResponse(_resolve_asset_path(asset_path))
+    return FileResponse(await asyncio.to_thread(_resolve_asset_path, asset_path))
 
 
 @router.get("/docs/{slug}")
 async def get_doc(slug: str, locale: str = Query(_DEFAULT_LOCALE)):
     selected_locale = _normalize_locale(locale)
-    path = _document_path(slug, selected_locale)
-    source = path.read_text(encoding="utf-8")
-    relative_path = PurePosixPath(path.relative_to(DOCS_DIR.resolve()).as_posix())
-    html, toc = _render_markdown(source, relative_path)
+    html, toc = await asyncio.to_thread(_load_doc, slug, selected_locale)
     return APIResponseSuccess(
         data={
             "slug": slug,

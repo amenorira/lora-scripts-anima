@@ -76,6 +76,7 @@ from backend.startup_output import finish_step, show_step
 if __name__ == "__main__":
     show_step("Loading application / 正在加载应用")
 
+from backend.constants import normalize_root_path
 from backend.launch_utils import (
     app_version,
     base_dir_path,
@@ -113,18 +114,6 @@ def _env_float(name: str, default: float) -> float:
     except ValueError:
         log.warning("Invalid number for %s; using default %s / %s 数值无效，使用默认值 %s", name, default, name, default)
         return default
-
-
-def normalize_root_path(value: str | None) -> str:
-    """Normalize ASGI root_path: strip trailing '/', ensure leading '/' if non-empty."""
-    if not value:
-        return ""
-    cleaned = value.strip().rstrip("/")
-    if not cleaned:
-        return ""
-    if not cleaned.startswith("/"):
-        cleaned = "/" + cleaned
-    return cleaned
 
 
 class _ExplicitPortAction(argparse.Action):

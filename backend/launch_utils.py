@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from packaging.requirements import Requirement
-from packaging.version import Version
 
 from backend.log import log
+from backend.utils.file_io import existing_ancestor
 
 python_bin = sys.executable
 
@@ -440,18 +440,10 @@ def find_available_ports(port_init: int, port_range: int):
 _ENV_CHECKED = False
 
 
-def _existing_ancestor(path: Path) -> Path:
-    """Walk up until an existing directory/path is found for disk_usage/stat."""
-    current = path
-    while not current.exists() and current.parent != current:
-        current = current.parent
-    return current
-
-
 def _check_mount_disk_space(label: str, path: Path, seen_devices: set[int]) -> Optional[int]:
     """Check disk free space for a mount once per unique st_dev, logging warnings."""
     try:
-        probe = _existing_ancestor(path)
+        probe = existing_ancestor(path)
         dev = os.stat(probe).st_dev
     except OSError:
         return None

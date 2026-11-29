@@ -30,7 +30,7 @@ from backend.monitor.history import scan_history
 from backend.server.routes.realtime import router as realtime_router
 from backend.training.datasets.step_estimator import warm_up as warm_step_estimator
 from backend.training.shape_preview import warm_up as warm_shape_preview
-from backend.constants import LOGS_DIR, with_root_path
+from backend.constants import LOGS_DIR, get_root_path, normalize_root_path, with_root_path
 from backend.startup_output import show_environment, show_ready, show_step
 
 # Windows 注册表常把 .js 映射成 text/plain，导致浏览器拒执行模块脚本
@@ -74,9 +74,7 @@ async def report_runtime_banner() -> None:
 
     host = os.environ.get("ANIMA_HOST", "127.0.0.1")
     port = os.environ.get("ANIMA_PORT", "12333")
-    root_path = os.environ.get("ANIMA_ROOT_PATH", "").strip().rstrip("/")
-    if root_path and not root_path.startswith("/"):
-        root_path = "/" + root_path
+    root_path = get_root_path()
     browser_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     url = f"http://{browser_host}:{port}{root_path}/"
 
@@ -308,8 +306,8 @@ app.include_router(tageditor_router, prefix="/api")
 @app.get("/anima-ui/")
 @app.get("/anima-ui/index.html")
 async def redirect_anima_ui_entry(request: Request):
-    scope_root = (request.scope.get("root_path") or "").strip().strip("/")
-    target = f"/{scope_root}/" if scope_root else (with_root_path("/") or "/")
+    scope_root = normalize_root_path(request.scope.get("root_path"))
+    target = f"{scope_root}/" if scope_root else (with_root_path("/") or "/")
     if request.url.query:
         target = f"{target}?{request.url.query}"
     return RedirectResponse(url=target, status_code=307)

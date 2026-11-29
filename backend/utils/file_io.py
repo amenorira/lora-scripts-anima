@@ -80,6 +80,20 @@ def clear_fs_cache() -> None:
         _fs_detect_cache.clear()
 
 
+def is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a symbolic link or Windows directory junction."""
+    is_junction = getattr(os.path, "isjunction", None)
+    return path.is_symlink() or (callable(is_junction) and bool(is_junction(path)))
+
+
+def existing_ancestor(path: Path) -> Path:
+    """Walk up until an existing path (or filesystem root) is reached."""
+    current = path
+    while not current.exists() and current.parent != current:
+        current = current.parent
+    return current
+
+
 def _resolve_existing_ancestor(path: Path) -> str:
     """Resolve symlinks on the nearest existing ancestor without failing on missing files."""
     current = path

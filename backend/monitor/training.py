@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from backend.constants import OUTPUT_DIR
-from backend.monitor.run_registry import resolve_internal_run_dir, resolve_user_path
+from backend.monitor.run_registry import resolve_run_dir_path
 from backend.training.fields.field_registry import get_all_fields, field_applies_to_profile
 from backend.utils.file_io import is_fuse_or_network_fs
 
@@ -118,8 +118,26 @@ def _discover_latest_event_file(log_dir: Path) -> tuple[Path, Any] | None:
     return latest_ef_path, latest_stat
 
 
-def _resolve_run_dir_path(run_dir: str) -> Path:
-    return resolve_internal_run_dir(run_dir) or resolve_user_path(run_dir)
+def _resolve_tb_log_dirs(run_dir: str | None) -> list[Path]:
+    """定位 TensorBoard log/ 目录（支持传入 run 目录、log 目录或其子目录）。"""
+    log_dirs: list[Path] = []
+    if run_dir:
+        rd = resolve_run_dir_path(run_dir)
+        candidates = (
+            (rd / "log", rd)
+            if rd.name == "log"
+            else (rd / "log", rd.parent if rd.parent.name == "log" else rd.parent / "log")
+        )
+        for candidate in candidates:
+            if candidate.is_dir():
+                log_dirs.append(candidate)
+                break
+    elif OUTPUT_DIR.exists():
+        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            log_sub = rd / "log"
+            if log_sub.is_dir():
+                log_dirs.append(log_sub)
+    return log_dirs
 
 
 def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_only: bool = False) -> Any | None:
@@ -262,25 +280,7 @@ def read_tensorboard_loss(
         return []
 
     # 扫描 per-run 文件夹下的 log/ 子目录
-    log_dirs: list[Path] = []
-    if run_dir:
-        # 指定 run_dir：只读该目录
-        rd = _resolve_run_dir_path(run_dir)
-        log_sub = rd / "log"
-        if log_sub.is_dir():
-            log_dirs.append(log_sub)
-        # 兼容：run_dir 本身就是 outputs 父目录
-        if not log_dirs:
-            for candidate in [rd, rd.parent]:
-                log_sub2 = candidate / "log"
-                if log_sub2.is_dir():
-                    log_dirs.append(log_sub2)
-                    break
-    elif OUTPUT_DIR.exists():
-        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            log_sub = rd / "log"
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
+    log_dirs = _resolve_tb_log_dirs(run_dir)
 
     for log_dir in (log_dirs[:1] if run_dir else log_dirs[:5]):
         ea = _get_cached_accumulator(log_dir, epoch_only=epoch_only)
@@ -345,19 +345,7 @@ def read_tensorboard_incremental(run_dir: str | None = None) -> dict[str, list[d
     返回 {tag: [{"step": N, "value": V}, ...]}，无新数据时返回空 dict。
     """
     # 扫描 log 目录（复用 read_tensorboard_loss 的路径逻辑）
-    log_dirs: list[Path] = []
-    if run_dir:
-        rd = _resolve_run_dir_path(run_dir)
-        for candidate in [rd / "log", rd, rd.parent]:
-            log_sub = candidate / "log" if candidate.name != "log" else candidate
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
-                break
-    elif OUTPUT_DIR.exists():
-        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            log_sub = rd / "log"
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
+    log_dirs = _resolve_tb_log_dirs(run_dir)
 
     with _tb_live_lock:
         for log_dir in log_dirs[:1]:

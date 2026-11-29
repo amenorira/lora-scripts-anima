@@ -29,6 +29,7 @@ from backend.server import ui_state
 from backend.server.models import APIResponse, APIResponseFail, APIResponseSuccess
 from backend.tasks import tm
 from backend.utils.devices import printable_devices
+from backend.utils.file_io import existing_ancestor, is_link_or_junction
 from backend.utils.tk_window import (
     is_available as tk_is_available,
     open_directory_selector,
@@ -376,25 +377,13 @@ def _validate_entry_name(raw_name: object) -> str:
     return name
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return path.is_symlink() or (callable(is_junction) and bool(is_junction(path)))
-
-
-def _existing_ancestor(path: Path) -> Path:
-    current = path
-    while not current.exists() and current.parent != current:
-        current = current.parent
-    return current
-
-
 def _collect_storage_volumes() -> list[dict]:
     """Probe disk space for output, models, and train, deduplicating identical mounts."""
     volumes: list[dict] = []
     by_device: dict[int, dict] = {}
     for key, path in (("output", OUTPUT_DIR), ("models", SD_MODELS_DIR), ("train", TRAIN_DIR)):
         try:
-            probe = _existing_ancestor(path)
+            probe = existing_ancestor(path)
             dev = os.stat(probe).st_dev
             usage = shutil.disk_usage(probe)
         except OSError:
@@ -506,20 +495,35 @@ async def get_files(pick_type) -> APIResponse:
             return result_list
 
         if file_type == "file":
-            if regex_filter:
-                pattern = re.compile(regex_filter)
-                files = [file for file in path.glob("**/*") if file.is_file() and pattern.search(file.name)]
-            else:
-                files = [file for file in path.glob("**/*") if file.is_file()]
-            for file in files:
-                st = file.stat()
-                result_list.append({
-                    "path": _to_picker_path(file),
-                    "name": file.name,
-                    "size": f"{round(st.st_size / (1024**3), 2)} GB",
-                    "size_bytes": st.st_size,
-                    "mtime": st.st_mtime,
-                })
+            pattern = re.compile(regex_filter) if regex_filter else None
+            pending: list[Path] = [path]
+            while pending:
+                current = pending.pop()
+                subdirs: list[Path] = []
+                try:
+                    with os.scandir(current) as entries:
+                        for entry in entries:
+                            try:
+                                if entry.is_dir(follow_symlinks=False):
+                                    subdirs.append(Path(entry.path))
+                                    continue
+                                if pattern is not None and not pattern.search(entry.name):
+                                    continue
+                                if not entry.is_file():
+                                    continue
+                                st = entry.stat()
+                            except OSError:
+                                continue
+                            result_list.append({
+                                "path": _to_picker_path(entry.path),
+                                "name": entry.name,
+                                "size": f"{round(st.st_size / (1024**3), 2)} GB",
+                                "size_bytes": st.st_size,
+                                "mtime": st.st_mtime,
+                            })
+                except OSError:
+                    continue
+                pending.extend(reversed(subdirs))
         elif file_type == "folder":
             folders = [folder for folder in path.iterdir() if folder.is_dir()]
             for folder in folders:
@@ -607,7 +611,7 @@ async def create_directory(request: Request):
             or not any(target_resolved.is_relative_to(root) for root in allowed_resolved)
         ):
             return 403, {"status": "error", "message": "Target path escapes allowed root / 目标路径越界"}
-        if target.exists() or _is_link_or_junction(target):
+        if target.exists() or is_link_or_junction(target):
             return 409, {"status": "error", "message": "Folder already exists / 目录已存在"}
 
         target.mkdir(exist_ok=False)

@@ -16,7 +16,7 @@ from backend.constants import with_root_path
 from backend.image_preview import build_image_preview_url
 
 from backend.monitor.checkpoints import LORA_EXTENSIONS, parse_checkpoint
-from backend.monitor.run_registry import resolve_internal_run_dir, resolve_user_path
+from backend.monitor.run_registry import resolve_internal_run_dir, resolve_run_dir_path
 from backend.monitor.sample_loss import enrich_sample_loss
 from backend.monitor.sample_metadata import legacy_sample_metadata, read_sample_records, sample_manifest_version
 from backend.training.checkpoint_state import (
@@ -170,7 +170,7 @@ def newest_previews(
                 continue
         unresolved[item["path"]] = item["version"]
     if unresolved:
-        recorded.update(read_sample_records(od, unresolved))
+        recorded.update(read_sample_records(od, unresolved, force_refresh=force_refresh))
     for item in result:
         item["sample"] = recorded.get(item["path"]) or legacy_sample_metadata(item["name"], item["path"])
         item["sample"]["metadata_version"] = metadata_version
@@ -279,8 +279,7 @@ def _iter_output_entries(root: Path):
 
 def _output_entries(run_dir: str):
     """计数与文件列表共用目录范围及隐藏项规则。"""
-    rd = resolve_internal_run_dir(run_dir) or resolve_user_path(run_dir)
-    return _iter_output_entries(rd)
+    return _iter_output_entries(resolve_run_dir_path(run_dir))
 
 
 def read_output_summary(run_dir: str) -> dict:
@@ -305,7 +304,7 @@ def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[di
     try:
         resolved_internal = Path(internal_dir).resolve() if internal_dir is not None else resolve_internal_run_dir(run_dir)
         if resolved_internal is not None:
-            protected_meta = (resolved_internal.resolve() / "task_meta.json").resolve()
+            protected_meta = (resolved_internal / "task_meta.json").resolve()
     except OSError:
         protected_meta = None
 
@@ -347,7 +346,12 @@ def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[di
         is_protected_meta = False
         if protected_meta is not None:
             try:
-                is_protected_meta = Path(file.path).resolve() == protected_meta
+                if (
+                    os.path.normcase(file.name) == os.path.normcase(protected_meta.name)
+                    or "~" in file.name
+                    or file.is_symlink()
+                ):
+                    is_protected_meta = Path(file.path).resolve() == protected_meta
             except OSError:
                 is_protected_meta = False
         entry = {

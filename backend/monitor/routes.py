@@ -50,13 +50,15 @@ from backend.monitor.run_registry import (
     reusable_prompt_file,
 )
 from backend.training.config.training_config import (
+    MAX_TRAINING_CONFIG_BYTES,
     TRAINING_CONFIG_NAME,
     TrainingConfigError,
     extract_training_form,
-    load_training_config,
+    parse_training_config_text,
 )
 from backend.tasks import tm
 from backend.training.config.config_import import infer_training_profile, import_native_training_form
+from backend.utils.file_io import is_link_or_junction, read_text
 
 router = APIRouter()
 
@@ -279,34 +281,6 @@ async def monitor_run_detail(run_dir: str = Query("")):
         "log_timestep_loss": (record.get("extra") or {}).get("log_timestep_loss"),
     }
 
-    # ── 配置参数 ──
-    params = await asyncio.to_thread(read_run_config, abs_run_dir)
-    if params:
-        result["config"] = params
-        result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
-        result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
-
-    # ── TensorBoard Loss/LR 图表 ──
-    result["tensorboard_loss"] = await asyncio.to_thread(read_tensorboard_loss, run_dir=str(abs_run_dir))
-
-    # ── 预览样本（扁平结构：run_dir/sample/，兼容旧 outputs/sample/）──
-    result["previews"] = await asyncio.to_thread(
-        newest_previews,
-        str(artifact_dir) if record["artifact_available"] else None,
-        0,
-        False,
-        record["run_dir"],
-    )
-
-    # ── 输出文件计数（轻量目录扫描；让前端 tab 徽标与日志/样本计数一样
-    #    首屏即有，避免懒加载完成后按钮宽度变化引起指示条错位）──
-    if record["artifact_available"]:
-        result["output_count"] = (await asyncio.to_thread(read_output_summary, str(artifact_dir)))["count"]
-    result["has_dataset_diagnostics"] = await asyncio.to_thread(has_dataset_diagnostics, abs_run_dir)
-
-    result.update(await asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES))
-
-    # ── result.json（训练结果）──
     def _read_meta_files(run_dir_path: Path) -> tuple[dict | None, str | None]:
         train_result = _read_train_result(run_dir_path, allow_mtime_fallback=not record["imported"])
         run_info = None
@@ -318,15 +292,67 @@ async def monitor_run_detail(run_dir: str = Query("")):
                 pass
         return train_result, run_info
 
-    train_result, run_info = await asyncio.to_thread(_read_meta_files, abs_run_dir)
-    if train_result is not None:
-        result["train_result"] = train_result
+    async def _noop(value):
+        return value
+
+    need_saved_state = False
     if record["artifact_available"]:
         task = tm.get_task(record["task_id"]) if record.get("task_id") else None
-        if task is None or task.snapshot()["status"] not in {"CREATED", "RUNNING"}:
-            result.update(await asyncio.to_thread(
-                saved_training_state, abs_run_dir / "log" / ".run-control", artifact_dir, abs_run_dir
-            ))
+        need_saved_state = task is None or task.snapshot()["status"] not in {"CREATED", "RUNNING"}
+
+    (
+        params,
+        tb_loss,
+        previews,
+        output_summary,
+        has_diag,
+        log_progress,
+        (train_result, run_info),
+        saved_state,
+    ) = await asyncio.gather(
+        asyncio.to_thread(read_run_config, abs_run_dir),
+        asyncio.to_thread(read_tensorboard_loss, run_dir=str(abs_run_dir)),
+        asyncio.to_thread(
+            newest_previews,
+            str(artifact_dir) if record["artifact_available"] else None,
+            0,
+            False,
+            record["run_dir"],
+        ),
+        asyncio.to_thread(read_output_summary, str(artifact_dir)) if record["artifact_available"] else _noop(None),
+        asyncio.to_thread(has_dataset_diagnostics, abs_run_dir),
+        asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES),
+        asyncio.to_thread(_read_meta_files, abs_run_dir),
+        asyncio.to_thread(
+            saved_training_state, abs_run_dir / "log" / ".run-control", artifact_dir, abs_run_dir
+        ) if need_saved_state else _noop(None),
+    )
+
+    # ── 配置参数 ──
+    if params:
+        result["config"] = params
+        result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
+        result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
+
+    # ── TensorBoard Loss/LR 图表 ──
+    result["tensorboard_loss"] = tb_loss
+
+    # ── 预览样本（扁平结构：run_dir/sample/，兼容旧 outputs/sample/）──
+    result["previews"] = previews
+
+    # ── 输出文件计数（轻量目录扫描；让前端 tab 徽标与日志/样本计数一样
+    #    首屏即有，避免懒加载完成后按钮宽度变化引起指示条错位）──
+    if output_summary is not None:
+        result["output_count"] = output_summary["count"]
+    result["has_dataset_diagnostics"] = has_diag
+
+    result.update(log_progress)
+
+    # ── result.json（训练结果）──
+    if train_result is not None:
+        result["train_result"] = train_result
+    if saved_state is not None:
+        result.update(saved_state)
     if run_info is not None:
         result["run_info"] = run_info
 
@@ -364,7 +390,6 @@ async def monitor_log_slice(
 async def monitor_log_download(run_dir: str = Query(""), task_id: str = Query("")):
     """下载完整训练日志（实时任务或历史 run 均可）。"""
     from backend.monitor.log_download import snapshot_response
-    from fastapi.responses import JSONResponse
 
     if not run_dir and not task_id:
         return JSONResponse(status_code=400, content={"status": "error", "message": "run_dir or task_id is required", "error_code": "monitorLogSourceMissing"})
@@ -391,7 +416,7 @@ async def monitor_preview_metadata(
     import hashlib
     import stat as stat_module
     import urllib.parse
-    from fastapi.responses import JSONResponse, Response
+    from fastapi.responses import Response
 
     if not run_dir or not path:
         return {"status": "error", "message": "run_dir and path are required", "error_code": "monitorPreviewNotFound"}
@@ -713,10 +738,16 @@ async def download_single_output(run_dir: str = Query(""), path: str = Query("")
     if not run_dir or not path:
         return {"status": "error", "message": "run_dir and path are required", "error_code": "monitorInvalidDownloadRequest"}
 
-    p = await asyncio.to_thread(resolve_artifact_file, run_dir, path)
+    def _resolve_output_file() -> tuple[Path | None, bool]:
+        resolved = resolve_artifact_file(run_dir, path)
+        if not resolved:
+            return None, False
+        return resolved, resolved.is_file()
+
+    p, exists = await asyncio.to_thread(_resolve_output_file)
     if not p:
         return {"status": "error", "message": "Invalid path / 无效路径", "error_code": "monitorInvalidPath"}
-    if not p.is_file():
+    if not exists:
         return {"status": "error", "message": "File not found / 文件不存在", "error_code": "monitorFileNotFound"}
 
     if p.suffix.lower() == '.log':
@@ -808,11 +839,6 @@ def _entry_byte_size(path: Path) -> int:
     return 0
 
 
-def _is_link_or_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return path.is_symlink() or (callable(is_junction) and bool(is_junction(path)))
-
-
 def _has_symlink_ancestor(root: Path, entry: Path) -> bool:
     try:
         rel = entry.relative_to(root)
@@ -821,7 +847,7 @@ def _has_symlink_ancestor(root: Path, entry: Path) -> bool:
     current = root
     for part in rel.parts:
         current = current / part
-        if _is_link_or_junction(current):
+        if is_link_or_junction(current):
             return True
     return False
 
@@ -878,7 +904,7 @@ async def delete_output_artifacts(request: Request):
                 return 400, {"status": "error", "message": f"Invalid relative path: {raw_entry}", "error_code": "monitorInvalidPath"}
 
             raw_target = artifact_root / rel
-            if _has_symlink_ancestor(artifact_root, raw_target) or _is_link_or_junction(raw_target):
+            if _has_symlink_ancestor(artifact_root, raw_target) or is_link_or_junction(raw_target):
                 return 400, {"status": "error", "message": f"Symlink paths are not allowed: {raw_entry}", "error_code": "monitorInvalidPath"}
             try:
                 resolved = raw_target.resolve()
@@ -976,29 +1002,36 @@ async def get_config_from_run(run_dir: str = Query("")):
         return {"status": "error", "message": "Cleanup incomplete; retry deletion / 此记录已部分清理，请重试删除", "error_code": "monitorCleanupPending"}
     abs_run_dir = Path(record["run_path"])
     
-    config_file = abs_run_dir / "config.toml"
-    if not config_file.exists():
-        return {"status": "error", "message": "Config file not found", "error_code": "monitorConfigNotFound"}
-    
-    try:
+    def _read_run_config_files():
+        config_file = abs_run_dir / "config.toml"
+        if not config_file.exists():
+            return None
         training_file = abs_run_dir / TRAINING_CONFIG_NAME
-        config_format = "toml"
-        schema_version = None
-        yaml_warning = None
         if training_file.exists():
             try:
-                document = await asyncio.to_thread(load_training_config, training_file)
-                content = training_file.read_text(encoding="utf-8")
+                try:
+                    if training_file.stat().st_size > MAX_TRAINING_CONFIG_BYTES:
+                        raise TrainingConfigError("Training YAML is too large", code="configFileTooLarge")
+                    content = read_text(training_file)
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise TrainingConfigError(f"Invalid training YAML: {exc}") from exc
+                document = parse_training_config_text(content)
                 params = extract_training_form(document)
-                config_format = "yaml"
-                schema_version = document["schema_version"]
+                return content, params, "yaml", document["schema_version"], None
             except TrainingConfigError as exc:
                 yaml_warning = str(exc)
                 content = config_file.read_text(encoding="utf-8")
                 params = read_run_config(config_file.parent)
-        else:
-            content = config_file.read_text(encoding="utf-8")
-            params = read_run_config(config_file.parent)
+                return content, params, "toml", None, yaml_warning
+        content = config_file.read_text(encoding="utf-8")
+        params = read_run_config(config_file.parent)
+        return content, params, "toml", None, None
+
+    try:
+        loaded = await asyncio.to_thread(_read_run_config_files)
+        if loaded is None:
+            return {"status": "error", "message": "Config file not found", "error_code": "monitorConfigNotFound"}
+        content, params, config_format, schema_version, yaml_warning = loaded
         reuse_error = None
         reuse_error_code = None
         reuse_error_params = None

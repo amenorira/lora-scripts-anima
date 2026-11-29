@@ -45,6 +45,7 @@ from backend.server.models import (
 )
 from backend.tasks import tm
 from backend.log import log
+from backend.utils.file_io import existing_ancestor
 
 router = APIRouter()
 
@@ -280,9 +281,7 @@ available_scripts = [
 
 
 def _nearest_existing_parent(path: Path) -> Path | None:
-    candidate = path
-    while not candidate.exists() and candidate != candidate.parent:
-        candidate = candidate.parent
+    candidate = existing_ancestor(path)
     return candidate if candidate.exists() else None
 
 

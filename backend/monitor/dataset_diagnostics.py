@@ -147,10 +147,6 @@ def _resolve_local_image_with_stat(raw_key: str) -> tuple[Path | None, str]:
         return None, ""
 
 
-def _resolve_local_image_path(raw_key: str) -> Path | None:
-    return _resolve_local_image_with_stat(raw_key)[0]
-
-
 def _drop_local_stat_bucket(state_path: str, max_token: int | None = None) -> None:
     with _local_stat_lock:
         if max_token is None:
@@ -696,16 +692,6 @@ def _canonical_path(path: str | Path) -> str:
         return os.path.normcase(str(candidate.resolve()))
     except (OSError, RuntimeError, ValueError):
         return ""
-
-
-def _is_path_under(path: str | Path, root: str | Path) -> bool:
-    candidate, parent = _canonical_path(path), _canonical_path(root)
-    if not candidate or not parent:
-        return False
-    try:
-        return os.path.commonpath((candidate, parent)) == parent
-    except ValueError:  # Different drives on Windows.
-        return False
 
 
 def _manifest_matches_run(manifest: dict[str, Any] | None, run_id: str, available_runs: list[str]) -> bool:
@@ -1575,19 +1561,6 @@ def _preview_fields_from_stat(
         "thumb_url": with_root_path(f"/api/image-preview?scope=loss_sample&variant=thumb&path={suffix}"),
         "preview_url": with_root_path(f"/api/image-preview?scope=loss_sample&variant=preview&path={suffix}"),
     }
-
-
-def _preview_fields_for(
-    state_path: str, image_key: str, image_id: str, run_dir: str, cache_epoch: tuple[int, int],
-) -> dict[str, str]:
-    local, version = _stat_local_image_cached(state_path, image_key, cache_epoch)
-    if not local or not run_dir:
-        return {"thumb_url": "", "preview_url": ""}
-    return _preview_fields_from_stat(
-        image_id,
-        urllib.parse.quote_plus(run_dir),
-        (str(local), version),
-    )
 
 
 def _image_stats(
@@ -2494,7 +2467,6 @@ def _read_image_dimensions(image_path: Path) -> tuple[int | None, int | None, in
     except OSError:
         return None, None, None
     try:
-        from PIL import Image
         from backend.image_preview import open_preview_source
 
         with open_preview_source(image_path) as img:

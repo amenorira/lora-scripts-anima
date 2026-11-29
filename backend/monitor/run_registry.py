@@ -20,7 +20,7 @@ from typing import Any
 
 from backend.constants import AUTOSAVE_DIR, CONFIG_DIR, OUTPUT_DIR, REPO_ROOT
 from backend.training.checkpoint_state import state_resume_status
-from backend.utils.file_io import atomic_write_text
+from backend.utils.file_io import atomic_write_json
 
 
 log = logging.getLogger(__name__)
@@ -92,8 +92,8 @@ def resolve_user_path(path: str | Path) -> Path:
     return value.resolve()
 
 
-def resolve_internal_run_dir(run_dir: str | Path) -> Path | None:
-    """解析并验证内部运行目录必须严格位于 OUTPUT_DIR 下（拒绝根目录本身及越界路径）。"""
+def _resolve_internal_run_dir_with_rel(run_dir: str | Path) -> tuple[Path, str] | None:
+    """解析并验证内部运行目录必须严格位于 OUTPUT_DIR 下，返回 (resolved, posix_rel)。"""
     if not str(run_dir or "").strip():
         return None
     value = Path(run_dir).expanduser()
@@ -108,18 +108,28 @@ def resolve_internal_run_dir(run_dir: str | Path) -> Path | None:
         rel = resolved.relative_to(output_root)
         if not rel.parts:
             return None
-        return resolved
+        return resolved, rel.as_posix()
     except (OSError, ValueError):
         return None
 
 
+def resolve_internal_run_dir(run_dir: str | Path) -> Path | None:
+    """解析并验证内部运行目录必须严格位于 OUTPUT_DIR 下（拒绝根目录本身及越界路径）。"""
+    resolved = _resolve_internal_run_dir_with_rel(run_dir)
+    return resolved[0] if resolved is not None else None
+
+
+def resolve_run_dir_path(run_dir: str | Path) -> Path:
+    """优先解析内部运行目录，否则按通用用户路径解析。"""
+    return resolve_internal_run_dir(run_dir) or resolve_user_path(run_dir)
+
+
 def run_dir_ref(run_dir: str | Path) -> str:
     """返回供 API/前端使用的规范逻辑运行目录（output/<subpath>）。"""
-    resolved = resolve_internal_run_dir(run_dir)
+    resolved = _resolve_internal_run_dir_with_rel(run_dir)
     if resolved is None:
         raise ValueError(f"Invalid internal run directory: {run_dir}")
-    rel = resolved.relative_to(OUTPUT_DIR.resolve()).as_posix()
-    return f"output/{rel}"
+    return f"output/{resolved[1]}"
 
 
 def artifact_dir_ref(artifact: Path) -> str:
@@ -160,11 +170,6 @@ def write_output_dir_reference(run_dir: str | Path, artifact_dir: str | Path) ->
         log.warning(f"Failed to write output_dir.txt / 写入失败: {e}")
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
-
-
 def write_run_record(
     run_dir: str | Path,
     *,
@@ -197,7 +202,7 @@ def write_run_record(
     }
     if imported:
         record["imported_at"] = datetime.now().isoformat()
-    _atomic_write_json(internal / RUN_META_NAME, record)
+    atomic_write_json(internal / RUN_META_NAME, record)
     _invalidate_history()
     if task_id:
         _remember_task_path(task_id, internal)
@@ -275,7 +280,7 @@ def _run_dir_holds_artifacts(run_dir: Path) -> bool:
 
 def _repair_artifact_location(run_dir: Path, meta: dict[str, Any], artifact: Path) -> None:
     """将运行记录中的产物目录修复为本机真实位置（原子写、幂等）。"""
-    _atomic_write_json(run_dir / RUN_META_NAME, {**meta, "artifact_dir": artifact_dir_ref(artifact)})
+    atomic_write_json(run_dir / RUN_META_NAME, {**meta, "artifact_dir": artifact_dir_ref(artifact)})
     write_output_dir_reference(run_dir, artifact)
 
 
@@ -286,9 +291,13 @@ def load_run_record(
     use_local_fallback: bool = True,
 ) -> dict[str, Any] | None:
     """读取运行记录，并兼容没有 v2 metadata 的旧项目内运行。"""
-    internal = resolve_internal_run_dir(run_dir)
-    if internal is None or not internal.is_dir():
+    resolved_pair = _resolve_internal_run_dir_with_rel(run_dir)
+    if resolved_pair is None:
         return None
+    internal, rel_posix = resolved_pair
+    if not internal.is_dir():
+        return None
+    canonical_run_dir = f"output/{rel_posix}"
 
     meta_path = internal / RUN_META_NAME
     try:
@@ -306,12 +315,14 @@ def load_run_record(
     if not artifact_raw:
         artifact_raw = _config_output_dir(internal)
     if not artifact_raw:
-        artifact_raw = internal
-
-    try:
-        artifact = resolve_user_path(artifact_raw)
-    except (OSError, ValueError):
-        artifact = Path(artifact_raw)
+        artifact = internal
+    elif isinstance(artifact_raw, str) and artifact_raw.replace("\\", "/").rstrip("/") == canonical_run_dir:
+        artifact = internal
+    else:
+        try:
+            artifact = resolve_user_path(artifact_raw)
+        except (OSError, ValueError):
+            artifact = Path(artifact_raw)
 
     # 运行目录可能整体迁移到本机 output/。原产物目录失效且运行目录
     # 已包含训练产物时，将实际位置写回运行记录。
@@ -350,7 +361,7 @@ def load_run_record(
         "schema_version": schema_version,
         "gpu_processes": gpu_processes,
         "task_id": meta.get("task_id"),
-        "run_dir": run_dir_ref(internal),
+        "run_dir": canonical_run_dir,
         "run_path": internal,
         "artifact_dir": str(artifact),
         "artifact_path": artifact,
@@ -490,7 +501,7 @@ def _delete_run_files(run_dir: str | Path) -> bool:
         source = record["extra"].get("legacy_source") or tombstone["deletion_config"].get("output_dir")
         if source:
             tombstone["source_artifact_dir"] = source
-    _atomic_write_json(internal / RUN_META_NAME, tombstone)
+    atomic_write_json(internal / RUN_META_NAME, tombstone)
     failures = []
     files = _CONTROL_FILES
     snapshot = _run_prompt_snapshot(internal, tombstone["deletion_config"])
@@ -514,7 +525,7 @@ def _delete_run_files(run_dir: str | Path) -> bool:
                 failures.append(directory.name)
     if failures:
         tombstone["deletion_errors"] = failures
-        _atomic_write_json(internal / RUN_META_NAME, tombstone)
+        atomic_write_json(internal / RUN_META_NAME, tombstone)
         raise RunDeletionError(failures)
     for key in ("deletion_pending", "deletion_config", "deletion_result", "deletion_errors"):
         tombstone.pop(key, None)
@@ -525,7 +536,7 @@ def _delete_run_files(run_dir: str | Path) -> bool:
         "deleted": True,
         "deleted_at": datetime.now().isoformat(),
     })
-    _atomic_write_json(internal / RUN_META_NAME, tombstone)
+    atomic_write_json(internal / RUN_META_NAME, tombstone)
     return True
 
 

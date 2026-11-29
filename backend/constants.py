@@ -85,13 +85,17 @@ def refresh_storage_paths() -> dict[str, Path]:
     return get_storage_roots()
 
 
+def normalize_root_path(value: str | None) -> str:
+    """规范化 ASGI root_path（返回 '' 或无尾斜杠的 '/prefix'）。"""
+    if not value:
+        return ""
+    cleaned = value.strip().strip("/")
+    return f"/{cleaned}" if cleaned else ""
+
+
 def get_root_path() -> str:
     """读取并规范化 ANIMA_ROOT_PATH（返回 '' 或无尾斜杠的 '/prefix'）。"""
-    raw = os.environ.get("ANIMA_ROOT_PATH", "").strip()
-    if not raw:
-        return ""
-    normalized = "/" + raw.strip("/")
-    return "" if normalized == "/" else normalized
+    return normalize_root_path(os.environ.get("ANIMA_ROOT_PATH"))
 
 
 def with_root_path(path: str) -> str:

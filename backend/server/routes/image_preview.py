@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
+import stat as stat_module
 from pathlib import Path
 from weakref import WeakKeyDictionary
 
@@ -60,12 +62,17 @@ async def serve_preview_file(
     request: Request | None = None,
     orient: bool = True,
 ):
+    def _prepare() -> tuple[Path, str, str, os.stat_result]:
+        normalized = normalize_variant(variant)
+        resolved = source.resolve()
+        st = resolved.stat()
+        if not stat_module.S_ISREG(st.st_mode) or resolved.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise FileNotFoundError(resolved)
+        tag = preview_etag(resolved, normalized, size, orient=orient, stat=st)
+        return resolved, normalized, tag, st
+
     try:
-        variant = normalize_variant(variant)
-        source = source.resolve()
-        if not source.is_file() or source.suffix.lower() not in IMAGE_EXTENSIONS:
-            raise FileNotFoundError(source)
-        etag = preview_etag(source, variant, size, orient=orient)
+        source, variant, etag, file_stat = await asyncio.to_thread(_prepare)
     except (FileNotFoundError, OSError, ValueError):
         return PlainTextResponse("", status_code=404)
 
@@ -83,7 +90,9 @@ async def serve_preview_file(
     if request is not None and await request.is_disconnected():
         return Response(status_code=499)
     try:
-        rendered = lookup_cached_preview_path(source, variant, size, orient=orient)
+        rendered = await asyncio.to_thread(
+            lookup_cached_preview_path, source, variant, size, orient=orient, stat=file_stat
+        )
     except (FileNotFoundError, OSError, ValueError):
         rendered = None
     if rendered is None:

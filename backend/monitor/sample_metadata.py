@@ -31,6 +31,9 @@ _PROMPT_KEYS = {"prompt", "negative_prompt", "seed"}
 _MANIFEST_CACHE_TTL = 5.0
 _manifest_cache_lock = threading.Lock()
 _manifest_cache: OrderedDict[str, tuple[tuple, float, str]] = OrderedDict()
+_BATCH_DOC_CACHE_MAX = 512
+_batch_doc_cache_lock = threading.Lock()
+_batch_doc_cache: OrderedDict[tuple[str, int, int, int, int], dict] = OrderedDict()
 
 
 def _digest(value) -> str:
@@ -255,7 +258,40 @@ def sample_manifest_version(artifact_root, *, force_refresh=False) -> str:
     return version
 
 
-def read_sample_records(artifact_root, versions: dict[str, str]) -> dict[str, dict]:
+def _load_batch_doc(path: Path, stat: os.stat_result, *, force_refresh: bool = False) -> dict | None:
+    cache_key = (str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    with _batch_doc_cache_lock:
+        if force_refresh:
+            _batch_doc_cache.pop(cache_key, None)
+        else:
+            cached = _batch_doc_cache.get(cache_key)
+            if cached is not None:
+                _batch_doc_cache.move_to_end(cache_key)
+                return cached
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        return None
+    batch, items = doc.get("batch"), doc.get("items")
+    rank, count = _integer(doc.get("process_index")), _integer(doc.get("num_processes"), 1)
+    if (
+        doc.get("schema_version") != SCHEMA_VERSION
+        or not isinstance(batch, dict)
+        or not isinstance(items, dict)
+        or not isinstance(batch.get("id"), str)
+        or rank is None
+        or count is None
+        or rank >= count
+    ):
+        return None
+    with _batch_doc_cache_lock:
+        _batch_doc_cache[cache_key] = doc
+        _batch_doc_cache.move_to_end(cache_key)
+        while len(_batch_doc_cache) > _BATCH_DOC_CACHE_MAX:
+            _batch_doc_cache.popitem(last=False)
+    return doc
+
+
+def read_sample_records(artifact_root, versions: dict[str, str], *, force_refresh: bool = False) -> dict[str, dict]:
     """Read small manifests only. Never decode every image or consult current config."""
     root = Path(artifact_root).resolve()
     grouped = {}
@@ -267,35 +303,36 @@ def read_sample_records(artifact_root, versions: dict[str, str]) -> dict[str, di
                 stat = path.stat()
                 if path.is_symlink() or stat.st_size > 2_000_000:
                     continue
-                doc = json.loads(path.read_text(encoding="utf-8"))
-                batch, items = doc.get("batch"), doc.get("items")
-                rank, count = _integer(doc.get("process_index")), _integer(doc.get("num_processes"), 1)
-                if doc.get("schema_version") != SCHEMA_VERSION or not isinstance(batch, dict) or not isinstance(items, dict) or not isinstance(batch.get("id"), str) or rank is None or count is None or rank >= count:
+                doc = _load_batch_doc(path, stat, force_refresh=force_refresh)
+                if doc is None:
                     continue
-                doc["_version"] = (path.name, stat.st_mtime_ns, stat.st_size)
-                grouped.setdefault(batch["id"], {})[rank] = doc
+                grouped.setdefault(doc["batch"]["id"], {})[doc["process_index"]] = (
+                    doc,
+                    (path.name, stat.st_mtime_ns, stat.st_size),
+                )
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
     result = {}
     for parts in grouped.values():
-        counts = {doc["num_processes"] for doc in parts.values()}
+        docs = [doc for doc, _ in parts.values()]
+        counts = {doc["num_processes"] for doc in docs}
         try:
-            identities = {_digest({key: doc["batch"].get(key) for key in ("step", "epoch", "order", "expected")}) for doc in parts.values()}
+            identities = {_digest({key: doc["batch"].get(key) for key in ("step", "epoch", "order", "expected")}) for doc in docs}
         except (ValueError, TypeError, OverflowError):
             continue
         if len(counts) != 1 or len(identities) != 1:
             continue
         # This is optional context, not a batch identity. Preserve samples and
         # fall back to an unknown epoch if ranks observed conflicting values.
-        observed_epochs = {_integer(doc["batch"].get("current_epoch"), 1) for doc in parts.values()}
+        observed_epochs = {_integer(doc["batch"].get("current_epoch"), 1) for doc in docs}
         observed_epochs.discard(None)
         current_epoch = next(iter(observed_epochs)) if len(observed_epochs) == 1 else None
-        expected_values = {doc["batch"].get("expected") for doc in parts.values() if _integer(doc["batch"].get("expected")) is not None}
+        expected_values = {doc["batch"].get("expected") for doc in docs if _integer(doc["batch"].get("expected")) is not None}
         expected = next(iter(expected_values)) if len(expected_values) == 1 else None
-        statuses = {doc["batch"].get("status") if isinstance(doc["batch"].get("status"), str) else "unknown" for doc in parts.values()}
+        statuses = {doc["batch"].get("status") if isinstance(doc["batch"].get("status"), str) else "unknown" for doc in docs}
         all_ranks = len(parts) == next(iter(counts))
         saved, conflicts = {}, set()
-        for doc in parts.values():
+        for doc in docs:
             for relative, item in doc["items"].items():
                 if not isinstance(item, dict) or not isinstance(item.get("file_version"), str) or _safe_path(root, relative) is None:
                     continue
@@ -305,7 +342,7 @@ def read_sample_records(artifact_root, versions: dict[str, str]) -> dict[str, di
         ended = all_ranks and statuses == {"complete"}
         status = ("failed" if "failed" in statuses or conflicts or (ended and expected is not None and len(saved) < expected)
                   else "complete" if ended and expected is not None else "unknown" if ended else "running" if statuses <= {"running", "complete"} else "unknown")
-        batch_version = _digest(sorted(doc["_version"] for doc in parts.values()))
+        batch_version = _digest(sorted(version for _, version in parts.values()))
         for relative, (batch, item) in saved.items():
             if relative in conflicts or relative not in versions or item.get("file_version") != versions[relative]:
                 continue

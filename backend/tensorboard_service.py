@@ -11,7 +11,6 @@ import tempfile
 from backend.constants import CACHE_DIR, LOGS_DIR, OUTPUT_DIR, REPO_ROOT, get_root_path
 
 PREFIX = "/tensorboard"
-ROOT = REPO_ROOT
 
 
 def _path_prefix() -> str:
