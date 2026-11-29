@@ -1,7 +1,10 @@
-/* Start Alpine only after the active translations are ready. Its preload in
-   index.html keeps the vendor download parallel with the language request. */
+/* Start Alpine only after server UI state and active translations are ready.
+   Alpine's preload in index.html keeps the vendor download parallel. */
 (() => {
-  Promise.resolve(window.I18N.ready).then(() => {
+  const uiStateReady = window.ANIMA_UI_STATE
+    ? Promise.resolve(window.ANIMA_UI_STATE.ready)
+    : Promise.resolve();
+  Promise.all([uiStateReady, Promise.resolve(window.I18N.ready)]).then(() => {
     const script = document.createElement('script');
     const alpineUrl = '/anima-ui/js/vendor/alpine.min.js';
     script.src = window.animaUrl(alpineUrl);

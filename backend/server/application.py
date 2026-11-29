@@ -208,7 +208,7 @@ def apply_cache_policy(url: URL, headers: MutableHeaders, *, auth_enabled: bool 
     - 启用认证时所有原本为 public 的静态资源缓存头降级为 private，防止共享代理缓存受保护内容
     """
     path = url.path
-    if path in {"/healthz", "/api/auth/ws-token"}:
+    if path in {"/healthz", "/api/auth/ws-token", "/api/ui-state"}:
         headers["Cache-Control"] = "no-store"
         return
     if path in _IMMUTABLE_PREVIEW_PATHS:
