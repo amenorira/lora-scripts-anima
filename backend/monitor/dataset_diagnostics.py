@@ -19,7 +19,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
-from backend.constants import REPO_ROOT
+from backend.constants import REPO_ROOT, with_root_path
 from backend.image_preview import IMAGE_EXTENSIONS
 from backend.monitor.dataset_diagnostic_index import (
     PROFILE_BINS, Codes, DIMENSIONS, LossIndex, SampleRows, ZONES, deweight_losses, epoch_metrics,
@@ -1572,8 +1572,8 @@ def _preview_fields_from_stat(
     if version:
         suffix = f"{suffix}&v={version}"
     return {
-        "thumb_url": f"/api/image-preview?scope=loss_sample&variant=thumb&path={suffix}",
-        "preview_url": f"/api/image-preview?scope=loss_sample&variant=preview&path={suffix}",
+        "thumb_url": with_root_path(f"/api/image-preview?scope=loss_sample&variant=thumb&path={suffix}"),
+        "preview_url": with_root_path(f"/api/image-preview?scope=loss_sample&variant=preview&path={suffix}"),
     }
 
 
@@ -1985,6 +1985,142 @@ def _render_overview(
     }
 
 
+def _round_opt(value: float | None, digits: int = 6) -> float | None:
+    return round(float(value), digits) if value is not None else None
+
+
+def _compact_noise_zones(noise_zones: dict[str, Any] | None) -> dict[str, list[Any]] | None:
+    if not noise_zones:
+        return None
+    out: dict[str, list[Any]] = {}
+    for zone in ZONES:
+        vals = noise_zones.get(zone)
+        if vals:
+            out[zone] = [
+                vals["count"],
+                vals["comparable_count"],
+                _round_opt(vals["mean_loss"]),
+                _round_opt(vals["mean_residual"]),
+            ]
+    return out or None
+
+
+def _build_compact_overview_images(
+    raw_images: list[dict[str, Any]],
+    stat_map: dict[str, tuple[str | None, str]],
+    encoded_run_dir: str,
+    *,
+    meta_scope: tuple[Any, ...],
+    known_meta_token: str = "",
+) -> dict[str, Any]:
+    """Encode by_image compactly and omit static per-image metadata when unchanged."""
+    hasher = hashlib.sha1()
+    hasher.update(repr(meta_scope).encode("utf-8", errors="ignore"))
+    for item in sorted(raw_images, key=lambda img: img["image_id"]):
+        st = stat_map.get(item["image"])
+        thumb_v = (st[1] or True) if (encoded_run_dir and st and st[0]) else ""
+        hasher.update(
+            repr((
+                item["image_id"], item["image"], item["name"], item["directory"], item["dir_label"],
+                item["resolution"], tuple(item["resolutions"]), item["subset"], tuple(item["subsets"]),
+                item["subset_label"], item["is_reg"], thumb_v,
+            )).encode("utf-8", errors="ignore")
+        )
+    meta_token = hasher.hexdigest()[:24]
+
+    compact_dynamic = [
+        [
+            item["image_id"],
+            item["count"],
+            item["comparable_count"],
+            _round_opt(item["mean_loss"]),
+            _round_opt(item["mean_residual"]),
+            item["non_finite_count"],
+            item["epochs"],
+            _round_opt(item["slope"]),
+            _round_opt(item["converging_slope"]),
+            item["status"],
+            _compact_noise_zones(item["noise_zones"]),
+        ]
+        for item in raw_images
+    ]
+    if known_meta_token and known_meta_token == meta_token:
+        return {
+            "compact": True,
+            "meta_token": meta_token,
+            "image_meta_unchanged": True,
+            "by_image": compact_dynamic,
+        }
+
+    dir_idx_map: dict[tuple[str, str], int] = {}
+    dirs: list[list[str]] = []
+    sub_label_idx_map: dict[str, int] = {}
+    sub_labels: list[str] = []
+    res_idx_map: dict[str, int] = {}
+    res_table: list[str] = []
+    sub_idx_map: dict[str, int] = {}
+    sub_table: list[str] = []
+
+    def _intern_dir(directory: str, dir_label: str) -> int:
+        key = (directory, dir_label)
+        idx = dir_idx_map.get(key)
+        if idx is None:
+            idx = len(dirs)
+            dir_idx_map[key] = idx
+            dirs.append([directory, dir_label])
+        return idx
+
+    def _intern(mapping: dict[str, int], table: list[str], value: str) -> int:
+        idx = mapping.get(value)
+        if idx is None:
+            idx = len(table)
+            mapping[value] = idx
+            table.append(value)
+        return idx
+
+    image_meta: list[list[Any]] = []
+    for item in raw_images:
+        directory = item["directory"]
+        name = item["name"]
+        d_idx = _intern_dir(directory, item["dir_label"])
+        r_idx = _intern(res_idx_map, res_table, item["resolution"])
+        s_idx = _intern(sub_idx_map, sub_table, item["subset"])
+        sl_idx = _intern(sub_label_idx_map, sub_labels, item["subset_label"])
+        is_reg = item["is_reg"]
+        reg_code = 1 if is_reg is True else (0 if is_reg is False else None)
+        st = stat_map.get(item["image"])
+        thumb_v = (st[1] if st[1] else True) if (encoded_run_dir and st and st[0]) else ""
+        resolutions = item["resolutions"]
+        extra_res = [_intern(res_idx_map, res_table, r) for r in resolutions] if (len(resolutions) != 1 or resolutions[0] != item["resolution"]) else None
+        subsets = item["subsets"]
+        extra_sub = [_intern(sub_idx_map, sub_table, s) for s in subsets] if (len(subsets) != 1 or subsets[0] != item["subset"]) else None
+        expected_key = f"{directory}/{name}" if directory else name
+        raw_override = item["image"] if item["image"] != expected_key else None
+        entry: list[Any] = [name, d_idx, r_idx, s_idx, sl_idx, reg_code, thumb_v]
+        if extra_res is not None or extra_sub is not None or raw_override is not None:
+            entry.append(extra_res)
+        if extra_sub is not None or raw_override is not None:
+            entry.append(extra_sub)
+        if raw_override is not None:
+            entry.append(raw_override)
+        image_meta.append(entry)
+
+    return {
+        "compact": True,
+        "meta_token": meta_token,
+        "image_meta_unchanged": False,
+        "image_tables": {
+            "dirs": dirs,
+            "sub_labels": sub_labels,
+            "res": res_table,
+            "subs": sub_table,
+            "preview_run_dir": encoded_run_dir,
+        },
+        "image_meta": image_meta,
+        "by_image": compact_dynamic,
+    }
+
+
 def analyze_dataset_diagnostics(
     record: dict[str, Any] | None,
     *,
@@ -1995,6 +2131,8 @@ def analyze_dataset_diagnostics(
     known_revision: str = "",
     refresh_local: bool = False,
     reg_mode: str = "all",
+    compact: bool = False,
+    known_meta_token: str = "",
 ) -> dict[str, Any]:
     if not record:
         return _unavailable("no_run", known_revision)
@@ -2079,6 +2217,15 @@ def analyze_dataset_diagnostics(
         cache_epoch,
     )
     encoded_run_dir = urllib.parse.quote_plus(run_dir) if run_dir else ""
+    if compact:
+        compact_fields = _build_compact_overview_images(
+            raw_images,
+            stat_map,
+            encoded_run_dir,
+            meta_scope=(cache_epoch, encoded_run_dir, selected, effective_reg_mode),
+            known_meta_token="" if refresh_local else known_meta_token,
+        )
+        return {**summary, "revision": revision, **compact_fields}
     enriched_images = [
         {**item, **_preview_fields_from_stat(item["image_id"], encoded_run_dir, stat_map.get(item["image"]))}
         for item in raw_images
@@ -2367,6 +2514,7 @@ def read_dataset_diagnostic_image(
     reg_mode: str = "all",
     include_local: bool = True,
     include_profile: bool = True,
+    detail_mode: str = "full",
 ) -> dict[str, Any] | None:
     if not record or not _IMAGE_ID_RE.fullmatch(image_id or ""):
         return None
@@ -2377,6 +2525,7 @@ def read_dataset_diagnostic_image(
     if not loss_path.is_file():
         return None
     req_reg_mode = reg_mode if reg_mode in ("all", "exclude", "only") else "all"
+    hover_only = detail_mode == "hover"
     state = _get_loss_state(loss_path)
     try:
         with state.lock:
@@ -2420,21 +2569,24 @@ def read_dataset_diagnostic_image(
                 allowed_structures=allowed_structures, reg_mask_version=state.reg_mask_version,
             )
             means, distinct, eligible = index.baseline()
-            summary_key = (selected, profile, bins, min_samples, effective_reg_mode, deweight_scheme)
-            cached_entry = state.summary_lru.get(summary_key)
-            cached_summary = (
-                cached_entry[1] if (cached_entry is not None and cached_entry[0] == data_revision)
-                else (state.cached_summary if state.cached_revision == data_revision else None)
-            )
-            if cached_summary is not None:
-                sampling_config = cached_summary["sampling_config"]
-                by_timestep = cached_summary["by_timestep"] if include_profile else None
-                profile_bins = cached_summary["timestep_profile"]["bins"] if include_profile else None
-                cached_image = next((img for img in cached_summary["by_image"] if img["image_id"] == image_id), None)
-            else:
-                by_timestep = _timestep_table(index, means, distinct, eligible) if include_profile else None
-                profile_bins = index.profile_bins(state.epoch_numbers) if include_profile else None
-                cached_image = None
+            by_timestep = None
+            profile_bins = None
+            cached_image = None
+            if not hover_only:
+                summary_key = (selected, profile, bins, min_samples, effective_reg_mode, deweight_scheme)
+                cached_entry = state.summary_lru.get(summary_key)
+                cached_summary = (
+                    cached_entry[1] if (cached_entry is not None and cached_entry[0] == data_revision)
+                    else (state.cached_summary if state.cached_revision == data_revision else None)
+                )
+                if cached_summary is not None:
+                    sampling_config = cached_summary["sampling_config"]
+                    by_timestep = cached_summary["by_timestep"] if include_profile else None
+                    profile_bins = cached_summary["timestep_profile"]["bins"] if include_profile else None
+                    cached_image = next((img for img in cached_summary["by_image"] if img["image_id"] == image_id), None)
+                else:
+                    by_timestep = _timestep_table(index, means, distinct, eligible) if include_profile else None
+                    profile_bins = index.profile_bins(state.epoch_numbers) if include_profile else None
             finite_rows = [row for row in matching if row["loss"] is not None]
             non_finite = [row for row in matching if row["loss"] is None]
             finite_ts = np.asarray([row["timestep"] for row in finite_rows], dtype=np.float64)
@@ -2450,65 +2602,66 @@ def read_dataset_diagnostic_image(
                                key=lambda epoch_id: state.epoch_numbers[epoch_id])
             epoch_numbers = np.array([state.epoch_numbers[epoch_id] for epoch_id in epoch_ids], dtype=np.int64)
             epoch_totals = [column[epoch_ids] for column in index.epoch_totals(state.epoch_numbers)]
-            slope_eps = epoch_numbers[(epoch_totals[4] > 0) & (epoch_numbers >= 0)]
-            img_ep_from = int(slope_eps[0]) if len(slope_eps) else None
-            img_ep_to = int(slope_eps[-1]) if len(slope_eps) else None
-            converging_slope = _converging_slope_threshold(img_ep_from, img_ep_to)
-            nf_by_epoch = Counter(int(row["epoch"]) for row in non_finite if row["epoch"] is not None)
-            finite_epochs_map = {
-                int(epoch): {"epoch": int(epoch), **_stats_at(epoch_totals[:4], i), "non_finite_count": int(nf_by_epoch.get(int(epoch), 0))}
-                for i, epoch in enumerate(epoch_numbers)
-            }
-            all_epoch_nums = sorted(set(finite_epochs_map) | set(nf_by_epoch))
-            epochs = [
-                finite_epochs_map[ep] if ep in finite_epochs_map else {
-                    "epoch": int(ep), "count": 0, "comparable_count": 0,
-                    "mean_loss": None, "mean_residual": None, "non_finite_count": int(nf_by_epoch[ep]),
-                }
-                for ep in all_epoch_nums
-            ]
-            if cached_image is not None:
-                image_summary = dict(cached_image)
-            else:
-                total, _, count, residual, slope_count, slope_residual = epoch_totals
-                epoch_stats = [column[0] for column in epoch_metrics(
-                    1, np.zeros(len(epoch_ids), dtype=np.int64), epoch_numbers,
-                    total, count, residual, slope_count, slope_residual,
-                )]
-                image = entry["index"]
-                stats = _stats_values(*index.single("image", image, means, eligible))
-                zones = {
-                    zone: _stats_values(*index.single("zone", image * len(ZONES) + z, means, eligible))
-                    for z, zone in enumerate(ZONES)
-                }
-                image_summary = _image_stats(
-                    state, index, entry, labels, stats, epoch_stats, zones, min_samples,
-                    converging_slope=converging_slope,
-                )
             cum_by_ep = index.cumulative_image_trajectory_residuals(
                 entry["index"], state.epoch_images, state.epoch_numbers, image_epoch_ids=epoch_ids,
             )
-            subset_meta: dict[str, Any] = {}
-            sub_key = image_summary.get("subset") or ""
-            sub_info = None
-            if isinstance(sub_key, str) and sub_key.count("-") == 1:
-                ds_idx, sub_idx = sub_key.split("-", 1)
-                if ds_idx.isdigit() and sub_idx.isdigit():
-                    sub_info = subset_lookup.get((int(ds_idx), int(sub_idx)))
-            if not sub_info and getattr(state, "dir_lookup", None):
-                sub_info = _lookup_dir_info(state.dir_lookup, image_summary.get("subset_label") or "", image_summary.get("is_reg"))
-            if sub_info:
-                if sub_info.get("num_repeats"):
-                    subset_meta["num_repeats"] = sub_info["num_repeats"]
-                if sub_info.get("timestep_offset") is not None:
-                    subset_meta["timestep_offset"] = sub_info["timestep_offset"]
-                if sub_info.get("aug_flags"):
-                    subset_meta["aug_flags"] = list(sub_info["aug_flags"])
-            lw_values = [float(row["loss_weight"]) for row in matching if row.get("loss_weight") is not None]
-            if lw_values:
-                avg_lw = sum(lw_values) / len(lw_values)
-                if abs(avg_lw - 1.0) > 1e-4:
-                    subset_meta["loss_weight"] = round(avg_lw, 4)
+            if not hover_only:
+                slope_eps = epoch_numbers[(epoch_totals[4] > 0) & (epoch_numbers >= 0)]
+                img_ep_from = int(slope_eps[0]) if len(slope_eps) else None
+                img_ep_to = int(slope_eps[-1]) if len(slope_eps) else None
+                converging_slope = _converging_slope_threshold(img_ep_from, img_ep_to)
+                nf_by_epoch = Counter(int(row["epoch"]) for row in non_finite if row["epoch"] is not None)
+                finite_epochs_map = {
+                    int(epoch): {"epoch": int(epoch), **_stats_at(epoch_totals[:4], i), "non_finite_count": int(nf_by_epoch.get(int(epoch), 0))}
+                    for i, epoch in enumerate(epoch_numbers)
+                }
+                all_epoch_nums = sorted(set(finite_epochs_map) | set(nf_by_epoch))
+                epochs = [
+                    finite_epochs_map[ep] if ep in finite_epochs_map else {
+                        "epoch": int(ep), "count": 0, "comparable_count": 0,
+                        "mean_loss": None, "mean_residual": None, "non_finite_count": int(nf_by_epoch[ep]),
+                    }
+                    for ep in all_epoch_nums
+                ]
+                if cached_image is not None:
+                    image_summary = dict(cached_image)
+                else:
+                    total, _, count, residual, slope_count, slope_residual = epoch_totals
+                    epoch_stats = [column[0] for column in epoch_metrics(
+                        1, np.zeros(len(epoch_ids), dtype=np.int64), epoch_numbers,
+                        total, count, residual, slope_count, slope_residual,
+                    )]
+                    image = entry["index"]
+                    stats = _stats_values(*index.single("image", image, means, eligible))
+                    zones = {
+                        zone: _stats_values(*index.single("zone", image * len(ZONES) + z, means, eligible))
+                        for z, zone in enumerate(ZONES)
+                    }
+                    image_summary = _image_stats(
+                        state, index, entry, labels, stats, epoch_stats, zones, min_samples,
+                        converging_slope=converging_slope,
+                    )
+                subset_meta: dict[str, Any] = {}
+                sub_key = image_summary.get("subset") or ""
+                sub_info = None
+                if isinstance(sub_key, str) and sub_key.count("-") == 1:
+                    ds_idx, sub_idx = sub_key.split("-", 1)
+                    if ds_idx.isdigit() and sub_idx.isdigit():
+                        sub_info = subset_lookup.get((int(ds_idx), int(sub_idx)))
+                if not sub_info and getattr(state, "dir_lookup", None):
+                    sub_info = _lookup_dir_info(state.dir_lookup, image_summary.get("subset_label") or "", image_summary.get("is_reg"))
+                if sub_info:
+                    if sub_info.get("num_repeats"):
+                        subset_meta["num_repeats"] = sub_info["num_repeats"]
+                    if sub_info.get("timestep_offset") is not None:
+                        subset_meta["timestep_offset"] = sub_info["timestep_offset"]
+                    if sub_info.get("aug_flags"):
+                        subset_meta["aug_flags"] = list(sub_info["aug_flags"])
+                lw_values = [float(row["loss_weight"]) for row in matching if row.get("loss_weight") is not None]
+                if lw_values:
+                    avg_lw = sum(lw_values) / len(lw_values)
+                    if abs(avg_lw - 1.0) > 1e-4:
+                        subset_meta["loss_weight"] = round(avg_lw, 4)
             state_path_str = str(state.path)
             image_key = entry["key"]
             cache_epoch = (state.state_token, state.local_generation)
@@ -2521,6 +2674,49 @@ def read_dataset_diagnostic_image(
         non_finite, epoch_numbers, epoch_totals, min_samples, cum_by_ep,
     )
     diag_losses = finite_losses.tolist()
+    if hover_only:
+        hover_rows = [
+            (
+                row["step"] if row["step"] is not None else -1,
+                row["epoch"] or 0,
+                False,
+                _round_opt(row["timestep"]),
+                _round_opt(diag_loss),
+                _round_opt(residual),
+            )
+            for row, residual, diag_loss in zip(finite_rows, residuals, diag_losses)
+        ]
+        hover_rows.extend(
+            (
+                row["step"] if row["step"] is not None else -1,
+                row["epoch"] or 0,
+                True,
+                _round_opt(row["timestep"]),
+                None,
+                None,
+            )
+            for row in non_finite
+        )
+        hover_rows.sort(key=lambda item: (item[0], item[1]))
+        if len(hover_rows) > _MAX_DETAIL_SAMPLES:
+            nf_items = [item for item in hover_rows if item[2]]
+            if len(nf_items) >= _MAX_DETAIL_SAMPLES:
+                hover_rows = nf_items[-_MAX_DETAIL_SAMPLES:]
+            else:
+                fin_items = [item for item in hover_rows if not item[2]]
+                hover_rows = nf_items + fin_items[-(_MAX_DETAIL_SAMPLES - len(nf_items)):]
+                hover_rows.sort(key=lambda item: (item[0], item[1]))
+        return {
+            "revision": revision,
+            "run_id": selected,
+            "reg_mode": effective_reg_mode,
+            "compact_hover": True,
+            "trajectory": trajectory,
+            "samples": [
+                [item[3], item[4], item[5], 1] if item[2] else [item[3], item[4], item[5]]
+                for item in hover_rows
+            ],
+        }
     samples = [_detail_sample(row, residual, diag_loss) for row, residual, diag_loss in zip(finite_rows, residuals, diag_losses)]
     samples.extend(_detail_sample(row, None) for row in non_finite)
     samples.sort(key=lambda item: (item["step"] if item["step"] is not None else -1, item["epoch"] or 0))
@@ -2687,13 +2883,26 @@ def resolve_loss_sample_image(run_dir: str, image_id: str) -> Path | None:
     if not record:
         return None
     loss_path = Path(record["run_path"]) / "log" / ".run-control" / LOSS_FILE
-    if not loss_path.is_file():
+    try:
+        st = loss_path.stat()
+        if not stat_module.S_ISREG(st.st_mode):
+            return None
+    except OSError:
         return None
+    identity = (st.st_dev, st.st_ino)
     state = _get_loss_state(loss_path)
     try:
         with state.lock:
-            state.sync()
             entry = state.image_registry.get(image_id)
+            needs_sync = (
+                entry is None
+                or state.stat_key != identity
+                or st.st_size < state.offset
+                or (st.st_size == state.offset and state.mtime != st.st_mtime_ns)
+            )
+            if needs_sync:
+                state.sync()
+                entry = state.image_registry.get(image_id)
             if not entry:
                 return None
             state_path_str = str(state.path)

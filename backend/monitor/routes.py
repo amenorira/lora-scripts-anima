@@ -512,6 +512,8 @@ async def monitor_dataset_diagnostics(
     known_revision: str = Query("", max_length=128),
     refresh_local: bool = Query(False),
     reg_mode: str = Query("all"),
+    compact: bool = Query(False),
+    known_meta_token: str = Query("", max_length=128),
 ):
     """Per-sample loss diagnostics (residuals, slopes, groups, and per-image breakdown)."""
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
@@ -532,6 +534,8 @@ async def monitor_dataset_diagnostics(
         known_revision=known_revision,
         refresh_local=refresh_local,
         reg_mode=reg_mode,
+        compact=compact,
+        known_meta_token=known_meta_token,
     )
     return await asyncio.to_thread(JSONResponse, {"status": "success", "revision": data["revision"], "data": data})
 
@@ -548,6 +552,7 @@ async def monitor_dataset_diagnostic_image(
     reg_mode: str = Query("all"),
     include_local: bool = Query(True),
     include_profile: bool = Query(True),
+    detail_mode: str = Query("full"),
 ):
     """Detailed per-epoch / per-timestep loss trace and local caption for a single training image."""
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
@@ -567,6 +572,7 @@ async def monitor_dataset_diagnostic_image(
         reg_mode=reg_mode,
         include_local=include_local,
         include_profile=include_profile,
+        detail_mode=detail_mode,
     )
     if not detail:
         return JSONResponse(
