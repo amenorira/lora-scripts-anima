@@ -230,7 +230,12 @@ document.addEventListener('alpine:init', () => {
 
   Alpine.directive('crop-grid-row', (node, _, { cleanup }) => {
     const grid = cropPreviewGrids.get(node.closest('.cp-scroll'));
-    grid.observe(node);
-    cleanup(() => grid.unobserve(node));
+    grid?.observe(node);
+    cleanup(() => {
+      grid?.unobserve(node);
+      for (const img of node.querySelectorAll('img[src]')) {
+        if (!img.complete) img.removeAttribute('src');
+      }
+    });
   });
 });

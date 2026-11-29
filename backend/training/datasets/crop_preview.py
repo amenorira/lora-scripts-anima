@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -11,7 +13,7 @@ import time
 
 from PIL import Image
 
-from backend.image_preview import build_image_preview_url, open_preview_source
+from backend.image_preview import _register_jpeg_xl_decoders, build_image_preview_url, open_preview_source
 from backend.training.datasets.step_estimator import (
     StepEstimateError, _registered_dataset_subsets, _parse_resolution,
     _positive_int, _sd_bucket_manager, _sd_dataset_helpers,
@@ -19,6 +21,7 @@ from backend.training.datasets.step_estimator import (
 
 _sessions: OrderedDict[str, tuple[float, dict[str, Path]]] = OrderedDict()
 _lock = threading.Lock()
+_DECODE_WORKERS = min(8, max(4, os.cpu_count() or 4))
 
 
 class CropPreviewError(ValueError):
@@ -59,6 +62,33 @@ def _decoded_image_size(source: Path, _mtime_ns: int, _size: int) -> tuple[int, 
         return image.size
 
 
+def _probe_image_source(path: Path) -> tuple[Path, os.stat_result, tuple[int, int]]:
+    # Authorize only the discovered image, retaining its logical name for grouping.
+    source = path.resolve(strict=True)
+    stat = source.stat()
+    original = _decoded_image_size(source, stat.st_mtime_ns, stat.st_size)
+    return source, stat, original
+
+
+def _display_name(path: Path, root: Path, logical_root: Path, is_reg: bool) -> str:
+    if is_reg:
+        return path.absolute().as_posix()
+    for candidate, base in (
+        (path, logical_root),
+        (path.absolute(), logical_root.absolute()),
+        (path, root),
+        (path.absolute(), root.absolute()),
+    ):
+        try:
+            return candidate.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return path.absolute().as_posix()
+
+
 def crop_geometry(original, bucket, resized):
     """Integer crop offsets match both trainers; normalized values drive the overlay."""
     width, height = original
@@ -76,7 +106,7 @@ def crop_geometry(original, bucket, resized):
 
 
 def inspect_crops(config: dict) -> dict:
-    from backend.training.config.storage_paths import resolve_training_path
+    from backend.training.config.storage_paths import normalize_training_path, resolve_training_path
 
     raw_train = str(config.get("train_data_dir") or "").strip()
     root = resolve_training_path(raw_train) if raw_train else Path("")
@@ -85,6 +115,9 @@ def inspect_crops(config: dict) -> dict:
             "Select a valid training dataset directory / 请选择有效的训练数据集目录",
             code="cropPreviewInvalidDataset",
         )
+    logical_root = Path(normalize_training_path(raw_train))
+    if not logical_root.is_dir():
+        logical_root = root
     krea = config.get("model_train_type") == "krea2-lora"
     enabled = bool(config.get("enable_bucket", krea))
     random_crop = bool(config.get("random_crop", False)) and not krea
@@ -109,22 +142,23 @@ def inspect_crops(config: dict) -> dict:
         if resize_to_bucket:
             selector = _sd_bucket_manager(config, resolution)
 
-    items, capability, versions = [], {}, {}
-    for path, repeats, is_reg in sorted(records, key=lambda record: (record[2], str(record[0]))):
-        image_id = str(len(items))
-        if is_reg:
-            name = path.absolute().as_posix()
-        else:
-            try:
-                name = path.relative_to(root).as_posix()
-            except ValueError:
-                name = path.resolve().relative_to(root.resolve()).as_posix()
+    sorted_records = sorted(records, key=lambda record: (record[2], str(record[0])))
+    if not sorted_records:
+        raise StepEstimateError(
+            "No supported training images found / 未找到可用训练图片" +
+            ("（Krea 2 需要同名标注文件）" if krea else "（请检查子目录的重复次数前缀）"),
+            code="cropPreviewNoImagesKrea2" if krea else "cropPreviewNoImages",
+        )
+
+    Image.init()
+    if any(path.suffix.lower() == ".jxl" for path, _, _ in sorted_records):
+        _register_jpeg_xl_decoders()
+
+    def _build_item(image_id: str, path: Path, repeats: int, is_reg: bool, probe_result):
+        name = _display_name(path, root, logical_root, is_reg)
         item = {"id": image_id, "name": name, "sample_count": repeats, "is_reg": is_reg}
         try:
-            # Authorize only the discovered image, retaining its logical name for grouping.
-            source = path.resolve(strict=True)
-            stat = source.stat()
-            original = _decoded_image_size(source, stat.st_mtime_ns, stat.st_size)
+            source, stat, original = probe_result()
             if krea:
                 bucket = selector.get_bucket_resolution(original)
                 scale = max(bucket[0] / original[0], bucket[1] / original[1])
@@ -148,13 +182,18 @@ def inspect_crops(config: dict) -> dict:
                 item["error_code"] = exc.code
                 if exc.params:
                     item["error_params"] = exc.params
-        items.append(item)
-    if not items:
-        raise StepEstimateError(
-            "No supported training images found / 未找到可用训练图片" +
-            ("（Krea 2 需要同名标注文件）" if krea else "（请检查子目录的重复次数前缀）"),
-            code="cropPreviewNoImagesKrea2" if krea else "cropPreviewNoImages",
-        )
+        return item
+
+    items, capability, versions = [], {}, {}
+    if len(sorted_records) == 1:
+        path, repeats, is_reg = sorted_records[0]
+        items.append(_build_item("0", path, repeats, is_reg, lambda: _probe_image_source(path)))
+    else:
+        workers = min(_DECODE_WORKERS, len(sorted_records))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_probe_image_source, path) for path, _, _ in sorted_records]
+            for index, ((path, repeats, is_reg), future) in enumerate(zip(sorted_records, futures)):
+                items.append(_build_item(str(index), path, repeats, is_reg, future.result))
     with _lock:
         now = time.monotonic()
         # Reopening the same authorized file set keeps browser cache URLs stable.
