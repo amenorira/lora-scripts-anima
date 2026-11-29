@@ -4991,7 +4991,9 @@
 
     _ddUpdateScatterTrajectoryInPlace(wrap, mapX, mapY) {
       const cache = wrap?._ddTrajRenderCache;
-      const targetId = wrap?._ddPinnedDot?.image_id || '';
+      const targetId = wrap?._ddPinnedDot?.image_id
+        || wrap?._ddHoverDot?.image_id
+        || (this._datasetDiagHoverPreview?.kind === 'image' ? this._datasetDiagHoverPreview.imageId : '');
       if (!cache || !targetId || cache.targetId !== targetId || typeof mapX !== 'function' || typeof mapY !== 'function') {
         return false;
       }
@@ -5076,15 +5078,10 @@
 
       const source = this._datasetDiagSource?.();
       const cacheKey = source ? this._datasetDiagDetailCacheKey?.(source, targetId) : '';
-      const detail = cacheKey ? this._datasetDiagDetailCache?.get?.(cacheKey) : null;
+      const freshDetail = cacheKey ? this._datasetDiagDetailCache?.get?.(cacheKey) : null;
+      if (!freshDetail && !opts?.toX) this._prefetchDatasetDiagPreviewDetail?.(targetId);
+      const detail = freshDetail || (source ? this._datasetDiagFallbackDetail?.(source, targetId) : null);
       const traj = Array.isArray(detail?.trajectory) ? detail.trajectory : [];
-      if (traj.length < 2) {
-        wrap._ddActiveTrajPixels = null;
-        wrap._ddTrajRenderCache = null;
-        historyGroup.innerHTML = '';
-        return;
-      }
-
       const pts = traj
         .filter(p => Number.isFinite(p?.mean_residual) && Number.isFinite(p?.slope))
         .map(p => {
@@ -5383,7 +5380,7 @@
       wrap._ddActiveDot = null;
       wrap._ddHoverDot = null;
       wrap._ddPinnedDot = null;
-      this._ddSyncActiveDotState(wrap);
+      if (stKind === 'scatter') this._ddSyncActiveDotState(wrap);
       wrap._ddPopHovered = false;
       wrap._ddPopDetached = false;
       wrap._ddPopRepositionPending = false;
@@ -5421,8 +5418,10 @@
         pop.hidden = true;
       }
       if (hadDot && stKind === 'scatter') {
+        const preview = this._datasetDiagHoverPreview;
+        if (preview?.kind === 'image') this._prefetchDatasetDiagPreviewDetail?.(preview.imageId);
+        else this._cancelDatasetDiagPreviewFetch?.();
         this._syncDatasetDiagScatterTrajectory?.(wrap);
-        this._cancelDatasetDiagPreviewFetch?.();
         this._syncDatasetDiagNoiseOverlay?.();
         this._syncDatasetDiagStatusHighlight?.(wrap.closest?.('.m-tab-panel[data-tab="dataset"]'));
       }

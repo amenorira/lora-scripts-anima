@@ -395,7 +395,8 @@
         const img = images.find(i => i.image_id === imageId) || null;
         const cacheKey = (source.key && typeof this._datasetDiagDetailCacheKey === 'function')
           ? this._datasetDiagDetailCacheKey(source, imageId) : '';
-        const detail = cacheKey ? (this._datasetDiagDetailCache?.get(cacheKey) || null) : null;
+        const freshDetail = cacheKey ? (this._datasetDiagDetailCache?.get(cacheKey) || null) : null;
+        const detail = freshDetail || (source.key ? (this._datasetDiagFallbackDetail?.(source, imageId) || null) : null);
         return {
           kind: 'image',
           imageId,

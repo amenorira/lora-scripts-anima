@@ -184,6 +184,24 @@
   }
 
   window.datasetDiagnosticsModalMixin = {
+    _ddOriginalImageUrl(url) {
+      if (!url) return '';
+      const text = String(url);
+      if (text.includes('/api/image-preview?') && /[?&]variant=(?:preview|thumb)(?:&|$)/.test(text)) {
+        return text.replace(/([?&]variant=)(?:preview|thumb)(?=&|$)/, '$1original');
+      }
+      return text;
+    },
+
+    _ddModalProfileBins(detail, numBins = 18) {
+      const own = this._ddResolveNoiseProfileBins(detail, numBins);
+      if (own.length) return own;
+      if (this.datasetDiagData?.available && this.datasetDiagData !== detail) {
+        return this._ddResolveNoiseProfileBins(this.datasetDiagData, numBins);
+      }
+      return [];
+    },
+
     _ddSortColHtml(t, column, descKey, ascKey, label, rightAlign = false) {
       const cur = this.datasetDiagSort || 'residual_desc';
       const isDesc = cur === descKey;
@@ -1586,8 +1604,9 @@
           metaSpans.push('<span>' + this.esc(imgInfo.dir_label) + '</span>');
         }
         const rawPath = fi?.abs_path || imgInfo.image || '';
-        const openOrigBtn = srcUrl
-          ? '<a class="btn btn-sm btn-ghost" href="' + this.esc(srcUrl) + '" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
+        const origUrl = this._ddOriginalImageUrl(srcUrl);
+        const openOrigBtn = origUrl
+          ? '<a class="btn btn-sm btn-ghost" href="' + this.esc(origUrl) + '" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
           : '';
         let tagEditorBtn = '';
         if (fi?.exists && detail) {
@@ -1642,7 +1661,7 @@
       rightEl._ddWasPending = false;
       const rightHtml = this._renderDatasetDiagModalRightHtml(t, detail);
       const chartInput = JSON.stringify([this.locale, this._shellLocale, detail.timestep_scale, detail.thresholds?.high_residual,
-        detail.image?.slope, detail.epoch_series, detail.samples, this._ddResolveNoiseProfileBins(detail, 18),
+        detail.image?.slope, detail.epoch_series, detail.samples, this._ddModalProfileBins(detail, 18),
         detail.sampling_config || this.datasetDiagData?.sampling_config]);
       const sameImage = !wasPending && rightEl._ddRenderedImageId === this.datasetDiagModalImageId;
       const htmlChanged = !sameImage || rightEl._ddLastHtml !== rightHtml;
@@ -1838,7 +1857,7 @@
       html += '</section>';
 
       const hasAnyTs = detail.timestep_scale !== 'unknown' && samples.some(s => s.timestep != null);
-      const profileBins = this._ddResolveNoiseProfileBins(detail, 18);
+      const profileBins = this._ddModalProfileBins(detail, 18);
       const hasIqr = profileBins.some(b => b.p25 != null && b.p75 != null);
       const imgZones = img.noise_zones || {};
       const scale = detail.timestep_scale || 'thousand';
@@ -2633,7 +2652,7 @@
     },
 
     _renderDatasetDiagModalTimestepSvg(stage, svg, detail, t, animate = false) {
-      const bins = this._ddResolveNoiseProfileBins(detail, 18);
+      const bins = this._ddModalProfileBins(detail, 18);
       const scale = detail.timestep_scale || 'thousand';
       const finiteSamples = (detail.samples || []).filter(s => s.timestep != null && !s.non_finite && s.loss != null);
       const nfValid = (detail.samples || [])

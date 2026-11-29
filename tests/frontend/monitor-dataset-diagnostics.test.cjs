@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadGlobalFrontend, loadFrontend, composeMixins, createMemoryStorage, response, readRepo } = require('./helpers.cjs');
+const { loadGlobalFrontend, loadFrontend, composeMixins, createMemoryStorage, response, deferred, readRepo } = require('./helpers.cjs');
 
 global.localStorage = createMemoryStorage();
 const zhDict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
@@ -1031,6 +1031,91 @@ test('early 1D beeswarm, 3-stage dot choreography, MAX_SCATTER_EFFECTS cap, and 
         'the threshold and moving Y-axis direction label must stay apart on every sampled frame');
     }
     assert.ok(new Set(axisPositions).size > 1);
+  });
+});
+
+test('a stationary scatter hover keeps its trajectory after sidebar leave and snapshot refresh', async () => {
+  const { wrap, svg } = makeWrapStage();
+  svg.setAttribute('data-dd-svg-kind', 'quadrant');
+  const history = svg.appendChild(makeEl('g', { 'data-dd-history': '' }));
+  const dot = { image_id: 'image', mean_residual: 0.3, slope: 0.03, cx: 70, cy: 40, r: 4 };
+  wrap._ddChartState = {
+    kind: 'scatter', coords: [dot], padL: 0, padT: 0, plotW: 300, plotH: 160,
+    toX: x => 40 + 100 * x, toY: y => 70 - 1000 * y,
+  };
+  const trajectory = [3, 4].map(epoch => ({ epoch, mean_residual: epoch / 10, slope: 0.03, status: 'normal' }));
+  const timers = new Set();
+  await withMockEnv({
+    document: { querySelector: sel => sel.includes('data-dd-hero-wrap') ? wrap : null },
+    setTimeout: fn => { timers.add(fn); return fn; },
+    clearTimeout: fn => timers.delete(fn),
+    fetch: async () => response({ trajectory }),
+  }, async () => {
+    const app = makeApp();
+    app.previewDatasetDiagImage('other');
+    app.scheduleDatasetDiagPreviewClear();
+    const clearSidebar = app._datasetDiagPreviewClearTimer;
+    app._updateDatasetDiagHeroHover(wrap, dot.cx, dot.cy);
+    const firstFetch = app._datasetDiagPreviewFetchTimer;
+    clearSidebar();
+    assert.ok(timers.has(firstFetch));
+    await firstFetch();
+    assert.match(history.innerHTML, /m-dd-hist-seg/);
+
+    app._datasetDiagSnapshotVersion++;
+    app._datasetDiagDetailCache.clear();
+    app._refreshDatasetDiagActiveHover(wrap);
+    assert.match(history.innerHTML, /m-dd-hist-seg/, 'stale trajectory should remain visible while fresh detail is in flight');
+    const refreshedFetch = app._datasetDiagPreviewFetchTimer;
+    assert.equal(typeof refreshedFetch, 'function');
+    await refreshedFetch();
+    assert.match(history.innerHTML, /m-dd-hist-seg/);
+
+    // In-place trajectory update should also work for non-pinned hovered dots without rebuilding DOM
+    const segNode = makeEl('line');
+    const ptNode = makeEl('circle');
+    wrap._ddTrajRenderCache = {
+      targetId: dot.image_id,
+      pts: trajectory.map(p => ({ ...p, r: 4 })),
+      segEls: [segNode],
+      nodeEls: [ptNode],
+      labelInfos: [],
+      padL: 0,
+      plotW: 300,
+      padT: 0,
+    };
+    assert.equal(app._ddUpdateScatterTrajectoryInPlace(wrap, x => 50 + 100 * x, y => 80 - 1000 * y), true);
+    assert.equal(segNode.getAttribute('x1'), '80.0');
+    assert.equal(segNode.getAttribute('x2'), '90.0');
+  });
+});
+
+test('a late response after leaving and returning to a dot preserves the new request', async () => {
+  const requests = [];
+  await withMockEnv({
+    setTimeout: fn => fn,
+    clearTimeout() {},
+    fetch: () => {
+      const gate = deferred();
+      requests.push(gate);
+      return gate.promise;
+    },
+  }, async () => {
+    const app = makeApp();
+    app.previewDatasetDiagImage('image');
+    const first = app._datasetDiagPreviewFetchTimer();
+    app.clearDatasetDiagPreview();
+    app.previewDatasetDiagImage('image');
+    const second = app._datasetDiagPreviewFetchTimer();
+    const key = app._datasetDiagPreviewFetchKey;
+    requests[0].resolve(response({ trajectory: [] }));
+    await first;
+    assert.equal(app._datasetDiagPreviewFetchKey, key);
+    assert.ok(!app._datasetDiagDetailCache?.has(key));
+    const trajectory = [{ epoch: 3 }, { epoch: 4 }];
+    requests[1].resolve(response({ trajectory }));
+    await second;
+    assert.deepEqual(app._datasetDiagDetailCache.get(key).trajectory, trajectory);
   });
 });
 

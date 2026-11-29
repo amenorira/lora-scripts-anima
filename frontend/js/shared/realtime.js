@@ -60,6 +60,7 @@ window.realtimeMixin = {
     setInterval(() => this._checkRealtimeFreshness(), 500);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) this._handleRealtimeWakeUp();
+      this._handleDatasetDiagVisibilityChange?.();
     });
     window.addEventListener?.('online', () => this._handleRealtimeOnline());
     // 训练生命周期状态走串行 HTTP 轮询（单一写入方）；WS 只承载流式增量。
