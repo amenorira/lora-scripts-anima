@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -11,11 +12,23 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from backend.image_preview import (
     IMAGE_EXTENSIONS,
     get_cached_preview_path,
+    lookup_cached_preview_path,
     normalize_variant,
     preview_etag,
 )
 
 router = APIRouter()
+_PREVIEW_RENDER_CONCURRENCY = 3
+_render_semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+
+
+def _render_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _render_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_PREVIEW_RENDER_CONCURRENCY)
+        _render_semaphores[loop] = sem
+    return sem
 
 
 def _resolve_dataset_image(session_id: str, relative_path: str) -> Path | None:
@@ -67,10 +80,20 @@ async def serve_preview_file(
     if variant == "original":
         media_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         return FileResponse(source, media_type=media_type, headers=headers)
+    if request is not None and await request.is_disconnected():
+        return Response(status_code=499)
     try:
-        rendered = await asyncio.to_thread(get_cached_preview_path, source, variant, size, orient=orient)
-    except Exception:
-        return PlainTextResponse("", status_code=500)
+        rendered = lookup_cached_preview_path(source, variant, size, orient=orient)
+    except (FileNotFoundError, OSError, ValueError):
+        rendered = None
+    if rendered is None:
+        async with _render_semaphore():
+            if request is not None and await request.is_disconnected():
+                return Response(status_code=499)
+            try:
+                rendered = await asyncio.to_thread(get_cached_preview_path, source, variant, size, orient=orient)
+            except Exception:
+                return PlainTextResponse("", status_code=500)
     return FileResponse(rendered, media_type="image/webp", headers=headers)
 
 

@@ -191,6 +191,50 @@ def _schedule_preview_cache_prune(cache_dir: Path) -> None:
         _prune_running_lock.release()
 
 
+def _preview_cache_spec(
+    source: Path,
+    variant: str = "preview",
+    size: int | None = None,
+    *,
+    cache_dir: Path = IMAGE_PREVIEW_CACHE_DIR,
+    orient: bool = True,
+) -> tuple[Path, str, int | None, int, int]:
+    defaults = _VARIANT_DEFAULTS[variant]
+    target_size = defaults["size"] if size is None else max(64, min(int(size), 4096))
+    quality = int(defaults["quality"])
+    # Faster local previews; retain exhaustive compression for full-size inspection.
+    method = 6 if variant == "inspect" else 2
+    stat = source.stat()
+    key_src = (
+        f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}|{target_size or ''}|"
+        f"q{quality}|m{method}|alpha100|{PREVIEW_RENDER_VERSION}"
+        f"{'' if orient else '|raw-v1'}"
+    )
+    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()
+    return cache_dir / f"{key}.webp", key, target_size, quality, method
+
+
+def lookup_cached_preview_path(
+    source: Path,
+    variant: str = "preview",
+    size: int | None = None,
+    *,
+    cache_dir: Path = IMAGE_PREVIEW_CACHE_DIR,
+    orient: bool = True,
+) -> Path | None:
+    """Return an already-cached preview file without triggering a render."""
+    source = source.resolve()
+    if not source.is_file() or source.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise FileNotFoundError(source)
+    variant = normalize_variant(variant)
+    if variant == "original":
+        return source
+    target, _, _, _, _ = _preview_cache_spec(
+        source, variant, size, cache_dir=cache_dir, orient=orient
+    )
+    return target if target.exists() else None
+
+
 def get_cached_preview_path(
     source: Path,
     variant: str = "preview",
@@ -207,19 +251,9 @@ def get_cached_preview_path(
     if variant == "original":
         return source
 
-    defaults = _VARIANT_DEFAULTS[variant]
-    target_size = defaults["size"] if size is None else max(64, min(int(size), 4096))
-    quality = int(defaults["quality"])
-    # Faster local previews; retain exhaustive compression for full-size inspection.
-    method = 6 if variant == "inspect" else 2
-    stat = source.stat()
-    key_src = (
-        f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}|{target_size or ''}|"
-        f"q{quality}|m{method}|alpha100|{PREVIEW_RENDER_VERSION}"
-        f"{'' if orient else '|raw-v1'}"
+    target, key, target_size, quality, method = _preview_cache_spec(
+        source, variant, size, cache_dir=cache_dir, orient=orient
     )
-    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()
-    target = cache_dir / f"{key}.webp"
     if target.exists():
         return target
 

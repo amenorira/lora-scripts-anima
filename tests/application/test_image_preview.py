@@ -1,5 +1,6 @@
 """Preview rendering, JPEG draft downsampling, EXIF orientation, and decode concurrency tests."""
 from concurrent.futures import ThreadPoolExecutor
+import asyncio
 from pathlib import Path
 import tempfile
 import threading
@@ -11,8 +12,10 @@ from PIL import Image, ImageDraw, ImageOps, JpegImagePlugin
 from backend.image_preview import (
     PREVIEW_RENDER_VERSION,
     get_cached_preview_path,
+    lookup_cached_preview_path,
     open_preview_source,
 )
+from backend.server.routes import image_preview as image_preview_route
 
 
 def _asymmetric_marker_image(width: int, height: int) -> Image.Image:
@@ -340,3 +343,83 @@ class ImagePreviewTests(unittest.TestCase):
                                 top_right = out.getpixel((out.width - 5, 5))
                                 self.assertGreater(top_right[0], 180)
                                 self.assertLess(top_right[1], 60)
+
+    def test_lookup_cached_preview_path_only_returns_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            src = root / "sample.png"
+            _asymmetric_marker_image(200, 160).save(src)
+
+            self.assertIsNone(lookup_cached_preview_path(src, "thumb", cache_dir=cache))
+            self.assertEqual(lookup_cached_preview_path(src, "original", cache_dir=cache), src.resolve())
+
+            rendered = get_cached_preview_path(src, "thumb", cache_dir=cache)
+            self.assertEqual(lookup_cached_preview_path(src, "thumb", cache_dir=cache), rendered)
+
+    def test_serve_preview_file_skips_render_when_client_disconnects(self):
+        class _FakeRequest:
+            def __init__(self, disconnected: bool):
+                self.disconnected = disconnected
+                self.headers = {}
+                self.query_params = {"v": "1"}
+
+            async def is_disconnected(self) -> bool:
+                return self.disconnected
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            src = root / "sample.png"
+            _asymmetric_marker_image(200, 160).save(src)
+
+            render_calls = []
+
+            def fake_render(source, variant, size=None, *, orient=True):
+                render_calls.append(source)
+                return get_cached_preview_path(source, variant, size, cache_dir=cache, orient=orient)
+
+            async def run_case():
+                # 1. Disconnected before starting -> 499 and zero render calls.
+                with patch.object(image_preview_route, "lookup_cached_preview_path", return_value=None), \
+                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
+                    resp = await image_preview_route.serve_preview_file(
+                        src, variant="thumb", request=_FakeRequest(True), orient=False
+                    )
+                    self.assertEqual(resp.status_code, 499)
+                    self.assertEqual(render_calls, [])
+
+                # 2. Disconnected while waiting for render semaphore -> 499 without rendering.
+                sem = asyncio.Semaphore(1)
+                await sem.acquire()
+                queued_req = _FakeRequest(False)
+                with patch.object(image_preview_route, "_render_semaphore", return_value=sem), \
+                     patch.object(image_preview_route, "lookup_cached_preview_path", return_value=None), \
+                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
+                    task = asyncio.create_task(
+                        image_preview_route.serve_preview_file(
+                            src, variant="thumb", request=queued_req, orient=False
+                        )
+                    )
+                    await asyncio.sleep(0)
+                    queued_req.disconnected = True
+                    sem.release()
+                    resp = await task
+                    self.assertEqual(resp.status_code, 499)
+                    self.assertEqual(render_calls, [])
+
+                # 3. Cache hit bypasses semaphore even when all render slots are occupied.
+                cached = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=False)
+                busy_sem = asyncio.Semaphore(1)
+                await busy_sem.acquire()
+                with patch.object(image_preview_route, "_render_semaphore", return_value=busy_sem), \
+                     patch.object(image_preview_route, "lookup_cached_preview_path", return_value=cached), \
+                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
+                    resp = await image_preview_route.serve_preview_file(
+                        src, variant="thumb", request=_FakeRequest(False), orient=False
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertEqual(render_calls, [])
+                busy_sem.release()
+
+            asyncio.run(run_case())
