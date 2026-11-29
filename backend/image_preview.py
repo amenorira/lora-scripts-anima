@@ -23,6 +23,8 @@ _CACHE_MAX_FILES = 14000
 _CACHE_RETAIN_FILES = 12000
 _PRUNE_INTERVAL = 128
 _writes_since_prune = _PRUNE_INTERVAL - 1
+_prune_counter_lock = threading.Lock()
+_prune_running_lock = threading.Lock()
 # A fixed set of locks bounds memory while still deduplicating same-key renders.
 _render_locks = tuple(threading.Lock() for _ in range(256))
 # Bound concurrent cold decode/resize/encode workers to cap memory spikes on 4K PNG/WebP.
@@ -172,6 +174,23 @@ def _apply_preview_orientation(image: Image.Image, orient: bool) -> None:
         image.info.pop("exif", None)
 
 
+def _schedule_preview_cache_prune(cache_dir: Path) -> None:
+    """Run preview cache pruning off the request thread without overlapping runs."""
+    if not _prune_running_lock.acquire(blocking=False):
+        return
+
+    def _run() -> None:
+        try:
+            prune_preview_cache(cache_dir)
+        finally:
+            _prune_running_lock.release()
+
+    try:
+        threading.Thread(target=_run, name="image-preview-prune", daemon=True).start()
+    except RuntimeError:
+        _prune_running_lock.release()
+
+
 def get_cached_preview_path(
     source: Path,
     variant: str = "preview",
@@ -252,8 +271,12 @@ def get_cached_preview_path(
             temporary.unlink(missing_ok=True)
 
     global _writes_since_prune
-    _writes_since_prune += 1
-    if _writes_since_prune >= _PRUNE_INTERVAL:
-        _writes_since_prune = 0
-        prune_preview_cache(cache_dir)
+    should_prune = False
+    with _prune_counter_lock:
+        _writes_since_prune += 1
+        if _writes_since_prune >= _PRUNE_INTERVAL:
+            _writes_since_prune = 0
+            should_prune = True
+    if should_prune:
+        _schedule_preview_cache_prune(cache_dir)
     return target
