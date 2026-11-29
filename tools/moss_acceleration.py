@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata as metadata
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ from uuid import uuid4
 from packaging.specifiers import SpecifierSet
 
 from backend.utils.hf_download import download_url_with_fallback
+from tools.ensure_runtime import package_version
 from tools.network_mirror import invalidate_hf_cache, wheel_download_urls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,12 +29,7 @@ BASELINE = {"torch": "2.12.1+cu130", "transformers": "5.21.0", "einops": "0.7.0"
 
 
 def runtime_signature() -> dict:
-    packages = {}
-    for name in (*BASELINE, "triton", "triton-windows"):
-        try:
-            packages[name] = metadata.version(name)
-        except metadata.PackageNotFoundError:
-            packages[name] = None
+    packages = {name: package_version(name) for name in (*BASELINE, "triton", "triton-windows")}
     machine = platform.machine().lower()
     return {"python": f"{sys.version_info.major}.{sys.version_info.minor}", "platform": sys.platform,
             "machine": {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine),

@@ -107,3 +107,15 @@ def normalize_training_path(raw: str, *, posix: bool = False) -> str:
     if posix and "\\" in raw:
         return raw.replace("\\", "/")
     return raw
+
+
+def resolve_existing_dir(raw: str | Path | None) -> Path | None:
+    """Resolve a logical or user directory path, returning None if missing."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    root = Path(normalize_training_path(text))
+    if root.is_dir():
+        return root
+    resolved = resolve_training_path(text)
+    return resolved if resolved.is_dir() else None

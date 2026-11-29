@@ -44,7 +44,7 @@ def sample(velocity, initial, sigmas, sampler, generator, progress=lambda *_: No
             if not torch.isfinite(start):
                 raise ValueError("ER-SDE needs a finite initial log-SNR / ER-SDE 起点需要有限信噪比")
             log_end = _log_phi(end)
-            ratio = (_log_phi(end) - _log_phi(start)).exp()
+            ratio = (log_end - _log_phi(start)).exp()
             alpha_start, alpha_end = sigmas[index] / start, sigmas[index + 1] / end
             x = float(alpha_end / alpha_start * ratio) * x + float(alpha_end * (1 - ratio)) * denoised
             if index >= 1:

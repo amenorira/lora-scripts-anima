@@ -7,7 +7,7 @@ Every constructed field owns its nested metadata to avoid cross-profile edits.
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import Any, Iterable
 
 from backend.training.preview.config import DEFAULT_QUALITY_PROMPTS
 
@@ -220,6 +220,14 @@ _FIELDS = {
 
 def shared_training_field(key: str, **profile: Any) -> dict[str, Any]:
     return deepcopy({"key": key, "desc_key": f"field.{key}", **_FIELDS[key], **profile})
+
+
+def show_if_one_of(key: str, values: Iterable[str]) -> dict[str, Any]:
+    ordered = list(values)
+    condition: dict[str, Any] = {"key": key, "eq": ordered[0]}
+    if len(ordered) > 1:
+        condition["_or"] = ordered[1:]
+    return condition
 
 
 def quality_prompt_fields(preview_key: str, **profile: Any) -> list[dict[str, Any]]:

@@ -12,12 +12,15 @@ from typing import Any
 
 from backend.training.config.storage_paths import normalize_training_path, resolve_training_path
 from backend.training.datasets.krea2_dataset import dataset_groups, parse_krea2_resolution
-from backend.utils.file_io import atomic_write_text, read_text
+from backend.utils.file_io import atomic_write_json, read_text
 
 KREA2_CACHE_MANIFEST_NAME = ".krea2-cache.json"
 _LEGACY_KREA2_CACHE_MANIFEST_NAMES = (".anima-krea2-cache.json",)
 # Musubi uses its short architecture ID in filenames; "krea2" is metadata only.
 _KREA2_CACHE_ARCHITECTURE = "kr2"
+_KREA2_LATENT_SUFFIX = os.path.normcase(f"_{_KREA2_CACHE_ARCHITECTURE}.safetensors")
+_KREA2_TEXT_SUFFIX = os.path.normcase(f"_{_KREA2_CACHE_ARCHITECTURE}_te.safetensors")
+_KREA2_LATENT_NAME_RE = re.compile(rf"(.+)_(\d{{4,}})x(\d{{4,}})_{_KREA2_CACHE_ARCHITECTURE}\.safetensors")
 STAGES = ("latents", "text_encoder")
 
 
@@ -27,10 +30,21 @@ def _resolve_optional_path(value: Any) -> Path:
 
 
 def _group_cache_files(directory: Path) -> tuple[list[Path], list[Path]]:
-    return (
-        [path for path in directory.glob(f"*_{_KREA2_CACHE_ARCHITECTURE}.safetensors") if path.is_file()],
-        [path for path in directory.glob(f"*_{_KREA2_CACHE_ARCHITECTURE}_te.safetensors") if path.is_file()],
-    )
+    latents: list[Path] = []
+    texts: list[Path] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                norm_name = os.path.normcase(entry.name)
+                if norm_name.endswith(_KREA2_LATENT_SUFFIX):
+                    if entry.is_file():
+                        latents.append(Path(entry.path))
+                elif norm_name.endswith(_KREA2_TEXT_SUFFIX):
+                    if entry.is_file():
+                        texts.append(Path(entry.path))
+    except OSError:
+        return [], []
+    return latents, texts
 
 
 def krea2_cache_files(config: dict) -> tuple[set[Path], set[Path]]:
@@ -268,7 +282,7 @@ def _cache_status(config: dict, groups: list, fingerprint: str, manifest: dict) 
         expected_keys = Counter(os.path.normcase(image.stem) for image in group_images)
         latent_keys = []
         for path in group_latents:
-            match = re.fullmatch(rf"(.+)_(\d{{4,}})x(\d{{4,}})_{_KREA2_CACHE_ARCHITECTURE}\.safetensors", path.name)
+            match = _KREA2_LATENT_NAME_RE.fullmatch(path.name)
             if match and int(match[2]) > 0 and int(match[3]) > 0:
                 latent_keys.append(os.path.normcase(match[1]))
         expected_texts = {group_cache / f"{image.stem}_{_KREA2_CACHE_ARCHITECTURE}_te.safetensors" for image in group_images}
@@ -344,7 +358,7 @@ def output_records(cache_dir: str | Path, files: list[Path]) -> dict[str, Any]:
 
 
 def outputs_match(cache_dir: str | Path, files: list[Path], expected: Any) -> bool:
-    if not isinstance(expected, dict) or not expected:
+    if not isinstance(expected, dict) or not expected or len(files) < len(expected):
         return False
     try:
         return output_records(cache_dir, files) == expected
@@ -375,7 +389,7 @@ def can_reuse_stage(config: dict, stage: str) -> bool:
 
 
 def write_manifest(path: Path, manifest: dict) -> None:
-    atomic_write_text(path, json.dumps(manifest, ensure_ascii=False, indent=2))
+    atomic_write_json(path, manifest)
 
 
 def complete_stage(config: dict, stage: str) -> None:

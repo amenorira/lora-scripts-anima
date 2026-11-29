@@ -7,7 +7,6 @@ Anima Backend — 训练进程管理器
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import subprocess
 import sys
@@ -488,9 +487,9 @@ def _write_result_json(
             "error": error_msg if error_msg else None,
         }
         result_path = run_dir / "result.json"
-        from backend.utils.file_io import atomic_write_text
+        from backend.utils.file_io import atomic_write_json
         from backend.monitor.history import invalidate_history_cache
-        atomic_write_text(result_path, json.dumps(result, indent=2, ensure_ascii=False))
+        atomic_write_json(result_path, result)
         invalidate_history_cache()
     except OSError as e:
         log.warning(f"Failed to write result.json / 写入失败: {e}")

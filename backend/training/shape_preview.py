@@ -12,6 +12,7 @@ import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,7 @@ SUPPORTED = {
     "krea2-lora": set(KREA2_NETWORK_MODULES),
 }
 _pool = None
+_BLOCK_GROUP_RE = re.compile(r"((?:blocks|layers)\.)\d+")
 
 
 def _rebuild_shape_preview_error(code: str, message: str, params: dict):
@@ -80,6 +82,19 @@ async def warm_up():
         log.warning("Shape preview warm-up failed / 结构预览预热失败", exc_info=True)
 
 
+@lru_cache(maxsize=1)
+def _anima_base_config():
+    # Read the remaining fixed architecture settings from the training loader.
+    source = ROOT / "vendor/sd-scripts/library/anima_utils.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "dit_config" for t in node.targets):
+            return {ast.literal_eval(k): ({"attn_mode": "torch", "split_attn": False}[v.id]
+                    if isinstance(v, ast.Name) else ast.literal_eval(v))
+                    for k, v in zip(node.value.keys, node.value.values)}
+    raise ValueError("Anima architecture configuration was not found")
+
+
 def _anima_config(checkpoint=None):
     # Preserve the stock architecture preview before the default model is downloaded.
     blocks = 28
@@ -92,17 +107,7 @@ def _anima_config(checkpoint=None):
                 if exc.code == "shapePreviewAnimaCheckpointMissingBlocks":
                     raise ShapePreviewError("shapePreviewAnimaCheckpointMissingBlocks", str(exc), **exc.params) from exc
                 raise ShapePreviewError("shapePreviewAnimaCheckpointReadFailed", str(exc), **exc.params) from exc
-    # Read the remaining fixed architecture settings from the training loader.
-    source = ROOT / "vendor/sd-scripts/library/anima_utils.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "dit_config" for t in node.targets):
-            config = {ast.literal_eval(k): ({"attn_mode": "torch", "split_attn": False}[v.id]
-                    if isinstance(v, ast.Name) else ast.literal_eval(v))
-                    for k, v in zip(node.value.keys, node.value.values)}
-            config["num_blocks"] = blocks
-            return config
-    raise ValueError("Anima architecture configuration was not found")
+    return {**_anima_base_config(), "num_blocks": blocks}
 
 
 def _capture_options(constructor):
@@ -117,7 +122,8 @@ def _capture_options(constructor):
     return wrapped
 
 
-def _krea2_config():
+@lru_cache(maxsize=1)
+def _krea2_base_config():
     source = ROOT / "vendor/musubi-tuner/src/musubi_tuner/krea2/krea2_utils.py"
     for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Assign) and any(
@@ -125,6 +131,10 @@ def _krea2_config():
         ):
             return {kw.arg: ast.literal_eval(kw.value) for kw in node.value.keywords}
     raise ValueError("Krea 2 architecture configuration was not found")
+
+
+def _krea2_config():
+    return dict(_krea2_base_config())
 
 
 def inspect_network(form):
@@ -321,7 +331,7 @@ def _inspect_network(form):
             if local_alpha is None or local_alpha == 0 or (w2_full and "lokr_w1" in shapes):
                 local_alpha = local_rank
             full_count += int(w2_full)
-            group_name = re.sub(r"((?:blocks|layers)\.)\d+", r"\1*", name)
+            group_name = _BLOCK_GROUP_RE.sub(r"\1*", name)
             details = {"name": group_name, "in": original.in_features, "out": original.out_features,
                        "algo": algo, "rank": local_rank, "alpha": float(local_alpha), "scale": scale, "shapes": shapes,
                        "params": params, "weightBytes": saved_elements * bytes_per,

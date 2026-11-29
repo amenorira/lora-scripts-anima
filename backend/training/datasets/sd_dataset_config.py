@@ -40,17 +40,11 @@ def normalize_subset_timestep_offsets(value: Any) -> dict[str, float]:
 
 
 def _dreambooth_subsets(base_dir: str | None, *, is_reg: bool) -> list[dict[str, Any]]:
-    from backend.training.config.storage_paths import normalize_training_path, resolve_training_path
+    from backend.training.config.storage_paths import resolve_existing_dir
 
-    raw = str(base_dir or "").strip()
-    if not raw:
+    root = resolve_existing_dir(base_dir)
+    if root is None:
         return []
-    root = Path(normalize_training_path(raw))
-    if not root.is_dir():
-        resolved_root = resolve_training_path(raw)
-        if not resolved_root.is_dir():
-            return []
-        root = resolved_root
 
     subsets: list[dict[str, Any]] = []
     # Match config_util.generate_dreambooth_subsets_config_by_subdirs: regularization

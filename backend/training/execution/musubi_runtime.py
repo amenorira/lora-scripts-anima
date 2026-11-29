@@ -8,7 +8,6 @@ requirement files and without modifying either upstream repository.
 from __future__ import annotations
 
 import importlib
-import importlib.metadata
 from pathlib import Path
 import sys
 import warnings
@@ -18,6 +17,8 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+
+from tools.ensure_runtime import package_version
 
 
 # Only the probe's package selection lives here; shared version constraints come
@@ -77,14 +78,7 @@ _CRITICAL_RUNTIME_IMPORTS: tuple[tuple[str, str], ...] = (
 
 def installed_versions(packages: dict[str, str]) -> dict[str, str | None]:
     """Return package versions from the interpreter that runs the GUI."""
-
-    versions: dict[str, str | None] = {}
-    for package_name in packages:
-        try:
-            versions[package_name] = importlib.metadata.version(package_name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[package_name] = None
-    return versions
+    return {package_name: package_version(package_name) for package_name in packages}
 
 
 def version_error(package_name: str, expected: str | None, installed: str) -> str | None:

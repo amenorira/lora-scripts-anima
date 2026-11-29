@@ -329,7 +329,6 @@ def estimate_training_steps(config: dict[str, Any]) -> dict[str, Any]:
                 "unused_images": unused_images,
             }
         )
-        per_image_repeats = subset.get("per_image_repeats")
         for j, image_path in enumerate(subset["image_paths"]):
             width, height = _read_image_size(image_path)
             try:

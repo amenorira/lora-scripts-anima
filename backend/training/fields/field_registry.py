@@ -17,7 +17,7 @@ from typing import Any
 from backend.constants import DEFAULT_ANIMA_DIT
 from backend.training.core_registry import PROFILES
 from backend.training.fields.lycoris_layout import apply_lycoris_panel_layout
-from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field
+from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
 from backend.training.config.metrics_config import training_metric_fields
 
 from backend.training.config.optimizer_contracts import (
@@ -158,13 +158,6 @@ ADALN_INCLUDE_MODULES = (
     "networks.lokr",
 )
 ADALN_INCLUDE_PATTERN = r".*(adaln_modulation_cross_attn|adaln_modulation_mlp|adaln_modulation_self_attn).*"
-
-
-def _show_if_one_of(key: str, values: tuple[str, ...]) -> dict[str, Any]:
-    condition: dict[str, Any] = {"key": key, "eq": values[0]}
-    if len(values) > 1:
-        condition["_or"] = list(values[1:])
-    return condition
 
 
 def loraplus_applies(network_module: str | None, lycoris_algo: str | None = None) -> bool:
@@ -327,7 +320,7 @@ shared_training_field('network_dropout', default=0, target="toml"),
     # ── 平级开关（nested: False）：与 network_module 同级渲染，仅显隐与其联动 ──
     # AdaLN 调制层（Anima 专属，见上方 ADALN_* 常量注释）。lycoris.kohya 的 Anima
     # 路径未验证，不在支持集合内。
-    {"key": "train_adaln", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_adaln", "target": "ui", "group": "anima", "nested": False, "show_if": _show_if_one_of("network_module", ADALN_INCLUDE_MODULES), "hint_key": "field.train_adalnHint", "doc_slug": "adaln", "doc_anchor": "overview"},
+    {"key": "train_adaln", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_adaln", "target": "ui", "group": "anima", "nested": False, "show_if": show_if_one_of("network_module", ADALN_INCLUDE_MODULES), "hint_key": "field.train_adalnHint", "doc_slug": "adaln", "doc_anchor": "overview"},
     # LoRA+ 通过 network_args 传递。UI 开关控制是否生成下列三个
     # sd-scripts 原生参数；支持面与各 network module 的 create_network 实现保持一致。
     {"key": "enable_loraplus", "type": "toggle", "default": False, "section": "network", "desc_key": "field.enable_loraplus", "target": "ui", "nested": False, "show_if_any": _loraplus_show_if(), "layout_parent": "network_module", "hint_key": "field.enable_loraplusHint", "auto_value": _loraplus_auto_disable_rules(), "readonly_if_any": _loraplus_readonly_conditions(), "readonly_reason_key": "field.enable_loraplus_optimizerLocked", "doc_slug": "lora-plus", "doc_anchor": "overview"},
@@ -397,7 +390,7 @@ shared_training_field('network_dropout', default=0, target="toml"),
     # wd_on_output：DoRA 权重分解的作用维度（输出 vs 输入）。仅 dora_wd=True（开启 DoRA）时生效，
     # 故显示条件追加 dora_wd=True（lycoris 各模块仅在 self.wd 为真时才读 wd_on_out）。
     {"key": "wd_on_output", "type": "toggle", "default": True, "section": "network", "desc_key": "field.wd_on_output", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lora", "_or": ["loha", "lokr"]}, {"key": "dora_wd", "eq": True}], "hint_key": "field.wd_on_outputHint", "omit_default": True},
-    {"key": "train_llm_adapter", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_llm_adapter", "target": "ui", "group": "anima", "show_if": _show_if_one_of("network_module", ("lycoris.kohya", "networks.lora_anima", "networks.loha", "networks.lokr")), "hint_key": "field.train_llm_adapterHint", "omit_default": True},
+    {"key": "train_llm_adapter", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_llm_adapter", "target": "ui", "group": "anima", "show_if": show_if_one_of("network_module", ("lycoris.kohya", "networks.lora_anima", "networks.loha", "networks.lokr")), "hint_key": "field.train_llm_adapterHint", "omit_default": True},
     # ── 通用参数（所有 module 可见）──
     # base_weights：训练前把已有 LoRA 权重合并进 base 模型再训练（LoRA 叠加工作流）。
     # sd-scripts argparse nargs="*"，adapter 把逗号分隔字符串转 list。
@@ -471,7 +464,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "lr_scheduler_power", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.lr_scheduler_power", "target": "toml", "min": 0.1, "step": 0.1, "show_if": {"key": "lr_scheduler", "eq": "polynomial"}, "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "max_grad_norm", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.max_grad_norm", "target": "toml", "min": 0, "step": 0.1, "hint_key": "field.max_grad_normHint", "hint_key_by": {"key": "optimizer_type", "values": {LORA_MUON_OPTIMIZER_TYPE: "field.max_grad_normHint_lora_muon"}}, "auto_value": [{"watch": "optimizer_type", "when": ADAFACTOR_OPTIMIZER_TYPE, "set": 0}, {"watch": "optimizer_type", "when": LORARITE_OPTIMIZER_TYPE, "set": 0}, {"watch": {"optimizer_type": PRODIGYPLUS_OPTIMIZER_TYPE, "prodigyplus_use_stableadamw": True}, "set": 0}, {"watch": {"optimizer_type": PRODIGYPLUS_OPTIMIZER_TYPE, "eps": "None"}, "set": 0}, {"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": 0, "set_if_default": True}, {"watch": {"optimizer_type": LORA_MUON_OPTIMIZER_TYPE, "model_train_type": "anima-lora"}, "set": 0, "set_if_default": True}], "readonly_if_any": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": LORARITE_OPTIMIZER_TYPE}, [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "prodigyplus_use_stableadamw", "eq": True}], [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "eps", "eq": "None"}]], "readonly_reason_key": "field.max_grad_norm_optimizerLocked", "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "gradient-clipping"},
 {"key": "weight_decay", "type": "number", "default": "", "section": "optimizer", "desc_key": "field.weight_decay", "target": "merged", "min": 0, "step": 0.01, "hint_key": "field.weight_decayHint", "doc_slug": "optimizers", "doc_anchor": "weight-decay", "auto_value": SD_OPTIMIZER_AUTO_VALUES["weight_decay"], "layout_parent": "optimizer_type"},
-{"key": "foreach", "type": "select", "default": "auto", "section": "optimizer", "desc_key": "field.foreach", "target": "merged", "hint_key": "field.foreachHint", "show_if": _show_if_one_of("optimizer_type", tuple(sorted(FOREACH_OPTIMIZERS))), "options": [{"v": value, "l": value, "label_key": f"opt.tristate_{value}", "dk": f"opt.foreach_{value}Desc"} for value in FOREACH_FORM_VALUES], "optimizer_arg_values": FOREACH_FORM_VALUES, "doc_slug": "optimizers", "doc_anchor": "foreach"},
+{"key": "foreach", "type": "select", "default": "auto", "section": "optimizer", "desc_key": "field.foreach", "target": "merged", "hint_key": "field.foreachHint", "show_if": show_if_one_of("optimizer_type", tuple(sorted(FOREACH_OPTIMIZERS))), "options": [{"v": value, "l": value, "label_key": f"opt.tristate_{value}", "dk": f"opt.foreach_{value}Desc"} for value in FOREACH_FORM_VALUES], "optimizer_arg_values": FOREACH_FORM_VALUES, "doc_slug": "optimizers", "doc_anchor": "foreach"},
 {"key": "adamw_fused", "type": "select", "default": "auto", "section": "optimizer", "desc_key": "field.adamw_fused", "target": "merged", "hint_key": "field.adamw_fusedHint", "show_if": {"key": "optimizer_type", "eq": "AdamW"}, "options": [{"v": value, "l": value, "label_key": f"opt.tristate_{value}", "dk": f"opt.adamw_fused_{value}Desc"} for value in FOREACH_FORM_VALUES], "optimizer_arg_values": FOREACH_FORM_VALUES, "layout_parent": "optimizer_type", "doc_slug": "optimizers", "doc_anchor": "adamw-fused"},
 {"key": "bnb_min_8bit_size", "type": "number", "default": 4096, "section": "optimizer", "desc_key": "field.bnb_min_8bit_size", "target": "merged", "min": 0, "step": 1, "show_if": {"key": "optimizer_type", "eq": "AdamW8bit", "_or": ["PagedAdamW8bit", "Lion8bit", "PagedLion8bit"]}, "hint_key": "field.bnb_min_8bit_sizeHint", "doc_slug": "optimizers", "doc_anchor": "min-8bit-size"},
 {"key": "stableadamw_kahan_sum", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.stableadamw_kahan_sum", "target": "merged", "show_if": {"key": "optimizer_type", "eq": STABLE_ADAMW_OPTIMIZER_TYPE}, "hint_key": "field.stableadamw_kahan_sumHint", "doc_slug": "optimizers", "doc_anchor": "stableadamw-options"},
@@ -543,8 +536,8 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "correct_bias", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.soap_correct_bias", "target": "merged", "show_if": {"key": "optimizer_type", "eq": SOAP_OPTIMIZER_TYPE}, "hint_key": "field.soap_correct_biasHint", "doc_slug": "optimizers", "doc_anchor": "soap-options"},
 {"key": "precondition_1d", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.soap_precondition_1d", "target": "merged", "show_if": {"key": "optimizer_type", "eq": SOAP_OPTIMIZER_TYPE}, "hint_key": "field.soap_precondition_1dHint", "doc_slug": "optimizers", "doc_anchor": "soap-options"},
 # ── Optimizer Merged: betas / eps ──
-{"key": "betas", "type": "text", "section": "optimizer", "desc_key": "field.betas", "target": "merged", "hint_key": "field.betasHint", "hint_key_by": {"key": "optimizer_type", "values": _SD_BETA_HINTS}, "doc_slug": "optimizers", "doc_anchor": "betas", "show_if": _show_if_one_of("optimizer_type", tuple(_SD_BETA_HINTS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["betas"]},
-{"key": "eps", "type": "text", "section": "optimizer", "desc_key": "field.eps", "target": "merged", "hint_key": "field.epsHint", "hint_key_by": {"key": "optimizer_type", "values": {LORARITE_OPTIMIZER_TYPE: "field.epsHint_lorarite", PRODIGYPLUS_OPTIMIZER_TYPE: "field.epsHint_prodigyplus"}}, "doc_slug": "optimizers", "doc_anchor": "eps", "show_if": _show_if_one_of("optimizer_type", tuple(selector for selector in _SD_OPTIMIZER_SELECTORS if selector in _SD_EPS_OPTIMIZERS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["eps"]},
+{"key": "betas", "type": "text", "section": "optimizer", "desc_key": "field.betas", "target": "merged", "hint_key": "field.betasHint", "hint_key_by": {"key": "optimizer_type", "values": _SD_BETA_HINTS}, "doc_slug": "optimizers", "doc_anchor": "betas", "show_if": show_if_one_of("optimizer_type", tuple(_SD_BETA_HINTS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["betas"]},
+{"key": "eps", "type": "text", "section": "optimizer", "desc_key": "field.eps", "target": "merged", "hint_key": "field.epsHint", "hint_key_by": {"key": "optimizer_type", "values": {LORARITE_OPTIMIZER_TYPE: "field.epsHint_lorarite", PRODIGYPLUS_OPTIMIZER_TYPE: "field.epsHint_prodigyplus"}}, "doc_slug": "optimizers", "doc_anchor": "eps", "show_if": show_if_one_of("optimizer_type", tuple(selector for selector in _SD_OPTIMIZER_SELECTORS if selector in _SD_EPS_OPTIMIZERS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["eps"]},
 # ── CAME 专用参数 ──
 {"key": "came_weight_decouple", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.came_weight_decouple", "target": "merged", "hint_key": "field.came_weight_decoupleHint", "show_if": {"key": "optimizer_type", "eq": "pytorch_optimizer.CAME"}, "doc_slug": "optimizers", "doc_anchor": "came-options"},
 {"key": "came_fixed_decay", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.came_fixed_decay", "target": "merged", "hint_key": "field.came_fixed_decayHint", "show_if": [{"key": "optimizer_type", "eq": "pytorch_optimizer.CAME"}, {"key": "came_weight_decouple", "eq": True}], "doc_slug": "optimizers", "doc_anchor": "came-options"},

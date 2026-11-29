@@ -8,7 +8,6 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -137,11 +136,6 @@ def xformers_cuda_build() -> int | None:
         return int(data["version"]["cuda"])
     except (ImportError, KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
         return None
-
-
-def minor_version(version: str | None) -> tuple[int, int]:
-    match = re.match(r"(\d+)\.(\d+)", version or "")
-    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
 
 def sync_optional_packages(*, core_changed: bool) -> list[str]:

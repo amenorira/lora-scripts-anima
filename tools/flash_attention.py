@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata as metadata
 import json
 import os
 from pathlib import Path
@@ -17,18 +16,12 @@ from packaging.utils import parse_wheel_filename
 from packaging.version import Version
 
 from backend.utils.hf_download import download_url_with_fallback
+from tools.ensure_runtime import package_version
 from tools.network_mirror import invalidate_hf_cache, wheel_download_urls
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "cache" / "flash_attn"
 CATALOG = Path(__file__).with_name("flash_attention_wheels.json")
-
-
-def package_version(name: str) -> str | None:
-    try:
-        return metadata.version(name)
-    except metadata.PackageNotFoundError:
-        return None
 
 
 def detect_environment() -> dict:

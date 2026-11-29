@@ -85,6 +85,7 @@ class TrainingMetrics:
         self.distribution_step = None
         self.distribution_snapshot_step = None
         self.checkpoint_pending = False
+        self._boundaries = {}
 
     def observe_timesteps(self, timesteps, scale):
         if not self.timestep_count:
@@ -107,7 +108,11 @@ class TrainingMetrics:
             times = sampled / scale
             if values.numel() != times.numel():
                 raise ValueError("per-sample loss and timestep sizes differ")
-            boundaries = times.new_tensor([1 / 3, 2 / 3])
+            key = (times.device, times.dtype)
+            boundaries = self._boundaries.get(key)
+            if boundaries is None:
+                boundaries = times.new_tensor([1 / 3, 2 / 3])
+                self._boundaries[key] = boundaries
             indices = torch.bucketize(times, boundaries, right=True)
             stats = values.new_zeros(2, 3)
             stats[0].scatter_add_(0, indices, values)

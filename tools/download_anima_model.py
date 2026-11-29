@@ -156,7 +156,6 @@ MODEL_FILES: list[tuple] = [
 
 # 保持下载函数和 CLI 使用的三元组格式，翻译键只供模型清单 UI 使用。
 ANIMA_FILES = [item[:3] for item in _ANIMA_FILES]
-KREA2_FILES = [item[:3] for item in _KREA2_FILES]
 
 
 # Hugging Face 文件元数据快照（2026-10-18）；RAW ConvRot INT8 和 Turbo LoRA 于 2026-10-28 核验；MOSS-Image-heal 于 2026-11-28 核验。
