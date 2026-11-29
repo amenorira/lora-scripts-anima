@@ -1,9 +1,9 @@
 """Krea 2 form metadata, independent of training and runtime preflight."""
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
-from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field
+from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
 from backend.training.config.metrics_config import training_metric_fields
 from backend.training.config.krea2_network import KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE, KREA2_NETWORK_FIELDS
 from backend.training.config.krea2_optimizers import extend_fields as _extend_optimizer_fields
@@ -15,14 +15,6 @@ from backend.training.config.krea2_options import (
     MIXED_PRECISIONS as _KREA2_MIXED_PRECISIONS,
     PRODIGYPLUS_OPTIMIZER as _KREA2_PRODIGYPLUS_OPTIMIZER,
 )
-
-
-def _show_if_one_of(key: str, values: Iterable[str]) -> dict[str, Any]:
-    ordered = list(values)
-    condition: dict[str, Any] = {"key": key, "eq": ordered[0]}
-    if len(ordered) > 1:
-        condition["_or"] = ordered[1:]
-    return condition
 
 
 # Kept separate from the legacy FIELDS registry. field_registry.get_fields_json
@@ -536,7 +528,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "desc_key": "field.krea_optimizer_betas",
         "hint_key": "field.krea_optimizer_betasHint",
         "hint_key_by": {"key": "optimizer_type", "values": _KREA2_BETA_HINTS},
-        "show_if": _show_if_one_of("optimizer_type", _KREA2_BETA_HINTS),
+        "show_if": show_if_one_of("optimizer_type", _KREA2_BETA_HINTS),
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -546,7 +538,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "section": "optimizer",
         "desc_key": "field.krea_optimizer_eps",
         "hint_key": "field.krea_optimizer_epsHint",
-        "show_if": _show_if_one_of("optimizer_type", _KREA2_EPS_OPTIMIZER_ORDER),
+        "show_if": show_if_one_of("optimizer_type", _KREA2_EPS_OPTIMIZER_ORDER),
         "profiles": [KREA2_PROFILE_ID],
     },
     {

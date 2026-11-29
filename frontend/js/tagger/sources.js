@@ -114,8 +114,26 @@ window.taggerSourcesMixin = {
       if (body.status === 'success' && body.data && body.data.path) {
         this.taggerSourcePath = body.data.path;
         await this.scanTaggerSource();
+      } else {
+        this._notifyNativePickerFailure(body);
       }
-    } catch (_) { if (isCurrent()) this.toast(this.t('common.localPickerNA')); }
+    } catch (_) { if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error'); }
+  },
+
+  browseTaggerFolder() {
+    if (this.taggerRunning || this.taggerStarting || this.taggerScanning || this.captionPreviewBusy) return;
+    if (typeof this.builtinFilePicker !== 'function') return;
+    const route = this.currentRoute, mode = this.taggerSourceMode, version = this._taggerFormVersion;
+    return this.builtinFilePicker('tagger_source_dir', 'file-folder', {
+      label: this.t('tagger.imageDir'),
+      getValue: () => this.taggerSourcePath,
+      setValue: (value) => {
+        if (this.currentRoute !== route || this.taggerSourceMode !== mode || this._taggerFormVersion !== version) return;
+        this.taggerSourcePath = value;
+        void this.scanTaggerSource();
+      },
+      isCurrent: () => this.currentRoute === route && this.taggerSourceMode === mode && this._taggerFormVersion === version,
+    });
   },
 
   scheduleTaggerSourceScan() {
@@ -190,7 +208,7 @@ window.taggerSourcesMixin = {
     try {
       const data = new FormData();
       data.append('file', file, file.name);
-      const response = await fetch('/api/tagger/uploads', { method: 'POST', body: data });
+      const response = await fetch(window.animaUrl('/api/tagger/uploads'), { method: 'POST', body: data });
       const body = await response.json();
       if (body.status !== 'success') throw new Error(this.localizeApiError?.(body, 'tagger.uploadFailed') || body.message || this.t('tagger.uploadFailed'));
       if (version !== this._taggerSourceScanVersion || mode !== this.taggerSourceMode || route !== this.currentRoute) return;
@@ -220,7 +238,7 @@ window.taggerSourcesMixin = {
     if (mode === 'api-folder') this.captionSourceError = '';
     try {
       const recursive = this.taggerModeIsApi() ? this.captionOptions.recursive !== false : this.taggerSettings.recursive;
-      const response = await fetch('/api/tagger/source/scan', {
+      const response = await fetch(window.animaUrl('/api/tagger/source/scan'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, recursive, caption_extension: this.taggerModeIsApi() ? this.captionOptions.caption_extension : '.txt', caption_options: this.taggerModeIsApi() ? this.captionOptions : undefined }),
       });

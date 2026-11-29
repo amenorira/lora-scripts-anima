@@ -518,38 +518,41 @@ window.trainingConditions = {
     const self = this;
     // 公用 apply 函数：根据 met 决定启用/解除 readonly 态（含告警文本注入）。
     // 由 [data-readonly-if-key]（单 key eq/neq）与 [data-readonly-if-any]（多 key，任一成立即锁定）复用。
+    const readonlyControlSel = 'input, textarea, select, .btn-menu, .anima-select-trigger, .stepper button';
     const apply = (row, met, reasonKey) => {
       // Always apply full state (idempotent) to handle re-renders correctly
       if (met) {
         row.setAttribute('data-readonly-if-active', '1');
         row.classList.add('field-readonly');
-        row.querySelectorAll('input, textarea, select').forEach(el => { el.disabled = true; });
-        row.querySelectorAll('.btn-menu, .anima-select-trigger').forEach(el => { el.disabled = true; });
-        row.querySelectorAll('.stepper button').forEach(el => { el.disabled = true; });
+        row.querySelectorAll(readonlyControlSel).forEach(el => { el.disabled = true; });
         row.querySelectorAll('.field-actions .btn-icon').forEach(el => { el.disabled = true; el.style.pointerEvents = 'none'; });
         row.querySelectorAll('.anima-select').forEach(sel => { sel.style.pointerEvents = 'none'; sel.style.opacity = '0.55'; });
-        // Ensure warning text exists (deduplicate: remove any stale ones first)
+        // Ensure warning text exists (reuse existing node, remove any duplicates)
         const text = reasonKey ? self.t(reasonKey) : '';
-        // Remove ALL existing warnings in this row to avoid duplication
-        row.querySelectorAll('.field-readonly-warn').forEach(el => el.remove());
+        const warns = row.querySelectorAll('.field-readonly-warn');
         if (text) {
-          const warnEl = document.createElement('div');
-          warnEl.className = 'field-readonly-warn';
-          warnEl.textContent = text;
-          // Insert after .field-row, or at end of row
-          const anchor = row.querySelector('.field-row') || row;
-          anchor.parentNode === row ? row.appendChild(warnEl) : anchor.parentNode.insertBefore(warnEl, anchor.nextSibling);
+          for (let i = 1; i < warns.length; i++) warns[i].remove();
+          let warnEl = warns[0];
+          if (warnEl) {
+            if (warnEl.textContent !== text) warnEl.textContent = text;
+          } else {
+            warnEl = document.createElement('div');
+            warnEl.className = 'field-readonly-warn';
+            warnEl.textContent = text;
+            // Insert after .field-row, or at end of row
+            const anchor = row.querySelector('.field-row') || row;
+            anchor.parentNode === row ? row.appendChild(warnEl) : anchor.parentNode.insertBefore(warnEl, anchor.nextSibling);
+          }
+        } else {
+          warns.forEach(el => el.remove());
         }
       } else {
         row.removeAttribute('data-readonly-if-active');
         row.classList.remove('field-readonly');
-        row.querySelectorAll('input, textarea, select').forEach(el => { el.disabled = false; });
-        row.querySelectorAll('.btn-menu, .anima-select-trigger').forEach(el => { el.disabled = false; });
-        row.querySelectorAll('.stepper button').forEach(el => { el.disabled = false; });
+        row.querySelectorAll(readonlyControlSel).forEach(el => { el.disabled = false; });
         row.querySelectorAll('.field-actions .btn-icon').forEach(el => { el.disabled = false; el.style.pointerEvents = ''; });
         row.querySelectorAll('.anima-select').forEach(sel => { sel.style.pointerEvents = ''; sel.style.opacity = ''; });
-        const warnEl = row.querySelector('.field-readonly-warn');
-        if (warnEl) warnEl.remove();
+        row.querySelectorAll('.field-readonly-warn').forEach(el => el.remove());
       }
     };
 

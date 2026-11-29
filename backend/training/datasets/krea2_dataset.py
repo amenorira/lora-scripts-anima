@@ -46,42 +46,76 @@ def image_files(
     caption_extension: str = ".txt",
 ) -> list[Path]:
     """Find captioned images, matching musubi's supported image formats."""
-    if not str(directory):
+    from backend.training.config.storage_paths import resolve_existing_dir, resolve_training_path
+
+    root = resolve_existing_dir(directory)
+    if root is None:
         return []
-    root = Path(directory)
-    if not root.is_dir():
+    raw_cache = str(cache_dir or "").strip()
+    excluded = resolve_training_path(raw_cache) if raw_cache else None
+    if excluded is not None and root.resolve().is_relative_to(excluded):
         return []
-    excluded = Path(cache_dir).resolve() if cache_dir else None
     extensions = set(_IMAGE_EXTENSIONS)
     if any(importlib.util.find_spec(name) is not None for name in ("jxlpy", "pillow_jxl")):
         extensions.add(".jxl")
-    patterns = {f"*{ext}" for ext in extensions | {ext.upper() for ext in extensions}}
+    norm_exts = tuple(dict.fromkeys(
+        os.path.normcase(ext) for ext in (extensions | {ext.upper() for ext in extensions})
+    ))
+    norm_caption_ext = os.path.normcase(caption_extension)
     paths: list[Path] = []
-    if excluded is not None and root.resolve().is_relative_to(excluded):
-        return []
-    for directory, subdirs, filenames in os.walk(root):
-        parent = Path(directory)
-        if excluded is not None:
-            subdirs[:] = [name for name in subdirs if not (parent / name).resolve().is_relative_to(excluded)]
-        captions = {Path(name).stem for name in filenames
-                    if Path(name).match(f"*{caption_extension}") and (parent / name).is_file()}
-        for name in filenames:
-            path = parent / name
+    stack = [root]
+    while stack:
+        parent = stack.pop()
+        parent_resolved = parent.resolve() if excluded is not None else None
+        try:
+            with os.scandir(parent) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        captions: set[str] = set()
+        candidates: list[os.DirEntry[str]] = []
+        subdirs: list[Path] = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdir = parent / entry.name
+                    if excluded is None or not subdir.resolve().is_relative_to(excluded):
+                        subdirs.append(subdir)
+                    continue
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            norm_name = os.path.normcase(entry.name)
+            if norm_name.endswith(norm_caption_ext):
+                captions.add(Path(entry.name).stem)
+            if norm_name.endswith(norm_exts):
+                candidates.append(entry)
+        for entry in candidates:
+            path = parent / entry.name
             # Match musubi's case-sensitive stems even on Windows.
-            if path.stem in captions and any(path.match(pattern) for pattern in patterns) and path.is_file():
-                if excluded is None or not path.resolve().is_relative_to(excluded):
+            if path.stem in captions:
+                if (
+                    excluded is None
+                    or not (entry.is_symlink() or parent_resolved == excluded.parent)
+                    or not path.resolve().is_relative_to(excluded)
+                ):
                     paths.append(path)
+        stack.extend(subdirs)
     return sorted(paths)
 
 
 def dataset_groups(config: dict[str, Any]) -> list[tuple[Path, Path, list[Path]]]:
     """Give each source directory its own cache namespace for musubi's flat reader."""
-    if not config.get("train_data_dir"):
+    from backend.training.config.storage_paths import normalize_training_path, resolve_existing_dir
+
+    root = resolve_existing_dir(config.get("train_data_dir"))
+    if root is None:
         return []
-    root = Path(str(config.get("train_data_dir") or ""))
-    cache = Path(str(config.get("dataset_cache_dir") or ""))
+    raw_cache = str(config.get("dataset_cache_dir") or "").strip()
+    cache = Path(normalize_training_path(raw_cache)) if raw_cache else Path("")
     groups: dict[Path, list[Path]] = {}
-    for image in image_files(root, cache, str(config.get("caption_extension") or ".txt")):
+    for image in image_files(root, cache if raw_cache else None, str(config.get("caption_extension") or ".txt")):
         groups.setdefault(image.parent, []).append(image)
     result = []
     for directory, images in sorted(groups.items()):

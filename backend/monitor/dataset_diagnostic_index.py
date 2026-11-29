@@ -233,6 +233,7 @@ class LossIndex:
         self._profile_epoch = _Histogram(PROFILE_BINS)
         self._profile_losses = [array("d") for _ in range(PROFILE_BINS)]
         self._profile_loss_seen = [0] * PROFILE_BINS
+        self._profile_quartile_cache: list[tuple[int, float | None, float | None] | None] = [None] * PROFILE_BINS
         self._epoch_totals = None
         self._profile_bins_cache: tuple[int | None, list[dict]] | None = None
         self._profile_epoch_halves_cache: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -526,8 +527,14 @@ class LossIndex:
             total_loss = float(self.profile_loss[b])
             mean = (total_loss / count) if count else None
             if len(self._profile_losses[b]) >= 4:
-                q25, q75 = np.percentile(np.asarray(self._profile_losses[b], dtype=np.float64), [25, 75])
-                p25, p75 = float(q25), float(q75)
+                seen_b = self._profile_loss_seen[b]
+                cached_q = self._profile_quartile_cache[b]
+                if cached_q is not None and cached_q[0] == seen_b:
+                    p25, p75 = cached_q[1], cached_q[2]
+                else:
+                    q25, q75 = np.percentile(np.asarray(self._profile_losses[b], dtype=np.float64), [25, 75])
+                    p25, p75 = float(q25), float(q75)
+                    self._profile_quartile_cache[b] = (seen_b, p25, p75)
             else:
                 p25 = p75 = None
             ec, el, lc, ll = int(early_c[b]), float(early_l[b]), int(late_c[b]), float(late_l[b])

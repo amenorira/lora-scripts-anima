@@ -16,9 +16,12 @@ def flatten_to_white(image: Image.Image) -> Image.Image:
         return image
     if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
         rgba = image.convert("RGBA")
-        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
-        canvas.paste(rgba, mask=rgba.split()[3])
-        return canvas
+        try:
+            canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+            canvas.paste(rgba, mask=rgba.getchannel("A"))
+            return canvas
+        finally:
+            rgba.close()
     return image.convert("RGB")
 
 

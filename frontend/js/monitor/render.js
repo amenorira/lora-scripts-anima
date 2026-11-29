@@ -99,16 +99,6 @@ window.monitorRenderMixin = {
   },
 
   // ═══════════════════════════════════════════════════════════
-  //  实时连接状态仅在异常时显示
-  // ═══════════════════════════════════════════════════════════
-  _monitorConnectionMeta(t) {
-    if (!this.realtimeState || this.realtimeState === 'online') return null;
-    if (this.realtimeState === 'degraded') return { label: t('realtimeDelayed'), tone: 'warn' };
-    return { label: t('reconnecting'), tone: 'warn' };
-  },
-
-
-  // ═══════════════════════════════════════════════════════════
   //  外壳：历史横幅（轻量信息条风格）
   // ═══════════════════════════════════════════════════════════
   _historyBannerHtml(d, t) {

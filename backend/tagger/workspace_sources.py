@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from backend.tagger import captioning
+from backend.training.config.storage_paths import resolve_training_path
 from backend.tagger.errors import TaggerIndexError, TaggerNotFoundError, TaggerUserError
 from backend.tagger.workspace_state import (
     _IMAGE_EXTENSIONS, _MAX_RECENT_ITEMS, _sources, _sources_lock,
@@ -16,7 +17,7 @@ from backend.tagger.workspace_state import (
 
 
 def _is_image(path: Path) -> bool:
-    return path.is_file() and path.suffix.lower() in _IMAGE_EXTENSIONS
+    return path.suffix.lower() in _IMAGE_EXTENSIONS and path.is_file()
 
 def _enumerate_images(path: Path, recursive: bool) -> list[Path]:
     if path.is_file():
@@ -26,7 +27,7 @@ def _enumerate_images(path: Path, recursive: bool) -> list[Path]:
 
 def scan_source(path_value: str, recursive: bool = True, caption_extension: str = ".txt", caption_options: dict | None = None) -> dict:
     _cleanup()
-    path = Path(path_value).expanduser().resolve()
+    path = resolve_training_path(path_value)
     if not path.exists():
         raise TaggerUserError("taggerSourceNotFound", "Source does not exist / 输入路径不存在")
     if path == Path(path.anchor):
@@ -52,10 +53,13 @@ def scan_source(path_value: str, recursive: bool = True, caption_extension: str 
     }
     with _sources_lock:
         _sources[token] = source
+    recent_has_caption = [image.with_suffix(caption_extension).is_file() for image in images[:_MAX_RECENT_ITEMS]]
     if caption_options is not None:
         _, counts = _annotation_states(source, settings)
     else:
-        caption_count = sum(image.with_suffix(caption_extension).is_file() for image in images)
+        caption_count = sum(recent_has_caption) + sum(
+            image.with_suffix(caption_extension).is_file() for image in images[_MAX_RECENT_ITEMS:]
+        )
         counts = {"outputs": caption_count, "missing_outputs": len(images) - caption_count}
     return {
         "source_token": token,
@@ -66,8 +70,8 @@ def scan_source(path_value: str, recursive: bool = True, caption_extension: str 
         "with_caption": counts["outputs"],
         "without_caption": counts["missing_outputs"],
         "items": [
-            {"index": index, "name": image.name, "path": str(image), "has_caption": image.with_suffix(caption_extension).is_file()}
-            for index, image in enumerate(images[:_MAX_RECENT_ITEMS])
+            {"index": index, "name": image.name, "path": str(image), "has_caption": has_caption}
+            for index, (image, has_caption) in enumerate(zip(images[:_MAX_RECENT_ITEMS], recent_has_caption))
         ],
         "items_truncated": len(images) > _MAX_RECENT_ITEMS,
         **counts,
@@ -209,17 +213,11 @@ def annotations(token: str, offset=0, limit=60, status="all", q="", refresh=Fals
 def annotation_detail(token: str, index: int, options: dict | None = None) -> dict:
     source = _get_source(token)
     with source["annotation_lock"]:
-        path = source_item(token, index)
+        path = _source_path(source, index)
         settings = captioning.output_options(options, options.get("caption_extension", ".txt")) if options is not None else source["caption_options"]
-        state = captioning.output_state(path, settings)
-        output, sidecar, reference = captioning.output_files(path, settings)
+        output, _sidecar, reference = captioning.output_files(path, settings)
+        state, data = captioning._output_state_with_sidecar(path, settings, parent=path.parent)
         content = _annotation_text(path, settings, state)
-        sidecar_error = ""
-        try:
-            data = captioning.read_result(sidecar, path) if state["has_sidecar"] else {}
-        except (OSError, ValueError) as exc:
-            data = {}
-            sidecar_error = str(exc)
         # Explicit allowlist: credentials and arbitrary sidecar properties never leave this API.
         metadata = {key: data.get(key) for key in ("model", "created_at", "usage", "finish_reason", "prompt", "reference", "knowledge", "response") if key in data}
         try:
@@ -229,7 +227,7 @@ def annotation_detail(token: str, index: int, options: dict | None = None) -> di
             state["read_error"] = str(exc)
         relative = path.relative_to(Path(source["root"])).as_posix() if source["kind"] == "folder" else path.name
         return {"index": index, "name": path.name, "path": str(path), "relative": relative, "image_version": str(path.stat().st_mtime_ns), **{k: v for k, v in state.items() if k != "fingerprint"},
-                **content, "reference": reference_text, "sidecar": metadata, "sidecar_error": sidecar_error}
+                **content, "reference": reference_text, "sidecar": metadata, "sidecar_error": state["sidecar_error"]}
 
 def caption_plan(token: str, options: dict) -> dict:
     """Plan and validate writes separately from the read-only annotation browser."""

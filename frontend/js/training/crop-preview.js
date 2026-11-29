@@ -2,6 +2,7 @@
 const cropPreviewSourceCache = new WeakMap();
 const cropPreviewStatsCache = new WeakMap();
 const cropPreviewViewCache = new WeakMap();
+const cropPreviewDetailReady = new WeakMap();
 const cropPreviewWarmDelay = 100;
 const cropPreviewWarmLifetime = 3000;
 let cropPreviewDetailWarm = null;
@@ -99,15 +100,20 @@ window.trainingCropPreviewMixin = {
       const payload = { ...this._trainingDatasetPayload(), random_crop, cache_latents, cache_latents_to_disk };
       this.cropPreviewRegConfigured = payload.model_train_type !== 'krea2-lora'
         && (payload.enable_reg_data ?? true) && !!String(payload.reg_data_dir ?? '').trim();
-      const response = await fetch('/api/training/crop-preview', {
+      const response = await fetch(window.animaUrl('/api/training/crop-preview'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
         body: JSON.stringify(payload),
       });
-      const result = await response.json();
+      let result = null;
+      try {
+        result = await response.json();
+      } catch (_) {
+        result = null;
+      }
       if (seq !== this._cropPreviewSeq) return;
-      if (!response.ok || result.status !== 'success') {
+      if (!response.ok || result?.status !== 'success' || !result?.data) {
         throw new Error(this.localizeApiError?.(result, 'cropPreview.failed', { prefixes: ['errors', 'stepEstimate.errors'] })
-          || result.message || this.t('cropPreview.failed'));
+          || result?.message || this.t('cropPreview.failed'));
       }
       this.cropPreviewRandom = result.data.random_crop;
       this.cropPreviewItems = result.data.items;
@@ -428,7 +434,7 @@ window.trainingCropPreviewMixin = {
     return item.crop_percent > 0 && item.crop_percent < .1 ? '<0.1%' : `${item.crop_percent.toFixed(1)}%`;
   },
 
-  cropPreviewImageHtml(item, large = false) {
+  cropPreviewImageHtml(item, large = false, deferThumb = false) {
     if (!item || item.error) return '';
     const [x, y, w, h] = item.crop;
     const ratio = item.original[0] / item.original[1];
@@ -439,8 +445,9 @@ window.trainingCropPreviewMixin = {
       overlay = rects.filter(r => r[2] > 0 && r[3] > 0).map(([l, t, rw, rh]) =>
         `<span class="cp-hatch" style="left:${l * 100}%;top:${t * 100}%;width:${rw * 100}%;height:${rh * 100}%"></span>`).join('');
     }
+    const thumbAttr = deferThumb ? `data-thumb-src="${url}"` : `src="${url}"`;
     const full = large ? `<img class="cp-full-image" data-preview-src="${this.esc(item.preview)}" alt="" aria-hidden="true" decoding="async">` : '';
-    return `<div class="cp-frame" data-dialog-anchor${large ? '="target"' : ''} style="--cp-ratio:${ratio}"><img src="${url}" alt="${this.esc(item.name)}" loading="${large ? 'eager' : 'lazy'}" decoding="${large ? 'sync' : 'async'}">${full}${overlay}</div>`;
+    return `<div class="cp-frame" data-dialog-anchor${large ? '="target"' : ''} style="--cp-ratio:${ratio}"><img ${thumbAttr} alt="${this.esc(item.name)}" loading="${large ? 'eager' : 'lazy'}" decoding="${large ? 'sync' : 'async'}">${full}${overlay}</div>`;
   },
 
   shuffleCropPreview() {
@@ -452,9 +459,9 @@ window.trainingCropPreviewMixin = {
     }
   },
 
-  createCropPreviewFrame(item) {
+  createCropPreviewFrame(item, deferThumb = false) {
     const container = document.createElement('div');
-    container.innerHTML = this.cropPreviewImageHtml(item, true);
+    container.innerHTML = this.cropPreviewImageHtml(item, true, deferThumb);
     return container.firstElementChild;
   },
 
@@ -499,7 +506,7 @@ window.trainingCropPreviewMixin = {
         releaseCropPreviewDetailWarm();
         return;
       }
-      warm.frame = this.createCropPreviewFrame(warm.item);
+      warm.frame = this.createCropPreviewFrame(warm.item, true);
       warm.ready = this.decodeCropPreviewDetail(warm.frame, 'low').finally(() => {
         warm.done = true;
         if (cropPreviewDetailWarm === warm) warm.timer = setTimeout(releaseCropPreviewDetailWarm, cropPreviewWarmLifetime);
@@ -509,14 +516,39 @@ window.trainingCropPreviewMixin = {
 
   cancelCropPreviewDetailWarmup(event) {
     const warm = cropPreviewDetailWarm;
-    if (warm?.tile.contains(event.target) && !warm.tile.contains(event.relatedTarget) && (!warm.ready || warm.done)) {
+    if (warm?.tile?.contains(event.target) && !warm.tile.contains(event.relatedTarget) && (!warm.ready || warm.done)) {
       releaseCropPreviewDetailWarm();
     }
   },
 
+  _warmCropPreviewAdjacent(item, direction, seq, frame, fallbackOpposite = false) {
+    if (!item || !this.cropPreviewFocusOpen) return;
+    const next = this.cropPreviewAdjacent(direction, item.id)
+      || (fallbackOpposite ? this.cropPreviewAdjacent(-direction, item.id) : null);
+    if (!next?.preview || typeof document?.createElement !== 'function'
+        || document.body?.hasAttribute?.('data-gpu-workload')) return;
+    const start = () => {
+      if (seq !== this._cropFocusSeq || !this.cropPreviewFocusOpen || this.cropPreviewFocus?.id !== item.id) return;
+      if (document.body?.hasAttribute?.('data-gpu-workload')) return;
+      if (cropPreviewDetailWarm?.item === next && (!cropPreviewDetailWarm.done
+          || cropPreviewDetailWarm.frame?.querySelector('.cp-full-image.is-loaded'))) return;
+      releaseCropPreviewDetailWarm();
+      const warm = { tile: null, item: next };
+      cropPreviewDetailWarm = warm;
+      warm.frame = this.createCropPreviewFrame(next, true);
+      warm.ready = this.decodeCropPreviewDetail(warm.frame, 'low').finally(() => {
+        warm.done = true;
+      });
+    };
+    const ready = frame && typeof frame === 'object' ? cropPreviewDetailReady.get(frame) : null;
+    if (ready) ready.finally(start);
+    else start();
+  },
+
   async prepareCropPreviewFrame(item) {
     discardPendingCropPreviewFrame();
-    const canReuse = cropPreviewDetailWarm?.item === item;
+    const canReuse = cropPreviewDetailWarm?.item === item
+      && (!cropPreviewDetailWarm.done || !!cropPreviewDetailWarm.frame?.querySelector('.cp-full-image.is-loaded'));
     const warmed = releaseCropPreviewDetailWarm(canReuse);
     const warm = canReuse ? warmed : null;
     const frame = warm?.frame || this.createCropPreviewFrame(item);
@@ -524,9 +556,14 @@ window.trainingCropPreviewMixin = {
     if (image?.classList.contains('is-loaded')) return frame;
     if (image) image.fetchPriority = 'high';
     const detail = warm?.ready || this.decodeCropPreviewDetail(frame, 'high');
+    cropPreviewDetailReady.set(frame, detail);
+    const thumbEl = frame.firstElementChild;
+    if (thumbEl && !thumbEl.hasAttribute('src') && thumbEl.dataset?.thumbSrc) {
+      thumbEl.src = thumbEl.dataset.thumbSrc;
+    }
     // Start with whichever of these exact display nodes decodes first. A cold
     // detail request never holds up a ready thumbnail.
-    const thumb = frame.firstElementChild.decode().then(() => true, () => false);
+    const thumb = thumbEl.decode().then(() => true, () => false);
     pendingCropPreviewFrame = frame;
     try {
       await Promise.race([detail.then(ok => ok || thumb), thumb.then(ok => ok || detail)]);
@@ -561,6 +598,7 @@ window.trainingCropPreviewMixin = {
     this.cropPreviewFocus = item;
     window.AnimaUI.setDialogOrigin(document.getElementById('cropFocusDialog'), tile);
     this.cropPreviewFocusOpen = true;
+    this._warmCropPreviewAdjacent(item, 1, seq, frame, true);
   },
 
   unfocusCropPreview() {
@@ -641,6 +679,7 @@ window.trainingCropPreviewMixin = {
       this.cropPreviewFocus = next;
       tile.querySelector('[data-dialog-anchor]')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
       window.AnimaUI.setDialogOrigin(dialog, tile);
+      this._warmCropPreviewAdjacent(next, direction, seq, frame, false);
     } finally {
       if (seq === this._cropFocusSeq) this._cropFocusRequested = null;
     }

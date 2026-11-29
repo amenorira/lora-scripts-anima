@@ -1005,9 +1005,15 @@ window.monitorArtifactsRenderMixin = {
     // Removed children fly back to their cover without participating in layout.
     // They remain in the media root until the short exit finishes.
     const ghosts = [], exits = [];
+    const afterByBatch = new Map();
+    for (const other of after.values()) {
+      if (!afterByBatch.has(other.batchId)) afterByBatch.set(other.batchId, other.rect);
+    }
+    const scrollLeft = grid.scrollLeft;
+    const scrollTop = grid.scrollTop;
     for (const [key, item] of before) {
       if (after.has(key) || !item.node.cloneNode) continue;
-      const target = Array.from(after.values()).find(other => other.batchId === item.batchId)?.rect;
+      const target = afterByBatch.get(item.batchId);
       if (!target || !visible(item.rect)) continue;
       const ghost = item.node.cloneNode(true);
       ghost.classList.remove('m-sample-tile'); ghost.classList.add('m-sample-motion-ghost');
@@ -1015,8 +1021,8 @@ window.monitorArtifactsRenderMixin = {
       ghost.setAttribute('x-ignore', '');
       ghost.querySelectorAll('[data-dialog-opens]').forEach(node => node.removeAttribute('data-dialog-opens'));
       ghost.setAttribute('aria-hidden', 'true'); ghost.inert = true;
-      Object.assign(ghost.style, {position: 'absolute', left: item.rect.left - bounds.left + grid.scrollLeft + 'px',
-        top: item.rect.top - bounds.top + grid.scrollTop + 'px', width: item.rect.width + 'px', height: item.rect.height + 'px',
+      Object.assign(ghost.style, {position: 'absolute', left: item.rect.left - bounds.left + scrollLeft + 'px',
+        top: item.rect.top - bounds.top + scrollTop + 'px', width: item.rect.width + 'px', height: item.rect.height + 'px',
         pointerEvents: 'none', zIndex: '3'});
       grid.append(ghost);
       const animation = ghost.animate([{transform: 'none', opacity: 1},
@@ -1199,13 +1205,13 @@ window.monitorArtifactsRenderMixin = {
       + '<button type="button" id="previewReferenceButton" class="btn btn-sm btn-secondary preview-tool-action" :class="{ active: previewCompareActive }" :disabled="!previewCompareActive && !canPinCurrentPreview()" :title="previewReferenceActionTitle()" :aria-pressed="previewCompareActive ? \'true\' : \'false\'" @click="togglePreviewReference()" x-text="previewCompareActive ? t(\'monitor.sampleEndCompare\') : t(\'monitor.sampleCompareReference\')"></button>'
       + '<button type="button" class="btn btn-sm btn-ghost preview-tool-action" x-show="previewCompareActive && !previewComparisonWaiting" :disabled="!canPinCurrentPreview()" @click="pinCurrentPreviewReference()" title="' + this.esc(t('samplePinRightHint')) + '" x-text="t(\'monitor.sampleAddToComparison\')"></button>'
       + '<a class="btn btn-sm btn-ghost preview-tool-action" id="previewLightboxOriginal" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
-      + '<div class="preview-lightbox-zoom" x-show="!previewCompareActive">'
+      + '<div class="preview-lightbox-zoom">'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale / 1.18)" :disabled="previewViewAtFit()" title="' + this.esc(this.t('tagEditor.zoomOut')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomOut')) + '">' + zoomOut + '</button>'
       + '<button type="button" class="preview-zoom-value" @click="resetPreviewView(true)" :title="previewViewZoomLabel() + \' · \' + t(\'imageViewer.zoomHint\')" aria-keyshortcuts="0" x-text="previewViewZoomLabel()"></button>'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale * 1.18)" :disabled="previewViewScale >= 8" title="' + this.esc(this.t('tagEditor.zoomIn')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomIn')) + '">' + zoomIn + '</button></div>'
       + '<button type="button" class="btn-icon preview-icon-button preview-close" data-dialog-autofocus @click="closePreviewLightbox()" title="' + this.esc(this.t('imageViewer.closeHint')) + '" aria-label="' + this.esc(t('close')) + '" aria-keyshortcuts="Escape">' + close + '</button></div></div>'
       + '<div class="preview-lightbox-body"><div id="previewLightboxCanvas" class="preview-lightbox-canvas">'
-      + '<div id="previewLightboxViewport" class="preview-lightbox-panes" :class="{zoomed: !previewViewAtFit(), panning: previewViewPanning}" @scroll.passive="queuePreviewSideNavLayout()" @wheel="zoomPreviewView($event)" @pointerdown="startPreviewPan($event)" @pointermove="movePreviewPan($event)" @pointerup="stopPreviewPan($event)" @pointercancel="stopPreviewPan($event)" @lostpointercapture="stopPreviewPan($event)" @dblclick="if (!previewCompareActive && !$event.target.closest(\'button\')) { $event.preventDefault(); resetPreviewView(true); }" @dragstart.prevent><div id="previewLightboxExtent" class="preview-lightbox-extent"><div id="previewLightboxGroup" class="preview-lightbox-group"><div id="previewReferencePanes" class="preview-reference-panes" hidden></div>'
+      + '<div id="previewLightboxViewport" class="preview-lightbox-panes" :class="{zoomed: !previewViewAtFit(), panning: previewViewPanning}" @scroll.passive="queuePreviewSideNavLayout()" @wheel="zoomPreviewView($event)" @pointerdown="startPreviewPan($event)" @pointermove="movePreviewPan($event)" @pointerup="stopPreviewPan($event)" @pointercancel="stopPreviewPan($event)" @lostpointercapture="stopPreviewPan($event)" @dblclick="if (!$event.target.closest(\'button\')) { $event.preventDefault(); resetPreviewView(true); }" @dragstart.prevent><div id="previewLightboxExtent" class="preview-lightbox-extent"><div id="previewLightboxGroup" class="preview-lightbox-group"><div id="previewReferencePanes" class="preview-reference-panes" hidden></div>'
       + '<div class="preview-lightbox-pane preview-current-pane" @contextmenu="openPreviewPaneMenu($event)"><div id="previewCurrentStage" class="preview-current-stage">' + stage() + '</div><div id="previewComparisonPlaceholder" class="preview-comparison-placeholder" hidden>' + this.esc(t('sampleSelectComparison')) + '</div><div id="previewCurrentCaptionSlot" class="preview-caption-slot" hidden><div class="preview-pane-caption" id="previewCurrentCaption"' + this._previewPaneCaptionEventsHtml() + ' hidden>' + this._previewCaptionTextHtml(true) + '</div></div></div></div></div></div>'
       + '<div id="previewLossLayer" class="preview-loss-layer" x-effect="_syncPreviewLossOverlays()" @pointerdown.stop @click.stop @dblclick.stop @wheel.stop="if (previewCompareActive) previewSideNavWheel($event)" hidden></div>'
       + sideNav(-1, left) + sideNav(1, right)
@@ -2410,8 +2416,9 @@ window.monitorArtifactsRenderMixin = {
     // Pane sizes already fit the viewport. Preserve their readable minimum and scroll overflow.
     this._previewViewFitScale = this.previewCompareActive ? 1
       : Math.max(0.0001, Math.min(1, (width - captionWidth) / baseWidth, (height - captionHeight) / baseHeight));
-    if (this.previewCompareActive) this.previewViewScale = 1;
-    else if (this._previewViewFitted || this.previewViewScale < this._previewViewFitScale) this.previewViewScale = this._previewViewFitScale;
+    if (this._previewViewFitted || this.previewViewScale < this._previewViewFitScale) {
+      this.previewViewScale = this._previewViewFitScale;
+    }
     this._syncPreviewGroupViewport();
     if (this._previewReferenceMedia) this._refreshPreviewReferenceVisibility(this._previewReferenceMedia);
   },
@@ -2507,7 +2514,7 @@ window.monitorArtifactsRenderMixin = {
     if (!['horizontal', 'vertical'].includes(layout) || layout === this.previewComparisonLayout) return;
     this.cancelPreviewPaneDrag();
     this.previewComparisonLayout = layout;
-    this.previewViewScale = 1; this._previewViewFitted = false;
+    this.previewViewScale = 1; this._previewViewFitted = true;
     this._saveSampleViewPreferences();
     const references = document.getElementById('previewReferencePanes');
     this._layoutPreviewComparisonPanes((references?.children.length || 0) + 1);
@@ -2582,6 +2589,17 @@ window.monitorArtifactsRenderMixin = {
     return position >= 0 && position < indices.length - 1;
   },
 
+  _previewActualPixelScale() {
+    const img = document.getElementById('previewLightboxImg');
+    const pane = img?.closest?.('.preview-lightbox-pane');
+    const paneW = parseFloat(pane?.style?.getPropertyValue?.('--preview-pane-width')) || img?.clientWidth || 0;
+    const fit = this._previewViewFitScale || 1;
+    if (img?.naturalWidth > 0 && paneW > 0) {
+      return Math.max(fit, Math.min(8, img.naturalWidth / paneW));
+    }
+    return Math.max(fit, 1);
+  },
+
   previewLightboxKeydown(event) {
     if (this._previewPaneDrag && event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation(); this.cancelPreviewPaneDrag(); return;
@@ -2591,12 +2609,14 @@ window.monitorArtifactsRenderMixin = {
     if (event.target?.closest?.('input,select,textarea,summary,[contenteditable="true"],[role="combobox"],[role="listbox"],[role="menu"]')) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault(); event.stopPropagation?.(); this.previewLightboxNav(event.key === 'ArrowLeft' ? -1 : 1);
-    } else if (!this.previewCompareActive && (event.key === '+' || event.key === '=')) {
+    } else if (event.key === '+' || event.key === '=') {
       event.preventDefault(); this.setPreviewViewScale(this.previewViewScale * 1.18);
-    } else if (!this.previewCompareActive && event.key === '-') {
+    } else if (event.key === '-') {
       event.preventDefault(); this.setPreviewViewScale(this.previewViewScale / 1.18);
-    } else if (!this.previewCompareActive && event.key === '0') {
+    } else if (event.key === '0') {
       event.preventDefault(); this.resetPreviewView(true);
+    } else if (event.key === '1') {
+      event.preventDefault(); this.setPreviewViewScale(this._previewActualPixelScale());
     }
   },
 
@@ -2649,7 +2669,6 @@ window.monitorArtifactsRenderMixin = {
   },
 
   setPreviewViewScale(next, event) {
-    if (this.previewCompareActive) return;
     this.cancelPreviewPaneDrag();
     this._cancelPreviewReset();
     this.stopPreviewPan();
@@ -2683,17 +2702,6 @@ window.monitorArtifactsRenderMixin = {
 
   zoomPreviewView(event, fromSideNav = false) {
     this.cancelPreviewPaneDrag();
-    if (this.previewCompareActive) {
-      if (event.ctrlKey || event.metaKey) {event.preventDefault(); return;}
-      const viewport = document.getElementById('previewLightboxViewport');
-      if (viewport && this.previewComparisonLayout === 'horizontal' && !event.deltaX) {
-        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
-        const before = viewport.scrollLeft;
-        viewport.scrollLeft += (event.deltaY || 0) * unit;
-        if (viewport.scrollLeft !== before) event.preventDefault();
-      }
-      return;
-    }
     if (!fromSideNav && event.target?.closest?.('button,.preview-pane-caption')) return;
     if (!event.deltaY || Math.abs(event.deltaX || 0) > Math.abs(event.deltaY)) return;
     event.preventDefault(); event.stopPropagation();
@@ -2701,12 +2709,11 @@ window.monitorArtifactsRenderMixin = {
   },
 
   startPreviewPan(event) {
-    if (this.previewCompareActive) return;
+    const viewport = event?.currentTarget;
+    if (!viewport || event.button !== 0 || event.target?.closest?.('button')
+        || (viewport.scrollWidth <= viewport.clientWidth + 1 && viewport.scrollHeight <= viewport.clientHeight + 1)) return;
     this._cancelPreviewReset();
     this.stopPreviewPan();
-    const viewport = event.currentTarget;
-    if (event.button !== 0 || event.target.closest?.('button')
-        || (viewport.scrollWidth <= viewport.clientWidth + 1 && viewport.scrollHeight <= viewport.clientHeight + 1)) return;
     window.AnimaUI?.settleDialog?.(viewport);
     const rect = viewport.getBoundingClientRect();
     this._previewPanRatio = viewport.offsetWidth && rect.width ? rect.width / viewport.offsetWidth : 1;
@@ -2748,7 +2755,7 @@ window.monitorArtifactsRenderMixin = {
   },
 
   _previewPaneImageEventsHtml() {
-    return ' :title="previewCompareActive ? t(\'monitor.sampleReorderHint\') : \'\'"'
+    return ' :title="previewCompareActive && previewViewAtFit() ? t(\'monitor.sampleReorderHint\') : \'\'"'
       + ' @pointerdown="startPreviewPaneDrag($event)" @pointermove="movePreviewPaneDrag($event)"'
       + ' @pointerup="endPreviewPaneDrag($event)" @pointercancel="cancelPreviewPaneDrag()" @lostpointercapture="cancelPreviewPaneDrag()"';
   },
@@ -2799,7 +2806,7 @@ window.monitorArtifactsRenderMixin = {
   },
 
   startPreviewPaneDrag(event) {
-    if (!this.previewCompareActive || event.button !== 0 || event.target.closest?.('button')) return;
+    if (!this.previewCompareActive || !this.previewViewAtFit() || event.button !== 0 || event.target.closest?.('button')) return;
     const pane = event.currentTarget.closest('.preview-lightbox-pane');
     const key = pane?.classList.contains('preview-current-pane') ? null : pane?.dataset.previewReferenceKey;
     if (!pane || key === undefined || (key === null && (this.previewComparisonWaiting || !this.canPinCurrentPreview()))) return;
@@ -3037,8 +3044,10 @@ window.monitorArtifactsRenderMixin = {
     const thumbLimit = tier > 320 ? 288 : tier === 320 ? 352 : 320;
     if (thumb && required <= thumbLimit) return thumb;
     const previewLimit = tier > 960 ? 864 : tier === 960 ? 1056 : 960;
-    if (thumb?.startsWith('/api/image-preview?') && required <= previewLimit) {
-      const url = new URL(thumb, window.location.href);
+    const previewPrefix = window.animaUrl('/api/image-preview?');
+    if (thumb && (thumb.startsWith(previewPrefix) || thumb.startsWith('/api/image-preview?')) && required <= previewLimit) {
+      const resolvedThumb = window.animaUrl(thumb);
+      const url = new URL(resolvedThumb, window.location.href);
       url.searchParams.set('variant', 'preview'); url.searchParams.delete('size');
       return url.pathname + url.search;
     }
@@ -3433,6 +3442,9 @@ window.monitorArtifactsRenderMixin = {
     const visibleFiles = this._visibleOutputFiles();
     const visibleCount = visibleFiles.length;
     const selectedCount = this.selectedOutputFiles.length;
+    const selectedBytes = selectedCount > 0 ? this.selectedOutputBytes : 0;
+    const deletableSelectedCount = (this.deletableSelectedOutputFiles ?? this.selectedOutputFiles).length;
+    const runActive = this._isOutputRunActive();
     const hiddenSelected = selectedCount - visibleFiles.filter(f => this.outputFilesSelected[f.path]).length;
     let html = '<div class="m-section m-outputs-section">';
     if (this.outputFilesLoading && !this.outputFiles.length && !this._outputFilesLoaded) {
@@ -3442,9 +3454,13 @@ window.monitorArtifactsRenderMixin = {
     html += this._monitorRefreshButtonHtml(t, 'output');
     html += '<div class="m-output-selection-tools">';
     if (selectedCount > 0) {
-      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + this.outputFiles.length;
+      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + this.outputFiles.length + ' · ' + this.esc(this._formatFileSize(selectedBytes));
       if (hiddenSelected > 0) html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
       html += '</span><button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">' + this.esc(t('clearSelection')) + '</button>';
+      if (!runActive) {
+        const deleteDisabled = this.outputFilesLoading || this.outputFilesDeleting || !deletableSelectedCount;
+        html += '<button type="button" id="outputDeleteSelected" class="btn btn-sm btn-secondary m-output-delete"' + (deleteDisabled ? ' disabled' : '') + ' @click="deleteSelectedOutputs()" :disabled="outputFilesLoading || outputFilesDeleting || !deletableSelectedOutputFiles.length">' + this.esc(t('deleteSelected')) + '</button>';
+      }
     }
     html += '<button type="button" id="outputDownload" class="btn btn-sm btn-primary m-output-download"' + (this.outputFilesLoading || !canUseFiles ? ' disabled' : '') + ' @click="' + (selectedCount ? 'downloadSelectedOutputs()' : 'downloadAllOutputs()') + '" :disabled="outputFilesLoading || ' + (!canUseFiles) + '"><span' + (selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadAll')) + '</span><span' + (!selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadSelected')) + '</span></button></div></div>';
     html += '<div class="m-view-actions m-output-toolbar-filters">';
@@ -3458,7 +3474,7 @@ window.monitorArtifactsRenderMixin = {
     });
     html += '</div>';
     html += '<button type="button" id="outputSelectVisible" class="btn btn-sm btn-secondary"' + (this.outputFilesLoading || !canUseFiles || !visibleCount ? ' disabled' : '') + ' @click="selectAllOutputFiles()" :disabled="outputFilesLoading || ' + (!canUseFiles || !visibleCount) + '">' + this.esc(t('selectVisible')) + '</button>';
-    if (d.artifact_dir) html += '<button type="button" class="btn btn-sm btn-secondary" @click="navigator.clipboard.writeText(currentArtifactData().artifact_dir).then(() => toast(t(\'common.copied\'))).catch(() => toast(t(\'common.failed\'), \'error\'))">' + this.esc(t('copyOutputPath')) + '</button>';
+    if (d.artifact_dir) html += '<button type="button" class="btn btn-sm btn-secondary" @click="copyToClipboard(currentArtifactData().artifact_dir).then(() => toast(t(\'common.copied\'))).catch(() => toast(t(\'common.failed\'), \'error\'))">' + this.esc(t('copyOutputPath')) + '</button>';
     html += '</div></div>';
     html += this._artifactLocationHtml(t, d);
 

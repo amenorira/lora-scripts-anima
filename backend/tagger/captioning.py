@@ -12,6 +12,7 @@ from PIL import Image
 
 from backend.tagger import api_engine
 from backend.tagger.errors import TaggerUserError
+from backend.training.config.storage_paths import resolve_training_path
 from backend.utils.file_io import atomic_write_text
 
 from tools import caption_images_moss as upstream
@@ -55,7 +56,7 @@ def validate_options(value: dict) -> dict:
         for key in ("knowledge_file", "prompt_file"):
             used = key == "knowledge_file" or options["prompt_source"] == "file"
             path = str(options[key]).strip() if used else ""
-            if path and not Path(path).expanduser().is_file():
+            if path and not resolve_training_path(path).is_file():
                 raise ValueError(f"File not found / 文件不存在: {key}")
         if options["prompt_source"] == "file" and not str(options["prompt_file"]).strip():
             raise ValueError("Select a prompt file / 请选择提示词文件")
@@ -66,7 +67,7 @@ def validate_options(value: dict) -> dict:
 
 def resolve_prompt(options: dict) -> str:
     if options.get("prompt_source") == "file":
-        return upstream.read_text(Path(options["prompt_file"]).expanduser())
+        return upstream.read_text(resolve_training_path(options["prompt_file"]))
     if options.get("prompt_source") == "text":
         return str(options["prompt_text"])
     return upstream.DEFAULT_PROMPT
@@ -91,7 +92,7 @@ def prepare_runtime(options: dict, root: Path) -> dict:
         return {"options": options, "loader": None, "template": ""}
     common = str(options["knowledge"])
     if options["knowledge_file"]:
-        common += "\n\n" + upstream.read_text(Path(options["knowledge_file"]).expanduser())
+        common += "\n\n" + upstream.read_text(resolve_training_path(options["knowledge_file"]))
     return {"options": options, "loader": upstream.KnowledgeLoader(root, common, options["dir_knowledge_name"], options["knowledge_suffix"]), "template": resolve_prompt(options)}
 
 
@@ -201,7 +202,7 @@ def read_result(sidecar: Path, image: Path) -> dict:
         raise ValueError(f"Invalid result JSON / 生成记录 JSON 无效: {sidecar.name}: {exc}") from exc
 
 
-def output_state(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> dict:
+def _output_state_with_sidecar(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> tuple[dict, dict]:
     # The workspace validates each distinct parent directory once per scan.
     # lstat detects links before following them; ordinary and missing outputs
     # need no expensive realpath walk on Windows.
@@ -222,7 +223,7 @@ def output_state(path: Path, options: dict, cached: dict | None = None, *, paren
             return False
     fingerprint = (stamp(output), stamp(sidecar), stamp(reference), tuple(options[key] for key in ("caption_extension", "sidecar_suffix", "reference_extension", "separator")))
     if cached and not cached.get("read_error") and cached.get("fingerprint") == fingerprint:
-        return cached
+        return cached, {}
     kind = "unreadable" if fingerprint[0] is False else "missing"
     if fingerprint[0]:
         try:
@@ -236,19 +237,25 @@ def output_state(path: Path, options: dict, cached: dict | None = None, *, paren
         return None if stamp is False else stamp is not None
     sidecar_valid = False
     sidecar_error = ""
+    sidecar_data: dict = {}
     if fingerprint[1]:
         try:
-            read_result(sidecar, path)
+            sidecar_data = read_result(sidecar, path)
             sidecar_valid = True
         except (ValueError, OSError) as exc:
             sidecar_error = str(exc)
             if isinstance(exc, OSError):
                 errors.append(str(exc))
-    return {"fingerprint": fingerprint, "has_caption": present(fingerprint[0]),
-            "has_sidecar": present(fingerprint[1]), "has_reference": present(fingerprint[2]),
-            "sidecar_valid": sidecar_valid, "sidecar_error": sidecar_error,
-            "caption_kind": kind, "updated_at": fingerprint[0][0] / 1e9 if fingerprint[0] else None,
-            **({"read_error": "\n".join(errors)} if errors else {})}
+    state = {"fingerprint": fingerprint, "has_caption": present(fingerprint[0]),
+             "has_sidecar": present(fingerprint[1]), "has_reference": present(fingerprint[2]),
+             "sidecar_valid": sidecar_valid, "sidecar_error": sidecar_error,
+             "caption_kind": kind, "updated_at": fingerprint[0][0] / 1e9 if fingerprint[0] else None,
+             **({"read_error": "\n".join(errors)} if errors else {})}
+    return state, sidecar_data
+
+
+def output_state(path: Path, options: dict, cached: dict | None = None, *, parent: Path | None = None) -> dict:
+    return _output_state_with_sidecar(path, options, cached, parent=parent)[0]
 
 
 def output_counts(states: list[dict]) -> dict:
@@ -320,7 +327,7 @@ def validate_output_targets(paths: list[Path], options: dict, states: list[dict]
     if requests:
         for key in ("knowledge_file", "prompt_file"):
             if options.get(key) and (key != "prompt_file" or options.get("prompt_source") == "file"):
-                protected.append(Path(options[key]).expanduser())
+                protected.append(resolve_training_path(options[key]))
         for path in requests:
             for name in (options.get("dir_knowledge_name"), path.stem + options["knowledge_suffix"] if options.get("knowledge_suffix") else ""):
                 if name:

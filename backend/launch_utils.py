@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import locale
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -23,9 +22,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from packaging.requirements import Requirement
-from packaging.version import Version
 
 from backend.log import log
+from backend.utils.file_io import existing_ancestor
 
 python_bin = sys.executable
 
@@ -339,6 +338,20 @@ def setup_onnxruntime(onnx_version: Optional[str] = None,
 
 # ── 启动编排 ─────────────────────────────────────────────
 
+# onnxruntime-gpu 由 setup_onnxruntime() 按当前 torch 的 CUDA 大版本单独管理，
+# 不在 check_requirements() 中按 requirements.txt 静态钉版覆盖，避免 CUDA 12 环境循环拉锯。
+_REQUIREMENTS_MANAGED_ELSEWHERE = frozenset({"onnxruntime-gpu", "onnxruntime"})
+
+
+def _requirement_name(line: str) -> str:
+    candidate = line.rsplit("/", 1)[-1]
+    try:
+        name = Requirement(candidate).name
+    except Exception:
+        name = re.split(r"[<>=!~\[\s;]", candidate)[0].strip()
+    return name.lower().replace("_", "-")
+
+
 def check_requirements() -> None:
     """对照 requirements.txt 补齐缺失依赖。"""
     req_file = Path(__file__).parents[1] / "requirements.txt"
@@ -349,7 +362,11 @@ def check_requirements() -> None:
     missing = []
     for raw_line in req_file.read_text(encoding="utf-8").splitlines():
         line = raw_line.split("#", 1)[0].strip()
-        if line and not is_installed(line):
+        if not line:
+            continue
+        if _requirement_name(line) in _REQUIREMENTS_MANAGED_ELSEWHERE:
+            continue
+        if not is_installed(line):
             missing.append(line)
 
     if not missing:
@@ -378,7 +395,8 @@ def prepare_environment(prepare_onnxruntime: bool = True) -> None:
     if not os.environ.get("PATH"):
         os.environ["PATH"] = str(Path(sys.executable).parent)
 
-    check_dirs(["config/autosave", "logs"])
+    from backend.constants import AUTOSAVE_DIR, LOGS_DIR
+    check_dirs([AUTOSAVE_DIR, LOGS_DIR])
 
     try:
         check_requirements()
@@ -422,31 +440,52 @@ def find_available_ports(port_init: int, port_range: int):
 _ENV_CHECKED = False
 
 
+def _check_mount_disk_space(label: str, path: Path, seen_devices: set[int]) -> Optional[int]:
+    """Check disk free space for a mount once per unique st_dev, logging warnings."""
+    try:
+        probe = existing_ancestor(path)
+        dev = os.stat(probe).st_dev
+    except OSError:
+        return None
+    if dev in seen_devices:
+        return None
+    seen_devices.add(dev)
+    try:
+        free_gb = shutil.disk_usage(probe).free // (1024 ** 3)
+    except OSError:
+        return None
+
+    scope_en = f" ({label}: {path})" if label != "workspace" else ""
+    scope_zh = f"（{label}: {path}）" if label != "workspace" else ""
+    if free_gb < 10:
+        log.error(
+            "Critically low disk space%s: %d GB free. Model downloads or checkpoints may fail; "
+            "free space before training. / 磁盘空间严重不足%s：仅剩 %d GB，模型下载或 checkpoint "
+            "保存可能失败，请先清理空间。",
+            scope_en, free_gb, scope_zh, free_gb,
+        )
+    elif free_gb < 30:
+        log.warning(
+            "Low disk space%s: %d GB free. Large model downloads and checkpoints need more room. / "
+            "磁盘空间偏低%s：仅剩 %d GB，大模型下载和 checkpoint 保存可能需要更多空间。",
+            scope_en, free_gb, scope_zh, free_gb,
+        )
+    else:
+        log.info("Disk free%s: %d GB / 磁盘剩余空间", scope_en, free_gb, extra={"console": False})
+    return free_gb
+
+
 def check_environment():
-    """检查启动关键的磁盘余量，返回可用 GiB（检查时只跑一次）。"""
+    """检查启动关键的磁盘余量（含独立挂载的 OUTPUT_DIR / SD_MODELS_DIR），返回可用 GiB（检查时只跑一次）。"""
     global _ENV_CHECKED
     if _ENV_CHECKED:
         return None
     _ENV_CHECKED = True
 
-    try:
-        free_gb = shutil.disk_usage(base_dir_path()).free // (1024 ** 3)
-    except OSError:
-        return None
+    from backend.constants import OUTPUT_DIR, SD_MODELS_DIR
 
-    if free_gb < 10:
-        log.error(
-            "Critically low disk space: %d GB free. Model downloads or checkpoints may fail; "
-            "free space before training. / 磁盘空间严重不足：仅剩 %d GB，模型下载或 checkpoint "
-            "保存可能失败，请先清理空间。",
-            free_gb, free_gb,
-        )
-    elif free_gb < 30:
-        log.warning(
-            "Low disk space: %d GB free. Large model downloads and checkpoints need more room. / "
-            "磁盘空间偏低：仅剩 %d GB，大模型下载和 checkpoint 保存可能需要更多空间。",
-            free_gb, free_gb,
-        )
-    else:
-        log.info("Disk free: %d GB / 磁盘剩余空间", free_gb, extra={"console": False})
-    return free_gb
+    seen_devices: set[int] = set()
+    base_free_gb = _check_mount_disk_space("workspace", base_dir_path(), seen_devices)
+    for label, path in (("output", OUTPUT_DIR), ("models", SD_MODELS_DIR)):
+        _check_mount_disk_space(label, path, seen_devices)
+    return base_free_gb

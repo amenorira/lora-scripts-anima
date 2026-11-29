@@ -15,6 +15,7 @@ window.environmentCoreMixin = {
 
   // ── Multi-core Registry State ───────────────────────
   trainingCores: null, trainingCoresError: null,
+  storageSpace: null,
 
   // ── Triton State ─────────────────────────────────────
   tritonStatus: null, tritonBusy: false, tritonError: null,
@@ -158,11 +159,7 @@ window.environmentCoreMixin = {
   // 复制日志到剪贴板（错误条"复制日志"按钮，xformers/Triton/模型通用）
   _envCopyLog(text) {
     const done = () => this.toast(this.t('environment.copied'), 'success');
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text || '').then(done, () => {});
-      }
-    } catch (_) {}
+    window.copyToClipboard(text || '').then(done, () => {});
   },
 
 };

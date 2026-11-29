@@ -16,6 +16,8 @@ const I18N = (() => {
   let _locale = 'en-US';
   let _messages = null;
   const _cache = {};    // locale → messages (loaded so far)
+  const _keyCache = new Map();
+  const _MISSING = Symbol('i18n.missing');
   const _pending = new Map();
   let _localeRequest = 0;
 
@@ -23,7 +25,8 @@ const I18N = (() => {
     if (_cache[locale]) return Promise.resolve(_cache[locale]);
     if (_pending.has(locale)) return _pending.get(locale);
     const request = (async () => {
-      const response = await fetch('/anima-ui/i18n/' + locale + '.json');
+      const url = '/anima-ui/i18n/' + locale + '.json';
+      const response = await fetch(window.animaUrl(url));
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const messages = await response.json();
       _cache[locale] = messages;
@@ -69,6 +72,7 @@ const I18N = (() => {
     }
     _locale = resolved;
     _messages = _cache[resolved] || null;
+    _keyCache.clear();
     document.documentElement.lang = resolved;
     return _locale;
   }
@@ -86,13 +90,18 @@ const I18N = (() => {
   function t(key, fallback) {
     if (!_messages) return fallback || key || '';
     if (key == null || typeof key !== 'string') return fallback || key || '';
-    const parts = key.split('.');
-    let val = _messages;
-    for (const p of parts) {
-      if (val == null || typeof val !== 'object') return fallback || key;
-      val = val[p];
+    let val = _keyCache.get(key);
+    if (val === undefined) {
+      const parts = key.split('.');
+      val = _messages;
+      for (const p of parts) {
+        if (val == null || typeof val !== 'object') { val = _MISSING; break; }
+        val = val[p];
+      }
+      if (val === undefined || val === null) val = _MISSING;
+      if (_keyCache.size < 4096) _keyCache.set(key, val);
     }
-    return (val !== undefined && val !== null) ? val : (fallback || key);
+    return val !== _MISSING ? val : (fallback || key);
   }
 
   /** Return the current locale code. */
@@ -114,6 +123,7 @@ const I18N = (() => {
     _locale = loc;
     localStorage.setItem('anima-locale', loc);
     _messages = _cache[loc] || _cache['en-US'] || null;
+    _keyCache.clear();
     document.documentElement.lang = loc;
     window.dispatchEvent(new CustomEvent('locale-changed', { detail: { locale: loc } }));
     return true;

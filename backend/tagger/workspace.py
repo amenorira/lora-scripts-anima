@@ -188,7 +188,7 @@ def _local_tags(model_id: str, image: Image.Image, options: dict, *, full_catego
     )
     add_model_tag = MODEL_SPEC_BY_ID[model_id].supports_model_tag and bool(options.get("add_model_tag", False))
     tags = Interrogator.postprocess_tags(
-        {key: list(values) for key, values in raw.items()},
+        raw,
         float(options.get("threshold", 0.35)),
         float(options.get("character_threshold", 0.6)),
         category_thresholds,
@@ -319,11 +319,7 @@ def _start_image_prefetch(paths: list[Path], skip_existing: bool, stop_event: th
                 image = None
                 if not existing:
                     with Image.open(path) as opened:
-                        alpha = opened.getchannel("A") if "A" in opened.getbands() else None
-                        source_has_transparency = bool(alpha and alpha.getextrema()[0] < 128)
                         image = opened.copy()
-                        image.info["source_has_transparency"] = source_has_transparency
-                        image.load()
                 if not _put((index, path, image, None, existing)):
                     return
             except Exception as exc:

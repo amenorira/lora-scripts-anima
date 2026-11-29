@@ -113,6 +113,40 @@
       return t1000 == null ? '—' : String(Math.round(t1000));
     },
 
+    _ddExcludedTimestepSvg(excluded, { patternId, toX, padL, plotW, lossTop, plotBottom, rectH }) {
+      const h = rectH.toFixed(1);
+      let shapes = '';
+      if (excluded.hasMax) {
+        const xBound = toX(excluded.maxT);
+        const w = Math.max(0, xBound - padL);
+        if (w > 1) {
+          shapes += `<rect class="m-dd-ts-excluded" x="${padL}" y="${lossTop}" width="${w.toFixed(1)}" height="${h}" fill="url(#${patternId})"/>`
+            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
+        }
+      }
+      if (excluded.hasMin) {
+        const xBound = toX(excluded.minT);
+        const w = Math.max(0, (padL + plotW) - xBound);
+        if (w > 1) {
+          shapes += `<rect class="m-dd-ts-excluded" x="${xBound.toFixed(1)}" y="${lossTop}" width="${w.toFixed(1)}" height="${h}" fill="url(#${patternId})"/>`
+            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
+        }
+      }
+      const pattern = `<pattern id="${patternId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`
+        + `<rect width="6" height="6" fill="var(--bg-sunken)" fill-opacity="0.34"/>`
+        + `<line x1="0" y1="0" x2="0" y2="6" stroke="var(--text-tertiary)" stroke-opacity="0.28" stroke-width="1.5"/>`
+        + `</pattern>`;
+      const group = shapes ? `<g class="m-dd-ts-excluded-group">${shapes}</g>` : '';
+      return { pattern, group };
+    },
+
+    _ddImageMatchesGroup(img, dim, key) {
+      if (dim === 'resolution') return (img.resolutions || [img.resolution]).includes(key);
+      if (dim === 'subset') return (img.subsets || [img.subset]).includes(key);
+      if (dim === 'directory') return (img.directory || '(root)') === key;
+      return false;
+    },
+
     _ddFormatResolution(value) {
       if (value == null || value === '') return '';
       return String(value).replace(/(\d+)\s*[xX×]\s*(\d+)/g, '$1 × $2');

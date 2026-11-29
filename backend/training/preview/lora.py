@@ -19,7 +19,6 @@ import json
 from pathlib import Path
 
 import torch
-from safetensors.torch import load_file
 
 from . import anima, moss_image
 from .adapters import PARTS, PreviewLoRAError, parse_adapter
@@ -162,12 +161,15 @@ class LoRAManager:
 
                 with safe_open(path, framework="pt", device="cpu") as file:
                     metadata = file.metadata() or {}
-                try:
-                    options = json.loads(metadata.get("ss_network_args", "{}"))
-                except (ValueError, TypeError) as exc:
-                    raise PreviewLoRAError(f"Invalid adapter metadata: {path}") from exc
-                self._options[path] = options if isinstance(options, dict) else {}
-                self._cache[path] = load_file(path, device="cpu")
+                    try:
+                        options = json.loads(metadata.get("ss_network_args", "{}"))
+                    except (ValueError, TypeError) as exc:
+                        raise PreviewLoRAError(f"Invalid adapter metadata: {path}") from exc
+                    self._options[path] = options if isinstance(options, dict) else {}
+                    self._cache[path] = (
+                        file.get_tensors() if hasattr(file, "get_tensors")
+                        else {k: file.get_tensor(k) for k in file.keys()}
+                    )
             else:
                 state = torch.load(path, map_location="cpu", weights_only=True)
                 if isinstance(state, dict) and "state_dict" in state:
@@ -303,14 +305,16 @@ class LoRAManager:
                     own_forward = module.__dict__.get("forward")
                     had_forward = "forward" in module.__dict__
 
-                    def make_forward(original, branches, module):
+                    has_weight_dependent = any(branch.depends_on_weight for branch in branches)
+
+                    def make_forward(original, branches, module, has_weight_dependent):
                         @functools.wraps(original)
                         def forward(x, *args, **kwargs):
                             output = original(x, *args, **kwargs)
                             try:
                                 with torch.autocast(device_type=x.device.type, enabled=False):
                                     source = x.float()
-                                    if any(branch.depends_on_weight for branch in branches):
+                                    if has_weight_dependent:
                                         delta = composed_output_delta(module, resident, source, training_weights)
                                     else:
                                         delta = None
@@ -329,7 +333,7 @@ class LoRAManager:
                         return forward
 
                     restores.append((module, had_forward, own_forward))
-                    module.forward = make_forward(original, branches, module)
+                    module.forward = make_forward(original, branches, module, has_weight_dependent)
                 yield
         finally:
             errors = []

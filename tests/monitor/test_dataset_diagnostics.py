@@ -1588,4 +1588,86 @@ class DatasetDiagnosticsTests(CrossDriveSandbox):
         self.assertNotEqual(ov2["revision"], ov1["revision"])
         self.assertEqual(state.edges_cache[("r1", "exclude")][2], (0.4, 0.8))
 
+    def test_compact_overview_delta_hover_detail_and_preview_fast_path(self):
+        ds_dir = self.root / "compact_ds"
+        ds_dir.mkdir(parents=True)
+        img_a = ds_dir / "a.png"
+        img_b = ds_dir / "b.png"
+        for p in (img_a, img_b):
+            Image.new("RGB", (32, 32), (80, 120, 160)).save(p)
+
+        lines = [json.dumps({"run_id": "r1", "ts": 1.0})]
+        step = 0
+        for epoch in range(1, 5):
+            step += 1
+            lines.append(json.dumps({
+                "step": step, "epoch": epoch, "image": str(img_a), "dataset": 0, "subset": 0,
+                "timestep": 0.5, "loss": 0.40, "width": 512, "height": 512, "batch_size": 2,
+            }))
+            lines.append(json.dumps({
+                "step": step, "epoch": epoch, "image": str(img_b), "dataset": 0, "subset": 0,
+                "timestep": 0.5, "loss": 0.20, "width": 512, "height": 512, "batch_size": 2,
+            }))
+        run = self._create_run("compact_run", loss_lines=lines)
+        rec = run_registry.load_run_record(run)
+
+        full_ov = dataset_diagnostics.analyze_dataset_diagnostics(rec, min_count=1)
+        compact_ov = dataset_diagnostics.analyze_dataset_diagnostics(rec, min_count=1, compact=True)
+        self.assertTrue(compact_ov["compact"])
+        self.assertFalse(compact_ov["image_meta_unchanged"])
+        self.assertIn("image_tables", compact_ov)
+        self.assertEqual(len(compact_ov["image_meta"]), 2)
+        self.assertEqual(len(compact_ov["by_image"]), 2)
+        meta_token = compact_ov["meta_token"]
+        self.assertTrue(meta_token)
+
+        # Append a step sampling only img_a -> img_b's residual still changes because global baseline shifted,
+        # while static metadata stays unchanged and is omitted when known_meta_token matches.
+        loss_path = run / "log" / ".run-control" / "loss.jsonl"
+        with loss_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "step": step + 1, "epoch": 5, "image": str(img_a), "dataset": 0, "subset": 0,
+                "timestep": 0.5, "loss": 0.90, "width": 512, "height": 512, "batch_size": 2,
+            }) + "\n")
+
+        delta_ov = dataset_diagnostics.analyze_dataset_diagnostics(
+            rec, min_count=1, compact=True, known_meta_token=meta_token,
+        )
+        self.assertTrue(delta_ov["compact"])
+        self.assertTrue(delta_ov["image_meta_unchanged"])
+        self.assertNotIn("image_tables", delta_ov)
+        self.assertNotIn("image_meta", delta_ov)
+        by_id_delta = {row[0]: row for row in delta_ov["by_image"]}
+        img_b_id = next(item["image_id"] for item in full_ov["by_image"] if item["name"] == "b.png")
+        img_b_prev_res = next(item["mean_residual"] for item in full_ov["by_image"] if item["name"] == "b.png")
+        self.assertLess(by_id_delta[img_b_id][4], img_b_prev_res)
+
+        # Hover detail mode strips modal-only sections and returns compact sample tuples + trajectory.
+        img_a_id = next(item["image_id"] for item in full_ov["by_image"] if item["name"] == "a.png")
+        hover_detail = dataset_diagnostics.read_dataset_diagnostic_image(
+            rec, image_id=img_a_id, min_count=1, include_local=False, include_profile=False, detail_mode="hover",
+        )
+        self.assertTrue(hover_detail["compact_hover"])
+        self.assertTrue(len(hover_detail["trajectory"]) >= 2)
+        self.assertEqual(len(hover_detail["samples"]), 5)
+        self.assertIsInstance(hover_detail["samples"][0], list)
+        for omitted in ("image", "epoch_series", "subset_meta", "caption", "file_info", "sampling_config", "thresholds"):
+            self.assertNotIn(omitted, hover_detail)
+
+        # resolve_loss_sample_image skips state.sync() when image_id is already cached and file is untouched.
+        state = dataset_diagnostics._get_loss_state(loss_path)
+        with patch.object(state, "sync", wraps=state.sync) as sync_spy:
+            resolved = dataset_diagnostics.resolve_loss_sample_image(rec["run_dir"], img_a_id)
+            self.assertEqual(resolved, img_a.resolve())
+            self.assertEqual(sync_spy.call_count, 0)
+
+        # Truncating loss.jsonl to remove img_b forces sync and rejects img_b.
+        loss_path.write_text(
+            json.dumps({"run_id": "r2", "ts": 2.0}) + "\n"
+            + json.dumps({"step": 1, "epoch": 1, "image": str(img_a), "timestep": 0.5, "loss": 0.3}) + "\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(dataset_diagnostics.resolve_loss_sample_image(rec["run_dir"], img_b_id))
+
+
 

@@ -43,11 +43,33 @@ async def build_live_monitor_snapshot(
     artifact_path = Path(record["artifact_path"]) if record else None
 
     # A restarted backend must not revive an unowned run from disk.
-    tb_loss = await asyncio.to_thread(
-        read_tensorboard_loss,
-        downsample_to=500,
-        run_dir=str(run_path),
-    ) if detail and run_path else []
+    active_status = active.get("status", "UNKNOWN") if active else ""
+    effective_preview_limit = 0 if preview_limit == 0 else max(1, min(preview_limit, 300))
+    need_active_detail = bool(active and detail)
+
+    async def _noop(value):
+        return value
+
+    (
+        tb_loss,
+        has_diag,
+        output_summary,
+        train_config,
+        previews,
+        log_progress,
+    ) = await asyncio.gather(
+        asyncio.to_thread(read_tensorboard_loss, downsample_to=500, run_dir=str(run_path)) if detail and run_path else _noop([]),
+        asyncio.to_thread(has_dataset_diagnostics, run_path) if detail and run_path else _noop(False),
+        asyncio.to_thread(read_output_summary, str(artifact_path)) if need_active_detail and record and record["artifact_available"] else _noop(None),
+        asyncio.to_thread(read_run_config, run_path) if need_active_detail and run_path else _noop({}),
+        asyncio.to_thread(
+            newest_previews,
+            str(artifact_path) if record and record["artifact_available"] else None,
+            effective_preview_limit, False, record["run_dir"] if record else "",
+        ) if need_active_detail else _noop(None),
+        asyncio.to_thread(read_run_log_progress, run_path, 500) if need_active_detail and active_status == "RUNNING" and run_path else _noop(None),
+    )
+
     result = {
         "gpu": None, "system": None, "tensorboard_loss": tb_loss, "detail": detail,
         "state": "IDLE", "state_label": "Idle / 空闲",
@@ -61,13 +83,12 @@ async def build_live_monitor_snapshot(
         "artifact_external": bool(record and record["artifact_external"]),
         "preview_enabled": record["preview_enabled"] if record else None,
         "log_timestep_loss": (record.get("extra") or {}).get("log_timestep_loss") if record else None,
-        "has_dataset_diagnostics": await asyncio.to_thread(has_dataset_diagnostics, run_path) if detail and run_path else False,
+        "has_dataset_diagnostics": has_diag,
         "log_total": 0, "output_count": 0,
     }
     if not active:
         return result
 
-    active_status = active.get("status", "UNKNOWN")
     result["active_task"] = active
     result["state"] = active_status
     result["state_label"] = STATE_LABELS.get(active_status, active_status)
@@ -75,18 +96,12 @@ async def build_live_monitor_snapshot(
     if not detail:
         return result
 
-    if record and record["artifact_available"]:
-        result["output_count"] = (await asyncio.to_thread(read_output_summary, str(artifact_path)))["count"]
-    train_config = await asyncio.to_thread(read_run_config, run_path) if run_path else {}
+    if output_summary is not None:
+        result["output_count"] = output_summary["count"]
     # Zero explicitly requests all compact metadata; image bytes load separately.
-    effective_preview_limit = 0 if preview_limit == 0 else max(1, min(preview_limit, 300))
-    result["previews"] = await asyncio.to_thread(
-        newest_previews,
-        str(artifact_path) if record and record["artifact_available"] else None,
-        effective_preview_limit, False, record["run_dir"] if record else "",
-    )
+    result["previews"] = previews
     result["training_profile"] = train_config.get("model_train_type") or ((record or {}).get("extra") or {}).get("profile_id", "")
     result["train_params"] = extract_train_params(train_config, result["training_profile"])
-    if active_status == "RUNNING" and run_path:
-        result.update(await asyncio.to_thread(read_run_log_progress, run_path, 500))
+    if log_progress is not None:
+        result.update(log_progress)
     return result

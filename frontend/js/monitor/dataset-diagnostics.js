@@ -70,6 +70,8 @@
     _datasetDiagQueryKey: '',
     _datasetDiagRequestedRunId: '',
     _datasetDiagPayloadRevision: '',
+    _datasetDiagMetaToken: '',
+    _datasetDiagImageMetaMap: null,
     _datasetDiagSnapshotVersion: 0,
     _datasetDiagUpdatedIds: null,
     _datasetDiagUpdatePulseSeq: 0,
@@ -122,9 +124,15 @@
     _datasetDiagImgSeq: 0,
     _datasetDiagModalController: null,
     _datasetDiagDetailCache: null,
+    _datasetDiagStaleDetailCache: null,
     _datasetDiagLightCacheKeys: null,
+    _datasetDiagPreviewRetryTimer: 0,
+    _datasetDiagPreviewMismatchKey: '',
+    _datasetDiagLastMismatchSyncAt: 0,
+    _datasetDiagLastMismatchSyncRev: '',
     _datasetDiagNeighborPrefetchTimer: 0,
     _datasetDiagNeighborControllers: null,
+    _datasetDiagNeighborImgPreloads: null,
     _datasetDiagOpenObserver: null,
     _datasetDiagViewport: null,
     _datasetDiagViewportState: null,
@@ -154,6 +162,8 @@
       this._datasetDiagQueryKey = '';
       this._datasetDiagRequestedRunId = '';
       this._datasetDiagPayloadRevision = '';
+      this._datasetDiagMetaToken = '';
+      this._datasetDiagImageMetaMap = null;
       this._datasetDiagSnapshotVersion++;
       this._datasetDiagUpdatedIds = null;
       this._datasetDiagUpdatePulseSeq = 0;
@@ -179,7 +189,11 @@
       this.datasetDiagSort = 'residual_desc';
       this.datasetDiagDisplayLimit = 120;
       if (this._datasetDiagDetailCache) this._datasetDiagDetailCache.clear();
+      if (this._datasetDiagStaleDetailCache) this._datasetDiagStaleDetailCache.clear();
       if (this._datasetDiagLightCacheKeys) this._datasetDiagLightCacheKeys.clear();
+      this._datasetDiagPreviewMismatchKey = '';
+      this._datasetDiagLastMismatchSyncAt = 0;
+      this._datasetDiagLastMismatchSyncRev = '';
       this.closeDatasetDiagModal();
     },
 
@@ -217,11 +231,151 @@
         this._stopDatasetDiagPolling();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        this._stopDatasetDiagPolling();
+        this._datasetDiagNeedsRefresh = true;
+        return;
+      }
       if (this._datasetDiagPollTimer || this._datasetDiagRequest) return;
       this._datasetDiagPollTimer = setTimeout(() => {
         this._datasetDiagPollTimer = null;
-        if (canPoll()) void this.loadDatasetDiagnostics({ silent: true });
+        if (!canPoll()) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          this._datasetDiagNeedsRefresh = true;
+          return;
+        }
+        void this.loadDatasetDiagnostics({ silent: true });
       }, 6000);
+    },
+
+    _handleDatasetDiagVisibilityChange() {
+      const isHidden = typeof document !== 'undefined' && Boolean(document.hidden);
+      const isDatasetLiveView = !this.selectedRunDir && this.currentRoute === 'monitor-dashboard'
+        && this.monitorTab === 'dataset' && Boolean(this._datasetDiagSource().key);
+      if (isHidden) {
+        if (isDatasetLiveView && this._datasetDiagTrainingActive()) {
+          this._stopDatasetDiagPolling();
+          this._datasetDiagNeedsRefresh = true;
+        }
+        return;
+      }
+      if (!isDatasetLiveView) return;
+      if (this._datasetDiagNeedsRefresh && !this._datasetDiagRequest) {
+        this._datasetDiagNeedsRefresh = false;
+        void this.loadDatasetDiagnostics({ silent: true });
+      } else if (this._datasetDiagTrainingActive()) {
+        this._syncDatasetDiagPolling();
+      }
+    },
+
+    _hydrateDatasetDiagOverview(rawData) {
+      if (!rawData || typeof rawData !== 'object' || !rawData.compact || !Array.isArray(rawData.by_image)) {
+        if (rawData && typeof rawData === 'object' && !rawData.unchanged) {
+          this._datasetDiagMetaToken = '';
+          this._datasetDiagImageMetaMap = null;
+        }
+        return rawData;
+      }
+      let metaMap = this._datasetDiagImageMetaMap;
+      if (!rawData.image_meta_unchanged) {
+        const tables = rawData.image_tables || {};
+        const dirs = Array.isArray(tables.dirs) ? tables.dirs : [];
+        const subLabels = Array.isArray(tables.sub_labels) ? tables.sub_labels : [];
+        const resTable = Array.isArray(tables.res) ? tables.res : [];
+        const subTable = Array.isArray(tables.subs) ? tables.subs : [];
+        const encodedRunDir = String(tables.preview_run_dir || '');
+        const metaRows = Array.isArray(rawData.image_meta) ? rawData.image_meta : [];
+        metaMap = new Map();
+        for (let i = 0; i < rawData.by_image.length; i++) {
+          const dyn = rawData.by_image[i];
+          const meta = metaRows[i];
+          if (!Array.isArray(dyn) || !Array.isArray(meta)) continue;
+          const imageId = String(dyn[0] || '');
+          const name = String(meta[0] || '');
+          const dirPair = dirs[meta[1]] || ['', '(root)'];
+          const directory = String(dirPair[0] || '');
+          const dirLabel = String(dirPair[1] || '(root)');
+          const resolution = String(resTable[meta[2]] || '');
+          const subset = String(subTable[meta[3]] || '');
+          const subsetLabel = String(subLabels[meta[4]] || '');
+          const regCode = meta[5];
+          const isReg = regCode === 1 ? true : (regCode === 0 ? false : null);
+          const thumbV = meta[6];
+          const extraRes = Array.isArray(meta[7]) ? meta[7].map(idx => String(resTable[idx] || '')) : [resolution];
+          const extraSub = Array.isArray(meta[8]) ? meta[8].map(idx => String(subTable[idx] || '')) : [subset];
+          const rawImage = typeof meta[9] === 'string'
+            ? meta[9]
+            : (directory ? `${directory}/${name}` : name);
+          let thumbUrl = '';
+          let previewUrl = '';
+          if (encodedRunDir && thumbV) {
+            const suffix = `${imageId}&run_dir=${encodedRunDir}` + (typeof thumbV === 'string' ? `&v=${thumbV}` : '');
+            const toUrl = typeof window?.animaUrl === 'function' ? window.animaUrl : (p => p);
+            thumbUrl = toUrl(`/api/image-preview?scope=loss_sample&variant=thumb&path=${suffix}`);
+            previewUrl = toUrl(`/api/image-preview?scope=loss_sample&variant=preview&path=${suffix}`);
+          }
+          metaMap.set(imageId, {
+            image_id: imageId,
+            image: rawImage,
+            name,
+            directory,
+            dir_label: dirLabel,
+            resolution,
+            resolutions: extraRes,
+            subset,
+            subsets: extraSub,
+            subset_label: subsetLabel,
+            is_reg: isReg,
+            thumb_url: thumbUrl,
+            preview_url: previewUrl,
+          });
+        }
+        this._datasetDiagImageMetaMap = metaMap;
+        this._datasetDiagMetaToken = String(rawData.meta_token || '');
+      }
+      if (!metaMap) return null;
+      const hydrated = [];
+      for (const dyn of rawData.by_image) {
+        if (!Array.isArray(dyn)) {
+          hydrated.push(dyn);
+          continue;
+        }
+        const imageId = String(dyn[0] || '');
+        const meta = metaMap.get(imageId);
+        if (!meta) return null;
+        const compactZones = dyn[10];
+        const noiseZones = { low: null, mid: null, high: null };
+        if (compactZones && typeof compactZones === 'object') {
+          for (const key of ['low', 'mid', 'high']) {
+            const z = compactZones[key];
+            if (Array.isArray(z)) {
+              noiseZones[key] = {
+                count: z[0],
+                comparable_count: z[1],
+                mean_loss: z[2],
+                mean_residual: z[3],
+              };
+            }
+          }
+        }
+        hydrated.push({
+          ...meta,
+          count: dyn[1],
+          comparable_count: dyn[2],
+          mean_loss: dyn[3],
+          mean_residual: dyn[4],
+          non_finite_count: dyn[5],
+          epochs: dyn[6],
+          slope: dyn[7],
+          converging_slope: dyn[8],
+          status: dyn[9],
+          noise_zones: noiseZones,
+        });
+      }
+      const next = { ...rawData, by_image: hydrated };
+      delete next.image_tables;
+      delete next.image_meta;
+      return next;
     },
 
     refreshDatasetDiagnostics() {
@@ -280,6 +434,7 @@
           min_count: String(request.minCount),
           bins: '10',
           reg_mode: request.regMode || 'exclude',
+          compact: '1',
         });
         if (source.runDir) params.set('run_dir', source.runDir);
         if (source.taskId) params.set('task_id', source.taskId);
@@ -287,8 +442,12 @@
         if (options.refreshLocal) params.set('refresh_local', 'true');
         else if (this._datasetDiagQueryKey === request.key && this._datasetDiagPayloadRevision) {
           params.set('known_revision', this._datasetDiagPayloadRevision);
+          if (this._datasetDiagMetaToken && this._datasetDiagImageMetaMap?.size) {
+            params.set('known_meta_token', this._datasetDiagMetaToken);
+          }
         }
-        const resp = await fetch('/api/monitor/dataset-diagnostics?' + params.toString(), {
+        const diagUrl = '/api/monitor/dataset-diagnostics?' + params.toString();
+        const resp = await fetch(window.animaUrl(diagUrl), {
           cache: 'no-store', signal: request.controller.signal,
         });
         const body = await resp.json();
@@ -304,12 +463,21 @@
           return;
         }
 
-        const data = body.data;
+        const rawData = body.data;
         repaint ||= !!this.datasetDiagError;
         this.datasetDiagError = '';
-        if (data.unchanged) {
+        if (rawData.unchanged) {
           if (options.refreshLocal && (this.datasetDiagModalOpen || this._datasetDiagModalOpening)) {
             void this.loadDatasetDiagImageDetail(this.datasetDiagModalImageId, true, false);
+          }
+          return;
+        }
+        const data = this._hydrateDatasetDiagOverview(rawData);
+        if (!data) {
+          this._datasetDiagMetaToken = '';
+          this._datasetDiagImageMetaMap = null;
+          if (!options._metaRetried) {
+            void this.loadDatasetDiagnostics({ ...options, force: true, _metaRetried: true });
           }
           return;
         }
@@ -331,14 +499,21 @@
         this._datasetDiagRequestedRunId = request.runId;
         this.datasetDiagMinCount = request.minCount;
         this._datasetDiagPayloadRevision = String(data.revision || '');
+        if (this._datasetDiagLastMismatchSyncRev && this._datasetDiagLastMismatchSyncRev === this._datasetDiagPayloadRevision) {
+          this._datasetDiagLastMismatchSyncRev = '';
+        }
         this.datasetDiagData = data;
         this.datasetDiagEffectiveRegMode = ['exclude', 'only', 'all'].includes(data.reg_mode) ? data.reg_mode : '';
         this._datasetDiagQueryKey = request.key;
         this._datasetDiagUpdatedIds = updatedIds;
         if (updatedIds?.size) this._datasetDiagUpdatePulseSeq++;
         this._datasetDiagSnapshotVersion++;
+        this._datasetDiagPreviewMismatchKey = '';
         this._datasetDiagDetailCache?.clear();
         this._datasetDiagLightCacheKeys?.clear();
+        if (segmentChanged || queryChanged) {
+          this._datasetDiagStaleDetailCache?.clear();
+        }
         this._datasetDiagContextFilterCache = null;
         this._datasetDiagImageFilterCache = null;
         this._datasetDiagFolderLabelsCache = null;
@@ -719,9 +894,10 @@
 
     clearDatasetDiagPreview() {
       this._cancelDatasetDiagPreviewClear();
-      this._cancelDatasetDiagPreviewFetch();
       if (!this._datasetDiagHoverPreview) return;
       this._datasetDiagHoverPreview = null;
+      if (this._datasetDiagActiveDotId) this._prefetchDatasetDiagPreviewDetail(this._datasetDiagActiveDotId);
+      else this._cancelDatasetDiagPreviewFetch();
       this._syncDatasetDiagScatterFilter?.(null, { skipReorder: true });
       this._syncDatasetDiagNoiseOverlay?.();
       this._syncDatasetDiagScatterTrajectory?.();
@@ -842,10 +1018,6 @@
       writeStoredGroupByFolder(next);
       this.datasetDiagDisplayLimit = 120;
       this.renderDashboard?.();
-    },
-
-    toggleDatasetDiagGroupByFolder() {
-      this.setDatasetDiagGroupByFolder(!this.datasetDiagGroupByFolder);
     },
 
     toggleDatasetDiagFolderCollapsed(dirKey) {
@@ -1224,6 +1396,44 @@
       ]);
     },
 
+    _datasetDiagStaleDetailKey(source, imageId) {
+      const runId = this.datasetDiagRunId || this.datasetDiagData?.run_id || '';
+      return JSON.stringify([
+        source.key, runId, this.datasetDiagMinCount, this._datasetDiagEffectiveRegMode(), imageId,
+      ]);
+    },
+
+    _datasetDiagStoreStaleDetail(source, imageId, detail) {
+      if (!source?.key || !imageId || !detail) return;
+      if (!this._datasetDiagStaleDetailCache) this._datasetDiagStaleDetailCache = new Map();
+      const key = this._datasetDiagStaleDetailKey(source, imageId);
+      if (this._datasetDiagStaleDetailCache.has(key)) this._datasetDiagStaleDetailCache.delete(key);
+      this._datasetDiagStaleDetailCache.set(key, detail);
+      while (this._datasetDiagStaleDetailCache.size > 40) {
+        const evicted = this._datasetDiagStaleDetailCache.keys().next().value;
+        this._datasetDiagStaleDetailCache.delete(evicted);
+      }
+    },
+
+    _datasetDiagFallbackDetail(source, imageId) {
+      if (!source?.key || !imageId || !this._datasetDiagStaleDetailCache) return null;
+      return this._datasetDiagStaleDetailCache.get(this._datasetDiagStaleDetailKey(source, imageId)) || null;
+    },
+
+    _hydrateDatasetDiagPreviewDetail(detail) {
+      if (!detail || typeof detail !== 'object' || !detail.compact_hover) return detail;
+      const rawSamples = Array.isArray(detail.samples) ? detail.samples : [];
+      const samples = rawSamples.map(item => (Array.isArray(item)
+        ? {
+          timestep: item[0],
+          loss: item[1],
+          residual: item[2],
+          non_finite: Boolean(item[3]),
+        }
+        : item));
+      return { ...detail, samples };
+    },
+
     // ── Modal Management ──────────────────────────────────────────────────────
     _datasetDiagDetailSignature(detail) {
       if (!detail) return '';
@@ -1532,6 +1742,18 @@
         }
         this._datasetDiagNeighborControllers = null;
       }
+      if (this._datasetDiagNeighborImgPreloads) {
+        this._datasetDiagNeighborImgPreloads = null;
+      }
+    },
+
+    _datasetDiagHasOverviewProfile() {
+      const data = this.datasetDiagData;
+      return Boolean(
+        data?.available
+        && ((Array.isArray(data.timestep_profile?.bins) && data.timestep_profile.bins.length > 0)
+          || (Array.isArray(data.by_timestep) && data.by_timestep.length > 0))
+      );
     },
 
     _scheduleDatasetDiagNeighborPrefetch(imageId) {
@@ -1545,21 +1767,38 @@
       const idx = list.findIndex(item => item.image_id === imageId);
       if (idx < 0) return;
       const targets = [];
+      const previewUrls = [];
       for (const delta of [1, -1]) {
         const candidate = list[(idx + delta + list.length) % list.length];
         if (!candidate || candidate.image_id === imageId) continue;
+        if (candidate.preview_url && !previewUrls.includes(candidate.preview_url)) {
+          previewUrls.push(candidate.preview_url);
+        }
         const key = this._datasetDiagDetailCacheKey(source, candidate.image_id);
-        if (!this._datasetDiagDetailCache?.has(key) && !targets.some(t => t.imageId === candidate.image_id)) {
+        const hasFull = this._datasetDiagDetailCache?.has(key) && !this._datasetDiagLightCacheKeys?.has(key);
+        if (!hasFull && !targets.some(t => t.imageId === candidate.image_id)) {
           targets.push({ imageId: candidate.image_id, cacheKey: key });
         }
       }
-      if (!targets.length) return;
+      if (!targets.length && !previewUrls.length) return;
       const snapshotSeq = this._datasetDiagModalSeq;
       this._datasetDiagNeighborPrefetchTimer = setTimeout(() => {
         this._datasetDiagNeighborPrefetchTimer = 0;
         if (!this.datasetDiagModalOpen || snapshotSeq !== this._datasetDiagModalSeq) return;
+        if (previewUrls.length && typeof Image === 'function') {
+          const preloads = [];
+          for (const url of previewUrls) {
+            const img = new Image();
+            img.decoding = 'async';
+            img.src = url;
+            preloads.push(img);
+          }
+          this._datasetDiagNeighborImgPreloads = preloads;
+        }
+        if (!targets.length) return;
         const controllers = [];
         this._datasetDiagNeighborControllers = controllers;
+        const omitProfile = this._datasetDiagHasOverviewProfile();
         for (const target of targets) {
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
           if (controller) controllers.push(controller);
@@ -1569,11 +1808,13 @@
             bins: '10',
             reg_mode: this._datasetDiagEffectiveRegMode(),
           });
+          if (omitProfile) params.set('include_profile', 'false');
           if (source.runDir) params.set('run_dir', source.runDir);
           if (source.taskId) params.set('task_id', source.taskId);
           const runId = this.datasetDiagRunId || this.datasetDiagData?.run_id || '';
           if (runId) params.set('run_id', runId);
-          fetch('/api/monitor/dataset-diagnostics/image?' + params.toString(), {
+          const imgUrl = '/api/monitor/dataset-diagnostics/image?' + params.toString();
+          fetch(window.animaUrl(imgUrl), {
             cache: 'no-store',
             ...(controller ? { signal: controller.signal } : {}),
           })
@@ -1587,6 +1828,7 @@
                   if (!this._datasetDiagDetailCache) this._datasetDiagDetailCache = new Map();
                   this._datasetDiagDetailCache.set(target.cacheKey, body.data);
                   this._datasetDiagLightCacheKeys?.delete(target.cacheKey);
+                  this._datasetDiagStoreStaleDetail(source, target.imageId, body.data);
                   while (this._datasetDiagDetailCache.size > 40) {
                     const evicted = this._datasetDiagDetailCache.keys().next().value;
                     this._datasetDiagDetailCache.delete(evicted);
@@ -1635,12 +1877,14 @@
           bins: '10',
           reg_mode: this._datasetDiagEffectiveRegMode(),
         });
+        if (!refreshLocal && this._datasetDiagHasOverviewProfile()) params.set('include_profile', 'false');
         if (source.runDir) params.set('run_dir', source.runDir);
         if (source.taskId) params.set('task_id', source.taskId);
         const runId = this.datasetDiagRunId || this.datasetDiagData?.run_id || '';
         if (runId) params.set('run_id', runId);
         if (refreshLocal) params.set('refresh_local', 'true');
-        const resp = await fetch('/api/monitor/dataset-diagnostics/image?' + params.toString(), {
+        const detailUrl = '/api/monitor/dataset-diagnostics/image?' + params.toString();
+        const resp = await fetch(window.animaUrl(detailUrl), {
           cache: 'no-store', signal: controller.signal,
         });
         const body = await resp.json();
@@ -1651,6 +1895,7 @@
             this._datasetDiagDetailCache.set(cacheKey, body.data);
             this._datasetDiagLightCacheKeys?.delete(cacheKey);
           }
+          this._datasetDiagStoreStaleDetail(source, imageId, body.data);
           while (this._datasetDiagDetailCache.size > 40) {
             const evicted = this._datasetDiagDetailCache.keys().next().value;
             this._datasetDiagDetailCache.delete(evicted);
@@ -1690,6 +1935,10 @@
         clearTimeout(this._datasetDiagPreviewFetchTimer);
         this._datasetDiagPreviewFetchTimer = 0;
       }
+      if (this._datasetDiagPreviewRetryTimer) {
+        clearTimeout(this._datasetDiagPreviewRetryTimer);
+        this._datasetDiagPreviewRetryTimer = 0;
+      }
       if (this._datasetDiagPreviewFetchController) {
         this._datasetDiagPreviewFetchController.abort();
         this._datasetDiagPreviewFetchController = null;
@@ -1697,21 +1946,60 @@
       this._datasetDiagPreviewFetchKey = '';
     },
 
-    _prefetchDatasetDiagPreviewDetail(imageId) {
+    _datasetDiagIsPreviewTarget(imageId) {
+      if (!imageId) return false;
+      const previewId = this._datasetDiagHoverPreview?.kind === 'image' ? this._datasetDiagHoverPreview.imageId : '';
+      return this._datasetDiagActiveDotId === imageId
+        || this._datasetDiagPinnedDotId === imageId
+        || previewId === imageId;
+    },
+
+    _scheduleDatasetDiagPreviewRetry(source, imageId, cacheKey, attempt) {
+      if (attempt >= 2) return false;
+      if (!this._datasetDiagIsPreviewTarget(imageId)) return false;
+      if (this._datasetDiagSource().key !== source.key) return false;
+      if (this._datasetDiagDetailCacheKey(source, imageId) !== cacheKey) return false;
+      if (this._datasetDiagPreviewRetryTimer) {
+        clearTimeout(this._datasetDiagPreviewRetryTimer);
+        this._datasetDiagPreviewRetryTimer = 0;
+      }
+      const delayMs = attempt === 0 ? 400 : 1000;
+      this._datasetDiagPreviewFetchKey = cacheKey;
+      const retryTimer = setTimeout(() => {
+        if (this._datasetDiagPreviewRetryTimer === retryTimer) this._datasetDiagPreviewRetryTimer = 0;
+        if (!this._datasetDiagIsPreviewTarget(imageId)) {
+          if (this._datasetDiagPreviewFetchKey === cacheKey) this._datasetDiagPreviewFetchKey = '';
+          return;
+        }
+        if (this._datasetDiagSource().key !== source.key || this._datasetDiagDetailCacheKey(source, imageId) !== cacheKey) {
+          if (this._datasetDiagPreviewFetchKey === cacheKey) this._datasetDiagPreviewFetchKey = '';
+          return;
+        }
+        this._prefetchDatasetDiagPreviewDetail(imageId, attempt + 1);
+      }, delayMs);
+      this._datasetDiagPreviewRetryTimer = retryTimer;
+      return true;
+    },
+
+    _prefetchDatasetDiagPreviewDetail(imageId, attempt = 0) {
       const source = this._datasetDiagSource();
       if (!source.key || !imageId || typeof fetch !== 'function') return;
       const cacheKey = this._datasetDiagDetailCacheKey(source, imageId);
       if (this._datasetDiagDetailCache?.has(cacheKey)) return;
-      if (this._datasetDiagPreviewFetchKey === cacheKey && (this._datasetDiagPreviewFetchTimer || this._datasetDiagPreviewFetchController)) {
+      if (attempt === 0 && this._datasetDiagPreviewMismatchKey === cacheKey) return;
+      if (attempt === 0 && this._datasetDiagPreviewFetchKey === cacheKey
+        && (this._datasetDiagPreviewFetchTimer || this._datasetDiagPreviewFetchController || this._datasetDiagPreviewRetryTimer)) {
         return;
       }
       this._cancelDatasetDiagPreviewFetch();
       this._datasetDiagPreviewFetchKey = cacheKey;
+      const delayMs = attempt === 0 ? 50 : 0;
       const timer = setTimeout(async () => {
         if (this._datasetDiagPreviewFetchTimer === timer) this._datasetDiagPreviewFetchTimer = 0;
         if (this._datasetDiagPreviewFetchKey !== cacheKey || this._datasetDiagSource().key !== source.key) return;
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         this._datasetDiagPreviewFetchController = controller;
+        let shouldRetry = false;
         try {
           const params = new URLSearchParams({
             image_id: imageId,
@@ -1720,49 +2008,80 @@
             reg_mode: this._datasetDiagEffectiveRegMode(),
             include_local: 'false',
             include_profile: 'false',
+            detail_mode: 'hover',
           });
           if (source.runDir) params.set('run_dir', source.runDir);
           if (source.taskId) params.set('task_id', source.taskId);
           const runId = this.datasetDiagRunId || this.datasetDiagData?.run_id || '';
           if (runId) params.set('run_id', runId);
-          const resp = await fetch('/api/monitor/dataset-diagnostics/image?' + params.toString(), {
+          const previewImgUrl = '/api/monitor/dataset-diagnostics/image?' + params.toString();
+          const resp = await fetch(window.animaUrl(previewImgUrl), {
             cache: 'no-store',
             ...(controller ? { signal: controller.signal } : {}),
           });
-          const body = await resp.json();
-          if (this._datasetDiagPreviewFetchKey !== cacheKey || this._datasetDiagSource().key !== source.key) return;
-          if (resp.ok && body.status === 'success' && body.data) {
-            const revision = String(body.data.revision || '');
+          let body = null;
+          try {
+            body = await resp.json();
+          } catch (_) {
+            body = null;
+          }
+          if (controller?.signal.aborted || this._datasetDiagPreviewFetchController !== controller
+            || this._datasetDiagPreviewFetchKey !== cacheKey
+            || this._datasetDiagDetailCacheKey(this._datasetDiagSource(), imageId) !== cacheKey) return;
+          if (resp.ok && body?.status === 'success' && body.data) {
+            const detail = this._hydrateDatasetDiagPreviewDetail(body.data);
+            const revision = String(detail.revision || '');
+            this._datasetDiagStoreStaleDetail(source, imageId, detail);
             if (!revision || !this._datasetDiagPayloadRevision || revision === this._datasetDiagPayloadRevision) {
               if (!this._datasetDiagDetailCache) this._datasetDiagDetailCache = new Map();
               if (!this._datasetDiagDetailCache.has(cacheKey)) {
                 if (!this._datasetDiagLightCacheKeys) this._datasetDiagLightCacheKeys = new Set();
                 this._datasetDiagLightCacheKeys.add(cacheKey);
-                this._datasetDiagDetailCache.set(cacheKey, body.data);
+                this._datasetDiagDetailCache.set(cacheKey, detail);
                 while (this._datasetDiagDetailCache.size > 40) {
                   const evicted = this._datasetDiagDetailCache.keys().next().value;
                   this._datasetDiagDetailCache.delete(evicted);
                   this._datasetDiagLightCacheKeys?.delete(evicted);
                 }
               }
-              const previewId = this._datasetDiagHoverPreview?.kind === 'image' ? this._datasetDiagHoverPreview.imageId : '';
-              if (this._datasetDiagActiveDotId === imageId || this._datasetDiagPinnedDotId === imageId || previewId === imageId) {
-                this._syncDatasetDiagNoiseOverlay?.();
-                this._syncDatasetDiagScatterTrajectory?.();
+            } else {
+              // Detail revision is ahead of the overview: show it immediately via fallback cache
+              // and schedule a throttled silent overview sync so both converge.
+              this._datasetDiagPreviewMismatchKey = cacheKey;
+              const now = Date.now();
+              const canSync = !this._datasetDiagRequest
+                && !(typeof document !== 'undefined' && document.hidden)
+                && (revision !== this._datasetDiagLastMismatchSyncRev || (now - (this._datasetDiagLastMismatchSyncAt || 0)) >= 1500);
+              if (canSync) {
+                this._datasetDiagLastMismatchSyncAt = now;
+                this._datasetDiagLastMismatchSyncRev = revision;
+                void this.loadDatasetDiagnostics({ silent: true });
               }
             }
+            if (this._datasetDiagIsPreviewTarget(imageId)) {
+              this._syncDatasetDiagNoiseOverlay?.();
+              this._syncDatasetDiagScatterTrajectory?.();
+            }
+          } else if (resp.status >= 500 || resp.status === 429 || !resp.status) {
+            shouldRetry = true;
           }
         } catch (_) {
-          // Hover prefetch failures are benign; modal click will retry cleanly.
+          if (!controller?.signal.aborted && this._datasetDiagPreviewFetchController === controller
+            && this._datasetDiagPreviewFetchKey === cacheKey
+            && this._datasetDiagDetailCacheKey(this._datasetDiagSource(), imageId) === cacheKey) {
+            shouldRetry = true;
+          }
         } finally {
-          if (this._datasetDiagPreviewFetchController === controller) {
+          const isCurrentCtrl = this._datasetDiagPreviewFetchController === controller;
+          if (isCurrentCtrl) {
             this._datasetDiagPreviewFetchController = null;
           }
-          if (this._datasetDiagPreviewFetchKey === cacheKey) {
+          const retryScheduled = shouldRetry && this._scheduleDatasetDiagPreviewRetry(source, imageId, cacheKey, attempt);
+          if (isCurrentCtrl && !retryScheduled && this._datasetDiagPreviewFetchKey === cacheKey) {
             this._datasetDiagPreviewFetchKey = '';
           }
         }
-      }, 50);
+      }, delayMs);
       this._datasetDiagPreviewFetchTimer = timer;
     },
 

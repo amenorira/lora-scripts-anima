@@ -22,12 +22,12 @@ Tag Editor API 路由
 from __future__ import annotations
 
 import asyncio
-import io
-import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Query
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
+
+from backend.utils.zip_stream import streaming_zip_response
 
 from backend.tageditor.core import (
     resolve_dir, find_caption, read_tags, read_caption_snapshot, write_tags,
@@ -229,13 +229,10 @@ async def get_dataset_stats(dir: str = Query(""), recursive: bool = Query(True))
     if dir_path is None:
         return {"status": "error", "message": f"Directory does not exist / 目录不存在: {dir}"}
 
-    images = await asyncio.to_thread(get_cached_scan_images, dir_path, recursive)
+    images, tags_data = await asyncio.to_thread(get_cached_scan_dataset, dir_path, recursive)
     total = len(images)
     with_caption = sum(1 for i in images if i.get("has_caption"))
     without_caption = total - with_caption
-    all_tags: set[str] = set()
-    for img in images:
-        all_tags.update(tag_list(img.get("tags", "")))
 
     return {
         "status": "success",
@@ -243,7 +240,7 @@ async def get_dataset_stats(dir: str = Query(""), recursive: bool = Query(True))
             "total_images": total,
             "with_caption": with_caption,
             "without_caption": without_caption,
-            "unique_tags": len(all_tags),
+            "unique_tags": len(tags_data),
         }
     }
 
@@ -385,6 +382,8 @@ async def batch_edit_tags(data: dict):
     if error is not None:
         return error
 
+    fresh_scan = data.get("scope", "all") in {"selected", "filtered"}
+
     def _apply_batch() -> tuple[list[dict], list[str]]:
         changes = []
         operation_errors: list[str] = []
@@ -392,13 +391,17 @@ async def batch_edit_tags(data: dict):
             img_path_str = img.get("path", "")
             if not img_path_str:
                 continue
-            p = Path(img_path_str)
-            cap = find_caption(p) or p.with_suffix(".txt")
-            try:
-                tags, revision, _ = read_caption_snapshot(cap)
-            except (OSError, UnicodeError) as exc:
-                operation_errors.append(f"{img.get('name', '?')}: {exc}")
-                continue
+            if fresh_scan and "tags" in img and "caption_revision" in img:
+                tags = img["tags"]
+                revision = img["caption_revision"]
+            else:
+                p = Path(img_path_str)
+                cap = find_caption(p) or p.with_suffix(".txt")
+                try:
+                    tags, revision, _ = read_caption_snapshot(cap)
+                except (OSError, UnicodeError) as exc:
+                    operation_errors.append(f"{img.get('name', '?')}: {exc}")
+                    continue
             new_tags, operation_error = apply_operation(tags, operation, args)
             if operation_error:
                 operation_errors.append(f"{img.get('name', '?')}: {operation_error}")
@@ -433,15 +436,19 @@ async def preview_batch_edit(data: dict):
     if error is not None:
         return error
 
+    fresh_scan = data.get("scope", "all") in {"selected", "filtered"}
+
     def _build_preview() -> list[dict]:
         preview_items = []
         for img in target_images:
             cap_path = img.get("path", "")
             if not cap_path:
                 continue
-            p = Path(cap_path)
-            cap = find_caption(p) or p.with_suffix(".txt")
-            tags = read_tags(cap) if cap.exists() else ""
+            if fresh_scan and "tags" in img:
+                tags = img["tags"]
+            else:
+                cap = find_caption(Path(cap_path))
+                tags = read_tags(cap) if cap else ""
             new_tags, operation_error = apply_operation(tags, operation, args)
             if operation_error:
                 continue
@@ -482,57 +489,51 @@ async def restore_from_backup(data: dict):
 
 @router.get("/tageditor/download-zip")
 async def download_dataset_zip(dir: str = Query("")):
-    """下载数据集目录为 zip"""
+    """流式下载数据集目录为 zip（O(1) 内存，图片使用 ZIP_STORED，标注文本使用 DEFLATE）。"""
     if not dir:
         return {"status": "error", "message": "Dataset directory path required / 请指定数据集目录路径"}
 
     dir_path = resolve_dir(dir)
-    if not dir_path.exists():
+    if not dir_path.exists() or not dir_path.is_dir():
         return {"status": "error", "message": "Directory does not exist / 目录不存在"}
 
     dir_name = dir_path.name or "dataset"
 
-    files_to_zip: list[tuple[Path, str]] = []
-    for ext in IMAGE_EXTENSIONS:
-        for img in dir_path.rglob(f"*{ext}"):
-            if img.name.startswith("."):
+    def _collect_dataset_files(root: Path) -> list[tuple[Path, str]]:
+        resolved_root = root.resolve()
+        collected: list[tuple[Path, str]] = []
+        seen: set[str] = set()
+        for img in root.rglob("*"):
+            if img.suffix.lower() not in IMAGE_EXTENSIONS or img.name.startswith(".") or not img.is_file():
                 continue
             try:
-                arcname = str(img.relative_to(dir_path)).replace("\\", "/")
-            except ValueError:
-                arcname = img.name
-            files_to_zip.append((img, arcname))
+                resolved_img = img.resolve()
+                rel_parts = resolved_img.relative_to(resolved_root).parts
+            except (OSError, ValueError):
+                continue
+            if any(part.startswith((".", "__")) for part in rel_parts):
+                continue
+            arcname = "/".join(rel_parts)
+            if arcname not in seen:
+                seen.add(arcname)
+                collected.append((resolved_img, arcname))
             cap = find_caption(img)
-            if cap and cap.exists():
+            if cap:
                 try:
-                    cap_arc = str(cap.relative_to(dir_path)).replace("\\", "/")
-                except ValueError:
-                    cap_arc = cap.name
-                files_to_zip.append((cap, cap_arc))
+                    resolved_cap = cap.resolve()
+                    cap_parts = resolved_cap.relative_to(resolved_root).parts
+                except (OSError, ValueError):
+                    continue
+                if any(part.startswith((".", "__")) for part in cap_parts):
+                    continue
+                cap_arc = "/".join(cap_parts)
+                if cap_arc not in seen:
+                    seen.add(cap_arc)
+                    collected.append((resolved_cap, cap_arc))
+        return collected
 
-    import asyncio
-    import urllib.parse
-
-    def _write_zip():
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file_path, arcname in files_to_zip:
-                try:
-                    zf.write(file_path, arcname)
-                except FileNotFoundError:
-                    pass  # file deleted during zip building
-        buf.seek(0)
-        return buf
-
-    loop = asyncio.get_event_loop()
-    buf = await loop.run_in_executor(None, _write_zip)
-
-    # RFC 5987: URL-encode non-ASCII filename for Content-Disposition header
-    encoded_name = urllib.parse.quote(f"{dir_name}.zip")
-    return StreamingResponse(
-        buf, media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
-    )
+    files_to_zip = await asyncio.to_thread(_collect_dataset_files, dir_path)
+    return streaming_zip_response(files_to_zip, f"{dir_name}.zip", compress_text=True)
 
 
 @router.get("/tageditor/timeline")

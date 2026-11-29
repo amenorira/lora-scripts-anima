@@ -2,6 +2,7 @@
 import copy
 import os
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -12,7 +13,7 @@ from PIL import Image
 
 from backend.constants import REPO_ROOT
 from backend.tasks import tm, TaskStatus, kill_proc_tree
-from backend.utils.file_io import read_text
+from backend.utils.file_io import atomic_write_bytes, read_text
 from . import storage
 from .planning import CANDIDATE_HEADER, Settings, CaptionSelectionError, scan, identity, choose_output, make_items, extend_items, random_seed, actual_prompt, clean_caption, numbered_filename
 
@@ -301,10 +302,10 @@ def _launch(task, root, manifest):
     (root / ".cancel").unlink(missing_ok=True)
     manifest.update(task_id=task.task_id, status="created", phase="loading", worker=None, error="", updated_at=time.time())
     storage.save_manifest(root, manifest)
-    python = REPO_ROOT / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python = Path(sys.executable)
     try:
         if not python.is_file():
-            raise RuntimeError("Project venv is missing / 项目 venv 不存在")
+            raise RuntimeError("Python interpreter is missing / Python 解释器不存在")
         task.environ["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + task.environ.get("PYTHONPATH", "")
         task.environ["PYTHONUNBUFFERED"] = "1"
         task.configure_reserved([str(python), "-m", "backend.regularization.worker", "--run-dir", str(root)])
@@ -442,7 +443,7 @@ def cancel(task_id):
     current = summary(root)
     if current["status"] not in _ACTIVE:
         return current
-    storage.atomic_write(root / ".cancel", b"cancel")
+    atomic_write_bytes(root / ".cancel", b"cancel")
     def terminate_later():
         value = _tasks.get(task_id, {})
         task = value.get("task")

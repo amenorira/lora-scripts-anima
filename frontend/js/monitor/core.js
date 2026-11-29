@@ -113,18 +113,18 @@ window.monitorCoreMixin = {
   runDetailData: null,    // 历史训练详情缓存
   _runDetailRequestSeq: 0,
 
-  // ── 当前输出文件列表对应的 run 目录（live 用 monitorData.output_dir，历史用 selectedRunDir）──
+  // ── 当前输出文件列表对应的 run 目录（live 用 monitorData.run_dir / output_dir，历史用 selectedRunDir）──
   get currentOutputRunDir() {
     if (this.selectedRunDir) return this.selectedRunDir;
-    if (this.monitorData && (this.monitorData.run_dir || this.monitorData.output_dir)) {
-      // 规范化为正斜杠相对路径
-      let od = String(this.monitorData.run_dir || this.monitorData.output_dir).replace(/\\/g, '/').replace(/^\.\//, '');
-      // 排除 output 根目录这种回退值（必须是 run 子目录才返回，如 output/<name>_<ts>）
-      if (od && od !== 'output' && od !== './output' && od.indexOf('output/') === 0 && od.split('/').length >= 2) {
-        return od;
-      }
+    const raw = this.monitorData && (this.monitorData.run_dir || this.monitorData.output_dir);
+    if (!raw) return '';
+    // 规范化为正斜杠路径，兼容相对路径 output/<run> 及外部绝对路径（如 Google Drive / RunPod）
+    let od = String(raw).trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (od.length > 1) od = od.replace(/\/+$/, '');
+    if (!od || od === '.' || od === '/' || od === 'output' || od === './output' || /^[A-Za-z]:\/?$/.test(od)) {
+      return '';
     }
-    return '';
+    return od;
   },
 
   currentArtifactData() {
@@ -224,9 +224,14 @@ window.monitorCoreMixin = {
     let timeout, snapshot;
     try {
       const controller = new AbortController();
-      timeout = setTimeout(() => controller.abort(), 4000);
-      const url = '/api/realtime/state?hardware=' + !this.realtimeReady + (this.liveTaskId ? '&task_id=' + encodeURIComponent(this.liveTaskId) : '');
+      timeout = setTimeout(() => controller.abort(), 12000);
+      const rawUrl = '/api/realtime/state?hardware=' + !this.realtimeReady + (this.liveTaskId ? '&task_id=' + encodeURIComponent(this.liveTaskId) : '');
+      const url = window.animaUrl(rawUrl);
       const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      if (response.status === 401) {
+        this._handleRealtimeAuthRequired?.();
+        return;
+      }
       if (!response.ok) throw new Error('state request failed');
       const body = await response.json();
       if (body.status !== 'success' || !body.data) throw new Error('invalid state response');
@@ -523,7 +528,7 @@ window.monitorCoreMixin = {
     if (!['RUNNING', 'CREATED'].includes(prevState) || !outcomes[newState]) return;
     const msg = this.t(outcomes[newState]);
     this.toast(msg, newState === 'FAILED' ? 'error' : 'info');
-    if ('Notification' in window && Notification.permission === 'granted') {
+    if (this.desktopNotifications && 'Notification' in window && Notification.permission === 'granted') {
       new Notification('lora-scripts-anima', { body: msg });
     }
     const origTitle = document.title;
@@ -671,8 +676,9 @@ window.monitorCoreMixin = {
       && this.liveTaskBoundaryAt === boundary && this.currentOutputRunDir === runDir
       && (historical || this.realtimeInstanceId === instanceId);
     request.promise = (async () => {
-      const url = historical ? '/api/monitor/run-detail?run_dir=' + encodeURIComponent(runDir)
+      const rawUrl = historical ? '/api/monitor/run-detail?run_dir=' + encodeURIComponent(runDir)
         : '/api/realtime/monitor-detail';
+      const url = window.animaUrl(rawUrl);
       const timeout = historical ? null : setTimeout(() => request.controller.abort(), 10000);
       let body;
       try {

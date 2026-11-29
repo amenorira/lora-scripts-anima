@@ -190,6 +190,8 @@ window.tagEditorMixin = {
   _teInvalidateFilter() {
     this._teFilteredCacheKey = '';
     this._teCachedFiltered = null;
+    this._teCachedDirCountsFor = null;
+    this._teCachedDirCounts = null;
     this._teQuickCountNoTag = undefined;
     this._teQuickCountMod = undefined;
     this._teCachedSelectedStatsKey = '';
@@ -364,7 +366,14 @@ window.tagEditorMixin = {
 
   // ===== Download dataset =====
   tagEditorDownloadZip() {
-    window.open('/api/tageditor/download-zip?dir=' + encodeURIComponent(this.tagEditorDir), '_blank');
+    window.triggerSafeDownload('/api/tageditor/download-zip?dir=' + encodeURIComponent(this.tagEditorDir), {
+      frameId: 'tag-editor-zip-download-frame',
+      onError: result => {
+        this.toast(this.localizeApiError?.(result, 'common.requestFailed') || result?.message || this.t('common.requestFailed'), 'error', {
+          details: this.apiErrorDetails?.(result) || '',
+        });
+      },
+    });
   },
 
   // ===== Restore from .bak backup =====
@@ -525,11 +534,12 @@ window.tagEditorMixin = {
     this._teFlushAllPendingTextEdits();
     var filtered = this.tagEditorGetPaged();
     var sel = this.tagEditorSelected;
+    var selSet = new Set(sel);
     var visible = new Set(filtered.map(img => img.path));
     this.tagEditorSelected = sel.filter(path => !visible.has(path));
     for (var i = 0; i < filtered.length; i++) {
       var p = filtered[i].path;
-      if (sel.indexOf(p) === -1) this.tagEditorSelected.push(p);
+      if (!selSet.has(p)) this.tagEditorSelected.push(p);
     }
     this._teLastSelected = null;
     this._updateEditorPanel();

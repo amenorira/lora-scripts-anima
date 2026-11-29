@@ -1297,7 +1297,14 @@
 		"ddDoubleClickZoomHint": "ダブルクリックでフィット / 2× 切替",
 		"copy": "コピー",
 		"sampleAddToComparison": "比較に追加",
-		"confirmDeleteRunAction": "記録を削除"
+		"confirmDeleteRunAction": "記録を削除",
+		"deleteSelected": "選択を削除",
+		"deleteOutputsTitle": "選択した出力ファイルを削除",
+		"deleteOutputsMessage": "選択した {count} 件（合計 {size}）を完全に削除しますか？この操作は取り消せません。",
+		"deleteOutputsFiles": "削除対象ファイル",
+		"deleteOutputsDone": "{count} 件を削除し、{size} を解放しました",
+		"deleteOutputsFailed": "出力ファイルの削除に失敗しました",
+		"deleteOutputsRunning": "学習の実行中は出力ファイルを削除できません"
 	},
 	"section": {
 		"model": "モデルとデータセット",
@@ -1568,6 +1575,7 @@
 		"cache_latentsLocked": "ランダムトリミングが有効な間は、latent をキャッシュできません。",
 		"random_cropCacheDisabled": "ランダムトリミングを有効にし、メモリ・ディスクへの latent のキャッシュを無効にしました。",
 		"output_name": "モデルの保存名",
+		"outputNameCharacterError": "ファイル名には < > : \" / \\ | ? * や制御文字、および . や .. を使えません。",
 		"output_dir": "モデルの出力フォルダ",
 		"save_model_as": "モデルの保存形式",
 		"save_precision": "モデルの保存精度",
@@ -2205,7 +2213,6 @@
 		"medianLabel": "中央値：{value}",
 		"uniformWeighting": "均一な重み",
 		"open": "タイムステップ分布を表示",
-		"entryHint": "現在の設定が重視するノイズ域と、損失の重み付けを確認できます。",
 		"title": "学習タイムステップの分布",
 		"sampling": "サンプリング",
 		"weighting": "重み付けの方法",
@@ -2220,8 +2227,6 @@
 		"logitMean": "Logit の平均",
 		"logitStd": "Logit の標準偏差",
 		"modeScale": "Mode スケール",
-		"clean": "低ノイズ t≈0",
-		"noisy": "高ノイズ t≈1000",
 		"relativeDensity": "確率密度",
 		"densityValue": "確率密度：{value}",
 		"timestepValue": "t = {value}",
@@ -2262,7 +2267,6 @@
 		"title": "学習率の曲線プレビュー",
 		"optimizer": "オプティマイザ",
 		"scheduler": "スケジューラ",
-		"baseRate": "基本学習率",
 		"unetComponent": "UNet / DiT",
 		"textEncoderComponent": "テキストエンコーダ",
 		"totalSteps": "総ステップ数",
@@ -2519,6 +2523,7 @@
 		"viewGeneration": "生成状況を表示",
 		"backendDisconnected": "バックエンド未接続",
 		"backendDisconnectedToast": "バックエンドとの接続が切れました",
+		"backendAuthExpiredToast": "認証の有効期限が切れました。ページを再読み込みして再認証してください。",
 		"backendReconnectedToast": "バックエンドに再接続しました",
 		"backendDelayed": "リアルタイムデータに遅延があります",
 		"backendRestarted": "バックエンドが再起動し、実行中タスクの状態を更新しました",
@@ -2565,7 +2570,14 @@
 		"resetAllHint": "現在の学習種類を既定値に戻す",
 		"exportConfig": "エクスポート",
 		"exportConfigHint": "ポータブル YAML 設定をエクスポート",
-		"emptyParameterPreview": "プレビューできるパラメータがありません"
+		"emptyParameterPreview": "プレビューできるパラメータがありません",
+		"create": "作成",
+		"pickerNewFolder": "新規フォルダ",
+		"pickerNewFolderPlaceholder": "フォルダ名を入力…",
+		"pickerMkdirDone": "フォルダ {name} を作成しました",
+		"pickerMkdirFailed": "フォルダを作成できませんでした",
+		"resetAllConfirmTitle": "学習パラメータをリセット",
+		"resetAllConfirmMessage": "「{type}」のパラメータをすべて既定値に戻しますか？現在の変更は失われます。"
 	},
 	"tagger": {
 		"includeOutput": "含める",
@@ -3097,7 +3109,11 @@
 		"slowConnectionModeDefaultDesc": "手動で設定する前は、ブラウザが低速接続またはデータセーバーを報告した場合に自動で有効になります。",
 		"disableSlowConnectionTitle": "低速接続向けモードをオフにしますか？",
 		"disableSlowConnectionMessage": "同時に読み込むサンプル画像が増えます。低速・不安定な接続では、状態のリアルタイム更新や画面の応答が遅れる場合があります。",
-		"disableSlowConnectionConfirm": "オフにする"
+		"disableSlowConnectionConfirm": "オフにする",
+		"desktopNotifications": "学習完了時のブラウザ通知",
+		"desktopNotificationsDesc": "学習の完了・停止・失敗時にブラウザ通知を表示します。",
+		"desktopNotificationsUnsupported": "この環境ではブラウザ通知を利用できません。",
+		"desktopNotificationsDenied": "通知の権限が許可されていません。サイト設定で通知を許可してください。"
 	},
 	"environment": {
 		"fa": {
@@ -3262,7 +3278,8 @@
 			"accel": "高速化",
 			"core": "学習エンジン",
 			"models": "モデル",
-			"accelCount": "インストール済みまたは有効 {count} 件"
+			"accelCount": "インストール済みまたは有効 {count} 件",
+			"diskFree": "空き容量"
 		},
 		"envTabEnv": "実行環境",
 		"envTabModels": "モデル",
@@ -3297,10 +3314,12 @@
 			"kreaQuantizationNote": "ConvRot INT8 モデルでは「ConvRot INT8 ベース量子化」を有効にし、DiT FP8 動的量子化を無効にしてください。逆伝播精度は既定の bf16 のまま使えます。",
 			"kreaPreviewNote": "ConvRot INT8 学習では学習中のベースモデルでプレビューできます。8 ステップの Turbo プレビューには、下の Turbo LoRA をダウンロードして「サンプル生成用 Turbo LoRA」に指定し、Turbo DiT は空欄にしてください。",
 			"mossNote": "生成モデル・テキストエンコーダ・VAE をそれぞれ 1 つ選んでください。全種類のダウンロードは不要です。",
-			"mossTrainingNote": "LoRA 学習には Base を推奨します。",
+			"mossTrainingNote": "LoRA 学習には Base または Base Heal を推奨します（Heal は残差ストリームの外れ値を抑えて量子化を安定させつつ、Base に近い出力を保ちます）。",
 			"mossTokenizerNote": "トークナイザは初回利用時に OpenMOSS 公式リポジトリから取得します。",
 			"mossBaseBf16": "Base モデル · BF16、LoRA 学習のベースに",
 			"mossBaseInt8": "Base モデル · ConvRot INT8、VRAM 使用量を削減",
+			"mossHealBf16": "Base Heal 数値修復版 · BF16、残差ストリームの外れ値を抑制しつつ Base に近い出力を維持、LoRA 学習向け",
+			"mossHealInt8": "Base Heal 数値修復版 · ConvRot INT8、外れ値を抑制しつつ VRAM 使用量を削減",
 			"mossSftBf16": "SFT モデル · BF16、文字レイアウトを追加学習で改善",
 			"mossSftInt8": "SFT モデル · ConvRot INT8、VRAM 使用量を削減",
 			"mossTextBf16": "Qwen3.5-9B テキストエンコーダ · BF16、Base / SFT 共用",
@@ -3552,7 +3571,9 @@
 			"cacheInitializationFailed": "Krea 2 のキャッシュを初期化できませんでした。",
 			"previewConfigInvalid": "プレビューの設定が無効です。",
 			"samplePromptNotFound": "プレビュー用プロンプトのファイルが見つかりません：{path}"
-		}
+		},
+		"outputPathFreeSpace": "空き容量 {free}",
+		"outputPathFreeSpaceLow": "空き容量が少なくなっています（残り {free}）"
 	},
 	"home": {
 		"subtitle": "ローカル LoRA 学習ツール",

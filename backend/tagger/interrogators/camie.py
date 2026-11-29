@@ -21,6 +21,9 @@ from backend.tagger.interrogators.base import Interrogator, create_onnx_session
 from backend.tagger.tagger_download import tagger_hub_download
 from backend.log import log
 
+_CATEGORIES = ("rating", "general", "character", "copyright", "artist", "meta", "year")
+_NORM: Tuple[Any, Any] | None = None
+
 
 class CamieTaggerInterrogator(Interrogator):
     """Interrogator for Camais03/camie-tagger-v2 ONNX model."""
@@ -36,6 +39,8 @@ class CamieTaggerInterrogator(Interrogator):
         self.model_filename = model_filename
         self.metadata_filename = metadata_filename
         self.kwargs = kwargs
+        self._category_entries: Dict[str, Tuple[List[int], List[str]]] | None = None
+        self._category_entries_source: Tuple[Any, Any] | None = None
 
     def download(self) -> Tuple[Path, Path]:
         repo_id = self.kwargs.get("repo_id", "Camais03/camie-tagger-v2")
@@ -77,6 +82,7 @@ class CamieTaggerInterrogator(Interrogator):
 
         self.idx_to_tag = tag_mapping.get("idx_to_tag", {})
         self.tag_to_category = tag_mapping.get("tag_to_category", {})
+        self._build_category_entries()
 
         # 读取图像尺寸
         model_info = metadata.get("model_info", {})
@@ -88,6 +94,44 @@ class CamieTaggerInterrogator(Interrogator):
               f"Image size: {self.img_size} / 标签 {total_tags} 个，"
               f"分类 {len(set(self.tag_to_category.values()))} 类，图像尺寸 {self.img_size}")
 
+    def _build_category_entries(self) -> Dict[str, Tuple[List[int], List[str]]]:
+        idx_to_tag = getattr(self, "idx_to_tag", {})
+        tag_to_category = getattr(self, "tag_to_category", {})
+        indices_set: set[int] = set()
+        for key in idx_to_tag:
+            if isinstance(key, int) and not isinstance(key, bool):
+                if key >= 0:
+                    indices_set.add(key)
+            elif isinstance(key, str) and key.isascii() and key.isdigit():
+                idx = int(key)
+                if str(idx) == key:
+                    indices_set.add(idx)
+
+        buckets: Dict[str, Tuple[List[int], List[str]]] = {
+            cat: ([], []) for cat in _CATEGORIES
+        }
+        for idx in sorted(indices_set):
+            tag_name = idx_to_tag.get(str(idx))
+            if tag_name is None:
+                tag_name = idx_to_tag.get(idx)
+            if tag_name is None:
+                continue
+            category = tag_to_category.get(tag_name, "general")
+            if category not in buckets:
+                category = "general"
+            cat_indices, cat_names = buckets[category]
+            cat_indices.append(idx)
+            cat_names.append(tag_name)
+
+        self._category_entries = buckets
+        self._category_entries_source = (idx_to_tag, tag_to_category)
+        return buckets
+
+    def unload(self) -> bool:
+        self._category_entries = None
+        self._category_entries_source = None
+        return super().unload()
+
     def preprocess_image(self, image: Image.Image) -> Any:
         """
         Camie v2 预处理：
@@ -97,7 +141,17 @@ class CamieTaggerInterrogator(Interrogator):
         - ImageNet 归一化: mean=[0.485,0.456,0.406], std=[0.229,0.224,0.225]
         - 输出 CHW 格式，加 batch 维度
         """
+        global _NORM
         import numpy as np
+        norm = _NORM
+        if norm is None:
+            norm = (
+                np.array([0.485, 0.456, 0.406], dtype=np.float32),
+                np.array([0.229, 0.224, 0.225], dtype=np.float32),
+            )
+            _NORM = norm
+        mean, std = norm
+
         image = image.convert("RGB")
         w, h = image.size
         size = self.img_size
@@ -119,11 +173,11 @@ class CamieTaggerInterrogator(Interrogator):
         paste_y = (size - new_h) // 2
         new_image.paste(image, (paste_x, paste_y))
 
-        # 转 numpy 并归一化
-        data = np.array(new_image).astype(np.float32) / 255.0
-        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-        data = (data - mean) / std
+        # 转 numpy 并原地归一化
+        data = np.array(new_image, dtype=np.float32)
+        data /= 255.0
+        data -= mean
+        data /= std
 
         # HWC → CHW，加 batch 维度
         return data.transpose(2, 0, 1)[np.newaxis, :]
@@ -138,7 +192,7 @@ class CamieTaggerInterrogator(Interrogator):
         if not hasattr(self, "model") or self.model is None:
             self.load()
 
-        input_tensor = self.preprocess_image(image).astype(np.float32)
+        input_tensor = self.preprocess_image(image)
         input_name = self.model.get_inputs()[0].name
 
         outputs = self.model.run(None, {input_name: input_tensor})
@@ -155,35 +209,27 @@ class CamieTaggerInterrogator(Interrogator):
 
         probs = stable_sigmoid(logits[0])  # shape: (num_tags,)
 
+        cached_source = getattr(self, "_category_entries_source", None)
+        category_entries = getattr(self, "_category_entries", None)
+        if (
+            category_entries is None
+            or cached_source is None
+            or cached_source[0] is not self.idx_to_tag
+            or cached_source[1] is not self.tag_to_category
+        ):
+            category_entries = self._build_category_entries()
+
         # ── 按分类组织标签 ──────────────────────────────────
-        result = {
-            "rating": [],
-            "general": [],
-            "character": [],
-            "copyright": [],
-            "artist": [],
-            "meta": [],
-            "year": [],
-        }
-
-        for idx, prob in enumerate(probs):
-            idx_str = str(idx)
-            tag_name = self.idx_to_tag.get(idx_str)
-            if tag_name is None:
-                tag_name = self.idx_to_tag.get(idx)  # 尝试 int key
-            if tag_name is None:
-                continue
-
-            category = self.tag_to_category.get(tag_name, "general")
-
-            if category in result:
-                result[category].append((tag_name, float(prob)))
-            else:
-                # fallback
-                result["general"].append((tag_name, float(prob)))
-
-        # 每个分类内按置信度降序排列
-        for cat in result:
-            result[cat] = sorted(result[cat], key=lambda x: x[1], reverse=True)
+        prob_list = probs.tolist()
+        num_probs = len(prob_list)
+        result: Dict[str, List[Tuple[str, float]]] = {}
+        for cat, (indices, tag_names) in category_entries.items():
+            entries = [
+                (tag_name, prob_list[idx])
+                for idx, tag_name in zip(indices, tag_names)
+                if 0 <= idx < num_probs
+            ]
+            entries.sort(key=lambda x: x[1], reverse=True)
+            result[cat] = entries
 
         return result

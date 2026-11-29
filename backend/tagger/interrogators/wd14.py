@@ -33,6 +33,8 @@ class WaifuDiffusionInterrogator(Interrogator):
         self.model_path = model_path
         self.tags_path = tags_path
         self.kwargs = kwargs
+        self._tag_names: List[str] | None = None
+        self._tag_names_source = None
 
     def download(self) -> Tuple[Path, Path]:
         repo_id = self.kwargs['repo_id']
@@ -50,11 +52,18 @@ class WaifuDiffusionInterrogator(Interrogator):
         model_file, tags_file = self.download()
         self.model = create_onnx_session(model_file)
         self.tags = pd.read_csv(tags_file)
+        self._tag_names = self.tags["name"].tolist()
+        self._tag_names_source = self.tags
 
         device = "CUDA" if "CUDAExecutionProvider" in self.model.get_providers() else "CPU"
         log.info(f'Loaded {self.name} model from {model_file} (device: {device}) / 模型加载完成')
         if device == "CPU":
             log.info('  ⚠ GPU inference not enabled, fell back to CPU. Check onnxruntime-gpu and CUDA versions to enable acceleration. / 未启用 GPU 推理，已回退 CPU。如需加速，请检查 onnxruntime-gpu 版本与 CUDA 是否匹配。')
+
+    def unload(self) -> bool:
+        self._tag_names = None
+        self._tag_names_source = None
+        return super().unload()
 
     def interrogate(
             self,
@@ -77,15 +86,18 @@ class WaifuDiffusionInterrogator(Interrogator):
         output_name = self.model.get_outputs()[0].name
         confidences = self.model.run([output_name], {input_name: tensor})[0]
 
-        tag_frame = self.tags[:][['name']]
-        tag_frame = tag_frame.assign(confidence=confidences[0])
+        if getattr(self, "_tag_names_source", None) is not self.tags:
+            self._tag_names = self.tags["name"].tolist()
+            self._tag_names_source = self.tags
 
-        ratings = dict(tag_frame[:_RATING_COUNT].values)
-        generals = dict(tag_frame[_RATING_COUNT:].values)
+        tag_names = self._tag_names
+        scores = confidences[0].tolist()
+        ratings = dict(zip(tag_names[:_RATING_COUNT], scores[:_RATING_COUNT], strict=True))
+        generals = dict(zip(tag_names[_RATING_COUNT:], scores[_RATING_COUNT:], strict=True))
 
-        result: Dict[str, List[Tuple[str, float]]] = {
-            "rating": [],
-            "general": [],
+        return {
+            "rating": list(ratings.items()),
+            "general": list(generals.items()),
             "character": [],
             "copyright": [],
             "artist": [],
@@ -93,8 +105,3 @@ class WaifuDiffusionInterrogator(Interrogator):
             "quality": [],
             "model": [],
         }
-        for name, confidence in ratings.items():
-            result["rating"].append((name, confidence))
-        for name, confidence in generals.items():
-            result["general"].append((name, confidence))
-        return result

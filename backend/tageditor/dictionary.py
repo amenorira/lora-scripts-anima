@@ -127,11 +127,14 @@ def _installed_size(directory: Path, manifest: dict) -> int:
     return total
 
 
-def _download_percent() -> int:
+def _download_percent(progress: dict | None = None, files: list[dict] | None = None) -> int:
     """下载阶段的总体进度：已完成文件数 + 当前文件比例。"""
-    with _lock:
-        progress = dict(_progress)
-        files = [dict(item) for item in _progress.get("files", {}).values()]
+    if progress is None or files is None:
+        with _lock:
+            if progress is None:
+                progress = dict(_progress)
+            if files is None:
+                files = [dict(item) for item in _progress.get("files", {}).values()]
     if files:
         return int(100 * sum(1 if item.get("done") else min(
             1, item.get("downloaded", 0) / max(1, item.get("total", 0)))
@@ -247,10 +250,7 @@ def status() -> dict:
         "download_source": str(progress.get("source") or ""),
     }
     if state["status"] == _DOWNLOADING:
-        payload["percent"] = _download_percent()
-        with _lock:
-            progress = dict(_progress)
-        payload["current_file"] = str(progress.get("filename") or "")
+        payload["percent"] = _download_percent(progress, files)
         payload["downloaded_bytes"] = int(progress.get("downloaded") or 0)
         payload["total_bytes"] = int(progress.get("total") or 0)
         payload["speed_mb"] = float(progress.get("speed") or 0.0)

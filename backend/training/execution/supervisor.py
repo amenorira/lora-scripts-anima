@@ -7,7 +7,6 @@ Anima Backend — 训练进程管理器
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import subprocess
 import sys
@@ -19,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from backend.log import log
 from backend.tasks import Task
-from backend.constants import REPO_ROOT
+from backend.constants import CACHE_DIR, REPO_ROOT
 from backend.monitor.snapshot import save_config_snapshot
 from backend.training.core_registry import engine_pythonpaths, get_engine
 
@@ -115,10 +114,12 @@ def _build_train_env(
     )
     env["ACCELERATE_DISABLE_RICH"] = "1"
 
-    # 训练输出目录
+    # 训练输出目录（锁文件放在本地 CACHE_DIR/locks，避免 FUSE/网盘不支持 flock）
+    locks_dir = CACHE_DIR / "locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
     env["ANIMA_OUTPUT_DIR"] = artifact_dir
     env["ANIMA_RUN_DIR"] = run_dir or artifact_dir
-    env["ANIMA_TRAIN_LOG_LOCK"] = str((Path(run_dir or artifact_dir) / ".train-log.lock").resolve())
+    env["ANIMA_TRAIN_LOG_LOCK"] = str((locks_dir / f"{task_id}.lock").resolve())
     env["ANIMA_TASK_ID"] = task_id
     env["ANIMA_SAMPLE_METADATA"] = "1"
     env["ANIMA_SAMPLE_SESSION"] = str(time.time_ns())
@@ -204,11 +205,12 @@ def run_train(
     script = _get_trainer_script(trainer_file)
     engine = get_engine(engine_id)
     if engine.python_executable is not None and not engine.python_executable.is_file():
+        launcher = "start.bat" if sys.platform == "win32" else "start.sh"
         return {
             "status": "error",
             "message": (
                 f"Training runtime is not installed / 训练核心运行环境未安装: "
-                f"{engine.python_executable}. Please run start.bat to provision the {engine.label} core."
+                f"{engine.python_executable}. Please run {launcher} to provision the {engine.label} core."
             ),
         }
 
@@ -395,6 +397,12 @@ def run_train(
         finally:
             if task.control:
                 task.control.close()
+            lock_file = task.environ.get("ANIMA_TRAIN_LOG_LOCK")
+            if lock_file:
+                try:
+                    Path(lock_file).unlink(missing_ok=True)
+                except OSError:
+                    pass
             # The worker owns the slot through results, callbacks, and log settlement.
             task.complete_work(failed=validation_failed)
 
@@ -479,9 +487,9 @@ def _write_result_json(
             "error": error_msg if error_msg else None,
         }
         result_path = run_dir / "result.json"
-        from backend.utils.file_io import atomic_write_text
+        from backend.utils.file_io import atomic_write_json
         from backend.monitor.history import invalidate_history_cache
-        atomic_write_text(result_path, json.dumps(result, indent=2, ensure_ascii=False))
+        atomic_write_json(result_path, result)
         invalidate_history_cache()
     except OSError as e:
         log.warning(f"Failed to write result.json / 写入失败: {e}")

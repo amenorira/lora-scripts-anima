@@ -217,7 +217,6 @@ def _write_caption(output_path: Path, caption: str, conflict: str,
 
 def on_interrogate(
         task_id: str,
-        image: Image,
         batch_input_glob: str,
         batch_input_recursive: bool,
         batch_output_dir: str,

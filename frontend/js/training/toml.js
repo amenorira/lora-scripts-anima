@@ -182,7 +182,7 @@ window.trainingTomlMixin = {
       }
       const key = line.substring(0, eq).trim();
       const val = line.substring(eq + 1).trim();
-      return `<span class="toml-line" data-param-key="${this._tomlEscapeAttr(key)}"><span class="toml-line-content"><span class="toml-key">${this._tomlSoftBreaks(this.esc(key), true)}</span> <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
+      return `<span class="toml-line" data-param-key="${this.esc(key)}"><span class="toml-line-content"><span class="toml-key">${this._tomlSoftBreaks(this.esc(key), true)}</span> <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
     }).join('');
   },
 
@@ -197,7 +197,7 @@ window.trainingTomlMixin = {
           parts.push(`<span class="toml-num">${this._tomlSoftBreaks(this.esc(value.slice(cursor, match.index)))}</span>`);
         }
         const argKey = String(match[1]).split('=', 1)[0].trim();
-        parts.push(`<span class="toml-arg-token toml-str" data-toml-arg-key="${this._tomlEscapeAttr(argKey)}">${this._tomlSoftBreaks(this.esc(match[0]))}</span>`);
+        parts.push(`<span class="toml-arg-token toml-str" data-toml-arg-key="${this.esc(argKey)}">${this._tomlSoftBreaks(this.esc(match[0]))}</span>`);
         cursor = pattern.lastIndex;
       }
       if (cursor > 0) {
@@ -216,14 +216,6 @@ window.trainingTomlMixin = {
   _tomlSoftBreaks(text, allowUnderscore) {
     const pattern = allowUnderscore ? /([_.\/,=:])/g : /([\/,=:])/g;
     return String(text).replace(pattern, '$1<wbr>');
-  },
-
-  _tomlEscapeAttr(value) {
-    return String(value)
-      .replace(/&/g, '&amp;')
-      .replace(/"/g, '&quot;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
   },
 
   queueTomlPreviewChange(key) {
@@ -500,7 +492,9 @@ window.trainingTomlMixin = {
   },
 
   copyToml() {
-    navigator.clipboard.writeText(this.tomlRaw).then(() => this.toast(this.t('common.copied')));
+    window.copyToClipboard(this.tomlRaw)
+      .then(() => this.toast(this.t('common.copied')))
+      .catch(() => this.toast(this.t('common.failed'), 'error'));
   },
 
   // Guided fields become native scheduler args in the portable preview.
@@ -570,7 +564,10 @@ window.trainingTomlMixin = {
   },
 
   _showTrainingError(result, fallbackKey = 'common.failed') {
-    this.toast(this._trainingErrorText(result, fallbackKey), 'error', { details: this.apiErrorDetails(result) });
+    this.toast(this._trainingErrorText(result, fallbackKey), 'error', {
+      key: 'training-start-error',
+      details: this.apiErrorDetails(result),
+    });
   },
 
   async prepareKrea2Cache(confirmedPayload = null) {
@@ -586,7 +583,7 @@ window.trainingTomlMixin = {
         }
       }
       const payload = confirmedPayload ?? this._collectTrainingPayload();
-      const response = await fetch('/api/training/krea2/cache', {
+      const response = await fetch(window.animaUrl('/api/training/krea2/cache'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -705,7 +702,7 @@ window.trainingTomlMixin = {
         await this._submitTraining(payload);
       }
     } catch(e) {
-      this.toast(this.t('common.requestFailed')+': '+e.message, 'error');
+      this.toast(this.t('common.requestFailed')+': '+e.message, 'error', { key: 'training-start-error' });
       this._applyTaskView('IDLE');
     } finally {
       this.trainingStarting = false;
@@ -716,7 +713,7 @@ window.trainingTomlMixin = {
   async _submitTraining(payload, confirmInPlace = false) {
     this.isTraining = true; this.isIdle = false;
     this.statusText = this.t('common.training') + '...';
-    const resp = await fetch('/api/run', {
+    const resp = await fetch(window.animaUrl('/api/run'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -2,7 +2,6 @@ import warnings
 from backend.log import log
 from packaging.version import Version
 
-available_devices = []
 printable_devices = []
 
 
@@ -12,7 +11,6 @@ def check_torch_gpu():
         "backend": "CPU",
         "gpus": [],
     }
-    available_devices.clear()
     printable_devices.clear()
     try:
         import torch
@@ -66,8 +64,6 @@ def check_torch_gpu():
             props = torch.cuda.get_device_properties(pos)
             name = props.name
             memory = props.total_memory
-            device = torch.cuda.device(pos)
-            available_devices.append(device)
             memory_gb = round(memory / (1024**3))
             printable_devices.append(f"GPU {pos}: {name} ({memory_gb} GB)")
             report["gpus"].append({"index": pos, "name": name, "memory_gb": memory_gb})

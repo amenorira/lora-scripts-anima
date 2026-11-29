@@ -671,17 +671,7 @@ window.monitorSummaryMixin = {
     if (totalSteps > 0) {
       maxStep = Math.max(totalSteps, past[past.length - 1].step, minStep + 1);
     } else {
-      const gaps = [];
-      for (let i = 1; i < past.length; i++) {
-        const gap = past[i].step - past[i - 1].step;
-        if (gap > 0) gaps.push(gap);
-      }
-      let stepPitch = 1;
-      if (gaps.length) {
-        gaps.sort((a, b) => a - b);
-        const mid = gaps.length >> 1;
-        stepPitch = (gaps.length & 1) ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
-      }
+      const stepPitch = this._medianStepPitch(past);
       maxStep = Math.max(past[past.length - 1].step, minStep + stepPitch * 29, minStep + 1);
     }
     const maxVal = Math.max(...past.map(p => p.value), ...future.map(p => p.value), 1e-12) * 1.15;
@@ -1772,7 +1762,9 @@ window.monitorSummaryMixin = {
   },
 
   async copyMonitorParamValue(value) {
-    try { await navigator.clipboard.writeText(value); this.toast(this.t('common.copied')); }
-    catch { this.toast(this.t('common.requestFailed'), 'error'); }
+    try {
+      await window.copyToClipboard(value);
+      this.toast(this.t('common.copied'));
+    } catch { this.toast(this.t('common.requestFailed'), 'error'); }
   },
 };

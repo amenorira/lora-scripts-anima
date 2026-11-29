@@ -33,6 +33,7 @@ from backend.training.fields.field_registry import (
     loraplus_applies,
 )
 from backend.training.config import toml_writer
+from backend.training.config.storage_paths import TRAINING_PATH_FIELDS, normalize_training_path
 from backend.training.config.optimizer_contracts import normalize_optimizer_config
 from backend.training.config.optimizer_contracts import is_empty_optimizer_value as _is_empty_value
 from backend.training.config.scheduler_config import normalize_scheduler_config
@@ -169,63 +170,38 @@ def _remove_key_value_args(values: list[str], keys: tuple[str, ...]) -> list[str
     ]
 
 
-def _merge_keyed_pattern_args(
-    network_args: list[str], key: str, patterns: list[str]
-) -> list[str]:
+def _extract_keyed_patterns(
+    network_args: list[str], key: str, extra: list[str] | tuple[str, ...] = ()
+) -> tuple[list[str], list[str]]:
     """
-    把 patterns 并入 network_args 中唯一的 key 项（不存在则新建）。
+    从 network_args 中提取并移除 key 项，与 extra 去重合并后返回 (remaining, patterns)。
 
     sd-scripts 端 network_args 解析为 net_kwargs 字典，同 key 后者覆盖前者——
-    若用户在 network_args_custom 手写过同 key 项，各自单写会静默丢一边，
-    故必须解析后取并集合成单条。
+    若用户在 network_args_custom 手写过同 key 项，须按最后一次有效赋值解析后
+    取并集合成单条；无法按字面量解析时按单条模式保留原文，空值不覆盖已有项。
     """
-    result: list[str] = []
+    remaining: list[str] = []
     existing: list[str] = []
     for item in network_args:
         item_key, sep, value = item.partition("=")
         if sep and item_key.strip() == key:
+            raw = value.strip()
             try:
-                parsed = ast.literal_eval(value.strip())
+                parsed = ast.literal_eval(raw)
             except (ValueError, SyntaxError):
                 parsed = None
             if isinstance(parsed, list):
                 existing = [str(p) for p in parsed]
             elif parsed is not None:
                 existing = [str(parsed)]
-            elif value.strip():
-                # 无法按字面量解析时按单条模式保留原文（与 sd-scripts 对非标量
-                # 包一层的容错一致），避免静默吞掉用户输入。
-                existing = [value.strip()]
+            elif raw:
+                existing = [raw]
         else:
-            result.append(item)
-    for pattern in patterns:
+            remaining.append(item)
+    for pattern in extra:
         if pattern not in existing:
             existing.append(pattern)
-    result.append(f"{key}={existing!r}")
-    return result
-
-
-def _pop_keyed_arg_list(values: list[str], key: str) -> list[str]:
-    """取出并移除 values 中唯一的 key 条目，解析为字符串列表（解析失败按单条保留）。"""
-    patterns: list[str] = []
-    filtered: list[str] = []
-    for item in values:
-        item_key, sep, value = item.partition("=")
-        if sep and item_key.strip() == key:
-            try:
-                parsed = ast.literal_eval(value.strip())
-            except (ValueError, SyntaxError):
-                parsed = None
-            if isinstance(parsed, list):
-                patterns.extend(str(p) for p in parsed)
-            elif parsed is not None:
-                patterns.append(str(parsed))
-            elif value.strip():
-                patterns.append(value.strip())
-        else:
-            filtered.append(item)
-    values[:] = filtered
-    return patterns
+    return remaining, existing
 
 
 def _lycoris_scope_preset_content(preset_name: str, exclude_name: list[str]) -> str:
@@ -375,8 +351,10 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
     # 残留了该字段）时只剥离不注入——对无 adaln_modulation 模块的架构正则本也不命中。
     train_adaln = source.pop("train_adaln", False) is True
     if train_adaln and not is_moss and source.get("network_module") in ADALN_INCLUDE_MODULES:
-        network_args = list(source.get("network_args") or [])
-        source["network_args"] = _merge_keyed_pattern_args(network_args, "include_patterns", [ADALN_INCLUDE_PATTERN])
+        remaining, patterns = _extract_keyed_patterns(
+            list(source.get("network_args") or []), "include_patterns", [ADALN_INCLUDE_PATTERN]
+        )
+        source["network_args"] = [*remaining, f"include_patterns={patterns!r}"]
 
     # ── 3. 原生模块字段 → network_args（按各模块实际支持的参数透传）──
     # sd-scripts 各 create_network 的真实消费面（已逐行核对）：
@@ -419,9 +397,8 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
             )
             if excludes:
                 # 上游 kohya.create_network 只从预设文件读 exclude_name（kwargs 不认），
-                # 故用户手写与 scope 规则先并集合并为单条，再随预设文件落盘（见尾部）。
-                network_args = _merge_keyed_pattern_args(network_args, "exclude_name", excludes)
-                scope_excludes = _pop_keyed_arg_list(network_args, "exclude_name")
+                # 故用户手写与 scope 规则先并集合并，再随预设文件落盘（见尾部）。
+                network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
         excluded = set()
         if algo != "lokr":
             excluded.update({"lokr_factor", "unbalanced_factorization", "decompose_both", "full_matrix"})
@@ -543,7 +520,6 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
     # ── 5.13. torch.compile Windows + inductor 稳定性警告 ──
     # 放在所有 torch_compile/compile 互斥处理之后，仅当 torch_compile 仍启用时报警。
     if source.get("torch_compile"):
-        import sys
         dynamo_backend = source.get("dynamo_backend", "inductor")
         if sys.platform == "win32" and dynamo_backend == "inductor":
             warnings.append(
@@ -612,11 +588,22 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
                         )
                         continue
                 else:
-                    value = [_normalize_path(p) for p in parts]
+                    value = [normalize_training_path(p, posix=True) for p in parts]
+                adapted[key] = value
+                continue
+            if key == "base_weights" and isinstance(value, list):
+                value = [
+                    normalize_training_path(p, posix=True) if isinstance(p, str) else p
+                    for p in value
+                ]
                 adapted[key] = value
                 continue
             if isinstance(value, str):
-                value = _normalize_path(value)
+                value = (
+                    normalize_training_path(value, posix=True)
+                    if key in TRAINING_PATH_FIELDS
+                    else _normalize_path(value)
+                )
             adapted[key] = value
             continue
         # 未知 Anima 前缀字段
@@ -626,7 +613,11 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         # 未知字段：警告但透传
         warnings.append(f"[Unknown field passed through / 未知字段已透传] {key}")
         if isinstance(value, str):
-            value = _normalize_path(value)
+            value = (
+                normalize_training_path(value, posix=True)
+                if key in TRAINING_PATH_FIELDS
+                else _normalize_path(value)
+            )
         adapted[key] = value
 
     return adapted, warnings

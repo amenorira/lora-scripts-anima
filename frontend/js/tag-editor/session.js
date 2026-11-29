@@ -28,7 +28,8 @@ window.tagEditorSession = {
   // ===== Data Loading =====
   _teCloseSession(sessionId) {
     if (!sessionId) return;
-    fetch('/api/tageditor/sessions/' + encodeURIComponent(sessionId), { method: 'DELETE', keepalive: true }).catch(function() {});
+    var url = '/api/tageditor/sessions/' + encodeURIComponent(sessionId);
+    fetch(window.animaUrl(url), { method: 'DELETE', keepalive: true }).catch(function() {});
   },
 
   _teStartExternalRefresh() {
@@ -75,7 +76,7 @@ window.tagEditorSession = {
     this._teExternalAbort = controller;
     try {
       var url = '/api/tageditor/sessions/' + encodeURIComponent(session) + '/refresh?since_generation=' + this._teExternalGeneration;
-      var response = await fetch(url, { method: 'POST', signal: controller.signal });
+      var response = await fetch(window.animaUrl(url), { method: 'POST', signal: controller.signal });
       var payload = await response.json();
       if (controller.signal.aborted || session !== this.tagEditorSessionId ||
           saveEpoch !== this._teSaveEpoch || !this._teCanRefreshExternally()) return;
@@ -294,7 +295,8 @@ window.tagEditorSession = {
     this._tePageAbort = controller;
     this._teSearchLoading = true;
     try {
-      var response = await fetch('/api/tageditor/sessions/' + encodeURIComponent(this.tagEditorSessionId) + '/images?' + this._teSessionQuery(targetPage).toString(), this._teCaptionQueryOptions(controller.signal));
+      var pageUrl = '/api/tageditor/sessions/' + encodeURIComponent(this.tagEditorSessionId) + '/images?' + this._teSessionQuery(targetPage).toString();
+      var response = await fetch(window.animaUrl(pageUrl), this._teCaptionQueryOptions(controller.signal));
       var payload = await response.json();
       if (epoch !== this._tePageEpoch || controller.signal.aborted) return false;
       if (cacheKey !== this._teSessionQueryKey(targetPage)) return false;
@@ -467,6 +469,8 @@ window.tagEditorSession = {
     }
     var d = dir || this.tagEditorDir || '';
     if (!d) {
+      if (typeof this.tagDictionaryInit === 'function') this.tagDictionaryInit();
+      if (typeof this.tagDictionaryEnsureWorker === 'function') this.tagDictionaryEnsureWorker();
       this.finishProgress();
       return;
     }
@@ -495,7 +499,7 @@ window.tagEditorSession = {
     var preservedDrafts = loadOptions.preserveDrafts || {};
     var retainedPaths = Object.keys(preservedDrafts);
     try {
-      var r = await fetch('/api/tageditor/sessions', {
+      var r = await fetch(window.animaUrl('/api/tageditor/sessions'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -631,6 +635,10 @@ window.tagEditorSession = {
       if (epoch === this._teLoadEpoch) {
         this.tagEditorLoading = false;
         this._teLoadAbort = null;
+        if (!this.tagEditorSessionId) {
+          if (typeof this.tagDictionaryInit === 'function') this.tagDictionaryInit();
+          if (typeof this.tagDictionaryEnsureWorker === 'function') this.tagDictionaryEnsureWorker();
+        }
         this.finishProgress();
       }
     }
@@ -656,6 +664,57 @@ window.tagEditorSession = {
     if (this.tagEditorModifiedCount() > 0 || this._teHasUnsavedEdits()) {
       this._teConfirmUnsaved(this.t('tagEditor.unsavedConfirm'), run, { actionLabel: this.t('tagEditor.discardAndLeave') });
     } else run();
+  },
+
+  async tagEditorPickLocalFolder(mode = 'empty') {
+    var route = this.currentRoute;
+    var isSwitch = mode === 'switch';
+    var request = this._tePickerRequest = Number(this._tePickerRequest || 0) + 1;
+    var isCurrent = () => request === this._tePickerRequest && this.currentRoute === route;
+    var url = typeof this.nativePickerUrl === 'function'
+      ? this.nativePickerUrl('folder')
+      : window.animaUrl('/api/pick_file?picker_type=folder');
+    try {
+      var response = await fetch(url);
+      var body = await response.json();
+      if (!isCurrent()) return;
+      if (body.status === 'success' && body.data && body.data.path) {
+        if (isSwitch) {
+          this.tagEditorPendingDir = body.data.path;
+          this.tagEditorConfirmSwitch();
+        } else {
+          this.tagEditorDir = body.data.path;
+          void this.tagEditorLoad(body.data.path);
+        }
+      } else if (typeof this._notifyNativePickerFailure === 'function') {
+        this._notifyNativePickerFailure(body);
+      } else {
+        this.toast(String(body?.message || '') || this.t('common.localPickerNA'), 'error');
+      }
+    } catch (_) {
+      if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error');
+    }
+  },
+
+  tagEditorBrowseFolder(mode = 'empty') {
+    if (typeof this.builtinFilePicker !== 'function') return;
+    var route = this.currentRoute;
+    var isSwitch = mode === 'switch';
+    return this.builtinFilePicker('tag_editor_dir', 'file-folder', {
+      label: this.t('tagEditor.title'),
+      getValue: () => isSwitch ? (this.tagEditorPendingDir || this.tagEditorLoadedDir || this.tagEditorDir || '') : (this.tagEditorDir || ''),
+      setValue: (value) => {
+        if (this.currentRoute !== route || !value) return;
+        if (isSwitch) {
+          this.tagEditorPendingDir = value;
+          this.tagEditorConfirmSwitch();
+        } else {
+          this.tagEditorDir = value;
+          void this.tagEditorLoad(value);
+        }
+      },
+      isCurrent: () => this.currentRoute === route,
+    });
   },
 
   tagEditorCloseDataset() {
@@ -709,7 +768,8 @@ window.tagEditorSession = {
     var epoch = this._teLoadEpoch, modeEpoch = this._teModeEpoch, generation = this._teExternalGeneration;
     var isCurrent = () => epoch === this._teLoadEpoch && modeEpoch === this._teModeEpoch && generation === this._teExternalGeneration;
     try {
-      var r = await fetch('/api/tageditor/tags?dir=' + encodeURIComponent(this.tagEditorDir) + '&recursive=' + (this.tagEditorRecursive ? 'true' : 'false'));
+      var tagsUrl = '/api/tageditor/tags?dir=' + encodeURIComponent(this.tagEditorDir) + '&recursive=' + (this.tagEditorRecursive ? 'true' : 'false');
+      var r = await fetch(window.animaUrl(tagsUrl));
       var j = await r.json();
       if (!isCurrent()) return;
       if (j.status === 'success') {
@@ -790,7 +850,8 @@ window.tagEditorSession = {
       for (var page = 1; page <= totalPages; page++) {
         assertCurrent();
         base.set('page', String(page));
-        var response = await fetch('/api/tageditor/sessions/' + encodeURIComponent(sessionId) + '/images?' + base.toString(), requestOptions);
+        var imagesUrl = '/api/tageditor/sessions/' + encodeURIComponent(sessionId) + '/images?' + base.toString();
+        var response = await fetch(window.animaUrl(imagesUrl), requestOptions);
         var payload = await response.json();
         assertCurrent();
         if (payload.status !== 'success') throw new Error(payload.message || this.t('common.error'));

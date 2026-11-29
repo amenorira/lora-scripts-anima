@@ -11,21 +11,17 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from backend.tageditor.core import dataset_lock, restore_caption_state
+from backend.tageditor.core import CAPTION_EXTENSIONS, dataset_lock, is_within, restore_caption_state
 from backend.utils.file_io import read_bytes, read_text
 
 
 SNAPSHOT_DIR_NAME = ".snapshots"
-CAPTION_EXTS = {".txt", ".caption"}
 SNAPSHOT_KEEP = 10  # 默认自动保留最近快照数，防止 .snapshots/ 无限膨胀（A3/C5）
+_SID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
+def _is_valid_sid(sid: str) -> bool:
+    return bool(sid) and all(char in _SID_CHARS for char in sid)
 
 
 def _read_caption_exact(path: Path) -> str:
@@ -40,6 +36,7 @@ def create_snapshot(dataset_dir: str) -> dict:
 
     with dataset_lock(src):
         snap_dir.mkdir(parents=True, exist_ok=True)
+        snap_dir_resolved = snap_dir.resolve()
         ts = time.time()
         ts_str = f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
         zip_path = snap_dir / f"{ts_str}.zip"
@@ -53,12 +50,12 @@ def create_snapshot(dataset_dir: str) -> dict:
             file_count = 0
             with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for caption_path in sorted(src.rglob("*")):
+                    if caption_path.name.startswith(".") or caption_path.suffix.lower() not in CAPTION_EXTENSIONS:
+                        continue
                     if caption_path.is_symlink() or not caption_path.is_file():
                         continue
-                    if caption_path.name.startswith(".") or caption_path.suffix.lower() not in CAPTION_EXTS:
-                        continue
                     resolved = caption_path.resolve()
-                    if not _is_within(resolved, src) or _is_within(resolved, snap_dir):
+                    if not is_within(resolved, src, resolved=True) or is_within(resolved, snap_dir_resolved, resolved=True):
                         continue
                     arcname = str(resolved.relative_to(src)).replace("\\", "/")
                     zf.write(resolved, arcname)
@@ -108,21 +105,7 @@ def prune_snapshots(dataset_dir: str, keep: int = SNAPSHOT_KEEP) -> int:
 
 def clear_all_snapshots(dataset_dir: str) -> int:
     """清空所有快照。返回删除条数。"""
-    src = Path(dataset_dir).resolve()
-    snap_dir = src / SNAPSHOT_DIR_NAME
-    with dataset_lock(src):
-        if not snap_dir.exists():
-            return 0
-        count = 0
-        for meta_file in snap_dir.glob("*.json"):
-            sid = meta_file.stem
-            for path in (snap_dir / f"{sid}.zip", meta_file):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            count += 1
-        return count
+    return prune_snapshots(dataset_dir, keep=0)
 
 
 def list_snapshots(dataset_dir: str) -> list[dict]:
@@ -145,13 +128,14 @@ def list_snapshots(dataset_dir: str) -> list[dict]:
 def restore_snapshot(dataset_dir: str, sid: str) -> bool:
     src = Path(dataset_dir).resolve()
     snap_dir = src / SNAPSHOT_DIR_NAME
-    if not sid or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for char in sid):
+    if not _is_valid_sid(sid):
         return False
     zip_path = snap_dir / f"{sid}.zip"
     if not zip_path.exists():
         return False
 
     with dataset_lock(src):
+        snap_dir_resolved = snap_dir.resolve()
         desired: dict[Path, str] = {}
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.infolist():
@@ -160,9 +144,9 @@ def restore_snapshot(dataset_dir: str, sid: str) -> bool:
                 if stat.S_ISLNK(member.external_attr >> 16):
                     raise ValueError("Snapshot contains a symlink / 快照包含符号链接")
                 target = (src / member.filename).resolve()
-                if not _is_within(target, src):
+                if not is_within(target, src, resolved=True):
                     raise ValueError("Snapshot contains an out-of-bounds path / 快照包含越界路径")
-                if target.suffix.lower() not in CAPTION_EXTS:
+                if target.suffix.lower() not in CAPTION_EXTENSIONS:
                     raise ValueError("Snapshot contains a non-tag file / 快照包含非标签文件")
                 if member.file_size > 16 * 1024 * 1024:
                     raise ValueError("Snapshot tag file too large / 快照标签文件过大")
@@ -170,12 +154,12 @@ def restore_snapshot(dataset_dir: str, sid: str) -> bool:
 
         existing: set[Path] = set()
         for candidate in src.rglob("*"):
+            if candidate.suffix.lower() not in CAPTION_EXTENSIONS:
+                continue
             if candidate.is_symlink() or not candidate.is_file():
                 continue
-            if candidate.suffix.lower() not in CAPTION_EXTS:
-                continue
             resolved = candidate.resolve()
-            if _is_within(resolved, src) and not _is_within(resolved, snap_dir):
+            if is_within(resolved, src, resolved=True) and not is_within(resolved, snap_dir_resolved, resolved=True):
                 existing.add(resolved)
 
         targets = sorted(existing | set(desired), key=str)
@@ -208,7 +192,7 @@ def restore_snapshot(dataset_dir: str, sid: str) -> bool:
 def delete_snapshot(dataset_dir: str, sid: str) -> bool:
     src = Path(dataset_dir).resolve()
     snap_dir = src / SNAPSHOT_DIR_NAME
-    if not sid or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for char in sid):
+    if not _is_valid_sid(sid):
         return False
     zip_path = snap_dir / f"{sid}.zip"
     meta_path = snap_dir / f"{sid}.json"

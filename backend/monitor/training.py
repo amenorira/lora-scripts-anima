@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from backend.constants import OUTPUT_DIR
+from backend.monitor.run_registry import resolve_run_dir_path
 from backend.training.fields.field_registry import get_all_fields, field_applies_to_profile
+from backend.utils.file_io import is_fuse_or_network_fs
 
 
 _REGISTRY_FIELDS = get_all_fields()
@@ -34,6 +36,10 @@ _tb_epoch_cache: dict[str, tuple] = {}
 # Live readers retain file cursors and new points, not the complete scalar history.
 _tb_live_cache: dict[str, tuple] = {}
 _tb_live_lock = threading.Lock()
+# 缓存每个 log_dir 已发现的最新 tfevents 路径与父目录 mtime，避免每秒 rglob 遍历（尤其在 FUSE 网盘上）
+_tb_event_path_cache: dict[str, tuple[float, Path, int]] = {}
+_TB_EVENT_RESCAN_LOCAL = 10.0
+_TB_EVENT_RESCAN_FUSE = 30.0
 
 # 监控面板采集的 TensorBoard scalar 标签（全量与增量读取共用）
 _LOSS_TAGS = (
@@ -63,6 +69,77 @@ def primary_learning_rate_tag(tags: Iterable[str]) -> str | None:
     return None
 
 
+def _discover_latest_event_file(log_dir: Path) -> tuple[Path, Any] | None:
+    """定位 log_dir 下最新的 TensorBoard event 文件，并缓存路径以避免高频 rglob。"""
+    log_dir_str = str(log_dir)
+    now = time.monotonic()
+    rescan_interval = _TB_EVENT_RESCAN_FUSE if is_fuse_or_network_fs(log_dir) else _TB_EVENT_RESCAN_LOCAL
+
+    with _tb_cache_lock:
+        cached = _tb_event_path_cache.get(log_dir_str)
+    if cached is not None:
+        discovered_at, cached_path, cached_parent_mtime = cached
+        if now - discovered_at < rescan_interval:
+            try:
+                parent_mtime = cached_path.parent.stat().st_mtime_ns
+                if parent_mtime == cached_parent_mtime:
+                    return cached_path, cached_path.stat()
+            except OSError:
+                pass
+
+    event_files = list(log_dir.rglob("events.out.tfevents.*"))
+    if not event_files:
+        with _tb_cache_lock:
+            _tb_event_path_cache.pop(log_dir_str, None)
+        return None
+
+    ef_with_stat = []
+    for p in event_files:
+        try:
+            ef_with_stat.append((p, p.stat()))
+        except OSError:
+            continue
+    if not ef_with_stat:
+        with _tb_cache_lock:
+            _tb_event_path_cache.pop(log_dir_str, None)
+        return None
+
+    ef_with_stat.sort(key=lambda x: x[1].st_mtime_ns, reverse=True)
+    latest_ef_path, latest_stat = ef_with_stat[0]
+    try:
+        parent_mtime = latest_ef_path.parent.stat().st_mtime_ns
+    except OSError:
+        parent_mtime = -1
+    with _tb_cache_lock:
+        _tb_event_path_cache[log_dir_str] = (now, latest_ef_path, parent_mtime)
+        if len(_tb_event_path_cache) > 64:
+            oldest = min(_tb_event_path_cache, key=lambda k: _tb_event_path_cache[k][0])
+            del _tb_event_path_cache[oldest]
+    return latest_ef_path, latest_stat
+
+
+def _resolve_tb_log_dirs(run_dir: str | None) -> list[Path]:
+    """定位 TensorBoard log/ 目录（支持传入 run 目录、log 目录或其子目录）。"""
+    log_dirs: list[Path] = []
+    if run_dir:
+        rd = resolve_run_dir_path(run_dir)
+        candidates = (
+            (rd / "log", rd)
+            if rd.name == "log"
+            else (rd / "log", rd.parent if rd.parent.name == "log" else rd.parent / "log")
+        )
+        for candidate in candidates:
+            if candidate.is_dir():
+                log_dirs.append(candidate)
+                break
+    elif OUTPUT_DIR.exists():
+        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            log_sub = rd / "log"
+            if log_sub.is_dir():
+                log_dirs.append(log_sub)
+    return log_dirs
+
+
 def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_only: bool = False) -> Any | None:
     """获取缓存的 EventAccumulator，若 event file 未变化则复用"""
     try:
@@ -72,16 +149,14 @@ def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_o
 
     cache = _tb_live_cache if incremental else _tb_epoch_cache if epoch_only else _tb_cache
     log_dir_str = str(log_dir)
-    event_files = list(log_dir.rglob("events.out.tfevents.*"))
-    if not event_files:
+    discovered = _discover_latest_event_file(log_dir)
+    if discovered is None:
         with _tb_cache_lock:
             cache.pop(log_dir_str, None)
         return None
 
     # 使用最新 event file 的所在目录（EventAccumulator 不递归搜索子目录）
-    ef_with_stat = [(p, p.stat()) for p in event_files]
-    ef_with_stat.sort(key=lambda x: x[1].st_mtime_ns, reverse=True)
-    latest_ef_path, latest_stat = ef_with_stat[0]
+    latest_ef_path, latest_stat = discovered
     stamp = (str(latest_ef_path), latest_stat.st_mtime_ns, latest_stat.st_size)
     event_dir = str(latest_ef_path.parent)  # 实际包含 event file 的目录
     now = time.time()
@@ -205,25 +280,7 @@ def read_tensorboard_loss(
         return []
 
     # 扫描 per-run 文件夹下的 log/ 子目录
-    log_dirs: list[Path] = []
-    if run_dir:
-        # 指定 run_dir：只读该目录
-        rd = Path(run_dir)
-        log_sub = rd / "log"
-        if log_sub.is_dir():
-            log_dirs.append(log_sub)
-        # 兼容：run_dir 本身就是 outputs 父目录
-        if not log_dirs:
-            for candidate in [rd, rd.parent]:
-                log_sub2 = candidate / "log"
-                if log_sub2.is_dir():
-                    log_dirs.append(log_sub2)
-                    break
-    elif OUTPUT_DIR.exists():
-        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            log_sub = rd / "log"
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
+    log_dirs = _resolve_tb_log_dirs(run_dir)
 
     for log_dir in (log_dirs[:1] if run_dir else log_dirs[:5]):
         ea = _get_cached_accumulator(log_dir, epoch_only=epoch_only)
@@ -288,19 +345,7 @@ def read_tensorboard_incremental(run_dir: str | None = None) -> dict[str, list[d
     返回 {tag: [{"step": N, "value": V}, ...]}，无新数据时返回空 dict。
     """
     # 扫描 log 目录（复用 read_tensorboard_loss 的路径逻辑）
-    log_dirs: list[Path] = []
-    if run_dir:
-        rd = Path(run_dir)
-        for candidate in [rd / "log", rd, rd.parent]:
-            log_sub = candidate / "log" if candidate.name != "log" else candidate
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
-                break
-    elif OUTPUT_DIR.exists():
-        for rd in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            log_sub = rd / "log"
-            if log_sub.is_dir():
-                log_dirs.append(log_sub)
+    log_dirs = _resolve_tb_log_dirs(run_dir)
 
     with _tb_live_lock:
         for log_dir in log_dirs[:1]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import stat as stat_module
 import threading
 import urllib.parse
 from functools import lru_cache
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from backend.constants import CACHE_DIR
+from backend.constants import CACHE_DIR, with_root_path
 
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif", ".jxl",
@@ -23,6 +24,8 @@ _CACHE_MAX_FILES = 14000
 _CACHE_RETAIN_FILES = 12000
 _PRUNE_INTERVAL = 128
 _writes_since_prune = _PRUNE_INTERVAL - 1
+_prune_counter_lock = threading.Lock()
+_prune_running_lock = threading.Lock()
 # A fixed set of locks bounds memory while still deduplicating same-key renders.
 _render_locks = tuple(threading.Lock() for _ in range(256))
 # Bound concurrent cold decode/resize/encode workers to cap memory spikes on 4K PNG/WebP.
@@ -86,13 +89,22 @@ def build_image_preview_url(
         params["size"] = str(size)
     if version:
         params["v"] = version
-    return "/api/image-preview?" + urllib.parse.urlencode(params)
+    return with_root_path("/api/image-preview?" + urllib.parse.urlencode(params))
 
 
-def preview_etag(source: Path, variant: str, size: int | None = None, *, orient: bool = True) -> str:
-    stat = source.stat()
+def preview_etag(
+    source: Path,
+    variant: str,
+    size: int | None = None,
+    *,
+    orient: bool = True,
+    stat: os.stat_result | None = None,
+) -> str:
+    if stat is None:
+        source = source.resolve()
+        stat = source.stat()
     key = (
-        f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|"
+        f"{source}|{stat.st_mtime_ns}|{stat.st_size}|"
         f"{normalize_variant(variant)}|{size or ''}|{PREVIEW_RENDER_VERSION}"
         f"{'' if orient else '|raw-v1'}"
     )
@@ -105,21 +117,30 @@ def prune_preview_cache(
     retain_files: int = _CACHE_RETAIN_FILES,
 ) -> int:
     """Prune generated WebP previews by newest mtime."""
+    entries: list[tuple[int, str]] = []
     try:
-        files = [path for path in cache_dir.glob("*.webp") if path.is_file()]
+        with os.scandir(cache_dir) as it:
+            for entry in it:
+                if not os.path.normcase(entry.name).endswith(".webp"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    entries.append((entry.stat().st_mtime_ns, entry.path))
+                except OSError:
+                    continue
     except OSError:
         return 0
-    if len(files) <= max_files:
+    if len(entries) <= max_files:
         return 0
     retain_files = max(0, min(retain_files, max_files))
-    try:
-        files.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
-    except OSError:
-        files.sort(key=lambda path: path.name)
+    entries.sort(key=lambda item: item[0], reverse=True)
     removed = 0
-    for path in files[retain_files:]:
+    for _, path in entries[retain_files:]:
         try:
-            path.unlink(missing_ok=True)
+            os.unlink(path)
+            removed += 1
+        except FileNotFoundError:
             removed += 1
         except OSError:
             continue
@@ -172,6 +193,72 @@ def _apply_preview_orientation(image: Image.Image, orient: bool) -> None:
         image.info.pop("exif", None)
 
 
+def _schedule_preview_cache_prune(cache_dir: Path) -> None:
+    """Run preview cache pruning off the request thread without overlapping runs."""
+    if not _prune_running_lock.acquire(blocking=False):
+        return
+
+    def _run() -> None:
+        try:
+            prune_preview_cache(cache_dir)
+        finally:
+            _prune_running_lock.release()
+
+    try:
+        threading.Thread(target=_run, name="image-preview-prune", daemon=True).start()
+    except RuntimeError:
+        _prune_running_lock.release()
+
+
+def _preview_cache_spec(
+    source: Path,
+    variant: str = "preview",
+    size: int | None = None,
+    *,
+    cache_dir: Path = IMAGE_PREVIEW_CACHE_DIR,
+    orient: bool = True,
+    stat: os.stat_result | None = None,
+) -> tuple[Path, str, int | None, int, int]:
+    defaults = _VARIANT_DEFAULTS[variant]
+    target_size = defaults["size"] if size is None else max(64, min(int(size), 4096))
+    quality = int(defaults["quality"])
+    # Faster local previews; retain exhaustive compression for full-size inspection.
+    method = 6 if variant == "inspect" else 2
+    if stat is None:
+        stat = source.stat()
+    key_src = (
+        f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}|{target_size or ''}|"
+        f"q{quality}|m{method}|alpha100|{PREVIEW_RENDER_VERSION}"
+        f"{'' if orient else '|raw-v1'}"
+    )
+    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()
+    return cache_dir / f"{key}.webp", key, target_size, quality, method
+
+
+def lookup_cached_preview_path(
+    source: Path,
+    variant: str = "preview",
+    size: int | None = None,
+    *,
+    cache_dir: Path = IMAGE_PREVIEW_CACHE_DIR,
+    orient: bool = True,
+    stat: os.stat_result | None = None,
+) -> Path | None:
+    """Return an already-cached preview file without triggering a render."""
+    if stat is None:
+        source = source.resolve()
+        stat = source.stat()
+    if not stat_module.S_ISREG(stat.st_mode) or source.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise FileNotFoundError(source)
+    variant = normalize_variant(variant)
+    if variant == "original":
+        return source
+    target, _, _, _, _ = _preview_cache_spec(
+        source, variant, size, cache_dir=cache_dir, orient=orient, stat=stat
+    )
+    return target if target.exists() else None
+
+
 def get_cached_preview_path(
     source: Path,
     variant: str = "preview",
@@ -182,25 +269,16 @@ def get_cached_preview_path(
 ) -> Path:
     """Return an EXIF-corrected, version-keyed WebP preview cache file."""
     source = source.resolve()
-    if not source.is_file() or source.suffix.lower() not in IMAGE_EXTENSIONS:
+    stat = source.stat()
+    if not stat_module.S_ISREG(stat.st_mode) or source.suffix.lower() not in IMAGE_EXTENSIONS:
         raise FileNotFoundError(source)
     variant = normalize_variant(variant)
     if variant == "original":
         return source
 
-    defaults = _VARIANT_DEFAULTS[variant]
-    target_size = defaults["size"] if size is None else max(64, min(int(size), 4096))
-    quality = int(defaults["quality"])
-    # Faster local previews; retain exhaustive compression for full-size inspection.
-    method = 6 if variant == "inspect" else 2
-    stat = source.stat()
-    key_src = (
-        f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}|{target_size or ''}|"
-        f"q{quality}|m{method}|alpha100|{PREVIEW_RENDER_VERSION}"
-        f"{'' if orient else '|raw-v1'}"
+    target, key, target_size, quality, method = _preview_cache_spec(
+        source, variant, size, cache_dir=cache_dir, orient=orient, stat=stat
     )
-    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()
-    target = cache_dir / f"{key}.webp"
     if target.exists():
         return target
 
@@ -252,8 +330,12 @@ def get_cached_preview_path(
             temporary.unlink(missing_ok=True)
 
     global _writes_since_prune
-    _writes_since_prune += 1
-    if _writes_since_prune >= _PRUNE_INTERVAL:
-        _writes_since_prune = 0
-        prune_preview_cache(cache_dir)
+    should_prune = False
+    with _prune_counter_lock:
+        _writes_since_prune += 1
+        if _writes_since_prune >= _PRUNE_INTERVAL:
+            _writes_since_prune = 0
+            should_prune = True
+    if should_prune:
+        _schedule_preview_cache_prune(cache_dir)
     return target

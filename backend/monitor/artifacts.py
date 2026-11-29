@@ -12,10 +12,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from backend.constants import REPO_ROOT
+from backend.constants import with_root_path
 from backend.image_preview import build_image_preview_url
 
 from backend.monitor.checkpoints import LORA_EXTENSIONS, parse_checkpoint
+from backend.monitor.run_registry import resolve_internal_run_dir, resolve_run_dir_path
 from backend.monitor.sample_loss import enrich_sample_loss
 from backend.monitor.sample_metadata import legacy_sample_metadata, read_sample_records, sample_manifest_version
 from backend.training.checkpoint_state import (
@@ -149,7 +150,9 @@ def newest_previews(
             "url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="original", version=version),
             "inspect_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="inspect", version=version),
             "thumb_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="thumb", size=320, version=version),
-            "metadata_url": f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}&path={quote(rel, safe='/')}&v={version}",
+            "metadata_url": with_root_path(
+                f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}&path={quote(rel, safe='/')}&v={version}"
+            ),
             "size": stat.st_size,
             "version": version,
         })
@@ -167,7 +170,7 @@ def newest_previews(
                 continue
         unresolved[item["path"]] = item["version"]
     if unresolved:
-        recorded.update(read_sample_records(od, unresolved))
+        recorded.update(read_sample_records(od, unresolved, force_refresh=force_refresh))
     for item in result:
         item["sample"] = recorded.get(item["path"]) or legacy_sample_metadata(item["name"], item["path"])
         item["sample"]["metadata_version"] = metadata_version
@@ -276,10 +279,7 @@ def _iter_output_entries(root: Path):
 
 def _output_entries(run_dir: str):
     """计数与文件列表共用目录范围及隐藏项规则。"""
-    rd = Path(run_dir)
-    if not rd.is_absolute():
-        rd = (REPO_ROOT / run_dir).resolve()
-    return _iter_output_entries(rd)
+    return _iter_output_entries(resolve_run_dir_path(run_dir))
 
 
 def read_output_summary(run_dir: str) -> dict:
@@ -300,6 +300,14 @@ def read_output_summary(run_dir: str) -> dict:
 
 def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[dict]:
     """列出已由调用方验证的产物目录，路径统一相对该目录返回。"""
+    protected_meta: Path | None = None
+    try:
+        resolved_internal = Path(internal_dir).resolve() if internal_dir is not None else resolve_internal_run_dir(run_dir)
+        if resolved_internal is not None:
+            protected_meta = (resolved_internal / "task_meta.json").resolve()
+    except OSError:
+        protected_meta = None
+
     result = []
     for file, rel, is_dir in _output_entries(run_dir):
         stat = file.stat()
@@ -315,6 +323,7 @@ def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[di
                 "is_dir": True,
                 "category": "state",
                 "resumable": resumable_state(dir_path, internal_dir),
+                "deletable": True,
             }
             state_entry.update(_parse_state_dir(dir_path, file.name))
             result.append(state_entry)
@@ -334,6 +343,17 @@ def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[di
             category = "tensorboard"
         else:
             category = "other"
+        is_protected_meta = False
+        if protected_meta is not None:
+            try:
+                if (
+                    os.path.normcase(file.name) == os.path.normcase(protected_meta.name)
+                    or "~" in file.name
+                    or file.is_symlink()
+                ):
+                    is_protected_meta = Path(file.path).resolve() == protected_meta
+            except OSError:
+                is_protected_meta = False
         entry = {
             "name": file.name,
             "path": rel,
@@ -341,6 +361,7 @@ def list_output_files(run_dir: str, internal_dir: Path | None = None) -> list[di
             "mtime": stat.st_mtime,
             "is_lora": is_lora,
             "category": category,
+            "deletable": not is_protected_meta,
         }
         # 模型文件：从文件名解析 checkpoint 编号（loss 由路由层注入，需 TB series）
         if is_lora:

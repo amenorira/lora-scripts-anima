@@ -11,7 +11,7 @@ from typing import Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.constants import DEFAULT_ANIMA_DIT, REPO_ROOT
+from backend.constants import DEFAULT_ANIMA_DIT, resolve_project_path
 from backend.training.config.anima_blocks import validate_anima_block_limits
 from . import storage
 
@@ -72,8 +72,7 @@ def metadata():
 
 
 def resolve_input(value):
-    path = Path(value).expanduser()
-    return (path if path.is_absolute() else REPO_ROOT / path).resolve()
+    return resolve_project_path(value)
 
 
 def digest(value):
@@ -191,17 +190,19 @@ def scan(settings: Settings, overrides=None):
         scan_roots = [(root, repeats)] if repeats > 0 else []
     paths = [(path, repeats) for directory, repeats in scan_roots for path in directory.iterdir()]
     for path, repeats in sorted(paths, key=lambda pair: str(pair[0]).casefold()):
+        if path.suffix.lower() not in extensions:
+            continue
+        if path.stem.casefold().endswith(("_mask", "_alpha", "_depth")):
+            continue
         relative = path.relative_to(root)
-        if not path.is_file() or path.suffix.lower() not in extensions or path.is_symlink():
+        if any(p.casefold() in {"cache", "caches", "masks", "mask", "excluded", ".cache"} or p.startswith(".") for p in relative.parts[:-1]):
+            continue
+        if path.is_symlink() or not path.is_file():
             continue
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
             continue
         if resolved.is_relative_to(output_root):
-            continue
-        if any(p.casefold() in {"cache", "caches", "masks", "mask", "excluded", ".cache"} or p.startswith(".") for p in relative.parts[:-1]):
-            continue
-        if path.stem.casefold().endswith(("_mask", "_alpha", "_depth")):
             continue
         item = {"source": str(path), "relative": relative.as_posix(), "repeats": repeats,
                 "original_caption": "", "caption": "", "prompt": "", "reason": "", "stamp": source_stamp(path)}

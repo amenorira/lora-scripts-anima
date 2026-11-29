@@ -2274,3 +2274,194 @@ test('live image updates preserve cards and thumbnails when values, rank or list
     global.document = prevDoc;
   }
 });
+
+test('compact overview hydration, delta meta token reuse, and hidden-tab polling pause/resume', async () => {
+  const requests = [];
+  const prevDoc = global.document;
+  const prevFetch = global.fetch;
+  const fakeDoc = { hidden: false };
+  global.document = fakeDoc;
+
+  let callCount = 0;
+  global.fetch = async url => {
+    const parsed = new URL(url, 'http://localhost');
+    requests.push({ url: String(url), params: parsed.searchParams });
+    callCount += 1;
+    if (callCount === 1) {
+      return response({
+        available: true,
+        revision: 'rev-1',
+        run_id: 'r1',
+        reg_mode: 'exclude',
+        compact: true,
+        meta_token: 'meta-tok-1',
+        image_meta_unchanged: false,
+        image_tables: {
+          dirs: [['C:/ds/char', 'ds/char']],
+          sub_labels: ['10_char'],
+          res: ['512x512'],
+          subs: ['0-0'],
+          preview_run_dir: 'output%2Fdemo',
+        },
+        image_meta: [
+          ['a.png', 0, 0, 0, 0, 0, '100-2048'],
+        ],
+        summary: { images_total: 1, has_reg_images: false, counts: { attention: 1 } },
+        by_image: [
+          ['aaaaaaaaaaaaaaaa', 4, 4, 0.35, 0.25, 0, 4, 0.01, -0.02, 'attention', { high: [4, 4, 0.35, 0.25] }],
+        ],
+      });
+    }
+    return response({
+      available: true,
+      revision: 'rev-2',
+      run_id: 'r1',
+      reg_mode: 'exclude',
+      compact: true,
+      meta_token: 'meta-tok-1',
+      image_meta_unchanged: true,
+      summary: { images_total: 1, has_reg_images: false, counts: { normal: 1 } },
+      by_image: [
+        ['aaaaaaaaaaaaaaaa', 5, 5, 0.22, 0.05, 0, 5, -0.03, -0.02, 'normal', { high: [5, 5, 0.22, 0.05] }],
+      ],
+    });
+  };
+
+  try {
+    const app = makeApp({
+      selectedRunDir: '',
+      currentRoute: 'monitor-dashboard',
+      monitorTab: 'dataset',
+      monitorData: { state: 'RUNNING', output_dir: 'output/demo' },
+    });
+    await app.loadDatasetDiagnostics();
+    assert.equal(requests[0].params.get('compact'), '1');
+    assert.equal(app.datasetDiagData.by_image[0].image, 'C:/ds/char/a.png');
+    assert.equal(app.datasetDiagData.by_image[0].thumb_url, '/api/image-preview?scope=loss_sample&variant=thumb&path=aaaaaaaaaaaaaaaa&run_dir=output%2Fdemo&v=100-2048');
+    assert.equal(app.datasetDiagData.by_image[0].preview_url, '/api/image-preview?scope=loss_sample&variant=preview&path=aaaaaaaaaaaaaaaa&run_dir=output%2Fdemo&v=100-2048');
+    assert.equal(app.datasetDiagData.by_image[0].noise_zones.high.mean_residual, 0.25);
+    assert.equal(app.datasetDiagData.by_image[0].noise_zones.low, null);
+    assert.ok(app._datasetDiagPollTimer, 'polling should be active while visible');
+
+    // Hiding the document stops the poll timer and marks refresh needed
+    fakeDoc.hidden = true;
+    app._handleDatasetDiagVisibilityChange();
+    assert.equal(app._datasetDiagPollTimer, null);
+    assert.equal(app._datasetDiagNeedsRefresh, true);
+
+    // Becoming visible triggers an immediate silent refresh forwarding known_meta_token
+    // even if training already finished while the tab was hidden
+    app.monitorData.state = 'FINISHED';
+    fakeDoc.hidden = false;
+    app._handleDatasetDiagVisibilityChange();
+    await flush();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].params.get('known_meta_token'), 'meta-tok-1');
+    assert.equal(app.datasetDiagData.by_image[0].image, 'C:/ds/char/a.png');
+    assert.equal(app.datasetDiagData.by_image[0].mean_residual, 0.05);
+    assert.equal(app.datasetDiagData.by_image[0].status, 'normal');
+    assert.equal(app._datasetDiagPollTimer, null, 'finished training should not resume 6s polling after catch-up refresh');
+    app._stopDatasetDiagPolling();
+  } finally {
+    global.document = prevDoc;
+    global.fetch = prevFetch;
+  }
+});
+
+test('hover trajectory survives live refresh, handles revision mismatch + transient retry, and modal openOriginal targets variant=original', async () => {
+  const prevFetch = global.fetch;
+  const prevDoc = global.document;
+  const prevSetTimeout = global.setTimeout;
+  const prevClearTimeout = global.clearTimeout;
+  const timers = [];
+  global.document = { hidden: false };
+  global.setTimeout = (fn, ms) => {
+    const token = { fn, ms, cleared: false };
+    timers.push(token);
+    return token;
+  };
+  global.clearTimeout = token => {
+    if (token && typeof token === 'object') token.cleared = true;
+  };
+
+  let hoverCalls = 0;
+  let overviewCalls = 0;
+  global.fetch = async url => {
+    const parsed = new URL(url, 'http://localhost');
+    if (parsed.pathname.endsWith('/image')) {
+      hoverCalls += 1;
+      assert.equal(parsed.searchParams.get('detail_mode'), 'hover');
+      if (hoverCalls === 1) {
+        return { ok: false, status: 503, json: async () => ({ status: 'error' }) };
+      }
+      return response({
+        revision: 'rev-newer',
+        compact_hover: true,
+        trajectory: [
+          { epoch: 3, mean_residual: 0.25, slope: 0.01, status: 'attention' },
+          { epoch: 4, mean_residual: 0.22, slope: 0.0, status: 'attention' },
+        ],
+        samples: [[0.5, 0.3, 0.25]],
+      });
+    }
+    overviewCalls += 1;
+    return response({
+      available: true,
+      revision: overviewCalls === 1 ? 'rev-old' : 'rev-newer',
+      run_id: 'r1',
+      reg_mode: 'all',
+      summary: { images_total: 1, counts: { attention: 1 } },
+      by_image: [{ image_id: 'aaaaaaaaaaaaaaaa', name: 'a.png', mean_residual: 0.22, slope: 0.0, status: 'attention' }],
+    });
+  };
+
+  try {
+    const app = makeApp();
+    await app.loadDatasetDiagnostics();
+    assert.equal(app._datasetDiagPayloadRevision, 'rev-old');
+
+    // Start hover -> first attempt fails with 503 -> schedules retry -> retry succeeds with newer revision
+    app.previewDatasetDiagImage('aaaaaaaaaaaaaaaa');
+    const initialTimer = timers.find(t => !t.cleared && t.ms === 50);
+    assert.ok(initialTimer);
+    await initialTimer.fn();
+    assert.equal(hoverCalls, 1);
+
+    const retryTimer = timers.find(t => !t.cleared && t.ms === 400);
+    assert.ok(retryTimer, 'transient 503 should schedule a bounded retry');
+    // Re-calling prefetch during the retry backoff must not cancel the retry or restart at 50ms
+    app._prefetchDatasetDiagPreviewDetail('aaaaaaaaaaaaaaaa');
+    assert.equal(retryTimer.cleared, false);
+    retryTimer.fn();
+    const retryRunTimer = timers.at(-1);
+    await retryRunTimer.fn();
+    assert.equal(hoverCalls, 2);
+
+    // Calling prefetch again before the mismatch overview sync finishes must not spam duplicate hover fetches
+    const preSyncKey = app._datasetDiagPreviewMismatchKey;
+    assert.ok(preSyncKey);
+    app._prefetchDatasetDiagPreviewDetail('aaaaaaaaaaaaaaaa');
+    assert.equal(hoverCalls, 2);
+
+    // Even before overview caught up, fallback detail is immediately populated with hydrated samples + trajectory
+    const fallback = app._datasetDiagFallbackDetail(app._datasetDiagSource(), 'aaaaaaaaaaaaaaaa');
+    assert.ok(fallback);
+    assert.equal(fallback.trajectory.length, 2);
+    assert.equal(fallback.samples[0].timestep, 0.5);
+    assert.equal(fallback.samples[0].non_finite, false);
+    assert.equal(overviewCalls, 2, 'revision mismatch should trigger a silent overview sync');
+
+    // _ddOriginalImageUrl converts preview/thumb image-preview URLs to variant=original
+    const origFn = window.datasetDiagnosticsModalMixin._ddOriginalImageUrl;
+    assert.equal(
+      origFn('/api/image-preview?scope=loss_sample&variant=preview&path=aaaa&run_dir=output%2Fdemo&v=1'),
+      '/api/image-preview?scope=loss_sample&variant=original&path=aaaa&run_dir=output%2Fdemo&v=1',
+    );
+    assert.equal(origFn('/custom/image.png'), '/custom/image.png');
+  } finally {
+    global.fetch = prevFetch;
+    global.document = prevDoc;
+    global.setTimeout = prevSetTimeout;
+    global.clearTimeout = prevClearTimeout;
+  }
+});

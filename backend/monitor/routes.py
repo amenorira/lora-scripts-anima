@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from ipaddress import ip_address
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,16 +46,19 @@ from backend.monitor.run_registry import (
     RunDeletionError,
     normalize_run_status,
     resolve_artifact_file,
+    resolve_internal_run_dir,
     reusable_prompt_file,
 )
 from backend.training.config.training_config import (
+    MAX_TRAINING_CONFIG_BYTES,
     TRAINING_CONFIG_NAME,
     TrainingConfigError,
     extract_training_form,
-    load_training_config,
+    parse_training_config_text,
 )
 from backend.tasks import tm
 from backend.training.config.config_import import infer_training_profile, import_native_training_form
+from backend.utils.file_io import is_link_or_junction, read_text
 
 router = APIRouter()
 
@@ -277,34 +281,6 @@ async def monitor_run_detail(run_dir: str = Query("")):
         "log_timestep_loss": (record.get("extra") or {}).get("log_timestep_loss"),
     }
 
-    # ── 配置参数 ──
-    params = await asyncio.to_thread(read_run_config, abs_run_dir)
-    if params:
-        result["config"] = params
-        result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
-        result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
-
-    # ── TensorBoard Loss/LR 图表 ──
-    result["tensorboard_loss"] = await asyncio.to_thread(read_tensorboard_loss, run_dir=str(abs_run_dir))
-
-    # ── 预览样本（扁平结构：run_dir/sample/，兼容旧 outputs/sample/）──
-    result["previews"] = await asyncio.to_thread(
-        newest_previews,
-        str(artifact_dir) if record["artifact_available"] else None,
-        0,
-        False,
-        record["run_dir"],
-    )
-
-    # ── 输出文件计数（轻量目录扫描；让前端 tab 徽标与日志/样本计数一样
-    #    首屏即有，避免懒加载完成后按钮宽度变化引起指示条错位）──
-    if record["artifact_available"]:
-        result["output_count"] = (await asyncio.to_thread(read_output_summary, str(artifact_dir)))["count"]
-    result["has_dataset_diagnostics"] = await asyncio.to_thread(has_dataset_diagnostics, abs_run_dir)
-
-    result.update(await asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES))
-
-    # ── result.json（训练结果）──
     def _read_meta_files(run_dir_path: Path) -> tuple[dict | None, str | None]:
         train_result = _read_train_result(run_dir_path, allow_mtime_fallback=not record["imported"])
         run_info = None
@@ -316,15 +292,67 @@ async def monitor_run_detail(run_dir: str = Query("")):
                 pass
         return train_result, run_info
 
-    train_result, run_info = await asyncio.to_thread(_read_meta_files, abs_run_dir)
-    if train_result is not None:
-        result["train_result"] = train_result
+    async def _noop(value):
+        return value
+
+    need_saved_state = False
     if record["artifact_available"]:
         task = tm.get_task(record["task_id"]) if record.get("task_id") else None
-        if task is None or task.snapshot()["status"] not in {"CREATED", "RUNNING"}:
-            result.update(await asyncio.to_thread(
-                saved_training_state, abs_run_dir / "log" / ".run-control", artifact_dir, abs_run_dir
-            ))
+        need_saved_state = task is None or task.snapshot()["status"] not in {"CREATED", "RUNNING"}
+
+    (
+        params,
+        tb_loss,
+        previews,
+        output_summary,
+        has_diag,
+        log_progress,
+        (train_result, run_info),
+        saved_state,
+    ) = await asyncio.gather(
+        asyncio.to_thread(read_run_config, abs_run_dir),
+        asyncio.to_thread(read_tensorboard_loss, run_dir=str(abs_run_dir)),
+        asyncio.to_thread(
+            newest_previews,
+            str(artifact_dir) if record["artifact_available"] else None,
+            0,
+            False,
+            record["run_dir"],
+        ),
+        asyncio.to_thread(read_output_summary, str(artifact_dir)) if record["artifact_available"] else _noop(None),
+        asyncio.to_thread(has_dataset_diagnostics, abs_run_dir),
+        asyncio.to_thread(read_run_log_progress, abs_run_dir, _LOG_DETAIL_TAIL_LINES),
+        asyncio.to_thread(_read_meta_files, abs_run_dir),
+        asyncio.to_thread(
+            saved_training_state, abs_run_dir / "log" / ".run-control", artifact_dir, abs_run_dir
+        ) if need_saved_state else _noop(None),
+    )
+
+    # ── 配置参数 ──
+    if params:
+        result["config"] = params
+        result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
+        result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
+
+    # ── TensorBoard Loss/LR 图表 ──
+    result["tensorboard_loss"] = tb_loss
+
+    # ── 预览样本（扁平结构：run_dir/sample/，兼容旧 outputs/sample/）──
+    result["previews"] = previews
+
+    # ── 输出文件计数（轻量目录扫描；让前端 tab 徽标与日志/样本计数一样
+    #    首屏即有，避免懒加载完成后按钮宽度变化引起指示条错位）──
+    if output_summary is not None:
+        result["output_count"] = output_summary["count"]
+    result["has_dataset_diagnostics"] = has_diag
+
+    result.update(log_progress)
+
+    # ── result.json（训练结果）──
+    if train_result is not None:
+        result["train_result"] = train_result
+    if saved_state is not None:
+        result.update(saved_state)
     if run_info is not None:
         result["run_info"] = run_info
 
@@ -362,7 +390,6 @@ async def monitor_log_slice(
 async def monitor_log_download(run_dir: str = Query(""), task_id: str = Query("")):
     """下载完整训练日志（实时任务或历史 run 均可）。"""
     from backend.monitor.log_download import snapshot_response
-    from fastapi.responses import JSONResponse
 
     if not run_dir and not task_id:
         return JSONResponse(status_code=400, content={"status": "error", "message": "run_dir or task_id is required", "error_code": "monitorLogSourceMissing"})
@@ -389,7 +416,7 @@ async def monitor_preview_metadata(
     import hashlib
     import stat as stat_module
     import urllib.parse
-    from fastapi.responses import JSONResponse, Response
+    from fastapi.responses import Response
 
     if not run_dir or not path:
         return {"status": "error", "message": "run_dir and path are required", "error_code": "monitorPreviewNotFound"}
@@ -510,6 +537,8 @@ async def monitor_dataset_diagnostics(
     known_revision: str = Query("", max_length=128),
     refresh_local: bool = Query(False),
     reg_mode: str = Query("all"),
+    compact: bool = Query(False),
+    known_meta_token: str = Query("", max_length=128),
 ):
     """Per-sample loss diagnostics (residuals, slopes, groups, and per-image breakdown)."""
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
@@ -530,6 +559,8 @@ async def monitor_dataset_diagnostics(
         known_revision=known_revision,
         refresh_local=refresh_local,
         reg_mode=reg_mode,
+        compact=compact,
+        known_meta_token=known_meta_token,
     )
     return await asyncio.to_thread(JSONResponse, {"status": "success", "revision": data["revision"], "data": data})
 
@@ -546,6 +577,7 @@ async def monitor_dataset_diagnostic_image(
     reg_mode: str = Query("all"),
     include_local: bool = Query(True),
     include_profile: bool = Query(True),
+    detail_mode: str = Query("full"),
 ):
     """Detailed per-epoch / per-timestep loss trace and local caption for a single training image."""
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
@@ -565,6 +597,7 @@ async def monitor_dataset_diagnostic_image(
         reg_mode=reg_mode,
         include_local=include_local,
         include_profile=include_profile,
+        detail_mode=detail_mode,
     )
     if not detail:
         return JSONResponse(
@@ -572,6 +605,10 @@ async def monitor_dataset_diagnostic_image(
             content={"status": "error", "message": "Image diagnostics not found", "error_code": "monitorDatasetImageNotFound"},
         )
     return {"status": "success", "data": detail}
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
 
 
 def _output_archive_files(root: Path, selections: list[str]):
@@ -604,7 +641,7 @@ def _output_archive_files(root: Path, selections: list[str]):
                 seen.add(rel)
                 yield target, rel
             continue
-        for directory, dirs, names in os.walk(target):
+        for directory, dirs, names in os.walk(target, onerror=_raise_walk_error):
             parent = Path(directory)
             # Prune hidden directories, symlinks and Windows junctions before descent.
             dirs[:] = [d for d in dirs if not d.startswith((".", "__")) and visible_target(parent / d) == parent / d]
@@ -623,10 +660,10 @@ def _output_archive_files(root: Path, selections: list[str]):
 @router.get("/monitor/outputs/download")
 async def download_outputs(run_dir: str = Query(""), task_id: str = Query(""), files: str = "",
                            path: Annotated[list[str] | None, Query()] = None):
-    """下载全部或选定产物。每个 path 表示一条完整路径，files 兼容旧版客户端。"""
-    import tempfile
-    import zipfile
+    """流式打包下载全部或选定产物（O(1) 内存、无临时 ZIP 文件）。每个 path 表示一条完整路径，files 兼容旧版客户端。"""
     import urllib.parse
+    from backend.utils.zip_stream import streaming_zip_response
+
     record = await asyncio.to_thread(_resolve_run_record, run_dir, task_id)
     if not record:
         return {"status": "error", "message": "Run directory not found / 运行目录不存在", "error_code": "monitorRunNotFound"}
@@ -641,44 +678,34 @@ async def download_outputs(run_dir: str = Query(""), task_id: str = Query(""), f
 
     zip_name = f"{rd.name}_outputs.zip"
 
-    # 打包 ZIP 到临时文件（在独立线程池中，不阻塞事件循环）
-    # 使用 ZIP_STORED（不压缩）：模型文件已高度优化，DEFLATE 几乎无效且耗时
-    def _build_zip(run_dir_path: Path, paths: list[str]) -> Path | None:
-        from tools.runtime_paths import runtime_cache_dir
-
-        # A historical artifact root can contain the download cache itself.
-        tmp = tempfile.NamedTemporaryFile(prefix=".download-", suffix=".zip", delete=False,
-                                          dir=runtime_cache_dir("downloads"))
-        tmp.close()
-        dst = Path(tmp.name)
-        try:
-            with zipfile.ZipFile(dst, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
-                for source, member in _output_archive_files(run_dir_path, paths):
-                    zf.write(source, member)
-                empty = not zf.filelist
-            if empty:
-                dst.unlink()
-                return None
-        except Exception:
-            dst.unlink(missing_ok=True)
-            raise
-        return dst
-
     try:
-        tmp_path = await asyncio.to_thread(_build_zip, rd, file_list)
-        if tmp_path is None:
+        archive_entries = await asyncio.to_thread(lambda: list(_output_archive_files(rd, file_list)))
+        if not archive_entries:
             return {"status": "error", "message": "No files to download / 无可下载文件", "error_code": "monitorNoDownloadableFiles"}
+    except OSError as e:
+        failed_path = getattr(e, "filename", None)
+        detail = f"{failed_path}: {e}" if failed_path and str(failed_path) not in str(e) else str(e)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "message": f"Unreadable output directory or file / 产物目录或文件不可读: {detail}",
+                "error_code": "monitorDownloadFailed",
+                "error_details": detail,
+            },
+        )
     except Exception as e:
-        return {"status": "error", "message": f"Failed to create zip: {str(e)}", "error_code": "monitorDownloadFailed", "error_details": str(e)}
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "message": f"Failed to create zip: {str(e)}",
+                "error_code": "monitorDownloadFailed",
+                "error_details": str(e),
+            },
+        )
 
-    from fastapi.responses import FileResponse
-    from starlette.background import BackgroundTask
-    return FileResponse(
-        tmp_path,
-        media_type="application/zip",
-        filename=zip_name,
-        background=BackgroundTask(lambda p=tmp_path: p.unlink(missing_ok=True)),
-    )
+    return streaming_zip_response(archive_entries, zip_name, compress_text=True)
 
 
 @router.post("/monitor/outputs/reveal")
@@ -711,10 +738,16 @@ async def download_single_output(run_dir: str = Query(""), path: str = Query("")
     if not run_dir or not path:
         return {"status": "error", "message": "run_dir and path are required", "error_code": "monitorInvalidDownloadRequest"}
 
-    p = await asyncio.to_thread(resolve_artifact_file, run_dir, path)
+    def _resolve_output_file() -> tuple[Path | None, bool]:
+        resolved = resolve_artifact_file(run_dir, path)
+        if not resolved:
+            return None, False
+        return resolved, resolved.is_file()
+
+    p, exists = await asyncio.to_thread(_resolve_output_file)
     if not p:
         return {"status": "error", "message": "Invalid path / 无效路径", "error_code": "monitorInvalidPath"}
-    if not p.is_file():
+    if not exists:
         return {"status": "error", "message": "File not found / 文件不存在", "error_code": "monitorFileNotFound"}
 
     if p.suffix.lower() == '.log':
@@ -722,6 +755,223 @@ async def download_single_output(run_dir: str = Query(""), path: str = Query("")
         return await asyncio.to_thread(snapshot_response, p)
     mt = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
     return FileResponse(p, media_type=mt, filename=p.name)
+
+
+def _collect_active_run_dirs() -> list[Path]:
+    """Collect resolved run_path and artifact_path directories for all active tasks."""
+    active_dirs: list[Path] = []
+    seen: set[Path] = set()
+    for task_data in tm.training_dump():
+        if task_data.get("status") not in {"CREATED", "RUNNING"}:
+            continue
+        active_id = task_data.get("id")
+        if not active_id:
+            continue
+        active_record = find_run_record_by_task_id(active_id)
+        if not active_record:
+            continue
+        for raw_dir in (active_record.get("run_path"), active_record.get("artifact_path")):
+            if not raw_dir:
+                continue
+            try:
+                resolved_dir = Path(raw_dir).resolve()
+            except OSError:
+                continue
+            if resolved_dir not in seen:
+                seen.add(resolved_dir)
+                active_dirs.append(resolved_dir)
+    return active_dirs
+
+
+def _is_run_active(record: dict) -> bool:
+    """Return True if this run (or another active task sharing its run/artifact dir) is active."""
+    active_tasks = [t for t in tm.training_dump() if t.get("status") in {"CREATED", "RUNNING"}]
+    if not active_tasks:
+        return False
+    tid = record.get("task_id")
+    if tid and any(t.get("id") == tid for t in active_tasks):
+        return True
+    try:
+        run_path = Path(record["run_path"]).resolve()
+        artifact_path = Path(record["artifact_path"]).resolve() if record.get("artifact_available") else None
+    except OSError:
+        return False
+    for task_data in active_tasks:
+        active_id = task_data.get("id")
+        if not active_id:
+            continue
+        active_record = find_run_record_by_task_id(active_id)
+        if not active_record:
+            continue
+        try:
+            if Path(active_record["run_path"]).resolve() == run_path:
+                return True
+            if (
+                artifact_path is not None
+                and active_record.get("artifact_available")
+                and Path(active_record["artifact_path"]).resolve() == artifact_path
+            ):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _entry_byte_size(path: Path) -> int:
+    """Measure exact bytes of a regular file or directory tree without following symlinks."""
+    if path.is_file() and not path.is_symlink():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    if path.is_dir() and not path.is_symlink():
+        total = 0
+        for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
+            for fname in filenames:
+                child = Path(dirpath) / fname
+                try:
+                    st = child.lstat()
+                    if not os.path.islink(child):
+                        total += st.st_size
+                except OSError:
+                    continue
+        return total
+    return 0
+
+
+def _has_symlink_ancestor(root: Path, entry: Path) -> bool:
+    try:
+        rel = entry.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if is_link_or_junction(current):
+            return True
+    return False
+
+
+@router.post("/monitor/outputs/delete")
+async def delete_output_artifacts(request: Request):
+    """安全删除指定历史运行的选定产物文件或状态目录（禁止删除运行中任务产物）。"""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body", "error_code": "invalidJson"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid request body", "error_code": "invalidJson"})
+
+    run_dir = body.get("run_dir", "")
+    files = body.get("files")
+    if not isinstance(run_dir, str) or not run_dir.strip():
+        return JSONResponse(status_code=400, content={"status": "error", "message": "run_dir is required", "error_code": "monitorRunNotFound"})
+    if not isinstance(files, list) or not files:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "files must be a non-empty list", "error_code": "monitorInvalidPath"})
+
+    internal_dir = await asyncio.to_thread(resolve_internal_run_dir, run_dir)
+    if internal_dir is None:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Run directory not found / 训练目录不存在", "error_code": "monitorRunNotFound"})
+
+    record = await asyncio.to_thread(load_run_record, run_dir)
+    if not record:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Run directory not found / 训练目录不存在", "error_code": "monitorRunNotFound"})
+    if not record.get("artifact_available"):
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Artifact directory unavailable / 产物目录不可用", "error_code": "monitorArtifactUnavailable"})
+
+    if await asyncio.to_thread(_is_run_active, record):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "error",
+                "message": "Cannot delete outputs of a running task / 无法删除运行中任务的产物",
+                "error_code": "monitorRunActive",
+            },
+        )
+
+    def _validate_and_delete() -> tuple[int, dict]:
+        artifact_root = Path(record["artifact_path"]).resolve()
+        protected_meta = (Path(record["run_path"]).resolve() / "task_meta.json").resolve()
+        validated: list[tuple[str, Path]] = []
+        seen_paths: set[Path] = set()
+
+        for raw_entry in files:
+            if not isinstance(raw_entry, str) or not raw_entry.strip() or "\x00" in raw_entry:
+                return 400, {"status": "error", "message": "Invalid file path / 无效文件路径", "error_code": "monitorInvalidPath"}
+            rel_text = raw_entry.strip().replace("\\", "/")
+            rel = Path(rel_text)
+            if rel.is_absolute() or rel.drive or rel.root or not rel.parts or any(part == ".." for part in rel.parts):
+                return 400, {"status": "error", "message": f"Invalid relative path: {raw_entry}", "error_code": "monitorInvalidPath"}
+
+            raw_target = artifact_root / rel
+            if _has_symlink_ancestor(artifact_root, raw_target) or is_link_or_junction(raw_target):
+                return 400, {"status": "error", "message": f"Symlink paths are not allowed: {raw_entry}", "error_code": "monitorInvalidPath"}
+            try:
+                resolved = raw_target.resolve()
+            except (OSError, ValueError, RuntimeError):
+                return 400, {"status": "error", "message": f"Path escapes artifact directory: {raw_entry}", "error_code": "monitorInvalidPath"}
+            if resolved == artifact_root or not resolved.is_relative_to(artifact_root):
+                return 400, {"status": "error", "message": "Refusing to delete artifact root directory / 禁止删除产物根目录", "error_code": "monitorInvalidPath"}
+            if resolved == protected_meta:
+                return 400, {"status": "error", "message": "Cannot delete internal run metadata / 禁止删除内部运行元数据", "error_code": "monitorInvalidPath"}
+
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                validated.append((rel_text, resolved))
+
+        active_dirs = _collect_active_run_dirs()
+        if active_dirs:
+            for _rel_text, target in validated:
+                if any(
+                    target.is_relative_to(active_dir) or active_dir.is_relative_to(target)
+                    for active_dir in active_dirs
+                ):
+                    return 409, {
+                        "status": "error",
+                        "message": "Cannot delete outputs of a running task / 无法删除运行中任务的产物",
+                        "error_code": "monitorRunActive",
+                    }
+
+        deleted: list[str] = []
+        errors: list[dict] = []
+        freed_bytes = 0
+
+        for rel_text, target in validated:
+            if not target.exists():
+                errors.append({"file": rel_text, "error": "File not found / 文件不存在"})
+                continue
+            size_before = _entry_byte_size(target)
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+                deleted.append(rel_text)
+                freed_bytes += size_before
+            except OSError as exc:
+                errors.append({"file": rel_text, "error": str(exc)})
+
+        if deleted:
+            from backend.monitor.artifacts import _previews_cache, _previews_cache_lock
+            from backend.monitor.history import invalidate_history_cache
+            from backend.server.routes.system import invalidate_files_cache
+
+            invalidate_history_cache()
+            invalidate_files_cache()
+            with _previews_cache_lock:
+                _previews_cache.clear()
+
+        return 200, {
+            "status": "success",
+            "deleted": deleted,
+            "freed_bytes": freed_bytes,
+            "errors": errors,
+        }
+
+    status_code, payload = await asyncio.to_thread(_validate_and_delete)
+    if status_code != 200:
+        return JSONResponse(status_code=status_code, content=payload)
+    return payload
 
 
 @router.get("/monitor/snapshot")
@@ -752,29 +1002,36 @@ async def get_config_from_run(run_dir: str = Query("")):
         return {"status": "error", "message": "Cleanup incomplete; retry deletion / 此记录已部分清理，请重试删除", "error_code": "monitorCleanupPending"}
     abs_run_dir = Path(record["run_path"])
     
-    config_file = abs_run_dir / "config.toml"
-    if not config_file.exists():
-        return {"status": "error", "message": "Config file not found", "error_code": "monitorConfigNotFound"}
-    
-    try:
+    def _read_run_config_files():
+        config_file = abs_run_dir / "config.toml"
+        if not config_file.exists():
+            return None
         training_file = abs_run_dir / TRAINING_CONFIG_NAME
-        config_format = "toml"
-        schema_version = None
-        yaml_warning = None
         if training_file.exists():
             try:
-                document = await asyncio.to_thread(load_training_config, training_file)
-                content = training_file.read_text(encoding="utf-8")
+                try:
+                    if training_file.stat().st_size > MAX_TRAINING_CONFIG_BYTES:
+                        raise TrainingConfigError("Training YAML is too large", code="configFileTooLarge")
+                    content = read_text(training_file)
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise TrainingConfigError(f"Invalid training YAML: {exc}") from exc
+                document = parse_training_config_text(content)
                 params = extract_training_form(document)
-                config_format = "yaml"
-                schema_version = document["schema_version"]
+                return content, params, "yaml", document["schema_version"], None
             except TrainingConfigError as exc:
                 yaml_warning = str(exc)
                 content = config_file.read_text(encoding="utf-8")
                 params = read_run_config(config_file.parent)
-        else:
-            content = config_file.read_text(encoding="utf-8")
-            params = read_run_config(config_file.parent)
+                return content, params, "toml", None, yaml_warning
+        content = config_file.read_text(encoding="utf-8")
+        params = read_run_config(config_file.parent)
+        return content, params, "toml", None, None
+
+    try:
+        loaded = await asyncio.to_thread(_read_run_config_files)
+        if loaded is None:
+            return {"status": "error", "message": "Config file not found", "error_code": "monitorConfigNotFound"}
+        content, params, config_format, schema_version, yaml_warning = loaded
         reuse_error = None
         reuse_error_code = None
         reuse_error_params = None

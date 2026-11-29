@@ -4,19 +4,32 @@ import asyncio
 import concurrent.futures
 import hashlib
 import json
+import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 
 from backend import launch_utils
-from backend.constants import REPO_ROOT, SD_SCRIPTS_DIR, VENDOR_ROOT
+from backend.constants import (
+    CONFIG_DIR,
+    OUTPUT_DIR,
+    REPO_ROOT,
+    SD_MODELS_DIR,
+    SD_SCRIPTS_DIR,
+    TRAIN_DIR,
+    VENDOR_ROOT,
+)
 from backend.regularization.storage import OUTPUT_ROOT as REGULARIZATION_OUTPUT_ROOT
+from backend.server import ui_state
 from backend.server.models import APIResponse, APIResponseFail, APIResponseSuccess
 from backend.tasks import tm
 from backend.utils.devices import printable_devices
+from backend.utils.file_io import existing_ancestor, is_link_or_junction
 from backend.utils.tk_window import (
     is_available as tk_is_available,
     open_directory_selector,
@@ -165,21 +178,294 @@ def invalidate_files_cache() -> None:
 
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
+_TEXT_FILE_EXTS = {".txt", ".md", ".json", ".toml", ".yaml", ".yml"}
+_STATE_SCAN_SKIP_DIRS = {"sample", "log", "logs"}
 
 
-def _dataset_folder_stats(folder: Path) -> dict:
-    """统计数据集文件夹：递归数图片，以及其中有同名 .txt 打标的数量。"""
+def _list_state_dirs(output_root: Path) -> list[dict]:
+    """Scan OUTPUT_DIR for valid resumable training state directories."""
+    if not output_root.exists():
+        return []
+    from backend.monitor.artifacts import _dir_summary, _is_training_state_dir, _parse_state_dir
+    from backend.training.checkpoint_state import resumable_state
+
+    try:
+        resolved_root = output_root.resolve()
+    except OSError:
+        return []
+
+    results: list[dict] = []
+    seen: set[Path] = set()
+    pending: list[tuple[Path, int]] = [(output_root, 0)]
+    while pending:
+        current, depth = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.name.startswith((".", "__")):
+                        continue
+                    try:
+                        if entry.is_symlink() or not entry.is_dir():
+                            continue
+                        dir_path = Path(entry.path)
+                        resolved_dir = dir_path.resolve()
+                        if not resolved_dir.is_relative_to(resolved_root) or resolved_dir in seen:
+                            continue
+                    except OSError:
+                        continue
+
+                    if _is_training_state_dir(dir_path):
+                        seen.add(resolved_dir)
+                        run_dir_hint = dir_path.parent if dir_path.parent != output_root else None
+                        if not resumable_state(dir_path, run_dir_hint):
+                            continue
+                        try:
+                            dir_stat = entry.stat()
+                            total_size, latest_mtime = _dir_summary(dir_path, dir_stat)
+                        except OSError:
+                            continue
+                        parsed = _parse_state_dir(dir_path, dir_path.name)
+                        try:
+                            run_name = (
+                                dir_path.parent.relative_to(output_root).as_posix()
+                                if dir_path.parent != output_root
+                                else ""
+                            )
+                        except ValueError:
+                            run_name = dir_path.parent.name if dir_path.parent != output_root else ""
+                        results.append({
+                            "name": dir_path.name,
+                            "path": _to_picker_path(dir_path),
+                            "size": total_size,
+                            "size_bytes": total_size,
+                            "mtime": latest_mtime,
+                            "run_name": run_name,
+                            "step": parsed.get("ckpt_step"),
+                            "epoch": parsed.get("ckpt_epoch"),
+                        })
+                    elif depth < 3 and entry.name.lower() not in _STATE_SCAN_SKIP_DIRS:
+                        pending.append((dir_path, depth + 1))
+        except OSError:
+            continue
+
+    results.sort(key=lambda item: -float(item.get("mtime") or 0))
+    return results
+
+
+def _list_text_files(roots: tuple[Path, ...], *, max_entries: int = 5000, max_results: int = 500) -> list[dict]:
+    """Scan CONFIG_DIR and TRAIN_DIR for text/prompt/knowledge files."""
+    results: list[dict] = []
+    seen_files: set[Path] = set()
+    visited = 0
+
+    for root in roots:
+        if not root.exists():
+            continue
+        try:
+            resolved_root = root.resolve()
+        except OSError:
+            continue
+        pending: list[Path] = [root]
+        while pending and visited < max_entries and len(results) < max_results:
+            current = pending.pop()
+            subdirs: list[Path] = []
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if entry.name.startswith((".", "__")):
+                            continue
+                        visited += 1
+                        if visited > max_entries:
+                            break
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file():
+                                if current == root and (
+                                    entry.name == ui_state.STATE_FILENAME
+                                    or entry.name.startswith(f"{ui_state.STATE_FILENAME}.corrupt.")
+                                ):
+                                    continue
+                                ext = os.path.splitext(entry.name)[1].lower()
+                                if ext not in _TEXT_FILE_EXTS:
+                                    continue
+                                file_path = Path(entry.path)
+                                resolved_file = file_path.resolve()
+                                if not resolved_file.is_relative_to(resolved_root) or resolved_file in seen_files:
+                                    continue
+                                seen_files.add(resolved_file)
+                                st = entry.stat()
+                                results.append({
+                                    "path": _to_picker_path(file_path),
+                                    "name": file_path.name,
+                                    "size": st.st_size,
+                                    "size_bytes": st.st_size,
+                                    "mtime": st.st_mtime,
+                                })
+                                if len(results) >= max_results:
+                                    break
+                            elif entry.is_dir():
+                                sub_path = Path(entry.path)
+                                if sub_path.resolve().is_relative_to(resolved_root):
+                                    subdirs.append(sub_path)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+            pending.extend(reversed(subdirs))
+
+    results.sort(key=lambda item: -float(item.get("mtime") or 0))
+    return results
+
+
+def _writable_roots(*, include_output: bool) -> tuple[Path, ...]:
+    """Return allowed writable storage roots (TRAIN_DIR/SD_MODELS_DIR/CONFIG_DIR already follow DATA_DIR)."""
+    roots: list[Path] = [TRAIN_DIR, SD_MODELS_DIR, CONFIG_DIR]
+    if include_output:
+        roots.append(OUTPUT_DIR)
+    return tuple(roots)
+
+
+def _resolve_writable_dir(
+    raw_dir: str,
+    *,
+    allowed_roots: tuple[Path, ...],
+    default_dir: Path,
+) -> tuple[Path, Path]:
+    """Resolve a target directory and strictly enforce confinement within allowed_roots."""
+    text = (raw_dir or "").strip() if isinstance(raw_dir, str) else ""
+    if "\x00" in text:
+        raise ValueError("Invalid path / 无效路径")
+    if not text:
+        display_path = default_dir
+    else:
+        candidate = Path(text).expanduser()
+        if candidate.is_absolute():
+            display_path = candidate
+        else:
+            parts = candidate.parts
+            logical_map = {
+                "models": SD_MODELS_DIR,
+                "train": TRAIN_DIR,
+                "output": OUTPUT_DIR,
+                "config": CONFIG_DIR,
+            }
+            if parts and parts[0] in logical_map:
+                display_path = logical_map[parts[0]].joinpath(*parts[1:])
+            else:
+                display_path = REPO_ROOT / candidate
+        display_path = Path(os.path.normpath(str(display_path)))
+
+    resolved = display_path.resolve()
+    allowed_resolved = [root.resolve() for root in allowed_roots]
+    if not any(resolved.is_relative_to(root) for root in allowed_resolved):
+        raise PermissionError("Path is outside allowed writable directories / 路径超出允许的可写目录")
+    return display_path, resolved
+
+
+def _validate_entry_name(raw_name: object) -> str:
+    """Validate a single folder or file basename (no separators, traversal, or control chars)."""
+    if not isinstance(raw_name, str):
+        raise ValueError("Name is required / 名称不能为空")
+    name = raw_name.strip()
+    if not name or name in {".", ".."} or ".." in name:
+        raise ValueError("Invalid name / 名称无效")
+    if any(ch in name for ch in ("/", "\\", ":", "\x00")):
+        raise ValueError("Invalid characters in name / 名称包含非法字符")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("Control characters are not allowed / 名称不能包含控制字符")
+    return name
+
+
+def _collect_storage_volumes() -> list[dict]:
+    """Probe disk space for output, models, and train, deduplicating identical mounts."""
+    volumes: list[dict] = []
+    by_device: dict[int, dict] = {}
+    for key, path in (("output", OUTPUT_DIR), ("models", SD_MODELS_DIR), ("train", TRAIN_DIR)):
+        try:
+            probe = existing_ancestor(path)
+            dev = os.stat(probe).st_dev
+            usage = shutil.disk_usage(probe)
+        except OSError:
+            continue
+        existing = by_device.get(dev)
+        if existing is not None:
+            existing["keys"].append(key)
+            continue
+        entry = {
+            "key": key,
+            "keys": [key],
+            "path": _to_picker_path(path),
+            "free_bytes": usage.free,
+            "total_bytes": usage.total,
+        }
+        by_device[dev] = entry
+        volumes.append(entry)
+    return volumes
+
+
+_DATASET_STATS_MAX_ENTRIES = 5000
+_DATASET_STATS_TIMEOUT_SEC = 1.5
+
+
+def _dataset_folder_stats(
+    folder: Path,
+    *,
+    max_entries: int = _DATASET_STATS_MAX_ENTRIES,
+    timeout_sec: float = _DATASET_STATS_TIMEOUT_SEC,
+) -> dict:
+    """统计数据集文件夹：递归数图片及同名 .txt 打标数（带条目数与时间上限，避免大 FUSE 目录卡死）。"""
     images = 0
     captioned = 0
-    try:
-        for item in folder.rglob("*"):
-            if item.is_file() and item.suffix.lower() in _IMAGE_EXTS:
-                images += 1
-                if item.with_suffix(".txt").is_file():
-                    captioned += 1
-    except OSError:
-        pass
-    return {"images": images, "captioned": captioned}
+    visited = 0
+    truncated = False
+    deadline = time.monotonic() + timeout_sec
+    pending: list[Path] = [folder]
+
+    while pending:
+        if visited >= max_entries or time.monotonic() >= deadline:
+            truncated = True
+            break
+        current = pending.pop()
+        file_names: list[str] = []
+        txt_stems: set[str] = set()
+        subdirs: list[Path] = []
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.name.startswith((".", "__")):
+                        continue
+                    visited += 1
+                    if visited > max_entries:
+                        truncated = True
+                        break
+                    try:
+                        if entry.is_file():
+                            name = entry.name
+                            stem, ext = os.path.splitext(name)
+                            ext_low = ext.lower()
+                            if ext_low == ".txt":
+                                txt_stems.add(os.path.normcase(stem))
+                            elif ext_low in _IMAGE_EXTS:
+                                file_names.append(os.path.normcase(stem))
+                        elif not entry.is_symlink() and entry.is_dir():
+                            subdirs.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        for stem in file_names:
+            images += 1
+            if stem in txt_stems:
+                captioned += 1
+        if truncated:
+            break
+        pending.extend(reversed(subdirs))
+
+    result = {"images": images, "captioned": captioned}
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 @router.get("/get_files")
@@ -191,9 +477,9 @@ async def get_files(pick_type) -> APIResponse:
             return APIResponseSuccess(data={"files": cached[1]})
 
     pick_preset = {
-        "model-file": {"type": "file", "path": "./models", "filter": "(.safetensors|.ckpt|.pt)"},
-        "model-saved-file": {"type": "file", "path": "./output", "filter": "(.safetensors|.ckpt|.pt)"},
-        "train-dir": {"type": "folder", "path": "./train", "filter": None},
+        "model-file": {"type": "file", "path": SD_MODELS_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
+        "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
+        "train-dir": {"type": "folder", "path": TRAIN_DIR, "filter": None},
         "reg-dir": {"type": "folder", "path": REGULARIZATION_OUTPUT_ROOT, "filter": None},
     }
     # 目录选择器里无意义的杂项目录
@@ -209,20 +495,35 @@ async def get_files(pick_type) -> APIResponse:
             return result_list
 
         if file_type == "file":
-            if regex_filter:
-                pattern = re.compile(regex_filter)
-                files = [file for file in path.glob("**/*") if file.is_file() and pattern.search(file.name)]
-            else:
-                files = [file for file in path.glob("**/*") if file.is_file()]
-            for file in files:
-                st = file.stat()
-                result_list.append({
-                    "path": _to_picker_path(file),
-                    "name": file.name,
-                    "size": f"{round(st.st_size / (1024**3), 2)} GB",
-                    "size_bytes": st.st_size,
-                    "mtime": st.st_mtime,
-                })
+            pattern = re.compile(regex_filter) if regex_filter else None
+            pending: list[Path] = [path]
+            while pending:
+                current = pending.pop()
+                subdirs: list[Path] = []
+                try:
+                    with os.scandir(current) as entries:
+                        for entry in entries:
+                            try:
+                                if entry.is_dir(follow_symlinks=False):
+                                    subdirs.append(Path(entry.path))
+                                    continue
+                                if pattern is not None and not pattern.search(entry.name):
+                                    continue
+                                if not entry.is_file():
+                                    continue
+                                st = entry.stat()
+                            except OSError:
+                                continue
+                            result_list.append({
+                                "path": _to_picker_path(entry.path),
+                                "name": entry.name,
+                                "size": f"{round(st.st_size / (1024**3), 2)} GB",
+                                "size_bytes": st.st_size,
+                                "mtime": st.st_mtime,
+                            })
+                except OSError:
+                    continue
+                pending.extend(reversed(subdirs))
         elif file_type == "folder":
             folders = [folder for folder in path.iterdir() if folder.is_dir()]
             for folder in folders:
@@ -240,6 +541,18 @@ async def get_files(pick_type) -> APIResponse:
 
         return result_list
 
+    if pick_type == "state-dir":
+        dirs = await asyncio.to_thread(_list_state_dirs, OUTPUT_DIR)
+        with _files_cache_lock:
+            _files_cache[pick_type] = (now, dirs)
+        return APIResponseSuccess(data={"files": dirs})
+
+    if pick_type == "text-file":
+        dirs = await asyncio.to_thread(_list_text_files, (CONFIG_DIR, TRAIN_DIR))
+        with _files_cache_lock:
+            _files_cache[pick_type] = (now, dirs)
+        return APIResponseSuccess(data={"files": dirs})
+
     if pick_type not in pick_preset:
         return APIResponseFail(message="Invalid request / 无效请求")
 
@@ -247,6 +560,82 @@ async def get_files(pick_type) -> APIResponse:
     with _files_cache_lock:
         _files_cache[pick_type] = (now, dirs)
     return APIResponseSuccess(data={"files": dirs})
+
+
+@router.post("/files/mkdir")
+async def create_directory(request: Request):
+    """Create a folder inside an allowed writable storage root."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body / 请求 JSON 格式无效"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid request body / 请求体无效"})
+
+    parent_raw = body.get("parent", "")
+    name_raw = body.get("name", "")
+    if parent_raw is not None and not isinstance(parent_raw, str):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid parent path / 父目录无效"})
+
+    try:
+        name = _validate_entry_name(name_raw)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+
+    allowed_roots = _writable_roots(include_output=True)
+    try:
+        display_parent, parent_resolved = _resolve_writable_dir(
+            parent_raw or "",
+            allowed_roots=allowed_roots,
+            default_dir=TRAIN_DIR,
+        )
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"status": "error", "message": str(exc)})
+    except (ValueError, OSError) as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+
+    def _create_dir() -> tuple[int, dict]:
+        allowed_resolved = [root.resolve() for root in allowed_roots]
+        if not parent_resolved.exists():
+            if parent_resolved in allowed_resolved:
+                parent_resolved.mkdir(parents=True, exist_ok=True)
+            else:
+                return 400, {"status": "error", "message": "Parent directory does not exist / 父目录不存在"}
+        if not parent_resolved.is_dir():
+            return 400, {"status": "error", "message": "Parent path is not a directory / 父路径不是目录"}
+
+        target = parent_resolved / name
+        target_resolved = target.resolve()
+        if (
+            target_resolved.parent != parent_resolved
+            or not any(target_resolved.is_relative_to(root) for root in allowed_resolved)
+        ):
+            return 403, {"status": "error", "message": "Target path escapes allowed root / 目标路径越界"}
+        if target.exists() or is_link_or_junction(target):
+            return 409, {"status": "error", "message": "Folder already exists / 目录已存在"}
+
+        target.mkdir(exist_ok=False)
+        invalidate_files_cache()
+        return 200, {
+            "status": "success",
+            "path": _to_picker_path(display_parent / name),
+            "name": name,
+        }
+
+    try:
+        status_code, payload = await asyncio.to_thread(_create_dir)
+    except OSError as exc:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to create folder: {exc}"})
+    if status_code != 200:
+        return JSONResponse(status_code=status_code, content=payload)
+    return payload
+
+
+@router.get("/storage/space")
+async def storage_space():
+    """Return free/total disk space for output, models, and train mounts (deduplicated by device)."""
+    volumes = await asyncio.to_thread(_collect_storage_volumes)
+    return {"status": "success", "volumes": volumes}
 
 
 @router.get("/graphic_cards")
@@ -363,3 +752,102 @@ async def sd_scripts_status() -> dict:
     info = await asyncio.to_thread(_read_sd_scripts_version)
     owner, repo_name = info["repo"].split("/") if "/" in info["repo"] else ("kohya-ss", "sd-scripts")
     return {"local": info, "repo_url": f"https://github.com/{owner}/{repo_name}"}
+
+
+@router.get("/ui-state")
+async def get_ui_state():
+    """读取持久化在 CONFIG_DIR/ui_state.json 的界面与表单配置。"""
+    data = await asyncio.to_thread(ui_state.load_ui_state)
+    return JSONResponse(
+        content=APIResponseSuccess(data=data).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.patch("/ui-state")
+async def update_ui_state(request: Request):
+    """增量更新界面与表单配置（写入 CONFIG_DIR/ui_state.json）。"""
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        data = await asyncio.to_thread(
+            ui_state.patch_ui_state,
+            payload.get("set"),
+            payload.get("remove"),
+            replace=False,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message=str(exc)).model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    except OSError as exc:
+        return JSONResponse(
+            status_code=500,
+            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content=APIResponseSuccess(data=data).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.put("/ui-state")
+async def replace_ui_state(request: Request):
+    """写入完整界面与表单配置（支持仅在配置文件不存在时初始化迁移）。"""
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    entries = payload.get("entries")
+    if entries is None:
+        entries = {}
+    only_if_missing = bool(payload.get("only_if_missing", False))
+    try:
+        data = await asyncio.to_thread(
+            ui_state.patch_ui_state,
+            entries,
+            None,
+            replace=True,
+            only_if_missing=only_if_missing,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content=APIResponseFail(message=str(exc)).model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    except OSError as exc:
+        return JSONResponse(
+            status_code=500,
+            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content=APIResponseSuccess(data=data).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )

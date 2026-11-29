@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from backend.async_utils import settled_to_thread
-from backend.monitor.run_registry import resolve_user_path
+from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
 from backend.training.execution.preparation import training_error
 
@@ -18,6 +19,7 @@ SD_CACHE_SUFFIXES = {
     "moss-image-lora": ("_moss.npz", "_moss_te.npz"),
 }
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".jxl"}
+_LEGACY_LATENT_KEY_RE = re.compile(r"latents(_\d+x\d+)?\.npy")
 
 
 def _is_legacy_latent(path):
@@ -29,7 +31,7 @@ def _is_legacy_latent(path):
     except BadZipFile:
         return False
     for key in keys:
-        if re.fullmatch(r"latents(_\d+x\d+)?\.npy", key):
+        if _LEGACY_LATENT_KEY_RE.fullmatch(key):
             suffix = key.removeprefix("latents")
             if {f"original_size{suffix}", f"crop_ltrb{suffix}"} <= keys:
                 return True
@@ -43,12 +45,13 @@ def sd_scripts_cache_files(config, profile_id):
     for key in ("train_data_dir", "reg_data_dir"):
         if not config.get(key):
             continue
-        root = Path(config[key]).resolve()
+        root = resolve_training_path(config[key])
         for subset in _dreambooth_subsets(str(root), is_reg=key == "reg_data_dir"):
             directory = Path(subset["image_dir"])
             if directory.resolve() != directory:
                 continue
-            files = [path for path in directory.iterdir() if not path.is_symlink() and path.is_file()]
+            with os.scandir(directory) as entries:
+                files = [Path(entry.path) for entry in entries if entry.is_file(follow_symlinks=False)]
             image_stems = {path.stem for path in files if path.suffix.lower() in IMAGE_SUFFIXES}
             for path in files:
                 if path.name.endswith(text_suffix):
@@ -110,22 +113,31 @@ async def clear_cache_files(files):
 
 def delete_te_cache(dirs: list[str]) -> tuple[int, list[str]]:
     """Support the legacy text-cache deletion endpoint."""
-    suffixes = sorted({text for _, text in SD_CACHE_SUFFIXES.values()})
+    norm_suffixes = tuple(os.path.normcase(text) for text in sorted({text for _, text in SD_CACHE_SUFFIXES.values()}))
     deleted = 0
     errors: list[str] = []
     for raw in dirs:
         raw = str(raw or "").strip()
         if not raw:
             continue
-        path = resolve_user_path(raw)
+        path = resolve_training_path(raw)
         if not path.is_dir():
             errors.append(f"not a directory / 不是目录: {raw}")
             continue
-        for suffix in suffixes:
-            for npz_path in sorted(path.rglob(f"*{suffix}")):
-                try:
-                    npz_path.unlink()
-                    deleted += 1
-                except OSError as exc:
-                    errors.append(f"{npz_path.name}: {exc}")
+        matches: list[tuple[int, Path]] = []
+        for dirpath, dirnames, filenames in os.walk(path):
+            parent = Path(dirpath)
+            for name in (*dirnames, *filenames):
+                norm_name = os.path.normcase(name)
+                for index, suffix in enumerate(norm_suffixes):
+                    if norm_name.endswith(suffix):
+                        matches.append((index, parent / name))
+                        break
+        matches.sort()
+        for _, npz_path in matches:
+            try:
+                npz_path.unlink()
+                deleted += 1
+            except OSError as exc:
+                errors.append(f"{npz_path.name}: {exc}")
     return deleted, errors

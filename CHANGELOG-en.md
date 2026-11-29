@@ -4,6 +4,34 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1129.0bdbc - 2026-11-29
+
+This update focuses on **cloud and remote deployment support**, **backend UI state persistence**, and **responsiveness over large datasets and slow connections**, while adding **`MOSS-Image-heal` model downloads**, **batch output deletion**, and **synchronized zoom and pan in sample comparison**.
+
+### Cloud and Remote Deployment
+
+- **External storage and network-mount tuning:** Supports mounting models, datasets, outputs, and config directories externally via `--data-dir` and related options while keeping caches local and reducing network-mount I/O and scanning overhead; displays container memory usage against cgroup limits and prevents hostname changes from invalidating acceleration environments.
+- **Reverse-proxy subpaths and access security:** Works behind reverse-proxy path prefixes across the web UI, image previews, real-time updates, and the built-in TensorBoard; adds credential-file authentication and switches WebSocket connections to short-lived tokens with heartbeat keepalive and wake reconnects.
+- **Startup and console logging:** The Linux launcher supports selecting a virtual environment or reusing system Python, and non-interactive terminal logs output throttled single-line training and download progress.
+
+### Persistence and File Management
+
+- **Backend UI state persistence:** Themes, layout widths, and training form drafts automatically sync to a backend config file (excluding sensitive keys) so settings survive host or URL changes.
+- **Disk space and artifact management:** Shows free space per mount point next to environment and output paths with low-space warnings; streams dataset and output archives as ZIP downloads and adds batch deletion for historical artifacts with protection for active runs.
+- **Enhanced built-in file browser:** Supports browsing additional directories, resume states, and text files, as well as creating folders inside writable roots.
+
+### Models and Interaction Polish
+
+- **`MOSS-Image-heal` base models:** Added both BF16 and ConvRot INT8 variants to the model downloader.
+- **Sample comparison and form safeguards:** Synchronizes zoom and pan in sample comparison views with a `1` shortcut for 1:1 pixel inspection; adds a browser notification toggle on training completion, confirmation before resetting all training parameters, illegal-character validation for output names, and tag dictionary initialization for empty datasets.
+
+### Performance Improvements
+
+- **Faster Dataset Diagnostics and previews:** Trims diagnostic overview payloads, pauses polling when the page is in the background, and keeps trajectories stable on slow connections; decodes crop previews concurrently with adjacent preloading, skips preview rendering when clients disconnect, and cleans preview caches asynchronously.
+- **Broad backend and frontend speedups:** Improves chunked log reading, concurrent monitor snapshots, local tagger preprocessing, tag editor filtering, and frontend dictionary lookup and rendering performance.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1128.7f68c...v26.1129.0bdbc)
+
 ## v26.1128.7f68c - 2026-11-28
 
 This update refines **Dataset Diagnostics** status colors, classification wording, and trilingual guides, extends **bounce-marquee scrolling** for long filenames and paths across the interface, and polishes **crop preview bucket ratios, dialog motion performance, and UI details**.

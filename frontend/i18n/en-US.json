@@ -1297,7 +1297,14 @@
 		"ddDoubleClickZoomHint": "Double-click to toggle Fit / 2×",
 		"copy": "Copy",
 		"sampleAddToComparison": "Add to comparison",
-		"confirmDeleteRunAction": "Delete record"
+		"confirmDeleteRunAction": "Delete record",
+		"deleteSelected": "Delete selected",
+		"deleteOutputsTitle": "Delete selected outputs",
+		"deleteOutputsMessage": "Permanently delete {count} selected item(s) ({size})? This cannot be undone.",
+		"deleteOutputsFiles": "Files to delete",
+		"deleteOutputsDone": "Deleted {count} item(s), freed {size}",
+		"deleteOutputsFailed": "Failed to delete selected outputs",
+		"deleteOutputsRunning": "Cannot delete outputs while training is running"
 	},
 	"section": {
 		"model": "Model & Dataset",
@@ -1568,6 +1575,7 @@
 		"cache_latentsLocked": "Latent caching is unavailable while random cropping is enabled.",
 		"random_cropCacheDisabled": "Random cropping enabled; memory and disk latent caching disabled.",
 		"output_name": "Model save name",
+		"outputNameCharacterError": "Filenames cannot contain < > : \" / \\ | ? * or control characters, and cannot be . or ..",
 		"output_dir": "Model output directory",
 		"save_model_as": "Model save format",
 		"save_precision": "Model save precision",
@@ -2205,7 +2213,6 @@
 		"medianLabel": "Median: {value}",
 		"uniformWeighting": "Uniform weighting",
 		"open": "View timestep distribution",
-		"entryHint": "See which noise ranges the current settings emphasize and how their losses are weighted.",
 		"title": "Training timestep distribution",
 		"sampling": "Sampling",
 		"weighting": "Weighting method",
@@ -2220,8 +2227,6 @@
 		"logitMean": "Logit mean",
 		"logitStd": "Logit std",
 		"modeScale": "Mode scale",
-		"clean": "Low noise t≈0",
-		"noisy": "High noise t≈1000",
 		"relativeDensity": "Probability density",
 		"densityValue": "Probability density: {value}",
 		"timestepValue": "t = {value}",
@@ -2262,7 +2267,6 @@
 		"title": "Learning-rate curve preview",
 		"optimizer": "Optimizer",
 		"scheduler": "Scheduler",
-		"baseRate": "Base learning rate",
 		"unetComponent": "UNet / DiT",
 		"textEncoderComponent": "Text Encoder",
 		"totalSteps": "Total steps",
@@ -2519,6 +2523,7 @@
 		"viewGeneration": "View generation",
 		"backendDisconnected": "Backend disconnected",
 		"backendDisconnectedToast": "Backend connection lost",
+		"backendAuthExpiredToast": "Authentication expired. Reload the page to sign in again.",
 		"backendReconnectedToast": "Backend reconnected",
 		"backendDelayed": "Realtime data delayed",
 		"backendRestarted": "Backend restarted; live task state was refreshed",
@@ -2565,7 +2570,14 @@
 		"resetAllHint": "Reset current training type to defaults",
 		"exportConfig": "Export",
 		"exportConfigHint": "Export portable YAML configuration",
-		"emptyParameterPreview": "No parameters to preview"
+		"emptyParameterPreview": "No parameters to preview",
+		"create": "Create",
+		"pickerNewFolder": "New folder",
+		"pickerNewFolderPlaceholder": "Folder name…",
+		"pickerMkdirDone": "Created folder {name}",
+		"pickerMkdirFailed": "Failed to create folder",
+		"resetAllConfirmTitle": "Reset training settings",
+		"resetAllConfirmMessage": "Reset all \"{type}\" parameters to defaults? Current form edits will be discarded."
 	},
 	"tagger": {
 		"includeOutput": "Include",
@@ -3097,7 +3109,11 @@
 		"slowConnectionModeDefaultDesc": "Before you choose a setting, it defaults on when the browser reports a slow connection or data saver.",
 		"disableSlowConnectionTitle": "Turn off slow connection compatibility?",
 		"disableSlowConnectionMessage": "More preview images will load at once. On slow or unstable connections, that can delay realtime status updates and page response.",
-		"disableSlowConnectionConfirm": "Turn off anyway"
+		"disableSlowConnectionConfirm": "Turn off anyway",
+		"desktopNotifications": "Training completion notifications",
+		"desktopNotificationsDesc": "Show a browser notification when training finishes, stops, or fails.",
+		"desktopNotificationsUnsupported": "Browser notifications are not supported in this context.",
+		"desktopNotificationsDenied": "Notification permission was not granted. Allow notifications in site settings."
 	},
 	"environment": {
 		"fa": {
@@ -3262,7 +3278,8 @@
 			"accel": "Acceleration",
 			"core": "Training core",
 			"models": "Models",
-			"accelCount": "{count} installed or enabled"
+			"accelCount": "{count} installed or enabled",
+			"diskFree": "Disk free"
 		},
 		"envTabEnv": "Runtime",
 		"envTabModels": "Models",
@@ -3297,10 +3314,12 @@
 			"kreaQuantizationNote": "ConvRot INT8 base weights require ConvRot INT8 base quantization enabled and DiT FP8 dynamic quantization disabled. Backward precision can stay at the default bf16.",
 			"kreaPreviewNote": "ConvRot INT8 training can preview on the training base. For 8-step Turbo previews, download Turbo LoRA below and select it under Turbo LoRA sampling weights. Leave Turbo DiT empty.",
 			"mossNote": "Choose one diffusion model, one text encoder and one VAE; you do not need every variant.",
-			"mossTrainingNote": "Base is recommended for LoRA training.",
+			"mossTrainingNote": "Base or Base Heal is recommended for LoRA training (Heal tames residual-stream outliers for cleaner quantization while matching Base output).",
 			"mossTokenizerNote": "The tokenizer downloads from the official OpenMOSS repository on first use.",
 			"mossBaseBf16": "Base model · BF16, a starting point for LoRA training",
 			"mossBaseInt8": "Base model · ConvRot INT8, reduced VRAM use",
+			"mossHealBf16": "Base Heal model · BF16, tames residual-stream outliers while matching Base output for LoRA training",
+			"mossHealInt8": "Base Heal model · ConvRot INT8, tames outliers and reduces VRAM use",
 			"mossSftBf16": "SFT model · BF16, further tuned for text layout",
 			"mossSftInt8": "SFT model · ConvRot INT8, reduced VRAM use",
 			"mossTextBf16": "Qwen3.5-9B text encoder · BF16, shared by Base / SFT",
@@ -3552,7 +3571,9 @@
 			"cacheInitializationFailed": "Could not initialize the Krea 2 caches.",
 			"previewConfigInvalid": "The preview settings are invalid.",
 			"samplePromptNotFound": "Preview prompt file not found: {path}"
-		}
+		},
+		"outputPathFreeSpace": "{free} free",
+		"outputPathFreeSpaceLow": "Low disk space: {free} free"
 	},
 	"home": {
 		"subtitle": "A local LoRA training tool",

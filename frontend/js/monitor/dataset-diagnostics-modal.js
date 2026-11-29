@@ -184,6 +184,24 @@
   }
 
   window.datasetDiagnosticsModalMixin = {
+    _ddOriginalImageUrl(url) {
+      if (!url) return '';
+      const text = String(url);
+      if (text.includes('/api/image-preview?') && /[?&]variant=(?:preview|thumb)(?:&|$)/.test(text)) {
+        return text.replace(/([?&]variant=)(?:preview|thumb)(?=&|$)/, '$1original');
+      }
+      return text;
+    },
+
+    _ddModalProfileBins(detail, numBins = 18) {
+      const own = this._ddResolveNoiseProfileBins(detail, numBins);
+      if (own.length) return own;
+      if (this.datasetDiagData?.available && this.datasetDiagData !== detail) {
+        return this._ddResolveNoiseProfileBins(this.datasetDiagData, numBins);
+      }
+      return [];
+    },
+
     _ddSortColHtml(t, column, descKey, ascKey, label, rightAlign = false) {
       const cur = this.datasetDiagSort || 'residual_desc';
       const isDesc = cur === descKey;
@@ -1586,8 +1604,9 @@
           metaSpans.push('<span>' + this.esc(imgInfo.dir_label) + '</span>');
         }
         const rawPath = fi?.abs_path || imgInfo.image || '';
-        const openOrigBtn = srcUrl
-          ? '<a class="btn btn-sm btn-ghost" href="' + this.esc(srcUrl) + '" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
+        const origUrl = this._ddOriginalImageUrl(srcUrl);
+        const openOrigBtn = origUrl
+          ? '<a class="btn btn-sm btn-ghost" href="' + this.esc(origUrl) + '" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
           : '';
         let tagEditorBtn = '';
         if (fi?.exists && detail) {
@@ -1642,7 +1661,7 @@
       rightEl._ddWasPending = false;
       const rightHtml = this._renderDatasetDiagModalRightHtml(t, detail);
       const chartInput = JSON.stringify([this.locale, this._shellLocale, detail.timestep_scale, detail.thresholds?.high_residual,
-        detail.image?.slope, detail.epoch_series, detail.samples, this._ddResolveNoiseProfileBins(detail, 18),
+        detail.image?.slope, detail.epoch_series, detail.samples, this._ddModalProfileBins(detail, 18),
         detail.sampling_config || this.datasetDiagData?.sampling_config]);
       const sameImage = !wasPending && rightEl._ddRenderedImageId === this.datasetDiagModalImageId;
       const htmlChanged = !sameImage || rightEl._ddLastHtml !== rightHtml;
@@ -1838,7 +1857,7 @@
       html += '</section>';
 
       const hasAnyTs = detail.timestep_scale !== 'unknown' && samples.some(s => s.timestep != null);
-      const profileBins = this._ddResolveNoiseProfileBins(detail, 18);
+      const profileBins = this._ddModalProfileBins(detail, 18);
       const hasIqr = profileBins.some(b => b.p25 != null && b.p75 != null);
       const imgZones = img.noise_zones || {};
       const scale = detail.timestep_scale || 'thousand';
@@ -2633,7 +2652,7 @@
     },
 
     _renderDatasetDiagModalTimestepSvg(stage, svg, detail, t, animate = false) {
-      const bins = this._ddResolveNoiseProfileBins(detail, 18);
+      const bins = this._ddModalProfileBins(detail, 18);
       const scale = detail.timestep_scale || 'thousand';
       const finiteSamples = (detail.samples || []).filter(s => s.timestep != null && !s.non_finite && s.loss != null);
       const nfValid = (detail.samples || [])
@@ -2763,23 +2782,9 @@
       const xDiv667 = toX(2000 / 3);
       const xDiv333 = toX(1000 / 3);
       const exclPatId = 'm-dd-modal-excl-' + (this.selectedRunDir ? 'h' : 'l');
-      let excludedHtml = '';
-      if (excluded.hasMax) {
-        const xBound = toX(excluded.maxT);
-        const w = Math.max(0, xBound - padL);
-        if (w > 1) {
-          excludedHtml += `<rect class="m-dd-ts-excluded" x="${padL}" y="${lossTop}" width="${w.toFixed(1)}" height="${(plotBottom - lossTop).toFixed(1)}" fill="url(#${exclPatId})"/>`
-            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
-        }
-      }
-      if (excluded.hasMin) {
-        const xBound = toX(excluded.minT);
-        const w = Math.max(0, (padL + plotW) - xBound);
-        if (w > 1) {
-          excludedHtml += `<rect class="m-dd-ts-excluded" x="${xBound.toFixed(1)}" y="${lossTop}" width="${w.toFixed(1)}" height="${(plotBottom - lossTop).toFixed(1)}" fill="url(#${exclPatId})"/>`
-            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
-        }
-      }
+      const excludedSvg = this._ddExcludedTimestepSvg(excluded, {
+        patternId: exclPatId, toX, padL, plotW, lossTop, plotBottom, rectH: plotBottom - lossTop,
+      });
 
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.setAttribute('width', '100%');
@@ -2787,12 +2792,9 @@
       const markup = `
         <defs>
           <clipPath id="${exclPatId}-plot"><rect x="${padL}" y="${lossTop}" width="${plotW}" height="${lossH}"/></clipPath>
-          <pattern id="${exclPatId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="6" height="6" fill="var(--bg-sunken)" fill-opacity="0.34"/>
-            <line x1="0" y1="0" x2="0" y2="6" stroke="var(--text-tertiary)" stroke-opacity="0.28" stroke-width="1.5"/>
-          </pattern>
+          ${excludedSvg.pattern}
         </defs>
-        ${excludedHtml ? `<g class="m-dd-ts-excluded-group">${excludedHtml}</g>` : ''}
+        ${excludedSvg.group}
         ${hasNanTrack ? `<g class="m-dd-nan-lane">
           <rect class="m-dd-nan-track" x="${padL}" y="6" width="${plotW}" height="20" rx="3"/>
           <line class="m-dd-nan-sep" x1="${padL}" x2="${padL + plotW}" y1="28" y2="28"/>

@@ -32,11 +32,9 @@ from backend.tagger.workspace import (
     register_upload,
     retry_failed_task,
     scan_source,
-    source_item,
     source_items,
     task_items,
     task_snapshot,
-    training_active,
 )
 
 router = APIRouter()
@@ -60,8 +58,6 @@ def _copy_upload(stream, target: Path) -> None:
 def _verify_image(path: Path) -> None:
     with Image.open(path) as image:
         image.verify()
-
-_MODEL_DISPLAY_NAMES = {key: spec.name for key, spec in MODEL_SPEC_BY_ID.items()}
 
 
 @router.post("/interrogate")
@@ -108,7 +104,6 @@ async def run_interrogate(req: TaggerInterrogateRequest):
             await settled_to_thread(
                 on_interrogate,
                 task_id=task_id,
-                image=None,
                 batch_input_glob=req.path,
                 interrogator=interrogator,
                 **batch_options,
