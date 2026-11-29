@@ -175,7 +175,7 @@ window.monitorHistoryMixin = {
         this.runDetailLoading = false;
         this.runDetailData = j.data;
         this._applyOutputCount(runDir, j.data.output_count);
-        this.runDetailData.perf_samples = this._mergeMonitorPerfSamples([], this._parseMonitorPerfLogs(j.data.log_lines));
+        this.runDetailData.perf_samples = this._mergeMonitorPerfSamples([], this._parseMonitorPerfLogs(j.data.log_lines, j.data.total_steps));
         this.lossDataVersion++;
         this.trainParams = j.data.train_params || [];
         this.trainParamsVersion++;

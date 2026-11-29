@@ -809,7 +809,7 @@ window.monitorSummaryMixin = {
       }
       svg.classList.toggle('is-live', isLiveRunning);
       const bars = svg.querySelector('[data-speed-bars]');
-      const keys = samples.map(s => JSON.stringify([s.step, s.elapsedSec, s.speedSec, s.remainingSec]));
+      const keys = samples.map(s => String(s.step));
       const visible = new Set(keys);
       for (const item of Array.from(bars.children)) {
         if (!visible.has(item._sampleKey)) item.remove();

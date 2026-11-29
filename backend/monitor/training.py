@@ -391,12 +391,31 @@ def parse_log_progress(lines: list[str], native: dict | None = None) -> dict:
             if match:
                 info.update(has_error=True, error_msg=match.group(0))
                 break
-    if native:
-        return info
 
     # 进度: "steps: 45%|████ | 450/1000 [02:30<03:03]"
     # 最后一条匹配记录是最新训练进度。
     progress_matches = list(_RE_PROGRESS.finditer(text))
+    if native:
+        # 速度、剩余时间和已运行时间统一取自 train.log 的 tqdm 进度条，与训练日志保持一致。
+        for key in ("speed", "eta", "elapsed"):
+            info.pop(key, None)
+        for m in reversed(progress_matches):
+            if int(m.group("step")) <= 0:
+                continue
+            elapsed = (m.group("elapsed") or "").strip()
+            if elapsed and any(ch.isdigit() for ch in elapsed):
+                info["elapsed"] = elapsed
+            eta = (m.group("eta") or "").strip()
+            if eta and any(ch.isdigit() for ch in eta):
+                info["eta"] = eta
+            speed_m = list(_RE_SPEED.finditer(m.group(0)))
+            if speed_m:
+                last = speed_m[-1]
+                info["speed"] = last.group(1) + last.group(2)
+            if any(key in info for key in ("speed", "eta", "elapsed")):
+                break
+        return info
+
     if progress_matches:
         m = progress_matches[-1]
         step = int(m.group("step"))

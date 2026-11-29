@@ -347,6 +347,109 @@ class TrainingControlTests(unittest.TestCase):
         progress = read_run_log_progress(self.root, 100)
         self.assertEqual((progress["step"], progress["has_error"], progress["error_msg"]), (8, True, "CUDA out of memory"))
 
+    def test_native_progress_prefers_train_log_timing_and_preserves_it_on_quiet_ticks(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from backend.monitor import monitor
+        from backend.monitor.training import parse_log_progress
+
+        native = {
+            "step": 66, "total_steps": 800, "percent": 8.25,
+            "speed": "1.44s/it", "eta": "27:29", "elapsed": "03:00",
+        }
+        lines = [
+            "steps: 0%|  | 0/800 [00:00<?, ?it/s]",
+            "steps: 8%|█ | 66/800 [02:28<27:33, 2.25s/it, avr_loss=0.0625]",
+            "steps: 8%|█ | 67/800",
+        ]
+        # train.log tqdm speed/eta/elapsed take precedence (skipping trailing bracketless lines)
+        # while keeping native step/total_steps.
+        merged = parse_log_progress(lines, native)
+        self.assertEqual((merged["step"], merged["total_steps"], merged["speed"], merged["eta"], merged["elapsed"]),
+                         (66, 800, "2.25s/it", "27:33", "02:28"))
+
+        # Resumed runs use remaining steps as tqdm total (e.g. 600 < 800) and still apply train.log timing.
+        resumed = parse_log_progress(["steps: 1%| | 5/600 [00:11<21:50, 2.20s/it]"], {**native, "step": 205})
+        self.assertEqual((resumed["step"], resumed["speed"], resumed["eta"], resumed["elapsed"]),
+                         (205, "2.20s/it", "21:50", "00:11"))
+
+        # Unknown '?' ETA and step 0 lines must not overwrite native timing or populate empty fields.
+        unknown = parse_log_progress(["steps: 0%|  | 0/800 [00:00<?, ?it/s]"], {"step": 0, "total_steps": 800})
+        self.assertNotIn("speed", unknown)
+        self.assertNotIn("eta", unknown)
+        self.assertNotIn("elapsed", unknown)
+
+        # Quiet monitor ticks (no new log_delta) must not flip speed/eta/elapsed back to status.json.
+        published = []
+
+        async def scenario():
+            instance = monitor.TaskMonitor()
+            fake_task = MagicMock()
+            fake_task.control.status.return_value = {
+                "schema_version": 1,
+                "progress": {"global_step": 66, "max_train_steps": 800},
+                "loss": {"current": 0.04518099129199982},
+                "speed": {"sec_per_step": 1.44, "eta_sec": 1649, "elapsed_sec": 180},
+            }
+            deltas = iter([
+                {"lines": [lines[1]], "offset": 0, "total": 1, "reset": False, "truncated": False},
+                None,
+            ])
+
+            async def record_publish(_topic, event_type, payload):
+                if event_type == "task.progress":
+                    published.append(dict(payload["data"]))
+
+            with (patch.object(monitor, "find_run_record_by_task_id", return_value=None),
+                  patch.object(monitor.tm, "get_task", return_value=fake_task),
+                  patch.object(instance, "_read_log_delta", side_effect=lambda *_args: next(deltas)),
+                  patch.object(instance, "_collect_tb_incremental", new_callable=AsyncMock),
+                  patch.object(instance, "_collect_artifact_update", new_callable=AsyncMock),
+                  patch.object(instance, "_update_console_progress"),
+                  patch.object(monitor.realtime_hub, "publish", side_effect=record_publish)):
+                await instance._collect_task_data("task-1")
+                fake_task.control.status.return_value["progress"]["global_step"] = 67
+                fake_task.control.status.return_value["speed"]["sec_per_step"] = 1.42
+                await instance._collect_task_data("task-1")
+
+        asyncio.run(scenario())
+        self.assertEqual(len(published), 2)
+        self.assertEqual((published[0]["loss"], published[0]["speed"], published[0]["eta"], published[0]["elapsed"]),
+                         ("0.045181", "2.25s/it", "27:33", "02:28"))
+        self.assertEqual((published[1]["step"], published[1]["speed"], published[1]["eta"], published[1]["elapsed"]),
+                         (67, "2.25s/it", "27:33", "02:28"))
+
+    def test_slow_steps_update_speed_and_eta_despite_process_commands_before_step_end(self):
+        self.run_trainer("""
+            import json
+            import time
+            from pathlib import Path
+            from types import SimpleNamespace
+            from library import run_control
+
+            control = run_control.create_run_controller(SimpleNamespace(run_control=True))
+            control.status_interval = 0.05
+            control.start({}, max_train_steps=10)
+
+            # Step 1 transitions starting -> running and records baseline step/time.
+            control.on_batch_fetched({}, global_step=0)
+            control.process_commands({}, step=1)
+            control.on_step_end(global_step=1, loss=0.5)
+
+            # Step 2 takes longer than status_interval; process_commands runs before on_step_end.
+            time.sleep(0.08)
+            control.on_batch_fetched({}, global_step=1)
+            control.process_commands({}, step=2)
+            control.on_step_end(global_step=2, loss=0.4)
+
+            status_path = Path(control.run_dir) / "status.json"
+            status2 = json.loads(status_path.read_text(encoding="utf-8"))
+            assert status2["progress"]["global_step"] == 2
+            assert status2["speed"]["sec_per_step"] is not None and status2["speed"]["sec_per_step"] > 0
+            assert status2["speed"]["eta_sec"] is not None and status2["speed"]["eta_sec"] > 0
+            assert status2["timing"]["data_wait_ratio"] is not None
+        """)
+
     def test_stop_at_exit_recovers_only_the_current_runs_terminal_event(self):
         events = self.root / "events.jsonl"
 

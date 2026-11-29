@@ -56,6 +56,14 @@ if __name__ == "__main__":
             self.trainer_args._anima_preview_epoch = epoch
             super().on_epoch_start(epoch=epoch)
 
+        def process_commands(self, handlers, *, step, only=None):
+            if not self.enabled or not self._started or self._finished:
+                return
+            # Avoid refreshing _last_status_write with stale step metrics right before on_step_end().
+            if not self._list_command_files():
+                return
+            super().process_commands(handlers, step=step, only=only)
+
         def on_step_end(self, *, global_step, **metrics):
             if self.enabled and self._started:
                 self._status["progress"]["metrics_step"] = global_step
