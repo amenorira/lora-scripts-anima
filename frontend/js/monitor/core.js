@@ -417,7 +417,7 @@ window.monitorCoreMixin = {
     }
     this.monitorData = next;
     this._observeMonitorClock(next);
-    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(next.log_lines));
+    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(next.log_lines, next.total_steps));
     this._recordMonitorPerfSample(next);
     if (next.gpu) this.gpuInfo = next.gpu;
     if (next.system) this.sysInfo = next.system;
@@ -566,7 +566,7 @@ window.monitorCoreMixin = {
     if (!data || !data.data) return;
     const logData = data.data;
     if (!Number.isInteger(logData.log_total) || logData.log_total < 0 || !Number.isInteger(logData.offset) || logData.offset < 0) return;
-    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(logData.lines));
+    this._ingestMonitorPerfSamples(this._parseMonitorPerfLogs(logData.lines, this.monitorData?.total_steps));
     if (this.selectedRunDir) return;
     this._logObservationVersion = (this._logObservationVersion || 0) + 1;
     const eventSourceKey = this._monitorRealtimeTopic || '';

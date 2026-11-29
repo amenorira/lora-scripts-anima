@@ -83,6 +83,17 @@ def _format_learning_rate(value: Any) -> str:
     return f"{number:.6g}"
 
 
+def _format_loss(value: Any) -> str:
+    """Keep loss text compact across status snapshots, logs and TensorBoard updates."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(number):
+        return str(value)
+    return f"{number:.6g}"
+
+
 def _bounded_realtime_log_lines(lines: list[str]) -> tuple[list[str], bool]:
     """Keep a WebSocket log event small while preserving the newest output.
 
@@ -300,6 +311,8 @@ class TaskMonitor:
                 continue
             if key == "lr":
                 value = _format_learning_rate(value)
+            elif key == "loss":
+                value = _format_loss(value)
             current[key] = value
         return dict(current)
     
@@ -389,6 +402,8 @@ class TaskMonitor:
 
             task = tm.get_task(task_id)
             updates = reported_progress(await asyncio.to_thread(task.control.status)) if task and task.control else {}
+            for key in ("speed", "eta", "elapsed"):
+                updates.pop(key, None)
             if log_delta:
                 updates = await asyncio.to_thread(parse_log_progress, log_delta["lines"], updates)
             if updates:
@@ -531,7 +546,7 @@ class TaskMonitor:
                 tb_progress: dict[str, str] = {}
                 for tag in ("loss/current", "loss/average"):
                     if tb_points.get(tag):
-                        tb_progress["loss"] = f"{float(tb_points[tag][-1]['value']):.6g}"
+                        tb_progress["loss"] = _format_loss(tb_points[tag][-1]["value"])
                         break
                 previous_lr_tag = self._primary_lr_tag.get(task_id)
                 # Partial batches must not replace the selected adaptive metric with a multiplier.

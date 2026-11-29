@@ -109,23 +109,35 @@ window.monitorMetricsMixin = {
 
   _mergeMonitorPerfSamples(previous, incoming) {
     if (!incoming.length) return previous;
-    const keyOf = sample => JSON.stringify([sample.step, sample.elapsedSec, sample.speedSec, sample.remainingSec]);
-    const byKey = new Map(previous.map(sample => [keyOf(sample), sample]));
-    const previousKeys = new Set(byKey.keys());
-    for (const sample of incoming) byKey.set(keyOf(sample), sample);
-    const samples = [...byKey.values()].sort((a, b) => a.step - b.step || (a.elapsedSec ?? 0) - (b.elapsedSec ?? 0));
+    const sigOf = sample => JSON.stringify([sample.step, sample.elapsedSec, sample.speedSec, sample.remainingSec]);
+    const byStep = new Map(previous.map(sample => [sample.step, sample]));
+    const previousSigs = new Map(previous.map(sample => [sample.step, sigOf(sample)]));
+    for (const sample of incoming) {
+      const existing = byStep.get(sample.step);
+      byStep.set(sample.step, existing ? {
+        step: sample.step,
+        speedSec: sample.speedSec ?? existing.speedSec,
+        elapsedSec: sample.elapsedSec ?? existing.elapsedSec,
+        remainingSec: sample.remainingSec ?? existing.remainingSec,
+      } : sample);
+    }
+    const samples = [...byStep.values()].sort((a, b) => a.step - b.step);
     const visible = samples.slice(-80);
-    return visible.some(sample => !previousKeys.has(keyOf(sample))) ? visible : previous;
+    return visible.length !== previous.length || visible.some(sample => previousSigs.get(sample.step) !== sigOf(sample))
+      ? visible : previous;
   },
 
-  _parseMonitorPerfLogs(lines = []) {
+  _parseMonitorPerfLogs(lines = [], totalSteps = 0) {
     const samples = [];
+    const expectedTotal = Number(totalSteps) || 0;
     for (const line of lines || []) {
-      const match = /steps:\s*\d{1,3}%\|[^\n]*?\|\s*(\d+)\s*\/\s*\d+\s*\[([^<,\]]+)(?:<([^,\]]+))?/i.exec(line);
+      const match = /steps:\s*\d{1,3}%\|[^\n]*?\|\s*(\d+)\s*\/\s*(\d+)\s*\[([^<,\]]+)(?:<([^,\]]+))?/i.exec(line);
       if (!match || Number(match[1]) <= 0) continue;
+      const logTotal = Number(match[2]) || 0;
+      const stepOffset = expectedTotal > logTotal && logTotal > 0 ? expectedTotal - logTotal : 0;
       const speed = /(\d+(?:\.\d+)?)\s*(s\/it|it\/s)(?!\w)/i.exec(line.slice(match.index));
-      const sample = { step: Number(match[1]), elapsedSec: this._monitorDurationSeconds(match[2]),
-        remainingSec: this._monitorDurationSeconds(match[3]), speedSec: this._monitorSpeedSeconds(speed?.[0]) };
+      const sample = { step: Number(match[1]) + stepOffset, elapsedSec: this._monitorDurationSeconds(match[3]),
+        remainingSec: this._monitorDurationSeconds(match[4]), speedSec: this._monitorSpeedSeconds(speed?.[0]) };
       if (sample.elapsedSec !== null || sample.speedSec !== null) samples.push(sample);
     }
     return samples;
