@@ -1005,9 +1005,15 @@ window.monitorArtifactsRenderMixin = {
     // Removed children fly back to their cover without participating in layout.
     // They remain in the media root until the short exit finishes.
     const ghosts = [], exits = [];
+    const afterByBatch = new Map();
+    for (const other of after.values()) {
+      if (!afterByBatch.has(other.batchId)) afterByBatch.set(other.batchId, other.rect);
+    }
+    const scrollLeft = grid.scrollLeft;
+    const scrollTop = grid.scrollTop;
     for (const [key, item] of before) {
       if (after.has(key) || !item.node.cloneNode) continue;
-      const target = Array.from(after.values()).find(other => other.batchId === item.batchId)?.rect;
+      const target = afterByBatch.get(item.batchId);
       if (!target || !visible(item.rect)) continue;
       const ghost = item.node.cloneNode(true);
       ghost.classList.remove('m-sample-tile'); ghost.classList.add('m-sample-motion-ghost');
@@ -1015,8 +1021,8 @@ window.monitorArtifactsRenderMixin = {
       ghost.setAttribute('x-ignore', '');
       ghost.querySelectorAll('[data-dialog-opens]').forEach(node => node.removeAttribute('data-dialog-opens'));
       ghost.setAttribute('aria-hidden', 'true'); ghost.inert = true;
-      Object.assign(ghost.style, {position: 'absolute', left: item.rect.left - bounds.left + grid.scrollLeft + 'px',
-        top: item.rect.top - bounds.top + grid.scrollTop + 'px', width: item.rect.width + 'px', height: item.rect.height + 'px',
+      Object.assign(ghost.style, {position: 'absolute', left: item.rect.left - bounds.left + scrollLeft + 'px',
+        top: item.rect.top - bounds.top + scrollTop + 'px', width: item.rect.width + 'px', height: item.rect.height + 'px',
         pointerEvents: 'none', zIndex: '3'});
       grid.append(ghost);
       const animation = ghost.animate([{transform: 'none', opacity: 1},

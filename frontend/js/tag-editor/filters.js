@@ -20,6 +20,8 @@ window.tagEditorFilters = {
   _teFilteredCacheKey: '',
   _teFreqCacheKey: '',
   _teCachedFiltered: null,
+  _teCachedDirCountsFor: null,
+  _teCachedDirCounts: null,
   _teCachedFreqResult: null,
   _teSearchDebounce: null,
   _teTagSearchDebounce: null,
@@ -129,27 +131,22 @@ window.tagEditorFilters = {
       }
     }
 
-    var self = this;
-    if (this.tagEditorTagSelection.length > 0) {
-      var sel = this.tagEditorTagSelection;
-      if (this.tagEditorTagLogic === 'AND') {
-        images = images.filter(function(img) {
-          var parts = _teParseTags(img.tags, true);
-          return sel.every(function(s) { return parts.indexOf(s.toLowerCase()) !== -1; });
-        });
-      } else {
-        images = images.filter(function(img) {
-          var parts = _teParseTags(img.tags, true);
-          return sel.some(function(s) { return parts.indexOf(s.toLowerCase()) !== -1; });
-        });
-      }
-    }
-
-    if (this.tagEditorExcludedTags.length > 0) {
-      var exc = this.tagEditorExcludedTags;
+    var hasSel = this.tagEditorTagSelection.length > 0;
+    var hasExc = this.tagEditorExcludedTags.length > 0;
+    if (hasSel || hasExc) {
+      var sel = hasSel ? this.tagEditorTagSelection.map(function(s) { return s.toLowerCase(); }) : null;
+      var exc = hasExc ? this.tagEditorExcludedTags.map(function(s) { return s.toLowerCase(); }) : null;
+      var isAnd = this.tagEditorTagLogic === 'AND';
       images = images.filter(function(img) {
-        var parts = _teParseTags(img.tags, true);
-        return !exc.some(function(s) { return parts.indexOf(s.toLowerCase()) !== -1; });
+        var tagSet = new Set(_teParseTags(img.tags, true));
+        if (sel) {
+          var ok = isAnd
+            ? sel.every(function(s) { return tagSet.has(s); })
+            : sel.some(function(s) { return tagSet.has(s); });
+          if (!ok) return false;
+        }
+        if (exc && exc.some(function(s) { return tagSet.has(s); })) return false;
+        return true;
       });
     }
 
@@ -205,12 +202,17 @@ window.tagEditorFilters = {
   },
 
   _teGroupImagesByDir(images) {
-    var self = this;
-    return images.sort(function(a, b) {
-      var aDir = self.tagEditorImageDirectory(a);
-      var bDir = self.tagEditorImageDirectory(b);
-      return aDir < bDir ? -1 : aDir > bDir ? 1 : 0;
+    var decorated = new Array(images.length);
+    for (var i = 0; i < images.length; i++) {
+      decorated[i] = { img: images[i], dir: this.tagEditorImageDirectory(images[i]) };
+    }
+    decorated.sort(function(a, b) {
+      return a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0;
     });
+    for (var j = 0; j < decorated.length; j++) {
+      images[j] = decorated[j].img;
+    }
+    return images;
   },
 
   tagEditorToggleDirectoryGroups() {
@@ -231,10 +233,16 @@ window.tagEditorFilters = {
       return this.tagEditorDirectoryCounts[directory] || 0;
     }
     var images = this.tagEditorGetFiltered();
-    var self = this;
-    return images.reduce(function(count, image) {
-      return count + (self.tagEditorImageDirectory(image) === directory ? 1 : 0);
-    }, 0);
+    if (this._teCachedDirCountsFor !== images || !this._teCachedDirCounts) {
+      var counts = new Map();
+      for (var i = 0; i < images.length; i++) {
+        var dir = this.tagEditorImageDirectory(images[i]);
+        counts.set(dir, (counts.get(dir) || 0) + 1);
+      }
+      this._teCachedDirCountsFor = images;
+      this._teCachedDirCounts = counts;
+    }
+    return this._teCachedDirCounts.get(directory) || 0;
   },
 
   tagEditorGetPaged() {

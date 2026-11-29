@@ -45,22 +45,24 @@ window.monitorDiagnosticsMixin = {
     return units * fontSize;
   },
 
-  _diagnosticWindowSpan(points, windowMax = this._trainingDiagnosticRules().windowMax) {
-    const fullIntervals = Math.max(1, windowMax * 2 - 1);
-    if (!points || points.length < 2) return fullIntervals;
-    const actualSpan = Math.max(points[points.length - 1].step - points[0].step, 1);
-    if (points.length >= windowMax * 2) return actualSpan;
+  _medianStepPitch(points) {
     const gaps = [];
     for (let i = 1; i < points.length; i++) {
       const gap = points[i].step - points[i - 1].step;
       if (gap > 0) gaps.push(gap);
     }
-    let stepPitch = 1;
-    if (gaps.length) {
-      gaps.sort((a, b) => a - b);
-      const mid = gaps.length >> 1;
-      stepPitch = (gaps.length & 1) ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
-    }
+    if (!gaps.length) return 1;
+    gaps.sort((a, b) => a - b);
+    const mid = gaps.length >> 1;
+    return (gaps.length & 1) ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+  },
+
+  _diagnosticWindowSpan(points, windowMax = this._trainingDiagnosticRules().windowMax) {
+    const fullIntervals = Math.max(1, windowMax * 2 - 1);
+    if (!points || points.length < 2) return fullIntervals;
+    const actualSpan = Math.max(points[points.length - 1].step - points[0].step, 1);
+    if (points.length >= windowMax * 2) return actualSpan;
+    const stepPitch = this._medianStepPitch(points);
     return Math.max(actualSpan, stepPitch * fullIntervals);
   },
 

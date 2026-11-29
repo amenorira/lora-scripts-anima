@@ -70,6 +70,17 @@ window.utilsMixin = {
     return this.animaUrl('/api/pick_file?' + params);
   },
 
+  _notifyNativePickerFailure(body) {
+    const msg = String(body?.message || '');
+    if (msg.indexOf('unavailable') !== -1) {
+      this.toast(this.t('common.localPickerNA'), 'error');
+    } else if (body?.status === 'cancelled' || msg.indexOf('cancelled') !== -1) {
+      this.toast(this.t('common.localPickerCancelled'));
+    } else {
+      this.toast(this.localizeApiError?.(body, 'common.localPickerNA') || msg || this.t('common.localPickerNA'), 'error');
+    }
+  },
+
   // Fixed API failures use stable codes; unknown and third-party errors retain
   // their original message. Parameters are text and must still be escaped by
   // callers that insert the returned string into HTML.

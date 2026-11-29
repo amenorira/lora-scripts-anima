@@ -1443,12 +1443,9 @@
       } else if (preview?.kind === 'group' && preview.dim && preview.dim !== 'batch_size') {
         active = true;
         const rows = this.datasetDiagData?.by_image || [];
-        matchedIds = new Set(rows.filter(img => {
-          if (preview.dim === 'resolution') return (img.resolutions || [img.resolution]).includes(preview.key);
-          if (preview.dim === 'subset') return (img.subsets || [img.subset]).includes(preview.key);
-          if (preview.dim === 'directory') return (img.directory || '(root)') === preview.key;
-          return false;
-        }).map(img => img.image_id));
+        matchedIds = new Set(
+          rows.filter(img => this._ddImageMatchesGroup(img, preview.dim, preview.key)).map(img => img.image_id)
+        );
       } else {
         active = this._datasetDiagHasActiveFilter?.() || false;
         matchedIds = active ? this._datasetDiagFilteredIdSet?.() : null;

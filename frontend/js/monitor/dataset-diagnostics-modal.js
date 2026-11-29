@@ -2782,23 +2782,9 @@
       const xDiv667 = toX(2000 / 3);
       const xDiv333 = toX(1000 / 3);
       const exclPatId = 'm-dd-modal-excl-' + (this.selectedRunDir ? 'h' : 'l');
-      let excludedHtml = '';
-      if (excluded.hasMax) {
-        const xBound = toX(excluded.maxT);
-        const w = Math.max(0, xBound - padL);
-        if (w > 1) {
-          excludedHtml += `<rect class="m-dd-ts-excluded" x="${padL}" y="${lossTop}" width="${w.toFixed(1)}" height="${(plotBottom - lossTop).toFixed(1)}" fill="url(#${exclPatId})"/>`
-            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
-        }
-      }
-      if (excluded.hasMin) {
-        const xBound = toX(excluded.minT);
-        const w = Math.max(0, (padL + plotW) - xBound);
-        if (w > 1) {
-          excludedHtml += `<rect class="m-dd-ts-excluded" x="${xBound.toFixed(1)}" y="${lossTop}" width="${w.toFixed(1)}" height="${(plotBottom - lossTop).toFixed(1)}" fill="url(#${exclPatId})"/>`
-            + `<line class="m-dd-ts-excluded-line" x1="${xBound.toFixed(1)}" x2="${xBound.toFixed(1)}" y1="${lossTop}" y2="${plotBottom}"/>`;
-        }
-      }
+      const excludedSvg = this._ddExcludedTimestepSvg(excluded, {
+        patternId: exclPatId, toX, padL, plotW, lossTop, plotBottom, rectH: plotBottom - lossTop,
+      });
 
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.setAttribute('width', '100%');
@@ -2806,12 +2792,9 @@
       const markup = `
         <defs>
           <clipPath id="${exclPatId}-plot"><rect x="${padL}" y="${lossTop}" width="${plotW}" height="${lossH}"/></clipPath>
-          <pattern id="${exclPatId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="6" height="6" fill="var(--bg-sunken)" fill-opacity="0.34"/>
-            <line x1="0" y1="0" x2="0" y2="6" stroke="var(--text-tertiary)" stroke-opacity="0.28" stroke-width="1.5"/>
-          </pattern>
+          ${excludedSvg.pattern}
         </defs>
-        ${excludedHtml ? `<g class="m-dd-ts-excluded-group">${excludedHtml}</g>` : ''}
+        ${excludedSvg.group}
         ${hasNanTrack ? `<g class="m-dd-nan-lane">
           <rect class="m-dd-nan-track" x="${padL}" y="6" width="${plotW}" height="20" rx="3"/>
           <line class="m-dd-nan-sep" x1="${padL}" x2="${padL + plotW}" y1="28" y2="28"/>

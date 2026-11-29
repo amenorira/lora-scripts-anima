@@ -686,15 +686,10 @@ window.tagEditorSession = {
           this.tagEditorDir = body.data.path;
           void this.tagEditorLoad(body.data.path);
         }
+      } else if (typeof this._notifyNativePickerFailure === 'function') {
+        this._notifyNativePickerFailure(body);
       } else {
-        var msg = String(body?.message || '');
-        if (msg.indexOf('unavailable') !== -1) {
-          this.toast(this.t('common.localPickerNA'), 'error');
-        } else if (body?.status === 'cancelled' || msg.indexOf('cancelled') !== -1) {
-          this.toast(this.t('common.localPickerCancelled'));
-        } else {
-          this.toast(this.localizeApiError?.(body, 'common.localPickerNA') || msg || this.t('common.localPickerNA'), 'error');
-        }
+        this.toast(String(body?.message || '') || this.t('common.localPickerNA'), 'error');
       }
     } catch (_) {
       if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error');

@@ -565,40 +565,36 @@ window.monitorLogRenderMixin = {
     );
   })(),
 
+  _LOG_TOKEN_CLASSES: [
+    null,           // 0: (unused)
+    'log-str',      // 1: quoted string
+    'log-url',      // 2: URL
+    'log-url',      // 3: domain
+    'log-hex',      // 4: hex/UUID/MAC
+    'log-ts',       // 5: timestamp
+    'log-lvl-fix',  // 6: log level (class set below from match)
+    'log-path',     // 7: file path
+    'log-module',   // 8: module path
+    'log-exc',      // 9: exception
+    'log-const',    // 10: constant
+    'log-num',      // 11: number
+    'log-unit',     // 12: unit
+    'log-kw',       // 13: keyword
+    'log-punct',    // 14: empty obj/arr
+    'log-exc',      // 15: stack trace "at "
+  ],
+
   _highlightLogLine(rootEl, lineText, search) {
     // Highlight the full source first; matches can cross syntax-token boundaries.
     if (search) { this._appendHighlighted(rootEl, lineText, search, search.toLowerCase()); return; }
-    const classes = [
-      null,           // 0: (unused)
-      'log-str',      // 1: quoted string
-      'log-url',      // 2: URL
-      'log-url',      // 3: domain
-      'log-hex',      // 4: hex/UUID/MAC
-      'log-ts',       // 5: timestamp
-      'log-lvl-fix',  // 6: log level (class set below from match)
-      'log-path',     // 7: file path
-      'log-module',   // 8: module path
-      'log-exc',      // 9: exception
-      'log-const',    // 10: constant
-      'log-num',      // 11: number
-      'log-unit',     // 12: unit
-      'log-kw',       // 13: keyword
-      'log-punct',    // 14: empty obj/arr
-      'log-exc',      // 15: stack trace "at "
-    ];
+    const classes = this._LOG_TOKEN_CLASSES;
     const re = this._LOG_TOKEN_RE;
-    const lower = search ? search.toLowerCase() : '';
-    // Fix4：把 search 高亮并入分词 pass —— 对任意文本段（纯文本或 token 内）按
-    //   search 切分并包 <mark>，省掉原先每行一次 TreeWalker 二次遍历。
-    const appendText = (parent, text) => {
-      if (!lower) { parent.appendChild(document.createTextNode(text)); return; }
-      this._appendHighlighted(parent, text, search, lower);
-    };
+    re.lastIndex = 0;
     let lastIdx = 0;
     let m;
     const frag = document.createDocumentFragment();
     while ((m = re.exec(lineText)) !== null) {
-      if (m.index > lastIdx) appendText(frag, lineText.slice(lastIdx, m.index));
+      if (m.index > lastIdx) frag.appendChild(document.createTextNode(lineText.slice(lastIdx, m.index)));
       // Find which group matched
       let cls = '';
       for (let g = 1; g < m.length; g++) {
@@ -617,14 +613,14 @@ window.monitorLogRenderMixin = {
       if (cls) {
         const span = document.createElement('span');
         span.className = cls;
-        appendText(span, m[0]);   // token 内命中 search 也高亮（mark 仅加背景，保留 token 颜色）
+        span.appendChild(document.createTextNode(m[0]));
         frag.appendChild(span);
       } else {
-        appendText(frag, m[0]);
+        frag.appendChild(document.createTextNode(m[0]));
       }
       lastIdx = re.lastIndex;
     }
-    if (lastIdx < lineText.length) appendText(frag, lineText.slice(lastIdx));
+    if (lastIdx < lineText.length) frag.appendChild(document.createTextNode(lineText.slice(lastIdx)));
     rootEl.appendChild(frag);
   },
 

@@ -15,8 +15,6 @@
   --app-min-width: 840px;
 
   /* Shared spacing and control tokens for the desktop workbench. */
-  --space-1: 4px;
-  --space-2: 8px;
   --space-3: 16px;
   --space-4: 24px;
   --control-h-form: 34px;
@@ -32,7 +30,6 @@
   --focus-ring-color: var(--accent);
   --disabled-opacity: 0.45;
   --font-size-xs: 11px;
-  --success-muted: rgba(34, 197, 94, 0.15);
 
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
@@ -1233,9 +1230,6 @@ textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 
 }
 .btn-secondary:hover { background: var(--bg-surface); border-color: var(--border-input); color: var(--text-primary); }
 
-.btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
-.btn-danger:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
-
 .btn-ghost {
   background: transparent; color: var(--text-secondary);
   border-color: var(--border-default);
@@ -2308,7 +2302,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
   min-width: 0; display: flex; flex-direction: column; gap: 4px;
 }
 
-.timestep-preview-subtitle { margin-top: 2px; color: var(--text-tertiary); font-size: 12.5px; font-weight: 400; }
 .timestep-preview-toolbar { display: flex; flex-direction: column; gap: 5px; }
 .timestep-preview-meta b { display: block; color: var(--text-primary); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 
@@ -2374,12 +2367,10 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .lr-layout-chart {
   min-width: 0; display: flex; flex-direction: column; gap: 4px;
 }
-.lr-preview-subtitle { margin-top: 2px; color: var(--text-tertiary); font-size: 12.5px; font-weight: 400; }
 .lr-preview-meta b { display: block; color: var(--text-primary); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .lr-preview-notes { border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .lr-preview-notes > div { display: flex; gap: 6px; }
 .lr-preview-notes > div + div { margin-top: 3px; }
-.lr-preview-footnote { margin: 2px 1px 0; color: var(--text-tertiary); font-size: 11px; line-height: 1.5; }
 .preview-info-section { min-width: 0; }
 .preview-info-section h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; }
 .timestep-layout-sidebar, .lr-layout-sidebar { gap: 22px; }
@@ -2643,7 +2634,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
   .sp-rank-value, :is(.sp-w1-matrix, .sp-w2-matrix) :is(.sp-block, .sp-name), .sp-group { transition: none; }
 }
 .sp-op { fill: var(--text-secondary); font: 600 20px var(--font-sans, sans-serif); }
-.sp-scale { fill: var(--text-tertiary); font: 11.5px var(--font-sans, sans-serif); }
 .shape-diagram-legend {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px;
   color: var(--text-tertiary); font-size: 11.5px;
@@ -2931,7 +2921,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
 /* 数值列等宽（84px）+ 统一 36px 间距：列宽随内容变化时，各列视觉空隙会参差；
    等宽后每列几何完全一致，加上数值居中，表头自然正对数值且间距处处相同。
    等宽固定列还能让各行天然对齐，不必依赖 subgrid。 */
-.dataset-subset-list { margin-top: 10px; border-top: 1px solid var(--border-default); }
 .dataset-subset-row { position: relative; display: grid; grid-template-columns: minmax(150px, 1fr) 84px 116px 84px 84px; align-items: center; gap: 36px; min-height: 44px; border-bottom: 1px solid var(--border-subtle); }
 /* 首列左内边距：行底色铺满整行，子集名不贴着高亮边缘（末列靠居中自带留白，无需内边距）。 */
 .dataset-subset-row > :first-child { padding-left: 12px; }
@@ -3812,10 +3801,6 @@ input[type="range"]::-webkit-slider-thumb {
 .m-sample-loss-overall { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-variant-numeric: tabular-nums; }
 .m-sample-loss-overall .m-sample-loss-value { font-size: 18px; line-height: 1.2; white-space: nowrap; }
 .m-sample-loss-comparison { display: flex; align-items: baseline; gap: 5px; margin-left: auto; color: var(--text-secondary); font: 11px/1.35 var(--font-sans); white-space: nowrap; }
-.m-samples-section .preview-thumb-fresh {
-  position: absolute; top: 7px; right: 7px; padding: 2px 6px; border-radius: var(--radius-control);
-  background: var(--accent-solid); color: #fff; font-size: 10px; font-weight: 600;
-}
 .m-outputs-section .m-view-actions .btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .m-artifact-location {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
@@ -4433,7 +4418,6 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .m-config-pre .yaml-constant { color: var(--yaml-constant); }
 .m-config-pre .yaml-comment { color: var(--yaml-comment); }
 .m-config-pre .yaml-meta { color: var(--yaml-meta); }
-.m-modal-footer { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
 .config-snapshot-modal { width: min(880px, calc(100vw - 64px)); max-width: 880px; max-height: calc(100dvh - 64px); }
 .config-snapshot-modal .modal-body { min-height: 0; overscroll-behavior: contain; }
 .config-snapshot-modal .modal-header > .btn-icon { flex-shrink: 0; width: 32px; height: 32px; }
@@ -4570,11 +4554,10 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .te-main { flex: 1; display: grid; grid-template-columns: auto 8px minmax(0, 1fr) 8px var(--te-right-w, 340px); min-height: 0; overflow: hidden; }
 /* Explicit columns keep the grid stable when the compact sidebar is taken out of flow. */
 .te-main > .te-sidebar { grid-column: 1; grid-row: 1; }
-.te-main > .te-left-divider { grid-column: 2; grid-row: 1; }
 .te-main > .te-grid-wrap { grid-column: 3; grid-row: 1; }
 .te-main > .te-editor-divider { grid-column: 4; grid-row: 1; }
-.te-main > .te-editor { grid-column: 5; grid-row: 1; }
 .te-main > .te-left-divider { grid-column: 2; grid-row: 1; }
+.te-main > .te-editor { grid-column: 5; grid-row: 1; }
 
 /* ===== Sidebar ===== */
 .te-main.te-left-collapsed { grid-template-columns: 0 0 minmax(0, 1fr) 8px var(--te-right-w, 340px); }
@@ -6234,7 +6217,6 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
 
 .te-search-spinner { flex: none; width: 12px; height: 12px; border: 2px solid var(--border-default); border-top-color: var(--accent); border-radius: 50%; animation: te-search-spin 0.6s linear infinite; }
 @keyframes te-search-spin { to { transform: rotate(360deg); } }
-@keyframes te-spin { to { transform: translateY(-50%) rotate(360deg); } }
 .te-grid-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
 
 .te-regex-error { position: absolute; top: 100%; left: 0; right: 0; font-size: 10px; color: var(--danger); padding: 2px 4px 0; line-height: 1.3; }

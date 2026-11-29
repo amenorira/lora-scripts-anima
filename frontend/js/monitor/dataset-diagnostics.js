@@ -1020,10 +1020,6 @@
       this.renderDashboard?.();
     },
 
-    toggleDatasetDiagGroupByFolder() {
-      this.setDatasetDiagGroupByFolder(!this.datasetDiagGroupByFolder);
-    },
-
     toggleDatasetDiagFolderCollapsed(dirKey) {
       const key = String(dirKey || '');
       if (!key) return;

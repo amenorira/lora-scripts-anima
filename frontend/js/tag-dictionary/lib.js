@@ -213,6 +213,7 @@
   function prefixMatchesAll(index, keys, out, ids, cap) {
     var i, pos, bucket, prefix, list;
     for (i = 0; i < keys.length; i++) {
+      if (out.length >= cap) return;
       prefix = keys[i];
       bucket = [];
       prefixMatches(index.canonicalOrder, function (id) { return index.canonicalKeys[id]; },
@@ -223,6 +224,7 @@
       }
     }
     for (i = 0; i < keys.length; i++) {
+      if (out.length >= cap) return;
       prefix = keys[i];
       bucket = [];
       prefixMatches(index.translationOrder, function (p) {
@@ -234,6 +236,7 @@
       }
     }
     for (i = 0; i < keys.length; i++) {
+      if (out.length >= cap) return;
       prefix = keys[i];
       bucket = [];
       prefixMatches(index.aliasOrder, function (entry) { return index.aliasKeys[entry]; },
@@ -296,11 +299,15 @@
      canonical 优先（Danbooru 与 Anima 写法都归一到这里），其次是中文和别名：
      有人直接用中文写 caption，认出来就能给中文、分类色和说明，但同样只影响显示，
      不会改写已有标注。 */
-  function lookup(index, value) {
+  function lookupHit(index, value) {
     var keys = lookupKeys(value);
     var hits = [];
     exactMatches(index, keys, hits, new Set());
-    var hit = hits[0];
+    return hits[0] || null;
+  }
+
+  function lookup(index, value) {
+    var hit = lookupHit(index, value);
     return hit ? { id: hit.id, result: toResult(index, hit.id, hit.match, hit.alias) } : null;
   }
 
@@ -314,10 +321,10 @@
     var key = normalizeKey(query);
     return tags.filter(function(tag) {
       if (normalizeKey(tag).includes(key)) return true;
-      var hit = lookup(index, tag);
+      var hit = lookupHit(index, tag);
       if (!hit) return false;
-      return normalizeKey(hit.result.translation).includes(key) ||
-        normalizeKey(hit.result.canonical).includes(key) ||
+      return (index.translationKeys[hit.id] || '').includes(key) ||
+        index.canonicalKeys[hit.id].includes(key) ||
         aliasesOf(index, hit.id).some(function(alias) { return normalizeKey(alias).includes(key); });
     });
   }

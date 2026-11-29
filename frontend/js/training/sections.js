@@ -60,15 +60,6 @@ window.trainingSections = {
     return idx < 0 ? 0 : idx;
   },
 
-  get activeSectionMeta() {
-    return this.sectionNavList[this.activeSectionIndex] || null;
-  },
-
-  get activeSectionNumberText() {
-    const total = this.sectionNavList.length;
-    if (!total) return '';
-    return String(this.activeSectionIndex + 1) + '/' + String(total);
-  },
   // ── Section collapse state ──
   _initCollapseState(sections) {
     if (!this._sectionCollapsed) this._sectionCollapsed = {};

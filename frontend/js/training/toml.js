@@ -182,7 +182,7 @@ window.trainingTomlMixin = {
       }
       const key = line.substring(0, eq).trim();
       const val = line.substring(eq + 1).trim();
-      return `<span class="toml-line" data-param-key="${this._tomlEscapeAttr(key)}"><span class="toml-line-content"><span class="toml-key">${this._tomlSoftBreaks(this.esc(key), true)}</span> <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
+      return `<span class="toml-line" data-param-key="${this.esc(key)}"><span class="toml-line-content"><span class="toml-key">${this._tomlSoftBreaks(this.esc(key), true)}</span> <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
     }).join('');
   },
 
@@ -197,7 +197,7 @@ window.trainingTomlMixin = {
           parts.push(`<span class="toml-num">${this._tomlSoftBreaks(this.esc(value.slice(cursor, match.index)))}</span>`);
         }
         const argKey = String(match[1]).split('=', 1)[0].trim();
-        parts.push(`<span class="toml-arg-token toml-str" data-toml-arg-key="${this._tomlEscapeAttr(argKey)}">${this._tomlSoftBreaks(this.esc(match[0]))}</span>`);
+        parts.push(`<span class="toml-arg-token toml-str" data-toml-arg-key="${this.esc(argKey)}">${this._tomlSoftBreaks(this.esc(match[0]))}</span>`);
         cursor = pattern.lastIndex;
       }
       if (cursor > 0) {
@@ -216,14 +216,6 @@ window.trainingTomlMixin = {
   _tomlSoftBreaks(text, allowUnderscore) {
     const pattern = allowUnderscore ? /([_.\/,=:])/g : /([\/,=:])/g;
     return String(text).replace(pattern, '$1<wbr>');
-  },
-
-  _tomlEscapeAttr(value) {
-    return String(value)
-      .replace(/&/g, '&amp;')
-      .replace(/"/g, '&quot;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
   },
 
   queueTomlPreviewChange(key) {

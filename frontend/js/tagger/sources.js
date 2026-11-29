@@ -115,14 +115,7 @@ window.taggerSourcesMixin = {
         this.taggerSourcePath = body.data.path;
         await this.scanTaggerSource();
       } else {
-        const msg = String(body?.message || '');
-        if (msg.indexOf('unavailable') !== -1) {
-          this.toast(this.t('common.localPickerNA'), 'error');
-        } else if (body?.status === 'cancelled' || msg.indexOf('cancelled') !== -1) {
-          this.toast(this.t('common.localPickerCancelled'));
-        } else {
-          this.toast(this.localizeApiError?.(body, 'common.localPickerNA') || msg || this.t('common.localPickerNA'), 'error');
-        }
+        this._notifyNativePickerFailure(body);
       }
     } catch (_) { if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error'); }
   },
