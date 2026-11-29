@@ -4,6 +4,17 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1129.0fbe4 - 2026-11-29
+
+This release fixes several training monitor and console display issues from the previous version.
+
+### Bug Fixes
+
+- Fixed training monitor speed, ETA, and data wait ratio stalling or rendering sawtooth bars in certain runs, aligning speed and time metrics with the training log.
+- Fixed overly long floating-point loss values crowding out the task name in the console progress bar.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1129.0bdbc...v26.1129.0fbe4)
+
 ## v26.1129.0bdbc - 2026-11-29
 
 This update focuses on **cloud and remote deployment support**, **backend UI state persistence**, and **responsiveness over large datasets and slow connections**, while adding **`MOSS-Image-heal` model downloads**, **batch output deletion**, and **synchronized zoom and pan in sample comparison**.
