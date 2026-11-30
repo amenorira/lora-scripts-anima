@@ -73,14 +73,15 @@ def main():
                         'StableAdamW': dict(stableadamw_kahan_sum=False, stableadamw_weight_decouple=False),
                         'CAME': dict(came_weight_decouple=True, came_fixed_decay=True, came_clip_threshold=0.7,
                                      came_ams_bound=True, came_eps1='1e-20', came_eps2='1e-10'),
+                        'ADOPT': dict(adopt_weight_decouple=False, adopt_cautious=True),
                         'Adan': dict(adan_weight_decouple=False, krea_optimizer_betas='0.9, 0.8, 0.99'),
-                        'AdEMAMix': dict(ademamix_alpha=3, ademamix_t_alpha=0, ademamix_t_beta3=5),
-                        'AdEMAMix8bit': dict(ademamix_alpha=3, ademamix_t_alpha=5, ademamix_t_beta3=0),
+                        'MARS': dict(mars_gamma=0.02, mars_type='shampoo', mars_cautious=True, mars_optimize_1d=False),
                         'Prodigy': dict(krea_prodigy_d_coef=0.8, krea_prodigy_d0='2e-6', prodigy_safeguard_warmup=True),
                         'ProdigyPlusScheduleFree': dict(krea_prodigyplus_use_stableadamw=False, d_limiter=False,
                             schedulefree_c=6, prodigy_steps=10, use_bias_correction=True, use_speed=True,
                             use_cautious=True, use_orthograd=True, factored=False, factored_fp32=False,
                             split_groups=False, split_groups_mean=True, weight_decay_by_lr=False),
+                        'RAdamScheduleFree': dict(radam_schedulefree_silent_sgd_phase=False),
                         'AdamWScheduleFree': dict(krea_schedulefree_warmup_steps=2),
                         'AdaFactor': dict(krea_adafactor_scale_parameter=False, krea_adafactor_clip_threshold=0.8,
                                           krea_adafactor_eps='1e-20, 1e-4'),
@@ -156,7 +157,13 @@ def main():
                     scheduler.step()
                     assert all(torch.isfinite(p).all() for p in network.parameters())
                     return float(loss.detach())
-                steps = 12 if options.advanced and entry.label == 'ProdigyPlusScheduleFree' else 3
+                if options.advanced and entry.label == 'ProdigyPlusScheduleFree':
+                    steps = 12
+                elif entry.label == 'RAdamScheduleFree':
+                    # RAdamScheduleFree's silent_sgd_phase=True accumulates variance for the first 4 steps before updating weights on step 5.
+                    steps = 6
+                else:
+                    steps = 3
                 for _ in range(steps):
                     losses.append(step(base, network, optimizer, scheduler))
                 assert any(not torch.equal(value, before[key]) for key, value in network.state_dict().items())

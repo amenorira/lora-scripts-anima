@@ -258,7 +258,7 @@ window.trainingFieldRenderer = {
     }
     if (field.key === 'learning_rate' && values?.optimizer_type === 'AdaFactor') {
       const prefix = values.model_train_type === 'krea2-lora' ? 'krea_' : '';
-      return values[`${prefix}adafactor_relative_step`] !== false || values[`${prefix}adafactor_warmup_init`] === true
+      return values[`${prefix}adafactor_relative_step`] === true || values[`${prefix}adafactor_warmup_init`] === true
         ? 'field.learning_rateHint_adafactor_relative'
         : 'field.learning_rateHint_adafactor_manual';
     }

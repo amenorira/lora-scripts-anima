@@ -60,7 +60,7 @@ function watchAutoValues(app) {
 }
 
 test('optimizer drafts survive Alpine dependency watchers and later edits still trigger constraints', async () => {
-  const app = application('anima-lora', { optimizer_type: 'AdamW8bit', adafactor_relative_step: false });
+  const app = application('anima-lora', { optimizer_type: 'AdamW8bit', adafactor_relative_step: true });
   app._profileFieldSources = {};
   app._replaceProfileFieldSources('anima-lora', app.formDefaults, ['optimizer_type', 'adafactor_relative_step']);
   const triggered = watchAutoValues(app);
@@ -68,15 +68,18 @@ test('optimizer drafts survive Alpine dependency watchers and later edits still 
   try {
     await settle();
     app.setField('optimizer_type', 'AdaFactor');
-    // Resolve against restored relative_step=true before asynchronous watchers
-    // can mask a one-pass reset using the old relative_step=false learning rate.
-    assert.equal(app.form.learning_rate, '1e-4');
-    assert.equal(app.form.adafactor_scale_parameter, true);
+    // Resolve against restored relative_step=false before asynchronous watchers
+    // can mask a one-pass reset using the old relative_step=true state.
+    assert.equal(app.form.learning_rate, '2e-5');
+    assert.equal(app.form.adafactor_scale_parameter, false);
     await settle();
-    assert.equal(app.form.learning_rate, '1e-4');
-    app.setField('adafactor_relative_step', false);
+    assert.equal(app.form.learning_rate, '2e-5');
+    app.setField('adafactor_relative_step', true);
     await settle();
     assert.ok(triggered.calls > 0);
+    assert.equal(app.form.adafactor_scale_parameter, true);
+    app.setField('adafactor_relative_step', false);
+    await settle();
     assert.equal(app.form.adafactor_scale_parameter, false);
     app.setField('adafactor_warmup_init', true);
     app.setField('learning_rate', '0.123');
@@ -91,8 +94,8 @@ test('optimizer drafts survive Alpine dependency watchers and later edits still 
     assert.equal(app.form.learning_rate, '2e-5');
     assert.equal(app.form.betas, '0.9, 0.999');
     assert.equal(app.form.optimizer_args_custom, '');
-    assert.equal(app.form.adafactor_relative_step, false);
-    assert.equal(app.form.adafactor_scale_parameter, false);
+    assert.equal(app.form.adafactor_relative_step, true);
+    assert.equal(app.form.adafactor_scale_parameter, true);
     assert.equal(app.form.adafactor_warmup_init, false);
 
     // Individual reset uses the same effective default and provenance as a switch.

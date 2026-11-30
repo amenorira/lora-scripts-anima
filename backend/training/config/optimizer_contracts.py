@@ -55,27 +55,51 @@ LORA_MUON_LEGACY_FIELD_ALIASES = {
     f"lora_muon_{key}": key for key in LORA_MUON_FORM_ARGUMENTS
 }
 ADAN_OPTIMIZER_TYPE = "pytorch_optimizer.Adan"
-ADEMAMIX_OPTIMIZER_TYPE = "bitsandbytes.optim.AdEMAMix"
-ADEMAMIX8BIT_OPTIMIZER_TYPE = "bitsandbytes.optim.AdEMAMix8bit"
+ADOPT_OPTIMIZER_TYPE = "pytorch_optimizer.ADOPT"
+MARS_OPTIMIZER_TYPE = "pytorch_optimizer.MARS"
+RADAM_SCHEDULEFREE_OPTIMIZER_TYPE = "RAdamScheduleFree"
 LORARITE_OPTIMIZER_TYPE = "pytorch_optimizer.LoRARite"
 SOAP_OPTIMIZER_TYPE = "pytorch_optimizer.SOAP"
 PYTORCH_LION_OPTIMIZER_TYPE = "pytorch_optimizer.Lion"
+SCHEDULEFREE_WARMUP_DEFAULT = 50
 FOREACH_OPTIMIZERS = frozenset({
-    "AdamW", STABLE_ADAMW_OPTIMIZER_TYPE, CAME_OPTIMIZER_TYPE,
-    ADAN_OPTIMIZER_TYPE, ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, PYTORCH_LION_OPTIMIZER_TYPE,
+    "AdamW",
+    STABLE_ADAMW_OPTIMIZER_TYPE,
+    CAME_OPTIMIZER_TYPE,
+    ADOPT_OPTIMIZER_TYPE,
+    ADAN_OPTIMIZER_TYPE,
+    MARS_OPTIMIZER_TYPE,
+    ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+    PYTORCH_LION_OPTIMIZER_TYPE,
 })
 FOREACH_FORM_VALUES = {"auto": None, "true": True, "false": False}
-
-ADEMAMIX_OPTIMIZERS = frozenset(
-    {ADEMAMIX_OPTIMIZER_TYPE, ADEMAMIX8BIT_OPTIMIZER_TYPE}
-)
 
 PRODIGY_OPTIMIZERS = frozenset(
     {PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE}
 )
 SCHEDULEFREE_OPTIMIZERS = frozenset(
-    {ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE}
+    {
+        ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
+        RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+        PRODIGYPLUS_OPTIMIZER_TYPE,
+    }
 )
+SCHEDULEFREE_AUTO_FOREACH_OPTIMIZERS = frozenset(
+    {
+        ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
+        "schedulefree.AdamWScheduleFree",
+        RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+        "schedulefree.RAdamScheduleFree",
+    }
+)
+# 项目默认与上游库构造默认不一致的优化器：当表单留空且自定义参数未指定时，后端显式写出项目默认值。
+PROJECT_WEIGHT_DECAY_OVERRIDES: dict[str, float] = {
+    MUON_OPTIMIZER_TYPE: 0.0,
+    STABLE_ADAMW_OPTIMIZER_TYPE: 0.0,
+    SOAP_OPTIMIZER_TYPE: 0.0,
+    ADAN_OPTIMIZER_TYPE: 0.01,
+}
 
 # 项目起始学习率。all 适用于所有核心，sd-scripts 适用于 Anima / SDXL / MOSS，
 # 具体模型优先；没有匹配规则时沿用表单基础值。字符串保留界面上的科学计数法。
@@ -90,25 +114,24 @@ OPTIMIZER_LEARNING_RATES = {
     (PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE): {"all": PRODIGY_LR_FACTOR},
     ("AdamW", "AdamW8bit", "PagedAdamW8bit"): {"anima-lora": ANIMA_BASE_LEARNING_RATE},
     ("Lion", "Lion8bit", "PagedLion8bit"): {
-        "anima-lora": "5e-6", "sd-scripts": "2e-5", "krea2-lora": BASE_LEARNING_RATE,
+        "anima-lora": "5e-6", "sd-scripts": "2e-5", "krea2-lora": "2e-5",
     },
     (MUON_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
     # 短程训练对照中 Anima 对 LoRA-Muon 的步长更敏感。
     (LORA_MUON_OPTIMIZER_TYPE,): {"anima-lora": "0.02", "all": "0.1"},
     (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE): {"all": AUTOMAGIC_START_LR_DEFAULT_TEXT},
     (CAME_OPTIMIZER_TYPE,): {
-        "anima-lora": "1.5e-5", "sd-scripts": BASE_LEARNING_RATE, "krea2-lora": "2e-4",
+        "anima-lora": "1.5e-5", "sd-scripts": BASE_LEARNING_RATE, "krea2-lora": BASE_LEARNING_RATE,
     },
     (STABLE_ADAMW_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
-    (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,): {
-        "anima-lora": BASE_LEARNING_RATE, "sd-scripts": "3e-4", "krea2-lora": "0.0025",
+    (ADOPT_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
+    (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, RADAM_SCHEDULEFREE_OPTIMIZER_TYPE): {
+        "anima-lora": BASE_LEARNING_RATE, "sd-scripts": "3e-4", "krea2-lora": "3e-4",
     },
     (ADAFACTOR_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE},  # 手动学习率模式
     (EMOSENS_OPTIMIZER_TYPE,): EMOSENS_LEARNING_RATES,
-    (ADAN_OPTIMIZER_TYPE,): {"anima-lora": "1e-5", "sd-scripts": "5e-5"},
-    (ADEMAMIX_OPTIMIZER_TYPE, ADEMAMIX8BIT_OPTIMIZER_TYPE): {
-        "anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE,
-    },
+    (ADAN_OPTIMIZER_TYPE,): {"anima-lora": "1e-5", "sd-scripts": "5e-5", "krea2-lora": "5e-5"},
+    (MARS_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
     (LORARITE_OPTIMIZER_TYPE,): dict.fromkeys(("anima-lora", "krea2-lora"), BASE_LEARNING_RATE),
     (SOAP_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
 }
@@ -133,11 +156,17 @@ OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "automagic_fused": {"vendor.automagic_optimizer.integration.Automagic3": False},
     "automagic_sensitivity_quantile": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.9},
     "automagic_step_target": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.1},
-    "betas": {"AdamW": (0.9, 0.999), "AdamW8bit": (0.9, 0.999), "PagedAdamW8bit": (0.9, 0.999), "pytorch_optimizer.StableAdamW": (0.9, 0.99), "Lion": (0.9, 0.99), "Lion8bit": (0.9, 0.99), "PagedLion8bit": (0.9, 0.99), "pytorch_optimizer.CAME": (0.9, 0.999, 0.9999), "vendor.emo_optimizer.emosens.EmoSens": (0.9, 0.995), "AdamWScheduleFree": (0.9, 0.999), "Prodigy": (0.9, 0.999), "prodigyplus.ProdigyPlusScheduleFree": (0.9, 0.99), "pytorch_optimizer.Adan": (0.98, 0.92, 0.99), "bitsandbytes.optim.AdEMAMix": (0.9, 0.999, 0.9999), "bitsandbytes.optim.AdEMAMix8bit": (0.9, 0.999, 0.9999), "pytorch_optimizer.LoRARite": (0.9, 0.999), "pytorch_optimizer.SOAP": (0.95, 0.95)},
-    "eps": {"AdamW": 1e-8, "AdamW8bit": 1e-8, "PagedAdamW8bit": 1e-8, "pytorch_optimizer.StableAdamW": 1e-8, "vendor.emo_optimizer.emosens.EmoSens": 1e-8, "vendor.automagic_optimizer.integration.Automagic3": 1e-30, "AdamWScheduleFree": 1e-8, "Prodigy": 1e-8, "prodigyplus.ProdigyPlusScheduleFree": 1e-8, "Muon": 1e-7, "pytorch_optimizer.Adan": 1e-8, "bitsandbytes.optim.AdEMAMix": 1e-8, "bitsandbytes.optim.AdEMAMix8bit": 1e-8, "pytorch_optimizer.LoRARite": 0.000001, "pytorch_optimizer.SOAP": 1e-8},
-    "weight_decay": {"AdamW": 0.01, "AdamW8bit": 0.01, "PagedAdamW8bit": 0.01, "pytorch_optimizer.StableAdamW": 0.01, "Lion": 0, "Lion8bit": 0, "PagedLion8bit": 0, "Prodigy": 0, "prodigyplus.ProdigyPlusScheduleFree": 0, "AdaFactor": 0, "pytorch_optimizer.CAME": 0, "AdamWScheduleFree": 0, "vendor.automagic_optimizer.integration.Automagic3": 0, "vendor.emo_optimizer.emosens.EmoSens": 0.01, "Muon": 0.1, "vendor.lora_muon.LoRA_Muon": 0, "pytorch_optimizer.Adan": 0.01, "bitsandbytes.optim.AdEMAMix": 0.01, "bitsandbytes.optim.AdEMAMix8bit": 0.01, "pytorch_optimizer.LoRARite": 0, "pytorch_optimizer.SOAP": 0.01},
+    "betas": {"AdamW": (0.9, 0.999), "AdamW8bit": (0.9, 0.999), "PagedAdamW8bit": (0.9, 0.999), "pytorch_optimizer.StableAdamW": (0.9, 0.99), "pytorch_optimizer.ADOPT": (0.9, 0.9999), "Lion": (0.9, 0.99), "Lion8bit": (0.9, 0.99), "PagedLion8bit": (0.9, 0.99), "pytorch_optimizer.CAME": (0.9, 0.999, 0.9999), "vendor.emo_optimizer.emosens.EmoSens": (0.9, 0.995), "AdamWScheduleFree": (0.9, 0.999), "RAdamScheduleFree": (0.9, 0.999), "Prodigy": (0.9, 0.99), "prodigyplus.ProdigyPlusScheduleFree": (0.9, 0.99), "pytorch_optimizer.Adan": (0.98, 0.92, 0.99), "pytorch_optimizer.MARS": (0.95, 0.99), "pytorch_optimizer.LoRARite": (0.9, 0.999), "pytorch_optimizer.SOAP": (0.95, 0.95)},
+    "eps": {"AdamW": 1e-8, "AdamW8bit": 1e-8, "PagedAdamW8bit": 1e-8, "pytorch_optimizer.StableAdamW": 1e-8, "pytorch_optimizer.ADOPT": 1e-6, "vendor.emo_optimizer.emosens.EmoSens": 1e-8, "vendor.automagic_optimizer.integration.Automagic3": 1e-30, "AdamWScheduleFree": 1e-8, "RAdamScheduleFree": 1e-8, "Prodigy": 1e-8, "prodigyplus.ProdigyPlusScheduleFree": 1e-8, "Muon": 1e-7, "pytorch_optimizer.Adan": 1e-8, "pytorch_optimizer.MARS": 1e-8, "pytorch_optimizer.LoRARite": 0.000001, "pytorch_optimizer.SOAP": 1e-8},
+    "weight_decay": {"AdamW": 0.01, "AdamW8bit": 0.01, "PagedAdamW8bit": 0.01, "pytorch_optimizer.StableAdamW": 0, "pytorch_optimizer.ADOPT": 0, "Lion": 0, "Lion8bit": 0, "PagedLion8bit": 0, "Prodigy": 0, "prodigyplus.ProdigyPlusScheduleFree": 0, "AdaFactor": 0, "pytorch_optimizer.CAME": 0, "AdamWScheduleFree": 0, "RAdamScheduleFree": 0, "vendor.automagic_optimizer.integration.Automagic3": 0, "vendor.emo_optimizer.emosens.EmoSens": 0.01, "Muon": 0, "vendor.lora_muon.LoRA_Muon": 0, "pytorch_optimizer.Adan": 0.01, "pytorch_optimizer.MARS": 0, "pytorch_optimizer.LoRARite": 0, "pytorch_optimizer.SOAP": 0},
     "adan_weight_decouple": {"pytorch_optimizer.Adan": True},
-    "ademamix_alpha": {"bitsandbytes.optim.AdEMAMix": 5, "bitsandbytes.optim.AdEMAMix8bit": 5},
+    "adopt_weight_decouple": {ADOPT_OPTIMIZER_TYPE: True},
+    "adopt_cautious": {ADOPT_OPTIMIZER_TYPE: False},
+    "mars_gamma": {MARS_OPTIMIZER_TYPE: 0.025},
+    "mars_type": {MARS_OPTIMIZER_TYPE: "adamw"},
+    "mars_cautious": {MARS_OPTIMIZER_TYPE: False},
+    "mars_optimize_1d": {MARS_OPTIMIZER_TYPE: True},
+    "radam_schedulefree_silent_sgd_phase": {RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: True},
     "lorarite_clip_unmagnified_grad": {"pytorch_optimizer.LoRARite": 1},
     "muon_adjust_lr_fn": {"Muon": "match_rms_adamw"},
     "muon_momentum": {"Muon": 0.95},
@@ -175,12 +204,12 @@ OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "split_groups": {"prodigyplus.ProdigyPlusScheduleFree": True},
     "split_groups_mean": {"prodigyplus.ProdigyPlusScheduleFree": False},
     "weight_decay_by_lr": {"prodigyplus.ProdigyPlusScheduleFree": True},
-    "schedulefree_warmup_steps": {"AdamWScheduleFree": 0},
+    "schedulefree_warmup_steps": {"AdamWScheduleFree": SCHEDULEFREE_WARMUP_DEFAULT},
     "bnb_min_8bit_size": {"AdamW8bit": 4096, "PagedAdamW8bit": 4096, "Lion8bit": 4096, "PagedLion8bit": 4096},
     "stableadamw_kahan_sum": {"pytorch_optimizer.StableAdamW": True},
     "stableadamw_weight_decouple": {"pytorch_optimizer.StableAdamW": True},
-    "adafactor_relative_step": {"AdaFactor": True},
-    "adafactor_scale_parameter": {"AdaFactor": True},
+    "adafactor_relative_step": {"AdaFactor": False},
+    "adafactor_scale_parameter": {"AdaFactor": False},
     "adafactor_warmup_init": {"AdaFactor": False},
     "adafactor_clip_threshold": {"AdaFactor": 1},
     "adafactor_eps": {"AdaFactor": (1e-30, 0.001)},
@@ -367,9 +396,19 @@ _BNB_ADAMW_ARGS = {
 _LION_ARGS = {
     "betas": _BETAS_2,
     "weight_decay": _NON_NEGATIVE,
-    # pytorch_optimizer.Lion 的真实参数名；weight_decouple 默认已为 True（论文解耦形式）
+    # sd-scripts 裸 Lion 使用 lion_pytorch.Lion（默认已按 p *= 1 - lr * wd 解耦）
+    "use_triton": _boolean(),
+    "decoupled_weight_decay": _boolean(),
+}
+
+_PYTORCH_LION_ARGS = {
+    "betas": _BETAS_2,
+    "weight_decay": _NON_NEGATIVE,
+    # Krea 2 使用 pytorch_optimizer.Lion；weight_decouple 默认已为 True
     "weight_decouple": _boolean(),
     "fixed_decay": _boolean(),
+    "foreach": _boolean(allow_none=True),
+    "maximize": _boolean(),
 }
 
 _BNB_LION_ARGS = {
@@ -477,6 +516,46 @@ _SCHEDULEFREE_ARGS = {
     "foreach": _boolean(allow_none=True),
 }
 
+_RADAM_SCHEDULEFREE_ARGS = {
+    "betas": _BETAS_2,
+    "eps": _POSITIVE,
+    "weight_decay": _NON_NEGATIVE,
+    "r": _number(),
+    "weight_lr_power": _NON_NEGATIVE,
+    "foreach": _boolean(allow_none=True),
+    "silent_sgd_phase": _boolean(),
+}
+
+_ADOPT_ARGS = {
+    "betas": _BETAS_2,
+    "eps": _NON_NEGATIVE,
+    "weight_decay": _NON_NEGATIVE,
+    "weight_decouple": _boolean(),
+    "fixed_decay": _boolean(),
+    "cautious": _boolean(),
+    "stable_adamw": _boolean(),
+    "foreach": _boolean(allow_none=True),
+    "maximize": _boolean(),
+}
+
+_MARS_ARGS = {
+    "betas": _BETAS_2,
+    "gamma": _NON_NEGATIVE,
+    "mars_type": _choice("adamw", "lion", "shampoo"),
+    "optimize_1d": _boolean(),
+    "lr_1d": _POSITIVE,
+    "betas_1d": _BETAS_2,
+    "weight_decay": _NON_NEGATIVE,
+    "weight_decay_1d": _NON_NEGATIVE,
+    "weight_decouple": _boolean(),
+    "fixed_decay": _boolean(),
+    "ams_bound": _boolean(),
+    "cautious": _boolean(),
+    "eps": _NON_NEGATIVE,
+    "foreach": _boolean(allow_none=True),
+    "maximize": _boolean(),
+}
+
 _EMOSENS_ARGS = {
     "betas": _BETAS_2,
     "eps": _POSITIVE,
@@ -528,22 +607,6 @@ _ADAN_ARGS = {
     "maximize": _boolean(),
 }
 
-_ADEMAMIX_SHARED_ARGS = {
-    "betas": _BETAS_3,
-    "alpha": _NON_NEGATIVE,
-    "t_alpha": _integer(0, allow_none=True),
-    "t_beta3": _integer(0, allow_none=True),
-    "eps": _NON_NEGATIVE,
-    "weight_decay": _NON_NEGATIVE,
-    "min_8bit_size": _integer(0),
-    "is_paged": _boolean(),
-}
-
-_ADEMAMIX_ARGS = {
-    **_ADEMAMIX_SHARED_ARGS,
-    "optim_bits": _choice(8, 32),
-}
-
 _LORARITE_ARGS = {
     "betas": _BETAS_2,
     # LoRA-RITE 的 eps 是根 ε（内部平方后使用），默认 1e-6，与 Adam 系语义不同
@@ -590,9 +653,7 @@ OPTIMIZER_CONTRACTS: dict[str, OptimizerContract] = {
         learning_rate_minimum_inclusive=True,
     ),
     "Lion": OptimizerContract(_LION_ARGS),
-    PYTORCH_LION_OPTIMIZER_TYPE: OptimizerContract({
-        **_LION_ARGS, "foreach": _boolean(allow_none=True),
-    }),
+    PYTORCH_LION_OPTIMIZER_TYPE: OptimizerContract(_PYTORCH_LION_ARGS),
     "Lion8bit": OptimizerContract(_BNB_LION_ARGS),
     "PagedLion8bit": OptimizerContract(_BNB_LION_ARGS),
     PRODIGY_OPTIMIZER_TYPE: OptimizerContract(
@@ -613,10 +674,16 @@ OPTIMIZER_CONTRACTS: dict[str, OptimizerContract] = {
     ),
     CAME_OPTIMIZER_TYPE: OptimizerContract(_CAME_ARGS),
     STABLE_ADAMW_OPTIMIZER_TYPE: OptimizerContract(_STABLE_ADAMW_ARGS),
+    ADOPT_OPTIMIZER_TYPE: OptimizerContract(_ADOPT_ARGS),
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: OptimizerContract(
         _SCHEDULEFREE_ARGS,
         scheduler_owner="optimizer",
         warmup_owner="optimizer",
+    ),
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: OptimizerContract(
+        _RADAM_SCHEDULEFREE_ARGS,
+        scheduler_owner="optimizer",
+        warmup_owner="none",
     ),
     EMOSENS_OPTIMIZER_TYPE: OptimizerContract(
         _EMOSENS_ARGS,
@@ -624,8 +691,7 @@ OPTIMIZER_CONTRACTS: dict[str, OptimizerContract] = {
         warmup_owner="none",
     ),
     ADAN_OPTIMIZER_TYPE: OptimizerContract(_ADAN_ARGS),
-    ADEMAMIX_OPTIMIZER_TYPE: OptimizerContract(_ADEMAMIX_ARGS),
-    ADEMAMIX8BIT_OPTIMIZER_TYPE: OptimizerContract(_ADEMAMIX_SHARED_ARGS),
+    MARS_OPTIMIZER_TYPE: OptimizerContract(_MARS_ARGS),
     LORARITE_OPTIMIZER_TYPE: OptimizerContract(
         _LORARITE_ARGS,
         external_grad_clip="forbidden",
@@ -646,7 +712,10 @@ _ADAM_OPTIMIZERS = frozenset(
         "AdamW8bit",
         "PagedAdamW8bit",
         STABLE_ADAMW_OPTIMIZER_TYPE,
+        ADOPT_OPTIMIZER_TYPE,
+        MARS_OPTIMIZER_TYPE,
         ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
+        RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
         PRODIGY_OPTIMIZER_TYPE,
         PRODIGYPLUS_OPTIMIZER_TYPE,
         EMOSENS_OPTIMIZER_TYPE,
@@ -660,8 +729,6 @@ _BETAS_OPTIMIZERS = _ADAM_OPTIMIZERS | frozenset(
         "PagedLion8bit",
         CAME_OPTIMIZER_TYPE,
         ADAN_OPTIMIZER_TYPE,
-        ADEMAMIX_OPTIMIZER_TYPE,
-        ADEMAMIX8BIT_OPTIMIZER_TYPE,
         LORARITE_OPTIMIZER_TYPE,
         SOAP_OPTIMIZER_TYPE,
     }
@@ -670,8 +737,6 @@ _EPS_OPTIMIZERS = _ADAM_OPTIMIZERS | frozenset(
     {
         MUON_OPTIMIZER_TYPE,
         ADAN_OPTIMIZER_TYPE,
-        ADEMAMIX_OPTIMIZER_TYPE,
-        ADEMAMIX8BIT_OPTIMIZER_TYPE,
         LORARITE_OPTIMIZER_TYPE,
         SOAP_OPTIMIZER_TYPE,
     }
@@ -760,6 +825,9 @@ FORM_ARGUMENTS: dict[str, FormArgument] = {
     "schedulefree_warmup_steps": FormArgument(
         "warmup_steps", frozenset({ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE})
     ),
+    "radam_schedulefree_silent_sgd_phase": FormArgument(
+        "silent_sgd_phase", frozenset({RADAM_SCHEDULEFREE_OPTIMIZER_TYPE})
+    ),
     "adafactor_relative_step": FormArgument(
         "relative_step", frozenset({ADAFACTOR_OPTIMIZER_TYPE})
     ),
@@ -773,6 +841,10 @@ FORM_ARGUMENTS: dict[str, FormArgument] = {
         "clip_threshold", frozenset({ADAFACTOR_OPTIMIZER_TYPE})
     ),
     "adafactor_eps": FormArgument("eps", frozenset({ADAFACTOR_OPTIMIZER_TYPE})),
+    "adopt_weight_decouple": FormArgument(
+        "weight_decouple", frozenset({ADOPT_OPTIMIZER_TYPE})
+    ),
+    "adopt_cautious": FormArgument("cautious", frozenset({ADOPT_OPTIMIZER_TYPE})),
     "came_weight_decouple": FormArgument(
         "weight_decouple", frozenset({CAME_OPTIMIZER_TYPE})
     ),
@@ -786,9 +858,10 @@ FORM_ARGUMENTS: dict[str, FormArgument] = {
     "adan_weight_decouple": FormArgument(
         "weight_decouple", frozenset({ADAN_OPTIMIZER_TYPE})
     ),
-    "ademamix_alpha": FormArgument("alpha", ADEMAMIX_OPTIMIZERS),
-    "ademamix_t_alpha": FormArgument("t_alpha", ADEMAMIX_OPTIMIZERS),
-    "ademamix_t_beta3": FormArgument("t_beta3", ADEMAMIX_OPTIMIZERS),
+    "mars_gamma": FormArgument("gamma", frozenset({MARS_OPTIMIZER_TYPE})),
+    "mars_type": FormArgument("mars_type", frozenset({MARS_OPTIMIZER_TYPE})),
+    "mars_cautious": FormArgument("cautious", frozenset({MARS_OPTIMIZER_TYPE})),
+    "mars_optimize_1d": FormArgument("optimize_1d", frozenset({MARS_OPTIMIZER_TYPE})),
     "lorarite_clip_unmagnified_grad": FormArgument(
         "clip_unmagnified_grad", frozenset({LORARITE_OPTIMIZER_TYPE})
     ),
@@ -858,7 +931,7 @@ def collect_optimizer_args(
             # ScheduleFree treats None as disabled; omitting the argument uses
             # its native default. Preserve any explicit custom argument.
             if (form_key == "foreach" and value == "auto"
-                    and optimizer_type in {ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "schedulefree.AdamWScheduleFree"}):
+                    and optimizer_type in SCHEDULEFREE_AUTO_FOREACH_OPTIMIZERS):
                 continue
             if form_key == "adamw_fused" and value == "auto":
                 continue  # Preserve PyTorch defaults and explicit custom arguments.
@@ -923,8 +996,7 @@ def extract_optimizer_form(
             continue
         value = arguments[mapping.argument]
         if key in {"foreach", "adamw_fused"}:
-            if (value is None and optimizer_type in
-                    {ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "schedulefree.AdamWScheduleFree"}):
+            if value is None and optimizer_type in SCHEDULEFREE_AUTO_FOREACH_OPTIMIZERS:
                 form[key] = "auto"
                 continue  # Keep explicit None in custom arguments for a lossless import.
             form[key] = next((choice for choice, native in FOREACH_FORM_VALUES.items()
@@ -1008,37 +1080,6 @@ def _is_effectively_enabled(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in {"", "false", "0", "none"}
     return True
-
-
-def apply_ademamix_step_schedule(
-    config: dict[str, Any], total_steps: int
-) -> list[str]:
-    """AdEMAMix 的 α/β3 需要按总步数缓升（论文设置）。表单字段留空时，
-    在启动前按预估总步数自动注入；填 0 表示显式关闭调度，自定义值原样保留。
-    """
-    warnings: list[str] = []
-    if str(config.get("optimizer_type", "")) not in ADEMAMIX_OPTIMIZERS:
-        return warnings
-    if not isinstance(total_steps, int) or total_steps <= 0:
-        return warnings
-    args, errors = parse_optimizer_args(config)
-    if errors:
-        raise ValueError("\n".join(errors))
-    for arg_key, form_key in (
-        ("t_alpha", "ademamix_t_alpha"),
-        ("t_beta3", "ademamix_t_beta3"),
-    ):
-        if not is_empty_optimizer_value(config.get(form_key)):
-            continue  # 用户显式设置（含 0=关闭调度）
-        if arg_key in args:
-            continue  # optimizer_args_custom 中已提供
-        args[arg_key] = total_steps
-        warnings.append(
-            f"AdEMAMix: {arg_key} auto-set to estimated total steps {total_steps} / "
-            f"已按预估总步数自动设置为 {total_steps}"
-        )
-    config["optimizer_args"] = serialize_optimizer_args(config, args)
-    return warnings
 
 
 def validate_optimizer_contract(
@@ -1202,6 +1243,9 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
     args = collect_optimizer_args(config, parsed, warnings=warnings)
     config.pop("bnb_percentile_clipping", None)
     config.pop("optimizer_args_custom", None)
+
+    if optimizer_type in PROJECT_WEIGHT_DECAY_OVERRIDES:
+        args.setdefault("weight_decay", PROJECT_WEIGHT_DECAY_OVERRIDES[optimizer_type])
 
     if optimizer_type in PRODIGY_OPTIMIZERS:
         factor = float(PRODIGY_LR_FACTOR)

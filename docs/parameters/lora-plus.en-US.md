@@ -93,10 +93,10 @@ Selecting an incompatible optimizer or adaptive mode automatically disables LoRA
 | --- | --- | --- |
 | AdamW, AdamW8bit, PagedAdamW8bit | Supported | Preserve independent per-group learning rates |
 | Lion, Lion8bit, PagedLion8bit, CAME | Supported | Preserve independent per-group learning rates |
-| StableAdamW, Muon, Adan, AdEMAMix, AdEMAMix8bit, SOAP | Supported | Preserve independent per-group learning rates |
-| AdamWScheduleFree | Supported | Preserves parameter groups while internal scheduling adjusts effective step scale |
+| StableAdamW, ADOPT, Muon, Adan, MARS, SOAP | Supported | Preserve independent per-group learning rates |
+| RAdamScheduleFree, AdamWScheduleFree | Supported | Preserve parameter groups while internal scheduling adjusts effective step scale |
 | Automagic3 / Automagic4 | Conditional | Every group's initial rate (including the scaled `plus` group) must lie within `min_lr`–`max_lr`; groups adapt independently during training |
-| AdaFactor | Manual-LR mode only | Both `relative_step` and `warmup_init` must be off; default relative-step mode ignores per-group rates, so the UI locks LoRA+ off |
+| AdaFactor | Manual-LR mode (default) | Defaults to `relative_step=False` and `warmup_init=False` so LoRA+ works out of the box; enabling relative step locks LoRA+ off |
 | Prodigy, ProdigyPlusScheduleFree | Unsupported | Per-group ratios are not preserved reliably; both UI and backend block this combination across all model types (including Krea 2) |
 | EmoSens | Unsupported | Applies one global `emoPulse` and resets all parameter groups to the same rate every step |
 | LoRA-Muon, LoRA-RITE | Unsupported | Paired-factor joint updates require intact low-rank factor pairs and cannot split `lora_down` and `lora_up` into separate groups |

@@ -208,8 +208,6 @@ def _build_krea2_optimizer_args(config: dict[str, Any]) -> list[str]:
     )
     for warning in warnings:
         logging.getLogger("anima-trainer").warning(warning)
-    if arguments.get("warmup_steps") == 0:
-        arguments.pop("warmup_steps")
     return serialize_optimizer_args(
         config, arguments, mappings=_KREA2_OPTIMIZER_ARGUMENTS, profile_id=KREA2_PROFILE_ID
     )

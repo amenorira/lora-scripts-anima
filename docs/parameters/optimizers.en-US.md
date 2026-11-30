@@ -15,8 +15,8 @@ An optimizer controls how gradients update trainable weights, directly shaping c
 | --- | --- | --- |
 | Establish a reliable baseline | `AdamW8bit` | Checkpoint samples across stages, peak VRAM, and time per step |
 | Reduce optimizer-state memory | `AdamW8bit`, `CAME`; `PagedAdamW8bit` when VRAM still overflows | Peak VRAM and any step-time slowdown from CPU/GPU paging |
-| Suppress update spikes or low-precision rounding drift | `StableAdamW` | Spike reduction in gradient norms and sample consistency across checkpoints |
-| Estimate step size automatically or run without an external schedule | `Prodigy`, `ProdigyPlusScheduleFree`, `AdamWScheduleFree` | Growth of `D` in logs and the earliest checkpoint that captures target features |
+| Suppress update spikes or low-precision rounding drift | `StableAdamW`, `ADOPT` | Spike reduction in gradient norms and sample consistency across checkpoints |
+| Estimate step size automatically or run without an external schedule | `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree` | Growth of `D` in logs and the earliest checkpoint that captures target features |
 | Test orthogonalized or subspace-preconditioned updates | `Muon`, `LoRA-Muon`, `LoRA-RITE`, `SOAP` | Early convergence speed, extra compute per step, and overfitting onset |
 
 <a name="optimizer-type"></a>
@@ -26,7 +26,7 @@ An optimizer controls how gradients update trainable weights, directly shaping c
 <span id="stable-comparison"></span>
 <span id="starting-configs"></span>
 
-The tables below list all 22 optimizers organized by the UI dropdown's six groups, along with project starting learning rates (applied automatically only to unedited default values) and key constraints. Memory notes refer to optimizer state only; peak VRAM also depends on resolution, rank, batch size, caching, and preview generation.
+The tables below list all 23 optimizers organized by the UI dropdown's five groups, along with project starting learning rates (applied automatically only to unedited default values) and key constraints. Memory notes refer to optimizer state only; peak VRAM also depends on resolution, rank, batch size, caching, and preview generation.
 
 **1. AdamW and storage variants**
 
@@ -41,33 +41,30 @@ The tables below list all 22 optimizers organized by the UI dropdown's six group
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | AdamW with internal update RMS clipping and Kahan compensated summation | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses more state VRAM than `AdamW8bit`; project default `weight_decay=0` |
-| `CAME` | Row/column-factorized second moments with residual-confidence scaling and RMS clipping | `1.5e-5` | SDXL / MOSS: `1e-4`; Krea 2: `2e-4` | Uses three betas; good low-state-memory comparison against `AdamW8bit` |
+| `ADOPT` | Normalizes current gradients with the previous second moment and bounds elements by step count | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Same state VRAM as `AdamW`; step 1 initializes squared stats; project default `weight_decouple=True` |
+| `CAME` | Row/column-factorized second moments with residual-confidence scaling and RMS clipping | `1.5e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses three betas; good low-state-memory comparison against `AdamW8bit` |
+| `AdaFactor` | Factorized low-memory state; defaults to manual LR with internal RMS clipping | `2e-5` (manual) | SDXL / MOSS / Krea 2: `1e-4` (manual) | Locks `max_grad_norm=0`; enabling `relative_step` switches to step-based auto LR and disables LoRA+ |
 
-**3. Lookahead-difference and sign updates**
-
-| Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
-| --- | --- | ---: | --- | --- |
-| `Adan` | Nesterov momentum tracking both gradients and consecutive gradient differences | `1e-5` | SDXL / MOSS: `5e-5`; Krea 2: `1e-4` | Uses three betas; larger effective step size, so Anima starts at half of AdamW |
-| `Lion` / `Lion8bit` / `PagedLion8bit` | Sign-momentum updates keeping only first-moment state | `5e-6` | SDXL / MOSS: `2e-5`; Krea 2: `1e-4` | Usable LR range is roughly 3–10× smaller than AdamW; sweep independently |
-
-**4. Dual-timescale gradient memory**
+**3. Lookahead-difference, variance-reduced, and sign updates**
 
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
-| `AdEMAMix` / `AdEMAMix8bit` | Combines fast and slow exponential moving averages for short- and long-term trends | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses three betas; blank ramp durations automatically use estimated total steps |
+| `Adan` | Nesterov momentum tracking both gradients and consecutive gradient differences | `1e-5` | SDXL / MOSS / Krea 2: `5e-5` | Uses three betas; larger effective step size, starting at half of AdamW |
+| `MARS` | Variance-reduced gradient corrections from consecutive steps to dampen mini-batch/timestep noise | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Defaults to `mars_type=adamw` and `optimize_1d=True`; lower LR if switching to `lion` |
+| `Lion` / `Lion8bit` / `PagedLion8bit` | Sign-momentum updates keeping only first-moment state | `5e-6` | SDXL / MOSS / Krea 2: `2e-5` | Usable LR range is roughly 3–10× smaller than AdamW; sweep independently |
 
-**5. Internal LR estimation and scheduling**
+**4. Internal LR estimation and scheduling**
 
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
 | `Prodigy` | D-adaptation automatic step-size scale estimation (`D`) | `1.0` (locked) | SDXL / MOSS / Krea 2: `1.0` (locked) | Locks `learning_rate=1.0` across all model types (tune [`d_coef`](#prodigy-options) instead); switches default scheduler to `cosine`; incompatible with [LoRA+](#loraplus) |
 | `ProdigyPlusScheduleFree` | Automatic `D` estimation with Schedule-Free weight averaging | `1.0` (locked) | SDXL / MOSS / Krea 2: `1.0` (locked) | Locks `learning_rate=1.0` and external scheduler to `constant`; locks `max_grad_norm=0` while internal scaling is active; incompatible with LoRA+ |
-| `AdamWScheduleFree` | Replaces external LR decay schedules with iterate averaging | `1e-4` | SDXL / MOSS: `3e-4`; Krea 2: `0.0025` | Locks external scheduler to `constant`; configure warmup via [`warmup_steps`](#schedulefree-warmup) |
-| `AdaFactor` | Factorized low-memory state; uses step-based relative step sizes by default | Auto (manual `2e-5`) | SDXL / MOSS / Krea 2: Auto (manual `1e-4`) | Locks `max_grad_norm=0`; turn off both `relative_step` and `warmup_init` to use manual LR, external schedulers, or LoRA+ |
+| `RAdamScheduleFree` | RAdam variance rectification with Schedule-Free averaging; needs neither warmup nor decay schedule | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant` and external warmup to `0`; no internal warmup needed |
+| `AdamWScheduleFree` | Replaces external LR decay schedules with iterate averaging | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant`; internal [`warmup_steps`](#schedulefree-warmup) defaults to `50` |
 | `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Experimental; locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
 | `EmoSens` | Loss-driven global automatic LR control with convergence notifications | `0.1` | MOSS / Krea 2: `0.1`; SDXL: `1.0` | Experimental; requires 1 GPU, accumulation `1`, and no `fp16`; locks scheduler to `constant`; ignores component LRs and incompatible with LoRA+ |
 
-**6. Matrix-structure updates**
+**5. Matrix-structure updates**
 
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
@@ -97,8 +94,8 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 
 **Optimizer-owned scheduling and automatic rules:**
 
-- **Locked to `constant` with `0` external warmup**: `AdamWScheduleFree`, `ProdigyPlusScheduleFree`, `Automagic3`, `Automagic4`, `EmoSens`, and `AdaFactor` when `relative_step=True`.
-- **Prodigy schedule pairing**: selecting `Prodigy` switches an unedited scheduler to `cosine`. Avoid `cosine_with_restarts` with `Prodigy` (restarts disturb `D` estimation); setting nonzero `lr_warmup_steps` automatically enables `safeguard_warmup=True` on sd-scripts.
+- **Locked to `constant` with `0` external warmup**: `RAdamScheduleFree`, `AdamWScheduleFree`, `ProdigyPlusScheduleFree`, `Automagic3`, `Automagic4`, `EmoSens`, and `AdaFactor` when `relative_step=True`.
+- **Prodigy schedule pairing**: selecting `Prodigy` switches an unedited scheduler to `cosine`. Avoid `cosine_with_restarts` with `Prodigy` (restarts disturb `D` estimation); setting nonzero `lr_warmup_steps` automatically enables `safeguard_warmup=True` on both sd-scripts and Krea 2.
 
 | Scheduler | Curve behavior and when to use | Dedicated controls and notes |
 | --- | --- | --- |
@@ -125,15 +122,15 @@ Labeled **Gradient clipping threshold** in the form. Standard optimizers default
 
 - **Locked to `0`** (uses internal clipping or avoids double scaling): `AdaFactor`, `LoRA-RITE`, and `ProdigyPlusScheduleFree` whenever `use_stableadamw=True` (default) or `eps=None`. Enabling `Automagic` `fused=True` also requires `0`.
 - **Auto-set to `0` if unedited** (remains editable): `Prodigy` (external clipping can dampen `D` growth) and `LoRA-Muon` on Anima / Krea 2.
-- **Active as usual**: `AdamW` family, `StableAdamW`, `CAME`, `Lion` family, `Adan`, `AdEMAMix`, `AdamWScheduleFree`, `SOAP`, `EmoSens`, and non-fused `Automagic`.
+- **Active as usual**: `AdamW` family, `StableAdamW`, `ADOPT`, `CAME`, `Lion` family, `Adan`, `MARS`, `RAdamScheduleFree`, `AdamWScheduleFree`, `SOAP`, `EmoSens`, and non-fused `Automagic`.
 
 <a name="weight-decay"></a>
 ### Weight decay (weight_decay)
 
 Weight decay shrinks trainable weights to restrain unbounded growth. Excessive values hinder feature fitting; `0` disables decay. Project starting values fall into two groups:
 
-- **Default `0.01`**: `AdamW`, `AdamW8bit`, `PagedAdamW8bit`, `Adan`, `AdEMAMix`, `AdEMAMix8bit`, `EmoSens`.
-- **Default `0`**: `StableAdamW`, `CAME`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree`, `AdamWScheduleFree`, `AdaFactor`, `Automagic3/4`, `Muon` (overrides PyTorch's `0.1`), `LoRA-Muon`, `LoRA-RITE`, `SOAP` (overrides library `0.01`).
+- **Default `0.01`**: `AdamW`, `AdamW8bit`, `PagedAdamW8bit`, `Adan` (overrides library `0`), `EmoSens`.
+- **Default `0`**: `StableAdamW` (overrides library `0.01`), `ADOPT`, `CAME`, `AdaFactor`, `MARS`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `Automagic3/4`, `Muon` (overrides PyTorch's `0.1`), `LoRA-Muon`, `LoRA-RITE`, `SOAP` (overrides library `0.01`).
 
 Keep the project default for character LoRAs first; match `weight_decay` across runs when isolating pure algorithm differences (such as `AdamW8bit` vs `StableAdamW`).
 
@@ -144,20 +141,22 @@ Keep the project default for character LoRAs first; match `weight_decay` across 
 
 | Optimizers | Default `betas` | Statistics controlled |
 | --- | --- | --- |
-| `AdamW` family, `Prodigy`, `AdamWScheduleFree`, `LoRA-RITE` | `0.9, 0.999` | First-moment gradient mean and second-moment squared-gradient mean |
-| `StableAdamW`, `Lion` family, `ProdigyPlusScheduleFree` | `0.9, 0.99` | Update interpolation/EMA pair on Lion; first and second moments on the others |
+| `AdamW` family, `RAdamScheduleFree`, `AdamWScheduleFree`, `LoRA-RITE` | `0.9, 0.999` | First-moment gradient mean and second-moment squared-gradient mean |
+| `ADOPT` | `0.9, 0.9999` | Normalized-gradient EMA and previous-step squared-gradient EMA |
+| `StableAdamW`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree` | `0.9, 0.99` | Update interpolation/EMA pair on Lion; first and second moments on the others |
+| `MARS` | `0.95, 0.99` | Variance-corrected gradient EMA and squared corrected-gradient EMA |
 | `EmoSens` | `0.9, 0.995` | First- and second-moment gradient averages |
 | `SOAP` | `0.95, 0.95` | Rotated-space moments (second value also drives preconditioner EMA when `shampoo_beta` is blank) |
 | `Adan` | `0.98, 0.92, 0.99` | Gradient EMA, gradient-difference EMA, and lookahead squared-gradient EMA |
-| `CAME`, `AdEMAMix` family | `0.9, 0.999, 0.9999` | CAME: first moment, factored second moment, residual confidence; AdEMAMix: fast EMA, second moment, slow EMA |
+| `CAME` | `0.9, 0.999, 0.9999` | First moment, factored second moment, and residual confidence |
 
 <a name="eps"></a>
 ### Numerical stabilizer (eps)
 
 `eps` prevents division by tiny denominators. Keep defaults unless investigating reproducible NaNs:
 
-- **Default `1e-8`**: `AdamW` family, `StableAdamW`, `Prodigy`, `ProdigyPlusScheduleFree`, `AdamWScheduleFree`, `EmoSens`, `Adan`, `AdEMAMix` family, `SOAP`.
-- **Special defaults**: `Muon` uses `1e-7` (orthogonalization floor); `LoRA-RITE` uses `1e-6` (root epsilon, squared internally); `Automagic3/4` uses `1e-30`; `ProdigyPlusScheduleFree` accepts `None` to switch to scale-invariant Adam-atan2 updates (locking `max_grad_norm=0`). `AdaFactor` and `CAME` expose separate stabilizer fields.
+- **Default `1e-8`**: `AdamW` family, `StableAdamW`, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `EmoSens`, `Adan`, `MARS`, `SOAP`.
+- **Special defaults**: `ADOPT` uses `1e-6` (previous-step RMS floor); `Muon` uses `1e-7` (orthogonalization floor); `LoRA-RITE` uses `1e-6` (root epsilon, squared internally); `Automagic3/4` uses `1e-30`; `ProdigyPlusScheduleFree` accepts `None` to switch to scale-invariant Adam-atan2 updates (locking `max_grad_norm=0`). `AdaFactor` and `CAME` expose separate stabilizer fields.
 
 <a name="min-8bit-size"></a>
 ### Minimum 8-bit tensor size (min_8bit_size)
@@ -167,7 +166,7 @@ Available for `AdamW8bit`, `PagedAdamW8bit`, `Lion8bit`, and `PagedLion8bit` (de
 <a name="foreach"></a>
 ### Batched tensor updates (foreach)
 
-Available for `AdamW`, `StableAdamW`, `CAME`, `Adan`, `AdamWScheduleFree`, and Krea 2's `Lion`:
+Available for `AdamW`, `StableAdamW`, `ADOPT`, `CAME`, `Adan`, `MARS`, `RAdamScheduleFree`, `AdamWScheduleFree`, and Krea 2's `Lion`:
 
 - **Auto** (`auto`, default): follows each optimizer's built-in default.
 - **Enabled** (`true`): batches multi-tensor operations to cut GPU kernel launch overhead; faster per step, with slightly higher transient peak VRAM.
@@ -195,6 +194,15 @@ LoRA+ works with most optimizers except **`Prodigy`, `ProdigyPlusScheduleFree`, 
 - **Kahan summation** (`kahan_sum`, on by default): compensates for low-precision rounding drift during weight addition. Primarily benefits `full_bf16` runs where trainable LoRA weights themselves are BF16 (`mixed_precision=bf16` alone keeps LoRA weights in FP32).
 - **Decoupled weight decay** (`weight_decouple`, on by default): applies standard AdamW decoupled decay; keep enabled even when `weight_decay=0`.
 
+<a name="adopt-options"></a>
+### ADOPT options
+
+ADOPT normalizes the current gradient with the **previous step's** RMS second moment $\sqrt{v_{t-1}}$ (collecting squared statistics on step 1 and updating weights from step 2 onward) while clamping normalized gradients by $t^{0.25}$ to dampen spikes under small batches and noisy timesteps:
+
+- **Decoupled weight decay** (`weight_decouple`, on by default): overrides library `False` so nonzero `weight_decay` uses AdamW-style decoupled decay.
+- **Cautious updates** (`cautious`, off by default): keeps only momentum components matching the normalized gradient's sign.
+- **`betas`** defaults to `0.9, 0.9999` and **`eps`** defaults to `1e-6`, sharing `AdamW`'s starting learning rates (`2e-5` on Anima, `1e-4` elsewhere).
+
 <a name="came-options"></a>
 ### CAME options
 
@@ -206,20 +214,19 @@ LoRA+ works with most optimizers except **`Prodigy`, `ProdigyPlusScheduleFree`, 
 <a name="adan-options"></a>
 ### Adan options
 
-Adan combines current gradients with consecutive gradient differences for faster lookahead updates, giving a larger effective step size than AdamW: start at `1e-5` on Anima, `5e-5` on SDXL / MOSS-Image, and `1e-4` on Krea 2. `weight_decouple` is enabled by default (`1 − lr × weight_decay` before updates); Adan's internal `max_grad_norm` stays `0` while clipping is handled by the form's [Gradient clipping threshold](#gradient-clipping).
+Adan combines current gradients with consecutive gradient differences for faster lookahead updates, giving a larger effective step size than AdamW: start at `1e-5` on Anima and `5e-5` on SDXL / MOSS-Image / Krea 2. `weight_decouple` is enabled by default (`1 − lr × weight_decay` before updates); Adan's internal `max_grad_norm` stays `0` while clipping is handled by the form's [Gradient clipping threshold](#gradient-clipping).
 
-<a name="ademamix-options"></a>
-### AdEMAMix options
+<a name="mars-options"></a>
+### MARS options
 
-AdEMAMix pairs a fast EMA (`β1=0.9`) with a very slow EMA (`β3=0.9999`) scaled by mixing weight `alpha` (unrelated to network Alpha).
+MARS applies variance-reduced corrections from consecutive gradients to suppress mini-batch and timestep variance across all tensor dimensions (including 1D norms, scalar weights, and 4D convolutions):
 
 | Parameter | Default | Role and tuning direction |
 | --- | --- | --- |
-| `alpha` | `5.0` | Multiplier on the slow momentum term; higher values emphasize long-term trends, `0` disables the slow term |
-| `t_alpha` | Blank (auto-uses estimated total steps) | Warmup ramp steps for `alpha` from `0` to target; `0` applies full `alpha` immediately |
-| `t_beta3` | Blank (auto-uses estimated total steps) | Ramp steps transitioning slow decay from `β1` to `β3`; shorten manually if short runs end before slow momentum engages |
-
-`AdEMAMix8bit` quantizes all three state tensors (for tensors `≥ 4096` elements) to 1 byte per element while keeping the same LR scale.
+| `gamma` | `0.025` | Strength of the previous-step gradient-difference correction; `0` disables variance correction |
+| `mars_type` | `adamw` | Update backend: `adamw` uses second-moment scaling (`2e-5` on Anima, `1e-4` elsewhere); `lion` switches to sign updates (reduce LR by 3–10×); `shampoo` orthogonalizes 2D+ updates |
+| `cautious` | `False` | Masks momentum components whose sign disagrees with the current gradient |
+| `optimize_1d` | `True` | Enabled by default (overriding library `False`) so 1D and scalar parameters follow each parameter group's LR and decay, preserving component LRs and LoRA+ |
 
 <a name="prodigy-options"></a>
 ### Prodigy options
@@ -227,8 +234,8 @@ AdEMAMix pairs a fast EMA (`β1=0.9`) with a very slow EMA (`β3=0.9999`) scaled
 Prodigy estimates step-size scale `D` online. **Across every model type (both sd-scripts and Krea 2), the UI and validator lock `learning_rate` (and component LRs) to `1.0`**; adjust adaptive step strength through `d_coef` instead:
 
 - **`d_coef`** (default `1.0`): step-size estimate multiplier. Try `1.2–2.0` if convergence lags, or `0.5–0.8` if early checkpoints overfit or oscillate.
-- **`d0`** (default `1e-6`): initial `D` estimate before adaptation ramps up; rarely needs changes.
-- **`safeguard_warmup`** (sd-scripts only, off by default): prevents premature `D` inflation during external warmup; enabled automatically when `lr_warmup_steps > 0`.
+- **`d0`** (default `1e-6`): initial `D` estimate before adaptation ramps up; project `betas` defaults to `(0.9, 0.99)` for faster second-moment tracking on short LoRA runs.
+- **`safeguard_warmup`** (off by default): prevents premature `D` inflation during external warmup; enabled automatically when `lr_warmup_steps > 0`.
 
 <a name="prodigyplus-options"></a>
 ### ProdigyPlusScheduleFree options
@@ -257,18 +264,25 @@ Combines Prodigy step-size estimation with Schedule-Free iterate averaging (used
 
 BF16 stochastic rounding follows the library default without a separate form toggle; `use_grams`, `use_adopt`, `use_focus`, and `beta3` can be supplied via custom `optimizer_args` (`fused_back_pass` is unsupported).
 
+<a name="radam-schedulefree-options"></a>
+### RAdamScheduleFree options
+
+`RAdamScheduleFree` pairs RAdam variance rectification with Schedule-Free iterate averaging, **eliminating both warmup tuning and external decay schedules** (external scheduler locked to `constant` and external warmup locked to `0`).
+
+- **`silent_sgd_phase`** (on by default): accumulates second-moment statistics during the first few unrectified steps without applying raw SGD updates. Keep enabled.
+
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree warmup (warmup_steps)
 
-`AdamWScheduleFree` ignores external `lr_warmup_steps` and uses internal `warmup_steps` (`schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`), defaulting to `0`. Set to `3%–5%` of total steps if early gradient norms oscillate sharply.
+`AdamWScheduleFree` ignores external `lr_warmup_steps` and uses internal `warmup_steps` (`schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`), defaulting to `50` to stabilize early second-moment cold start. Raise to `3%–5%` of total steps on long runs, or choose warmup-free [`RAdamScheduleFree`](#radam-schedulefree-options).
 
 <a name="adafactor-options"></a>
 ### AdaFactor options
 
-`AdaFactor` replaces full second-moment matrices with row/column factors and defaults to automatic relative step sizes (`max_grad_norm` is always locked to `0` in favor of internal `clip_threshold`):
+`AdaFactor` replaces full second-moment matrices with row/column factors and defaults to manual learning rates (`max_grad_norm` is always locked to `0` in favor of internal `clip_threshold`):
 
-- **Relative-step mode** (default `relative_step=True`, `scale_parameter=True`, `warmup_init=False`): derives step size from step count and parameter RMS, ignoring entered `learning_rate` and external schedulers.
-- **Manual learning-rate mode**: disable **both `relative_step` and `warmup_init`** (disabling `relative_step` auto-clears `scale_parameter` and `warmup_init`) to unlock manual `learning_rate` (`2e-5` on Anima, `1e-4` elsewhere), external schedulers, and LoRA+.
+- **Manual learning-rate mode** (project default `relative_step=False`, `scale_parameter=False`, `warmup_init=False`): uses the entered `learning_rate` (`2e-5` on Anima, `1e-4` elsewhere) and supports external schedulers and LoRA+ directly.
+- **Relative-step mode**: enabling `relative_step=True` (which auto-enables `scale_parameter`) derives step size from step count and parameter RMS, ignoring entered `learning_rate`, external schedulers, and LoRA+.
 - **`clip_threshold`** (`1.0`) and **`eps`** (`1e-30, 1e-3`): internal RMS clip and stabilizer pair; keep defaults.
 
 <a name="automagic-lr"></a>
@@ -390,5 +404,5 @@ Defaults, auto-value rules, and argument contracts live in `backend/training/fie
 - [pytorch-optimizer](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8) · [bitsandbytes optimizers](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29) · [Transformers schedulers](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
 - [CAME paper](https://arxiv.org/abs/2307.02047) & [repo](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610) · [Lion paper](https://arxiv.org/abs/2302.06675) & [repo](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
 - [Prodigy paper](https://arxiv.org/abs/2306.06101) · [Schedule-Free paper](https://arxiv.org/abs/2405.15682) & [repo](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
-- [Adan paper](https://arxiv.org/abs/2208.06677) · [AdEMAMix paper](https://arxiv.org/abs/2409.03137) · [LoRA+ paper](https://arxiv.org/abs/2402.12354)
+- [Adan paper](https://arxiv.org/abs/2208.06677) · [ADOPT paper](https://arxiv.org/abs/2411.02853) · [MARS paper](https://arxiv.org/abs/2411.10438) · [LoRA+ paper](https://arxiv.org/abs/2402.12354)
 - [LoRA-RITE paper](https://arxiv.org/abs/2410.20625) & [repo](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc) · [LoRA-Muon paper](https://arxiv.org/abs/2606.12921)

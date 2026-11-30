@@ -180,7 +180,7 @@ window.trainingLrPreviewMixin = {
     const optimizer = String(source.optimizer_type || '').toLowerCase();
     const internal = optimizer.endsWith('schedulefree') || optimizer.endsWith('.emosens')
       || optimizer.endsWith('automagic') || optimizer.endsWith('automagic3') || optimizer.endsWith('automagic4')
-      || (optimizer === 'adafactor' && source[isKrea2 ? 'krea_adafactor_relative_step' : 'adafactor_relative_step'] !== false);
+      || (optimizer === 'adafactor' && source[isKrea2 ? 'krea_adafactor_relative_step' : 'adafactor_relative_step'] === true);
     const params = {
       scheduler, warmupFraction: warmup.fraction,
       rexAbsoluteRateScale: 1 / groupRateScale,

@@ -8,19 +8,20 @@ from backend.training.config.optimizer_contracts import (
     ADAFACTOR_OPTIMIZER_TYPE,
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADAN_OPTIMIZER_TYPE,
-    ADEMAMIX8BIT_OPTIMIZER_TYPE,
-    ADEMAMIX_OPTIMIZER_TYPE,
+    ADOPT_OPTIMIZER_TYPE,
     AUTOMAGIC_OPTIMIZER_TYPE,
     AUTOMAGIC4_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
     EMOSENS_OPTIMIZER_TYPE,
     LORA_MUON_OPTIMIZER_TYPE,
     LORARITE_OPTIMIZER_TYPE,
+    MARS_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
     OPTIMIZER_LEARNING_RATES,
     PRODIGY_OPTIMIZERS,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     SOAP_OPTIMIZER_TYPE,
     STABLE_ADAMW_OPTIMIZER_TYPE,
 )
@@ -31,22 +32,23 @@ KREA2_PROFILE = "krea2-lora"
 KREA2_PRODIGY_OPTIMIZER_TYPE = "prodigyopt.Prodigy"
 KREA2_PRODIGYPLUS_OPTIMIZER_TYPE = "prodigyplus.ProdigyPlusScheduleFree"
 KREA2_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.AdamWScheduleFree"
+KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.RAdamScheduleFree"
 
 # 分组按技术特征命名（机制/状态存储/学习率归属），不做推荐性表述。
 GROUP_BASELINE = "opt.optimizer_group_baseline"
 GROUP_STABLE = "opt.optimizer_group_stable"
 GROUP_FAST = "opt.optimizer_group_fast"
-GROUP_LONGRUN = "opt.optimizer_group_longrun"
 GROUP_AUTOLR = "opt.optimizer_group_autolr"
 GROUP_MATRIX = "opt.optimizer_group_matrix"
 
 BETA_HINT_ADAM = "field.betasHint_adam"
+BETA_HINT_ADOPT = "field.betasHint_adopt"
 BETA_HINT_LION = "field.betasHint_lion"
 BETA_HINT_CAME = "field.betasHint_came"
 BETA_HINT_PRODIGY = "field.betasHint_prodigy"
 BETA_HINT_SCHEDULEFREE = "field.betasHint_schedulefree"
 BETA_HINT_ADAN = "field.betasHint_adan"
-BETA_HINT_ADEMAMIX = "field.betasHint_ademamix"
+BETA_HINT_MARS = "field.betasHint_mars"
 BETA_HINT_SOAP = "field.betasHint_soap"
 
 
@@ -101,6 +103,15 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         True,
     ),
     OptimizerUIEntry(
+        ADOPT_OPTIMIZER_TYPE,
+        "ADOPT",
+        "opt.optimizer_type_ADOPT",
+        GROUP_STABLE,
+        2,
+        BETA_HINT_ADOPT,
+        True,
+    ),
+    OptimizerUIEntry(
         CAME_OPTIMIZER_TYPE,
         "CAME",
         "opt.optimizer_type_CAME",
@@ -109,12 +120,27 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_CAME,
     ),
     OptimizerUIEntry(
+        ADAFACTOR_OPTIMIZER_TYPE,
+        "AdaFactor",
+        "opt.optimizer_type_AdaFactor",
+        GROUP_STABLE,
+    ),
+    OptimizerUIEntry(
         ADAN_OPTIMIZER_TYPE,
         "Adan",
         "opt.optimizer_type_Adan",
         GROUP_FAST,
         3,
         BETA_HINT_ADAN,
+        True,
+    ),
+    OptimizerUIEntry(
+        MARS_OPTIMIZER_TYPE,
+        "MARS",
+        "opt.optimizer_type_MARS",
+        GROUP_FAST,
+        2,
+        BETA_HINT_MARS,
         True,
     ),
     OptimizerUIEntry(
@@ -142,24 +168,6 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_LION,
     ),
     OptimizerUIEntry(
-        ADEMAMIX_OPTIMIZER_TYPE,
-        "AdEMAMix",
-        "opt.optimizer_type_AdEMAMix",
-        GROUP_LONGRUN,
-        3,
-        BETA_HINT_ADEMAMIX,
-        True,
-    ),
-    OptimizerUIEntry(
-        ADEMAMIX8BIT_OPTIMIZER_TYPE,
-        "AdEMAMix8bit",
-        "opt.optimizer_type_AdEMAMix8bit",
-        GROUP_LONGRUN,
-        3,
-        BETA_HINT_ADEMAMIX,
-        True,
-    ),
-    OptimizerUIEntry(
         PRODIGY_OPTIMIZER_TYPE,
         "Prodigy",
         "opt.optimizer_type_Prodigy",
@@ -179,6 +187,16 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         "internal",
     ),
     OptimizerUIEntry(
+        RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+        "RAdamScheduleFree",
+        "opt.optimizer_type_RAdamScheduleFree",
+        GROUP_AUTOLR,
+        2,
+        BETA_HINT_SCHEDULEFREE,
+        True,
+        "internal",
+    ),
+    OptimizerUIEntry(
         ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
         "AdamWScheduleFree",
         "opt.optimizer_type_AdamWScheduleFree",
@@ -187,12 +205,6 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_SCHEDULEFREE,
         True,
         "internal",
-    ),
-    OptimizerUIEntry(
-        ADAFACTOR_OPTIMIZER_TYPE,
-        "AdaFactor",
-        "opt.optimizer_type_AdaFactor",
-        GROUP_AUTOLR,
     ),
     OptimizerUIEntry(
         MUON_OPTIMIZER_TYPE,
@@ -266,6 +278,7 @@ KREA2_OPTIMIZER_SELECTORS = {
     "PagedLion8bit": "bitsandbytes.optim.PagedLion8bit",
     PRODIGY_OPTIMIZER_TYPE: KREA2_PRODIGY_OPTIMIZER_TYPE,
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_SCHEDULEFREE_OPTIMIZER_TYPE,
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE: "torch.optim.Muon",
 }
 KREA2_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = tuple(
@@ -291,7 +304,6 @@ def optimizer_groups(profile: str) -> list[dict[str, Any]]:
         GROUP_BASELINE,
         GROUP_STABLE,
         GROUP_FAST,
-        GROUP_LONGRUN,
         GROUP_AUTOLR,
         GROUP_MATRIX,
     ):
@@ -385,13 +397,14 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             ("PagedLion8bit", "0.9, 0.99"),
             (CAME_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
             (STABLE_ADAMW_OPTIMIZER_TYPE, "0.9, 0.99"),
+            (ADOPT_OPTIMIZER_TYPE, "0.9, 0.9999"),
             (EMOSENS_OPTIMIZER_TYPE, "0.9, 0.995"),
             (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.999"),
-            (PRODIGY_OPTIMIZER_TYPE, "0.9, 0.999"),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.999"),
+            (PRODIGY_OPTIMIZER_TYPE, "0.9, 0.99"),
             (PRODIGYPLUS_OPTIMIZER_TYPE, "0.9, 0.99"),
             (ADAN_OPTIMIZER_TYPE, "0.98, 0.92, 0.99"),
-            (ADEMAMIX_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
+            (MARS_OPTIMIZER_TYPE, "0.95, 0.99"),
             (LORARITE_OPTIMIZER_TYPE, "0.9, 0.999"),
             (SOAP_OPTIMIZER_TYPE, "0.95, 0.95"),
         )
@@ -408,16 +421,17 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             ("AdamW8bit", "1e-8"),
             ("PagedAdamW8bit", "1e-8"),
             (STABLE_ADAMW_OPTIMIZER_TYPE, "1e-8"),
+            (ADOPT_OPTIMIZER_TYPE, "1e-6"),
             (EMOSENS_OPTIMIZER_TYPE, "1e-8"),
             (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
             (PRODIGY_OPTIMIZER_TYPE, "1e-8"),
             (PRODIGYPLUS_OPTIMIZER_TYPE, "1e-8"),
             (AUTOMAGIC_OPTIMIZER_TYPE, "1e-30"),
             (AUTOMAGIC4_OPTIMIZER_TYPE, "1e-30"),
             (MUON_OPTIMIZER_TYPE, "1e-7"),
             (ADAN_OPTIMIZER_TYPE, "1e-8"),
-            (ADEMAMIX_OPTIMIZER_TYPE, "1e-8"),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, "1e-8"),
+            (MARS_OPTIMIZER_TYPE, "1e-8"),
             (LORARITE_OPTIMIZER_TYPE, "1e-6"),
             (SOAP_OPTIMIZER_TYPE, "1e-8"),
         )
@@ -441,14 +455,15 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             (ADAFACTOR_OPTIMIZER_TYPE, 0.0),
             (CAME_OPTIMIZER_TYPE, 0.0),
             (STABLE_ADAMW_OPTIMIZER_TYPE, 0.0),
+            (ADOPT_OPTIMIZER_TYPE, 0.0),
             (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
             (AUTOMAGIC_OPTIMIZER_TYPE, 0.0),
             (AUTOMAGIC4_OPTIMIZER_TYPE, 0.0),
             (EMOSENS_OPTIMIZER_TYPE, 0.01),
             (MUON_OPTIMIZER_TYPE, 0.0),
             (ADAN_OPTIMIZER_TYPE, 0.01),
-            (ADEMAMIX_OPTIMIZER_TYPE, 0.01),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, 0.01),
+            (MARS_OPTIMIZER_TYPE, 0.0),
             (LORARITE_OPTIMIZER_TYPE, 0.0),
             (LORA_MUON_OPTIMIZER_TYPE, 0.0),
             # 库里默认 0.01，界面沿用项目的 0；差值由前端显式写出
