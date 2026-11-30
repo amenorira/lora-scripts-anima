@@ -68,15 +68,6 @@ def extend_fields(fields):
     for attribute in ('hint_key_by', 'readonly_if'):
         existing['learning_rate'][attribute] = translate_metadata(deepcopy(reference['learning_rate'][attribute]))
     existing['learning_rate']['hint_key_by']['values'][LORA_MUON_OPTIMIZER_TYPE] = 'field.krea_learning_rateHint_lora_muon'
-    existing['learning_rate']['auto_value'] = deepcopy(existing['learning_rate']['auto_value'])
-    for rule in existing['learning_rate']['auto_value']:
-        if rule.get('set') == '1.0':
-            rule.pop('set_if_default', None)
-    existing['learning_rate']['auto_value'] += [
-        {'watch': 'optimizer_type', 'when': key, 'set': value, 'set_if_default': True}
-        for key, value in ((EMOSENS_OPTIMIZER_TYPE, '0.1'), (LORA_MUON_OPTIMIZER_TYPE, '0.1'),
-                           (LORARITE_OPTIMIZER_TYPE, '1e-4'))
-    ]
     for key in ('betas', 'eps', 'weight_decay'):
         for attribute in ('auto_value', 'hint_key_by'):
             if attribute in reference[key]:

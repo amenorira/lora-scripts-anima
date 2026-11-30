@@ -101,7 +101,7 @@ Selecting an incompatible optimizer or adaptive mode automatically disables LoRA
 | EmoSens | Unsupported | Applies one global `emoPulse` and resets all parameter groups to the same rate every step |
 | LoRA-Muon, LoRA-RITE | Unsupported | Paired-factor joint updates require intact low-rank factor pairs and cannot split `lora_down` and `lora_up` into separate groups |
 
-Watch upper bounds with Automagic: a starting rate of `2e-5` with a ratio of `12` puts the `plus` group at `2.4e-4`, exceeding the default `max_lr` (`2e-4`)—lower the ratio or raise `max_lr` before launching. Conventional external schedulers and warmup scale all parameter groups by the same factor, keeping the configured ratio intact.
+Watch upper bounds with Automagic: a starting rate of `1e-4` with a ratio of `12` puts the `plus` group at `1.2e-3`, exceeding the default `max_lr` (`1e-3`)—lower the ratio or raise `max_lr` before launching. Conventional external schedulers and warmup scale all parameter groups by the same factor, keeping the configured ratio intact.
 
 <a name="support"></a>
 ### Supported network modules

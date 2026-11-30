@@ -29,6 +29,9 @@ def main():
     from musubi_tuner.krea2.krea2_mmdit import SingleStreamDiT, SingleMMDiTConfig
     from backend.training.execution.krea2_train import Krea2Trainer, krea2_setup_parser, setup_parser_common
     from backend.training.config.musubi_krea2 import KREA2_FIELDS, validate_krea2_config, build_krea2_train_config
+    from backend.training.config.optimizer_contracts import (
+        AUTOMAGIC_START_LR_DEFAULT_TEXT, PRODIGY_LR_FACTOR, emosens_learning_rate,
+    )
     from backend.training.fields.optimizer_metadata import optimizer_entries, KREA2_PROFILE
     from backend.training.config.krea2_network import build_krea2_network_preset, KREA2_PRESET_FILENAME
     from backend.training.config import toml_writer
@@ -54,11 +57,11 @@ def main():
                             mixed_precision='bf16')
                 # Keep the form production-valid; CPU probes use FP32 via the accelerator above.
                 if 'Prodigy' in entry.selector:
-                    form['learning_rate'] = '1.0'
+                    form['learning_rate'] = PRODIGY_LR_FACTOR
                 if entry.label in ('Automagic3', 'Automagic4'):
-                    form['learning_rate'] = '2e-5'
+                    form['learning_rate'] = AUTOMAGIC_START_LR_DEFAULT_TEXT
                 if entry.label == 'EmoSens':
-                    form.update(learning_rate='0.1', notify=False)
+                    form.update(learning_rate=emosens_learning_rate(KREA2_PROFILE), notify=False)
                 if entry.label == 'SOAP':
                     form.update(max_precondition_dim=64, precondition_frequency=2)
                 if options.advanced:

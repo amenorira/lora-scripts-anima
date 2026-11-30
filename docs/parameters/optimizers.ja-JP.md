@@ -64,7 +64,7 @@
 | `ProdigyPlusScheduleFree` | `D` の自動推定と Schedule-Free 平均重みを統合 | `1.0`（固定） | SDXL / MOSS / Krea 2：`1.0`（固定） | `learning_rate=1.0` と外部スケジューラ `constant` に固定。内部補正が有効な間は `max_grad_norm=0` に固定。LoRA+ 非対応 |
 | `AdamWScheduleFree` | 重みの移動平均で外部の減衰スケジュールを代替する AdamW | `1e-4` | SDXL / MOSS：`3e-4`、Krea 2：`0.0025` | 外部スケジューラは `constant` に固定。ウォームアップは内部の [`warmup_steps`](#schedulefree-warmup) で設定 |
 | `AdaFactor` | 分解状態でメモリを節約し、既定では更新回数から相対ステップ幅を計算 | 自動管理（手動 `2e-5`） | SDXL / MOSS / Krea 2：自動管理（手動 `1e-4`） | `max_grad_norm=0` に固定。手動 LR・外部スケジューラ・LoRA+ を使うには `relative_step` と `warmup_init` を両方オフにする |
-| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小 | `2e-5` | SDXL / MOSS / Krea 2：`2e-5` | 実験段階。外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
+| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 実験段階。外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
 | `EmoSens` | 損失の推移から全体の学習率を自動調整し、収束目安を通知 | `0.1` | MOSS / Krea 2：`0.1`、SDXL：`1.0` | 実験段階。GPU 1 枚・勾配累積 `1`・`fp16` 無効が必須。外部スケジューラは `constant` 固定。個別 LR と LoRA+ 非対応 |
 
 **6. 行列構造を使う更新**
@@ -278,8 +278,8 @@ AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3]
 
 | パラメータ | 初期値 | 許容範囲 | 役割と調整の目安 |
 | --- | ---: | --- | --- |
-| `learning_rate` | `2e-5` | `[min_lr, max_lr]` 内の正数 | 新規学習の開始学習率（個別 LR や LoRA+ 倍率適用後の値も上下限内に収める） |
-| `min_lr` / `max_lr` | `1e-8` / `2e-4` | `0 < min_lr ≤ max_lr` | 自動調整の下限・上限。TensorBoard 曲線が `max_lr` に張り付き学習不足なら上限を引き上げ |
+| `learning_rate` | `1e-4` | `[min_lr, max_lr]` 内の正数 | 新規学習の開始学習率（個別 LR や LoRA+ 倍率適用後の値も上下限内に収める） |
+| `min_lr` / `max_lr` | `1e-8` / `1e-3` | `0 < min_lr ≤ max_lr` | 自動調整の下限・上限。TensorBoard 曲線が `max_lr` に張り付き学習不足なら上限を引き上げ |
 | `polarity_history` | `8` | 整数 `2〜64` | 方向一致の集計に使う直近更新回数。増やすと滑らかになるが VRAM 使用量が増加 |
 | `clip_threshold` | `1.0` | `> 0` | 内部 RMS・要素別クリッピングのしきい値。小さいほど強く制限 |
 | `sensitivity_quantile` | `0.9` | v4 のみ。`(0, 1]` | グループ感度の基準分位数。下げるとより多くの高感度要素の更新を縮小 |

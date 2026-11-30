@@ -19,7 +19,7 @@ from backend.training.config.krea2_network import (
 )
 from backend.training.config.scheduler_config import normalize_scheduler_config, validate_scheduler_config
 from backend.training.config.storage_paths import KREA2_PATH_FIELDS, normalize_training_path
-from backend.training.config.optimizer_contracts import extract_optimizer_form, serialize_optimizer_args
+from backend.training.config.optimizer_contracts import PRODIGY_LR_FACTOR, extract_optimizer_form, serialize_optimizer_args
 from backend.training.config.krea2_optimizers import (
     collect_arguments as _collect_krea2_arguments,
     validate_optimizer as _validate_krea2_optimizer,
@@ -449,7 +449,7 @@ def _validate_krea2_optimizer_arguments(config: dict, optimizer_type: str, error
             _normalize_numeric_literal(config, "krea_optimizer_eps", errors, minimum=1e-30)
 
     if optimizer_type in _KREA2_PRODIGY_OPTIMIZERS:
-        config["learning_rate"] = 1.0
+        config["learning_rate"] = float(PRODIGY_LR_FACTOR)
         _normalize_numeric_literal(config, "krea_prodigy_d_coef", errors, minimum=1e-30)
         _normalize_numeric_literal(config, "krea_prodigy_d0", errors, minimum=1e-30)
 

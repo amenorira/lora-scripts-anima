@@ -14,10 +14,11 @@ from backend.training.config.optimizer_contracts import (
     AUTOMAGIC4_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
     EMOSENS_OPTIMIZER_TYPE,
-    EMOSENS_TRANSFORMER_LORA_PROFILES,
     LORA_MUON_OPTIMIZER_TYPE,
     LORARITE_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
+    OPTIMIZER_LEARNING_RATES,
+    PRODIGY_OPTIMIZERS,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
     SOAP_OPTIMIZER_TYPE,
@@ -345,225 +346,29 @@ def internal_scheduler_selectors(profile: str) -> frozenset[str]:
     )
 
 
+def _learning_rate_rules(profile: str) -> list[dict[str, Any]]:
+    rules = []
+    for selectors, rates in OPTIMIZER_LEARNING_RATES.items():
+        for selector in selectors:
+            options = {} if selector in PRODIGY_OPTIMIZERS else {"set_if_default": True}
+            if profile == SD_SCRIPTS_PROFILE:
+                # 前端优先采用第一条匹配规则，模型专用值须排在通用值之前。
+                for model, value in rates.items():
+                    if model in ("all", SD_SCRIPTS_PROFILE, KREA2_PROFILE):
+                        continue
+                    watch = {"optimizer_type": selector, "model_train_type": model}
+                    if selector == ADAFACTOR_OPTIMIZER_TYPE:
+                        watch["adafactor_relative_step"] = False
+                    rules.append({"watch": watch, "set": value, **options})
+            value = rates.get(profile, rates.get("all"))
+            if value is not None:
+                name = KREA2_OPTIMIZER_SELECTORS.get(selector, selector) if profile == KREA2_PROFILE else selector
+                rules.append({"watch": "optimizer_type", "when": name, "set": value, **options})
+    return rules
+
+
 SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": [
-        {"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": "1.0"},
-        {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": "1.0"},
-        {
-            "watch": {"optimizer_type": "AdamW", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "AdamW8bit", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "PagedAdamW8bit", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "Lion", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "Lion8bit", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "PagedLion8bit", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {"watch": "optimizer_type", "when": "Lion", "set": "2e-5", "set_if_default": True},
-        {"watch": "optimizer_type", "when": "Lion8bit", "set": "2e-5", "set_if_default": True},
-        {
-            "watch": "optimizer_type",
-            "when": "PagedLion8bit",
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": MUON_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": MUON_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # LoRA-Muon 的论文 0.1 只在小型 Transformer 上验证；Anima 的
-        # 短程真实训练对照显示 0.1/0.05 过于激进，因此仅把 Anima
-        # 的未手动修改值设为更保守的工程起点。通用规则仍保留 0.1。
-        {
-            "watch": {
-                "optimizer_type": LORA_MUON_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "0.02",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": LORA_MUON_OPTIMIZER_TYPE,
-            "set": "0.1",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": AUTOMAGIC_OPTIMIZER_TYPE,
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": AUTOMAGIC4_OPTIMIZER_TYPE,
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": CAME_OPTIMIZER_TYPE, "model_train_type": "anima-lora"},
-            "set": "1.5e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": CAME_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": STABLE_ADAMW_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": STABLE_ADAMW_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
-            "set": "3e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADAFACTOR_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-                "adafactor_relative_step": False,
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        *[
-            {
-                "watch": {
-                    "optimizer_type": EMOSENS_OPTIMIZER_TYPE,
-                    "model_train_type": profile,
-                },
-                "set": "0.1",
-                "set_if_default": True,
-            }
-            for profile in EMOSENS_TRANSFORMER_LORA_PROFILES
-        ],
-        {
-            "watch": "optimizer_type",
-            "when": EMOSENS_OPTIMIZER_TYPE,
-            "set": "1.0",
-            "set_if_default": True,
-        },
-        # Adan 的有效步长比 AdamW 大，从 0.5× 基线起步
-        {
-            "watch": {
-                "optimizer_type": ADAN_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADAN_OPTIMIZER_TYPE,
-            "set": "5e-5",
-            "set_if_default": True,
-        },
-        # AdEMAMix 论文沿用 AdamW 同量级学习率
-        {
-            "watch": {
-                "optimizer_type": ADEMAMIX_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADEMAMIX8BIT_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADEMAMIX_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADEMAMIX8BIT_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # LoRA-RITE 的更新量级与 Adam 不同，anima 上从 1e-4 起步
-        {
-            "watch": {
-                "optimizer_type": LORARITE_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # SOAP 在旋转坐标系里跑 Adam 归一化步，量级与 AdamW 同尺度
-        {
-            "watch": {
-                "optimizer_type": SOAP_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": SOAP_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-    ],
+    "learning_rate": _learning_rate_rules(SD_SCRIPTS_PROFILE),
     "betas": [
         {
             "watch": "optimizer_type",
@@ -653,23 +458,5 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
 }
 
 KREA2_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": [
-        {
-            "watch": "optimizer_type",
-            "when": selector,
-            "set": value,
-            "set_if_default": True,
-        }
-        for selector, value in (
-            ("bitsandbytes.optim.Lion8bit", "1e-4"),
-            ("bitsandbytes.optim.PagedLion8bit", "1e-4"),
-            ("pytorch_optimizer.Lion", "1e-4"),
-            (CAME_OPTIMIZER_TYPE, "2e-4"),
-            (KREA2_PRODIGY_OPTIMIZER_TYPE, "1.0"),
-            (KREA2_PRODIGYPLUS_OPTIMIZER_TYPE, "1.0"),
-            (KREA2_SCHEDULEFREE_OPTIMIZER_TYPE, "0.0025"),
-            (AUTOMAGIC_OPTIMIZER_TYPE, "2e-5"),
-            (AUTOMAGIC4_OPTIMIZER_TYPE, "2e-5"),
-        )
-    ]
+    "learning_rate": _learning_rate_rules(KREA2_PROFILE),
 }

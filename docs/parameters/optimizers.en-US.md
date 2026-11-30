@@ -64,7 +64,7 @@ The tables below list all 22 optimizers organized by the UI dropdown's six group
 | `ProdigyPlusScheduleFree` | Automatic `D` estimation with Schedule-Free weight averaging | `1.0` (locked) | SDXL / MOSS / Krea 2: `1.0` (locked) | Locks `learning_rate=1.0` and external scheduler to `constant`; locks `max_grad_norm=0` while internal scaling is active; incompatible with LoRA+ |
 | `AdamWScheduleFree` | Replaces external LR decay schedules with iterate averaging | `1e-4` | SDXL / MOSS: `3e-4`; Krea 2: `0.0025` | Locks external scheduler to `constant`; configure warmup via [`warmup_steps`](#schedulefree-warmup) |
 | `AdaFactor` | Factorized low-memory state; uses step-based relative step sizes by default | Auto (manual `2e-5`) | SDXL / MOSS / Krea 2: Auto (manual `1e-4`) | Locks `max_grad_norm=0`; turn off both `relative_step` and `warmup_init` to use manual LR, external schedulers, or LoRA+ |
-| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `2e-5` | SDXL / MOSS / Krea 2: `2e-5` | Experimental; locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
+| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Experimental; locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
 | `EmoSens` | Loss-driven global automatic LR control with convergence notifications | `0.1` | MOSS / Krea 2: `0.1`; SDXL: `1.0` | Experimental; requires 1 GPU, accumulation `1`, and no `fp16`; locks scheduler to `constant`; ignores component LRs and incompatible with LoRA+ |
 
 **6. Matrix-structure updates**
@@ -278,8 +278,8 @@ Experimental adaptive optimizers from AI Toolkit ([Automagic3](https://github.co
 
 | Parameter | Default | Accepted range | Role and tuning guidance |
 | --- | ---: | --- | --- |
-| `learning_rate` | `2e-5` | Positive within `[min_lr, max_lr]` | Starting rate for new runs (component overrides and LoRA+ multiplied rates must also fit within the bounds) |
-| `min_lr` / `max_lr` | `1e-8` / `2e-4` | `0 < min_lr ≤ max_lr` | Adaptive LR floor and ceiling; raise `max_lr` if TensorBoard curves pin against the ceiling while underfitting |
+| `learning_rate` | `1e-4` | Positive within `[min_lr, max_lr]` | Starting rate for new runs (component overrides and LoRA+ multiplied rates must also fit within the bounds) |
+| `min_lr` / `max_lr` | `1e-8` / `1e-3` | `0 < min_lr ≤ max_lr` | Adaptive LR floor and ceiling; raise `max_lr` if TensorBoard curves pin against the ceiling while underfitting |
 | `polarity_history` | `8` | Integer `2–64` | Recent update window used to score sign agreement; larger windows smooth changes at higher VRAM cost |
 | `clip_threshold` | `1.0` | `> 0` | Internal RMS and per-element clip limit; lower values clip more aggressively |
 | `sensitivity_quantile` | `0.9` | v4 only; `(0, 1]` | Group sensitivity reference quantile; lower values dampen a larger share of sensitive weights |

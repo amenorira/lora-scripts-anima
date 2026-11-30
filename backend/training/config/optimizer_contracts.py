@@ -11,9 +11,10 @@ from typing import Any, Mapping
 AUTOMAGIC_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic3"
 AUTOMAGIC4_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic4"
 AUTOMAGIC_OPTIMIZERS = frozenset({AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE})
-AUTOMAGIC_START_LR_DEFAULT = 2e-5
-AUTOMAGIC_MAX_LR_DEFAULT = 2e-4
-AUTOMAGIC_MAX_LR_DEFAULT_TEXT = "2e-4"
+AUTOMAGIC_START_LR_DEFAULT_TEXT = "1e-4"
+AUTOMAGIC_MAX_LR_DEFAULT_TEXT = "1e-3"
+AUTOMAGIC_START_LR_DEFAULT = float(AUTOMAGIC_START_LR_DEFAULT_TEXT)
+AUTOMAGIC_MAX_LR_DEFAULT = float(AUTOMAGIC_MAX_LR_DEFAULT_TEXT)
 # Automagic 共有的 UI 顶层字段 → optimizer_args 键的映射。
 AUTOMAGIC_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_min_lr": "min_lr",
@@ -30,9 +31,6 @@ AUTOMAGIC4_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_step_target": "step_target",
 }
 EMOSENS_OPTIMIZER_TYPE = "vendor.emo_optimizer.emosens.EmoSens"
-# Supported Transformer/DiT LoRA profiles share upstream's 0.1 multiplier;
-# U-Net LoRA uses 1.0. Keep UI recommendations and empty-value fallback aligned.
-EMOSENS_TRANSFORMER_LORA_PROFILES = ("anima-lora", "moss-image-lora")
 PRODIGY_OPTIMIZER_TYPE = "Prodigy"
 PRODIGYPLUS_OPTIMIZER_TYPE = "prodigyplus.ProdigyPlusScheduleFree"
 ADAFACTOR_OPTIMIZER_TYPE = "AdaFactor"
@@ -78,6 +76,47 @@ PRODIGY_OPTIMIZERS = frozenset(
 SCHEDULEFREE_OPTIMIZERS = frozenset(
     {ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE}
 )
+
+# 项目起始学习率。all 适用于所有核心，sd-scripts 适用于 Anima / SDXL / MOSS，
+# 具体模型优先；没有匹配规则时沿用表单基础值。字符串保留界面上的科学计数法。
+BASE_LEARNING_RATE = "1e-4"
+ANIMA_BASE_LEARNING_RATE = "2e-5"
+PRODIGY_LR_FACTOR = "1.0"
+EMOSENS_LEARNING_RATES = {
+    "sd-scripts": "1.0",
+    **dict.fromkeys(("anima-lora", "moss-image-lora", "krea2-lora"), "0.1"),
+}
+OPTIMIZER_LEARNING_RATES = {
+    (PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE): {"all": PRODIGY_LR_FACTOR},
+    ("AdamW", "AdamW8bit", "PagedAdamW8bit"): {"anima-lora": ANIMA_BASE_LEARNING_RATE},
+    ("Lion", "Lion8bit", "PagedLion8bit"): {
+        "anima-lora": "5e-6", "sd-scripts": "2e-5", "krea2-lora": BASE_LEARNING_RATE,
+    },
+    (MUON_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
+    # 短程训练对照中 Anima 对 LoRA-Muon 的步长更敏感。
+    (LORA_MUON_OPTIMIZER_TYPE,): {"anima-lora": "0.02", "all": "0.1"},
+    (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE): {"all": AUTOMAGIC_START_LR_DEFAULT_TEXT},
+    (CAME_OPTIMIZER_TYPE,): {
+        "anima-lora": "1.5e-5", "sd-scripts": BASE_LEARNING_RATE, "krea2-lora": "2e-4",
+    },
+    (STABLE_ADAMW_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
+    (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,): {
+        "anima-lora": BASE_LEARNING_RATE, "sd-scripts": "3e-4", "krea2-lora": "0.0025",
+    },
+    (ADAFACTOR_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE},  # 手动学习率模式
+    (EMOSENS_OPTIMIZER_TYPE,): EMOSENS_LEARNING_RATES,
+    (ADAN_OPTIMIZER_TYPE,): {"anima-lora": "1e-5", "sd-scripts": "5e-5"},
+    (ADEMAMIX_OPTIMIZER_TYPE, ADEMAMIX8BIT_OPTIMIZER_TYPE): {
+        "anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE,
+    },
+    (LORARITE_OPTIMIZER_TYPE,): dict.fromkeys(("anima-lora", "krea2-lora"), BASE_LEARNING_RATE),
+    (SOAP_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
+}
+
+
+def emosens_learning_rate(profile: str) -> float:
+    return float(EMOSENS_LEARNING_RATES.get(profile, EMOSENS_LEARNING_RATES["sd-scripts"]))
+
 
 _EMPTY_STRINGS = {"", "undefined", "null", "nan"}
 
@@ -1165,22 +1204,23 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
     config.pop("optimizer_args_custom", None)
 
     if optimizer_type in PRODIGY_OPTIMIZERS:
+        factor = float(PRODIGY_LR_FACTOR)
         for key in ("learning_rate", "unet_lr", "text_encoder_lr"):
             value = config.get(key)
             if is_empty_optimizer_value(value):
                 if key == "learning_rate":
-                    config[key] = 1.0
+                    config[key] = factor
                     warnings.append(
-                        "Prodigy: learning_rate defaulted to 1.0 "
-                        "(D-adaptation requires factor 1.0) / "
-                        "learning_rate 已默认设为 1.0（D-adaptation 缩放因子必须为 1.0）"
+                        f"Prodigy: learning_rate defaulted to {factor} "
+                        f"(D-adaptation requires factor {factor}) / "
+                        f"learning_rate 已默认设为 {factor}（D-adaptation 缩放因子必须为 {factor}）"
                     )
                 continue
-            if not math.isclose(_numeric_value(value, 1.0), 1.0):
-                config[key] = 1.0
+            if not math.isclose(_numeric_value(value, factor), factor):
+                config[key] = factor
                 warnings.append(
-                    f"Prodigy: {key} forced to 1.0 (D-adaptation requires factor 1.0) / "
-                    f"{key} 已强制设为 1.0（D-adaptation 缩放因子必须为 1.0）"
+                    f"Prodigy: {key} forced to {factor} (D-adaptation requires factor {factor}) / "
+                    f"{key} 已强制设为 {factor}（D-adaptation 缩放因子必须为 {factor}）"
                 )
 
     if optimizer_type in SCHEDULEFREE_OPTIMIZERS:
@@ -1287,7 +1327,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
         config["lr_warmup_steps"] = 0
         if is_empty_optimizer_value(config.get("learning_rate")):
             model_type = config.get("model_train_type", "sdxl-lora")
-            rate = 0.1 if model_type in EMOSENS_TRANSFORMER_LORA_PROFILES else 1.0
+            rate = emosens_learning_rate(model_type)
             config["learning_rate"] = rate
             warnings.append(f"EmoSens + {model_type}: learning_rate auto-adjusted to {rate} / learning_rate 已自动调整为 {rate}")
         if any(not is_empty_optimizer_value(config.get(key)) for key in ("unet_lr", "text_encoder_lr")):

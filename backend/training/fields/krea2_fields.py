@@ -5,6 +5,7 @@ from typing import Any
 
 from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
 from backend.training.config.metrics_config import training_metric_fields
+from backend.training.config.optimizer_contracts import BASE_LEARNING_RATE
 from backend.training.config.krea2_network import KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE, KREA2_NETWORK_FIELDS
 from backend.training.config.krea2_optimizers import extend_fields as _extend_optimizer_fields
 from backend.training.fields.optimizer_metadata import KREA2_OPTIMIZER_AUTO_VALUES, KREA2_PROFILE, optimizer_groups
@@ -194,7 +195,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "key": "learning_rate",
         "type": "text",
         "value_type": "number",
-        "default": "1e-4",
+        "default": BASE_LEARNING_RATE,
         "section": "optimizer",
         "desc_key": "field.krea_learning_rate",
         "hint_key": "field.krea_learning_rateHint",

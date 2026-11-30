@@ -64,7 +64,7 @@
 | `ProdigyPlusScheduleFree` | 自动估计步长 `D` 并内置平均权重调度 | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 锁定 `learning_rate=1.0` 与外部调度 `constant`；默认开启内部缩放并锁定 `max_grad_norm=0`；不支持 LoRA+ |
 | `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS：`3e-4`；Krea 2：`0.0025` | 外部调度锁定为 `constant`，预热改用内部 [`warmup_steps`](#schedulefree-warmup) |
 | `AdaFactor` | 分解状态极省显存；默认按步数自动计算相对步长 | 自动接管（手动 `2e-5`） | SDXL / MOSS / Krea 2：自动接管（手动 `1e-4`） | `max_grad_norm` 锁定为 `0`；需同时关闭 `relative_step` 与 `warmup_init` 才可用手动 LR、外部调度与 LoRA+ |
-| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `2e-5` | SDXL / MOSS / Krea 2：`2e-5` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
 | `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 实验性；要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
 
 **6. 矩阵结构更新**
@@ -278,8 +278,8 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |
-| `learning_rate` | `2e-5` | `[min_lr, max_lr]` 内正数 | 新训练的起始学习率（含组件独立 LR 与 LoRA+ 放大后的组学习率均须落在上下限内） |
-| `min_lr` / `max_lr` | `1e-8` / `2e-4` | `0 < min_lr ≤ max_lr` | 自适应学习率下限与上限；若 TensorBoard 曲线长期顶满 `max_lr` 且欠拟合，可适当上调 `max_lr` |
+| `learning_rate` | `1e-4` | `[min_lr, max_lr]` 内正数 | 新训练的起始学习率（含组件独立 LR 与 LoRA+ 放大后的组学习率均须落在上下限内） |
+| `min_lr` / `max_lr` | `1e-8` / `1e-3` | `0 < min_lr ≤ max_lr` | 自适应学习率下限与上限；若 TensorBoard 曲线长期顶满 `max_lr` 且欠拟合，可适当上调 `max_lr` |
 | `polarity_history` | `8` | 整数 `2–64` | 记录最近多少步的更新方向；窗口填满后开始调 LR，调大更平滑但增加显存 |
 | `clip_threshold` | `1.0` | `> 0` | 内部 RMS 与逐元素裁剪阈值；越小限制越强 |
 | `sensitivity_quantile` | `0.9` | 仅 v4；`(0, 1]` | 组内敏感度分位阈值；调低会缩小更多高敏元素的更新幅度 |
