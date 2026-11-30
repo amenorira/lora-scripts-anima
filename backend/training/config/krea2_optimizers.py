@@ -3,7 +3,9 @@ from copy import deepcopy
 
 from backend.training.config.optimizer_contracts import (
     FORM_ARGUMENTS, FormArgument, AUTOMAGIC_OPTIMIZERS, EMOSENS_OPTIMIZER_TYPE,
-    AUTOMAGIC_MAX_LR_DEFAULT, PROJECT_WEIGHT_DECAY_OVERRIDES,
+    AUTOMAGIC_BETA2_DEFAULT, AUTOMAGIC_MAX_LR_DEFAULT,
+    PROJECT_BETAS_OVERRIDES, PROJECT_WEIGHT_DECAY_OVERRIDES,
+    SOAP_MAX_PRECONDITION_DIM_DEFAULT, SOAP_OPTIMIZER_TYPE,
     LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE,
     collect_optimizer_args, validate_optimizer_contract, parse_optimizer_args,
     _numeric_value,
@@ -134,6 +136,13 @@ def collect_arguments(config, defaults, mappings, *, warnings=None):
     canonical_optimizer = canonical['optimizer_type']
     if canonical_optimizer in PROJECT_WEIGHT_DECAY_OVERRIDES:
         arguments.setdefault('weight_decay', PROJECT_WEIGHT_DECAY_OVERRIDES[canonical_optimizer])
+    if canonical_optimizer in PROJECT_BETAS_OVERRIDES:
+        arguments.setdefault('betas', PROJECT_BETAS_OVERRIDES[canonical_optimizer])
+    if canonical_optimizer == SOAP_OPTIMIZER_TYPE:
+        arguments.setdefault('max_precondition_dim', SOAP_MAX_PRECONDITION_DIM_DEFAULT)
+    if canonical_optimizer in AUTOMAGIC_OPTIMIZERS:
+        arguments.setdefault('max_lr', AUTOMAGIC_MAX_LR_DEFAULT)
+        arguments.setdefault('beta2', AUTOMAGIC_BETA2_DEFAULT)
     if values['optimizer_type'] == 'prodigyopt.Prodigy' and _numeric_value(values.get('lr_warmup_steps'), 0.0) > 0:
         if 'safeguard_warmup' not in parsed and arguments.get('safeguard_warmup') is not True:
             arguments['safeguard_warmup'] = True

@@ -17,6 +17,7 @@ from backend.training.fields.field_registry import (
 from backend.training.config.optimizer_contracts import (
     emosens_learning_rate,
     ADAFACTOR_OPTIMIZER_TYPE,
+    AUTOMAGIC_BETA2_DEFAULT,
     AUTOMAGIC_MAX_LR_DEFAULT,
     AUTOMAGIC_START_LR_DEFAULT,
     AUTOMAGIC4_OPTIMIZER_TYPE,
@@ -222,7 +223,7 @@ def _validate_automagic(
     defaults = {
         "min_lr": 1e-8,
         "max_lr": AUTOMAGIC_MAX_LR_DEFAULT,
-        "beta2": 0.999,
+        "beta2": AUTOMAGIC_BETA2_DEFAULT,
         "eps": 1e-30,
         "clip_threshold": 1.0,
         "weight_decay": 0.0,

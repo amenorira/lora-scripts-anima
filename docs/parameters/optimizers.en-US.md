@@ -106,7 +106,7 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 | `warmup_stable_decay` (WSD) | Warmup → flat plateau → late decay; balances full-speed mid-run learning with clean convergence | `lr_warmup_steps` + `lr_decay_steps` must fit within total steps; `warmup_type` (default `linear`) and `decay_type` (default `cosine`) accept `linear`, `cosine`, `1-sqrt`; `lr_scheduler_min_lr_ratio` sets both warmup start and decay floor |
 | `piecewise_constant` | Stepwise multiplier changes at exact cumulative step boundaries | `step_rules` uses `multiplier:end_step,...,final_multiplier` (e.g. `1:1000,0.5:1600,0.1` for 100% at 0–999, 50% at 1000–1599, 10% from 1600+); locks `lr_warmup_steps=0` |
 | `linear` / `polynomial` | Linear or power-law decay after warmup (`polynomial` ends at `1e-7` on sd-scripts) | `lr_scheduler_power` sets the exponent (default `1.0`) |
-| `inverse_sqrt` | Gradual `1 / √(1 + Δstep / timescale)` decay suited to long fine-tuning runs | `lr_scheduler_timescale` defaults to `10000` |
+| `inverse_sqrt` | `1 / √(1 + Δstep / timescale)` decay after warmup | `lr_scheduler_timescale` follows warmup steps, or defaults to `100` without warmup (upstream `10000` targets 10k+ step runs) |
 | `rex` (Krea 2 only) | Warms up from the minimum floor to the base rate, then decays along a reciprocal REX curve | `lr_scheduler_min_lr_ratio` defaults to `0.01` (1% of base) when blank; requires a known total step count |
 
 Click **View learning-rate curve** below the scheduler field to inspect warmup spans, decay bends, and start/halfway/end readouts. When training multiple components (DiT + text encoder, or Krea 2 LoRA+ Down/Up groups), switch components in the preview sidebar.
@@ -141,9 +141,9 @@ Keep the project default for character LoRAs first; match `weight_decay` across 
 
 | Optimizers | Default `betas` | Statistics controlled |
 | --- | --- | --- |
-| `AdamW` family, `RAdamScheduleFree`, `AdamWScheduleFree`, `LoRA-RITE` | `0.9, 0.999` | First-moment gradient mean and second-moment squared-gradient mean |
-| `ADOPT` | `0.9, 0.9999` | Normalized-gradient EMA and previous-step squared-gradient EMA |
-| `StableAdamW`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree` | `0.9, 0.99` | Update interpolation/EMA pair on Lion; first and second moments on the others |
+| `AdamW` family | `0.9, 0.999` | First-moment gradient mean and second-moment squared-gradient mean (`0.99–0.995` works well for ~`1000`-step runs) |
+| `ADOPT` | `0.9, 0.99` | Normalized-gradient EMA and previous-step squared-gradient EMA (overrides library `0.9, 0.9999`; use `0.9999` for 10k+ step runs) |
+| `StableAdamW`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `LoRA-RITE` | `0.9, 0.99` | Update interpolation/EMA pair on Lion; first and second moments on the others (overrides library `0.9, 0.999` on the last three; `0.999` remains usable at `≥ 2000` steps) |
 | `MARS` | `0.95, 0.99` | Variance-corrected gradient EMA and squared corrected-gradient EMA |
 | `EmoSens` | `0.9, 0.995` | First- and second-moment gradient averages |
 | `SOAP` | `0.95, 0.95` | Rotated-space moments (second value also drives preconditioner EMA when `shampoo_beta` is blank) |
@@ -201,7 +201,7 @@ ADOPT normalizes the current gradient with the **previous step's** RMS second mo
 
 - **Decoupled weight decay** (`weight_decouple`, on by default): overrides library `False` so nonzero `weight_decay` uses AdamW-style decoupled decay.
 - **Cautious updates** (`cautious`, off by default): keeps only momentum components matching the normalized gradient's sign.
-- **`betas`** defaults to `0.9, 0.9999` and **`eps`** defaults to `1e-6`, sharing `AdamW`'s starting learning rates (`2e-5` on Anima, `1e-4` elsewhere).
+- **`betas`** defaults to `0.9, 0.99` (overrides library `0.9, 0.9999`; use `0.99–0.995` around `1000` steps and `0.9999` for 10k+ step runs) and **`eps`** defaults to `1e-6`, sharing `AdamW`'s starting learning rates (`2e-5` on Anima, `1e-4` elsewhere).
 
 <a name="came-options"></a>
 ### CAME options
@@ -299,7 +299,8 @@ Experimental adaptive optimizers from AI Toolkit ([Automagic3](https://github.co
 | `sensitivity_quantile` | `0.9` | v4 only; `(0, 1]` | Group sensitivity reference quantile; lower values dampen a larger share of sensitive weights |
 | `step_target` | `0.1` | v4 only; `(0, 2)` | Neutral direction-flip point; higher values bias the controller toward raising LR |
 | `fused` | `False` | Boolean | Updates each parameter during backpropagation and frees its gradient immediately to save VRAM |
-| `beta2` / `eps` / `weight_decay` | `0.999` / `1e-30` / `0` | Standard bounds | Squared-gradient smoothing, division floor, and weight shrinkage |
+| `beta2` | `0.99` | `[0, 1)` | Squared-gradient smoothing (ai-toolkit default `0.999`); values closer to `1` retain history longer and respond more slowly to new gradients. Use `0.99–0.995` around `1000` steps (`0.995` for unaccumulated small batches or diverse datasets), `0.999` for `≥ 2000` steps, and generally `≥ 0.98` |
+| `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | Division floor and weight shrinkage |
 
 **Execution and resume constraints**: external scheduler is locked to `constant`, and trainable parameters stay in FP32 (`full_bf16` is auto-disabled while BF16 mixed-precision compute remains available). `fused=True` requires **1 GPU, gradient accumulation `1`, `max_grad_norm=0`, and `mixed_precision` set to `bf16` or `no`**. Resuming with optimizer state restores saved adaptive rates and sign history.
 
@@ -348,7 +349,7 @@ LoRA-RITE removes factor-scale distortion and preconditions low-rank updates so 
 
 - **Learning rate**: start Anima and Krea 2 at `1e-4` and sweep `5e-5–2e-4`.
 - **`clip_unmagnified_grad`** (default `1.0`): clips unmagnified internal gradient norms (`0` disables); global `max_grad_norm` is locked to `0`.
-- **`betas`** (`0.9, 0.999`) and **`eps`** (`1e-6`, squared internally): keep defaults.
+- **`betas`** (`0.9, 0.99`, overriding library `0.9, 0.999`; `0.999` remains usable at `≥ 2000` steps) and **`eps`** (`1e-6`, squared internally).
 
 <a name="soap-options"></a>
 ### SOAP options

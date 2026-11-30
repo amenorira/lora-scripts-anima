@@ -708,7 +708,7 @@ window.trainingCoreMixin = {
     const processes = Math.max(1, Number(this.stepEstimate?.gpu_processes)
       || (Array.isArray(this.form.gpu_ids) ? this.form.gpu_ids.length : 1));
     const warmupSteps = warmup > 0 && warmup < 1 ? Math.floor(warmup * steps * processes) : warmup;
-    return warmupSteps > 0 ? warmupSteps : 10000;
+    return warmupSteps > 0 ? warmupSteps : 100;
   },
 
   _syncLrTimescaleDefault(editing = false) {

@@ -7,17 +7,23 @@ from backend.training.config.optimizer_contracts import (
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADOPT_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
+    INVERSE_SQRT_TIMESCALE_DEFAULT,
     LORA_MUON_OPTIMIZER_TYPE,
+    LORARITE_OPTIMIZER_TYPE,
     MARS_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
     OPTIMIZER_LEARNING_RATES,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
+    PROJECT_BETAS_OVERRIDES,
     RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+    SOAP_MAX_PRECONDITION_DIM_DEFAULT,
     SOAP_OPTIMIZER_TYPE,
     STABLE_ADAMW_OPTIMIZER_TYPE,
     parse_optimizer_args,
 )
+from backend.training.fields.field_registry import FIELDS
+from backend.training.fields.krea2_fields import KREA2_FIELDS
 from backend.training.fields.optimizer_metadata import SD_SCRIPTS_PROFILE, KREA2_PROFILE, optimizer_selectors
 from backend.training.config.validation import validate_training_config
 from tests.helpers import valid_training_config
@@ -121,6 +127,45 @@ class OptimizerValidationTests(unittest.TestCase):
         )
         self.assertEqual(OPTIMIZER_LEARNING_RATES[("pytorch_optimizer.Adan",)]["krea2-lora"], "5e-5")
         self.assertEqual(OPTIMIZER_LEARNING_RATES[(CAME_OPTIMIZER_TYPE,)]["krea2-lora"], "1e-4")
+
+    def test_short_run_betas_soap_precondition_dim_and_inverse_sqrt_timescale_defaults(self):
+        krea_selectors = {
+            ADOPT_OPTIMIZER_TYPE: ADOPT_OPTIMIZER_TYPE,
+            LORARITE_OPTIMIZER_TYPE: LORARITE_OPTIMIZER_TYPE,
+            ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: "schedulefree.AdamWScheduleFree",
+            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: "schedulefree.RAdamScheduleFree",
+        }
+        for opt, expected_betas in PROJECT_BETAS_OVERRIDES.items():
+            with self.subTest(optimizer=opt):
+                adapted, _ = adapt_config({"model_train_type": "anima-lora", "optimizer_type": opt})
+                self.assertEqual(parse_optimizer_args(adapted)[0]["betas"], expected_betas)
+
+                overridden, _ = adapt_config({
+                    "model_train_type": "anima-lora",
+                    "optimizer_type": opt,
+                    "betas": "0.9, 0.99",
+                    "optimizer_args_custom": "betas=(0.9, 0.999)",
+                })
+                self.assertEqual(parse_optimizer_args(overridden)[0]["betas"], (0.9, 0.999))
+
+                krea_args, _ = parse_optimizer_args({
+                    "optimizer_args": _build_krea2_optimizer_args({"optimizer_type": krea_selectors[opt]}),
+                })
+                self.assertEqual(krea_args["betas"], expected_betas)
+
+        soap_default, _ = adapt_config({"model_train_type": "anima-lora", "optimizer_type": SOAP_OPTIMIZER_TYPE})
+        self.assertEqual(parse_optimizer_args(soap_default)[0]["max_precondition_dim"], SOAP_MAX_PRECONDITION_DIM_DEFAULT)
+        soap_override, _ = adapt_config({
+            "model_train_type": "anima-lora",
+            "optimizer_type": SOAP_OPTIMIZER_TYPE,
+            "max_precondition_dim": SOAP_MAX_PRECONDITION_DIM_DEFAULT,
+            "optimizer_args_custom": "max_precondition_dim=512",
+        })
+        self.assertEqual(parse_optimizer_args(soap_override)[0]["max_precondition_dim"], 512)
+
+        for registry in (FIELDS, KREA2_FIELDS):
+            timescale_field = next(field for field in registry if field["key"] == "lr_scheduler_timescale")
+            self.assertEqual(timescale_field["default"], INVERSE_SQRT_TIMESCALE_DEFAULT)
 
 
 if __name__ == "__main__":

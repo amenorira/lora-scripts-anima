@@ -5,7 +5,11 @@ from typing import Any
 
 from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
 from backend.training.config.metrics_config import training_metric_fields
-from backend.training.config.optimizer_contracts import BASE_LEARNING_RATE, SCHEDULEFREE_WARMUP_DEFAULT
+from backend.training.config.optimizer_contracts import (
+    BASE_LEARNING_RATE,
+    INVERSE_SQRT_TIMESCALE_DEFAULT,
+    SCHEDULEFREE_WARMUP_DEFAULT,
+)
 from backend.training.config.krea2_network import KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE, KREA2_NETWORK_FIELDS
 from backend.training.config.krea2_optimizers import extend_fields as _extend_optimizer_fields
 from backend.training.fields.optimizer_metadata import (
@@ -468,7 +472,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
     {
         "key": "lr_scheduler_timescale",
         "type": "number",
-        "default": 10000,
+        "default": INVERSE_SQRT_TIMESCALE_DEFAULT,
         "section": "optimizer",
         "desc_key": "field.krea_lr_scheduler_timescale",
         "hint_key": "field.krea_lr_scheduler_timescaleHint",

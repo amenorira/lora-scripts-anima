@@ -15,6 +15,7 @@ AUTOMAGIC_START_LR_DEFAULT_TEXT = "1e-4"
 AUTOMAGIC_MAX_LR_DEFAULT_TEXT = "1e-3"
 AUTOMAGIC_START_LR_DEFAULT = float(AUTOMAGIC_START_LR_DEFAULT_TEXT)
 AUTOMAGIC_MAX_LR_DEFAULT = float(AUTOMAGIC_MAX_LR_DEFAULT_TEXT)
+AUTOMAGIC_BETA2_DEFAULT = 0.99
 # Automagic 共有的 UI 顶层字段 → optimizer_args 键的映射。
 AUTOMAGIC_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_min_lr": "min_lr",
@@ -62,6 +63,8 @@ LORARITE_OPTIMIZER_TYPE = "pytorch_optimizer.LoRARite"
 SOAP_OPTIMIZER_TYPE = "pytorch_optimizer.SOAP"
 PYTORCH_LION_OPTIMIZER_TYPE = "pytorch_optimizer.Lion"
 SCHEDULEFREE_WARMUP_DEFAULT = 50
+INVERSE_SQRT_TIMESCALE_DEFAULT = 100
+SOAP_MAX_PRECONDITION_DIM_DEFAULT = 256
 FOREACH_OPTIMIZERS = frozenset({
     "AdamW",
     STABLE_ADAMW_OPTIMIZER_TYPE,
@@ -99,6 +102,12 @@ PROJECT_WEIGHT_DECAY_OVERRIDES: dict[str, float] = {
     STABLE_ADAMW_OPTIMIZER_TYPE: 0.0,
     SOAP_OPTIMIZER_TYPE: 0.0,
     ADAN_OPTIMIZER_TYPE: 0.01,
+}
+PROJECT_BETAS_OVERRIDES: dict[str, tuple[float, float]] = {
+    ADOPT_OPTIMIZER_TYPE: (0.9, 0.99),
+    LORARITE_OPTIMIZER_TYPE: (0.9, 0.99),
+    ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: (0.9, 0.99),
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: (0.9, 0.99),
 }
 
 # 项目起始学习率。all 适用于所有核心，sd-scripts 适用于 Anima / SDXL / MOSS，
@@ -150,13 +159,13 @@ _EMPTY_STRINGS = {"", "undefined", "null", "nan"}
 OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "automagic_min_lr": {"vendor.automagic_optimizer.integration.Automagic3": 1e-8},
     "automagic_max_lr": {AUTOMAGIC_OPTIMIZER_TYPE: AUTOMAGIC_MAX_LR_DEFAULT},
-    "automagic_beta2": {"vendor.automagic_optimizer.integration.Automagic3": 0.999},
+    "automagic_beta2": {AUTOMAGIC_OPTIMIZER_TYPE: AUTOMAGIC_BETA2_DEFAULT},
     "automagic_clip_threshold": {"vendor.automagic_optimizer.integration.Automagic3": 1},
     "automagic_polarity_history": {"vendor.automagic_optimizer.integration.Automagic3": 8},
     "automagic_fused": {"vendor.automagic_optimizer.integration.Automagic3": False},
     "automagic_sensitivity_quantile": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.9},
     "automagic_step_target": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.1},
-    "betas": {"AdamW": (0.9, 0.999), "AdamW8bit": (0.9, 0.999), "PagedAdamW8bit": (0.9, 0.999), "pytorch_optimizer.StableAdamW": (0.9, 0.99), "pytorch_optimizer.ADOPT": (0.9, 0.9999), "Lion": (0.9, 0.99), "Lion8bit": (0.9, 0.99), "PagedLion8bit": (0.9, 0.99), "pytorch_optimizer.CAME": (0.9, 0.999, 0.9999), "vendor.emo_optimizer.emosens.EmoSens": (0.9, 0.995), "AdamWScheduleFree": (0.9, 0.999), "RAdamScheduleFree": (0.9, 0.999), "Prodigy": (0.9, 0.99), "prodigyplus.ProdigyPlusScheduleFree": (0.9, 0.99), "pytorch_optimizer.Adan": (0.98, 0.92, 0.99), "pytorch_optimizer.MARS": (0.95, 0.99), "pytorch_optimizer.LoRARite": (0.9, 0.999), "pytorch_optimizer.SOAP": (0.95, 0.95)},
+    "betas": {"AdamW": (0.9, 0.999), "AdamW8bit": (0.9, 0.999), "PagedAdamW8bit": (0.9, 0.999), "pytorch_optimizer.StableAdamW": (0.9, 0.99), "pytorch_optimizer.ADOPT": (0.9, 0.99), "Lion": (0.9, 0.99), "Lion8bit": (0.9, 0.99), "PagedLion8bit": (0.9, 0.99), "pytorch_optimizer.CAME": (0.9, 0.999, 0.9999), "vendor.emo_optimizer.emosens.EmoSens": (0.9, 0.995), "AdamWScheduleFree": (0.9, 0.99), "RAdamScheduleFree": (0.9, 0.99), "Prodigy": (0.9, 0.99), "prodigyplus.ProdigyPlusScheduleFree": (0.9, 0.99), "pytorch_optimizer.Adan": (0.98, 0.92, 0.99), "pytorch_optimizer.MARS": (0.95, 0.99), "pytorch_optimizer.LoRARite": (0.9, 0.99), "pytorch_optimizer.SOAP": (0.95, 0.95)},
     "eps": {"AdamW": 1e-8, "AdamW8bit": 1e-8, "PagedAdamW8bit": 1e-8, "pytorch_optimizer.StableAdamW": 1e-8, "pytorch_optimizer.ADOPT": 1e-6, "vendor.emo_optimizer.emosens.EmoSens": 1e-8, "vendor.automagic_optimizer.integration.Automagic3": 1e-30, "AdamWScheduleFree": 1e-8, "RAdamScheduleFree": 1e-8, "Prodigy": 1e-8, "prodigyplus.ProdigyPlusScheduleFree": 1e-8, "Muon": 1e-7, "pytorch_optimizer.Adan": 1e-8, "pytorch_optimizer.MARS": 1e-8, "pytorch_optimizer.LoRARite": 0.000001, "pytorch_optimizer.SOAP": 1e-8},
     "weight_decay": {"AdamW": 0.01, "AdamW8bit": 0.01, "PagedAdamW8bit": 0.01, "pytorch_optimizer.StableAdamW": 0, "pytorch_optimizer.ADOPT": 0, "Lion": 0, "Lion8bit": 0, "PagedLion8bit": 0, "Prodigy": 0, "prodigyplus.ProdigyPlusScheduleFree": 0, "AdaFactor": 0, "pytorch_optimizer.CAME": 0, "AdamWScheduleFree": 0, "RAdamScheduleFree": 0, "vendor.automagic_optimizer.integration.Automagic3": 0, "vendor.emo_optimizer.emosens.EmoSens": 0.01, "Muon": 0, "vendor.lora_muon.LoRA_Muon": 0, "pytorch_optimizer.Adan": 0.01, "pytorch_optimizer.MARS": 0, "pytorch_optimizer.LoRARite": 0, "pytorch_optimizer.SOAP": 0},
     "adan_weight_decouple": {"pytorch_optimizer.Adan": True},
@@ -217,7 +226,7 @@ OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "came_fixed_decay": {"pytorch_optimizer.CAME": False},
     "came_clip_threshold": {"pytorch_optimizer.CAME": 1},
     "came_ams_bound": {"pytorch_optimizer.CAME": False},
-    "max_precondition_dim": {"pytorch_optimizer.SOAP": 10000},
+    "max_precondition_dim": {SOAP_OPTIMIZER_TYPE: SOAP_MAX_PRECONDITION_DIM_DEFAULT},
     "precondition_frequency": {"pytorch_optimizer.SOAP": 10},
     "normalize_gradient": {"pytorch_optimizer.SOAP": False},
     "correct_bias": {"pytorch_optimizer.SOAP": True},
@@ -230,9 +239,11 @@ for _defaults in OPTIMIZER_ARGUMENT_DEFAULTS.values():
     if AUTOMAGIC_OPTIMIZER_TYPE in _defaults:
         _defaults[AUTOMAGIC4_OPTIMIZER_TYPE] = _defaults[AUTOMAGIC_OPTIMIZER_TYPE]
 
-# Krea selects pytorch_optimizer.Lion; sd-scripts' bare Lion uses lion-pytorch.
+# Krea selects pytorch_optimizer.Lion and module-prefixed ScheduleFree classes.
 for _key in ("betas", "weight_decay"):
     OPTIMIZER_ARGUMENT_DEFAULTS[_key][PYTORCH_LION_OPTIMIZER_TYPE] = OPTIMIZER_ARGUMENT_DEFAULTS[_key]["Lion"]
+    OPTIMIZER_ARGUMENT_DEFAULTS[_key]["schedulefree.AdamWScheduleFree"] = OPTIMIZER_ARGUMENT_DEFAULTS[_key][ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE]
+    OPTIMIZER_ARGUMENT_DEFAULTS[_key]["schedulefree.RAdamScheduleFree"] = OPTIMIZER_ARGUMENT_DEFAULTS[_key][RADAM_SCHEDULEFREE_OPTIMIZER_TYPE]
 
 
 def is_empty_optimizer_value(value: Any) -> bool:
@@ -1246,6 +1257,10 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
 
     if optimizer_type in PROJECT_WEIGHT_DECAY_OVERRIDES:
         args.setdefault("weight_decay", PROJECT_WEIGHT_DECAY_OVERRIDES[optimizer_type])
+    if optimizer_type in PROJECT_BETAS_OVERRIDES:
+        args.setdefault("betas", PROJECT_BETAS_OVERRIDES[optimizer_type])
+    if optimizer_type == SOAP_OPTIMIZER_TYPE:
+        args.setdefault("max_precondition_dim", SOAP_MAX_PRECONDITION_DIM_DEFAULT)
 
     if optimizer_type in PRODIGY_OPTIMIZERS:
         factor = float(PRODIGY_LR_FACTOR)
@@ -1399,6 +1414,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
         if args["fused"]:
             args["fused_guard"] = True
         args.setdefault("max_lr", AUTOMAGIC_MAX_LR_DEFAULT)
+        args.setdefault("beta2", AUTOMAGIC_BETA2_DEFAULT)
         for precision_flag in ("full_bf16", "full_fp16"):
             if config.pop(precision_flag, False):
                 warnings.append(

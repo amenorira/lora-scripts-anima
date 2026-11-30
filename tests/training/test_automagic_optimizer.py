@@ -2,8 +2,9 @@
 import unittest
 
 from backend.training.config.adapter import adapt_config
+from backend.training.config.musubi_krea2 import _build_krea2_optimizer_args
 from backend.training.config.optimizer_contracts import (
-    AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE, parse_optimizer_args,
+    AUTOMAGIC_BETA2_DEFAULT, AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE, parse_optimizer_args,
 )
 from backend.training.config.validation import validate_training_config
 from tests.helpers import valid_training_config
@@ -35,3 +36,24 @@ class AutomagicConfigTests(unittest.TestCase):
                     args = parse_optimizer_args(native)[0]
                     self.assertIs(args['fused'], False)
                     self.assertNotIn('fused_guard', args)
+
+    def test_beta2_defaults_to_short_run_value_and_respects_custom_override(self):
+        for optimizer in OPTIMIZERS:
+            with self.subTest(optimizer=optimizer):
+                base = valid_training_config(optimizer_type=optimizer)
+                args = parse_optimizer_args(adapt_config(base)[0])[0]
+                self.assertEqual(args['beta2'], AUTOMAGIC_BETA2_DEFAULT)
+
+                override = valid_training_config(
+                    optimizer_type=optimizer,
+                    automagic_beta2=AUTOMAGIC_BETA2_DEFAULT,
+                    optimizer_args_custom='beta2=0.999',
+                )
+                self.assertEqual(validate_training_config(override.copy()), [])
+                args = parse_optimizer_args(adapt_config(override)[0])[0]
+                self.assertEqual(args['beta2'], 0.999)
+
+                krea_args = parse_optimizer_args({
+                    'optimizer_args': _build_krea2_optimizer_args({'optimizer_type': optimizer}),
+                })[0]
+                self.assertEqual(krea_args['beta2'], AUTOMAGIC_BETA2_DEFAULT)
