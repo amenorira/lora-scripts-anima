@@ -6577,6 +6577,9 @@ input[type="text"].te-inline-edit-input:focus { background: transparent; box-sha
 .m-dd-scope-sep { width: 1px; height: 11px; flex: none; background: var(--border-subtle); }
 .m-dd-scope-k { font: 450 11px/1 var(--font-sans); color: var(--text-tertiary); }
 .m-dd-scope-v { font: 600 11.5px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.m-dd-refresh-status { display: inline-flex; align-items: center; }
+.m-dd-refresh-status[hidden] { display: none; }
+.m-dd-refresh-status [data-dd-refresh-text] { justify-content: center; min-width: 7em; font-variant-numeric: tabular-nums; }
 .m-dd-scope-cell.is-danger .m-dd-scope-k { color: color-mix(in srgb, var(--diag-tone-danger, var(--danger)) 76%, var(--text-tertiary)); }
 .m-dd-scope-cell.is-danger .m-dd-scope-v { color: var(--diag-tone-danger, var(--danger)); }
 .m-dd-scope-pop {

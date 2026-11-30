@@ -1664,8 +1664,11 @@ test('live polling uses 6s cadence, computes sample deltas, and reconciles scatt
       currentRoute: 'monitor-dashboard', monitorTab: 'dataset', selectedRunDir: '',
       liveTaskId: 'task-live', monitorData: { state: 'RUNNING' }, _monitorMotionAllowed: () => true,
     });
+    const beforeLoad = Date.now();
     await app.loadDatasetDiagnostics();
-    assert.ok(scheduledDelays.includes(6000));
+    assert.ok(scheduledDelays.includes(1000));
+    assert.ok(app._datasetDiagNextPollAt >= beforeLoad + 6000);
+    assert.ok(app._datasetDiagNextPollAt <= Date.now() + 6000);
     assert.equal(app._datasetDiagUpdatePulseSeq, 0);
 
     const nextPayload = { ...structuredClone(SAMPLE_DATA), revision: 'rev2' };

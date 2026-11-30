@@ -852,6 +852,7 @@
         wrap._ddPendingDataRefresh = true;
         return;
       }
+      if (wrap) wrap._ddPendingDataRefresh = false;
       if (wrap?._ddWheelRaf && typeof globalThis.cancelAnimationFrame === 'function') {
         globalThis.cancelAnimationFrame(wrap._ddWheelRaf);
       }
@@ -913,6 +914,35 @@
         ? { width: pop.offsetWidth || 244, height: pop.offsetHeight || 256 }
         : null;
       return { svgRect, popSize };
+    },
+
+    _ddScatterUpdatePending() {
+      if (typeof document === 'undefined' || this.datasetDiagSubTab !== 'overview') return null;
+      const wrap = document.getElementById?.('monitorTabContent')
+        ?.querySelector?.('[data-dd-hero-wrap][data-mode="quadrant"]');
+      if (!wrap) return null;
+      const svg = wrap.querySelector?.('[data-dd-hero-svg]');
+      let capturePending = true;
+      let dotToken;
+      let cameraToken;
+      let animations = [];
+      return () => {
+        if (wrap.isConnected === false) return false;
+        // Panning defers this snapshot until pointer release. Capture its motion
+        // after that render, rather than the camera animation from the drag.
+        if (wrap._ddPendingDataRefresh) return true;
+        if (capturePending) {
+          capturePending = false;
+          dotToken = wrap._ddDotChoreoToken;
+          cameraToken = wrap._ddZoomAnimToken;
+          // Ignore persistent status animations and later user-triggered zooms.
+          animations = (svg?.getAnimations?.({ subtree: true }) || [])
+            .filter(animation => Number.isFinite(animation.effect?.getComputedTiming?.().endTime));
+        }
+        return (wrap._ddDotChoreoToken === dotToken && Boolean(wrap._ddDotChoreoCommit || wrap._ddDotChoreoRaf || wrap._ddDotChoreoTimer))
+          || (wrap._ddZoomAnimToken === cameraToken && Boolean(wrap._ddZoomAnimRaf))
+          || animations.some(animation => animation.playState === 'running' || animation.pending);
+      };
     },
 
     _ddStopScatterDotChoreo(wrap, svg) {
