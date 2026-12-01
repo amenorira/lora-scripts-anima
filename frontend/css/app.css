@@ -738,6 +738,16 @@ input[type="checkbox"]:focus-visible {
 .field-info {
   flex: 1; min-width: 0;
 }
+.field-info-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.field-info-group > .field-info {
+  flex: 0 1 auto;
+}
 /* 独立状态线在相邻字段间留白，不改变布局。 */
 .field::before {
   content: '';
@@ -827,6 +837,7 @@ input[type="checkbox"]:focus-visible {
 /* Defaults are actual values. Keep them as readable as edited values;
    field change indicators already communicate whether the user changed them. */
 .field-control input[type="text"].is-default,
+.field-input-row input[type="text"].is-default,
 .field-input-wrap input[type="text"].is-default,
 .stepper input[type="number"].is-default {
   color: var(--text-primary);

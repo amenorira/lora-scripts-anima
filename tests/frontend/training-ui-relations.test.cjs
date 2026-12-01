@@ -245,3 +245,119 @@ test('Prodigy fields open prodigy-options, switching to ProdigyPlus options for 
     assert.equal(app.parameterDocAnchor, 'prodigy-options');
   }
 });
+
+test('output_name renders as a full-width plain text input with the single quick-name button aligned beside field-info', () => {
+  const app = application('anima-lora');
+  const html = app.renderField(app.findFieldDef('output_name'));
+  assert.match(html, /<div class="field-info-group"><div class="field-info"><div class="field-key">output_name<span class="field-required"[^>]*>\*<\/span><\/div><div class="field-desc">[\s\S]*?<\/div><\/div><button type="button" class="field-quick-action"/);
+  assert.match(html, /<div class="field-input-row"><input type="text"/);
+  assert.doesNotMatch(html, /field-input-wrap|localFilePicker|builtinFilePicker|quick-name-menu/);
+});
+
+test('quick naming avoids generic train directories and resolves subsets, parent folders, and custom bases', () => {
+  const baseParams = {
+    optimizer_type: 'prodigyplus.ProdigyPlusScheduleFree',
+    network_module: 'networks.lora_anima',
+    network_dim: 32,
+    output_name: 'my_lora',
+  };
+
+  // 1. Default ./train without subsets does not emit a useless "train_*" name.
+  const emptyTrain = application('anima-lora', { ...baseParams, train_data_dir: './train' });
+  assert.equal(emptyTrain.suggestedOutputName(), '');
+
+  // 2. ./train with a single meaningful subset strips its repeat prefix.
+  const singleSubset = application('anima-lora', { ...baseParams, train_data_dir: './train' });
+  singleSubset.stepEstimate = { subsets: [{ name: '10_torikabuto', image_count: 20, sample_count: 200, is_reg: false }] };
+  assert.equal(singleSubset.suggestedOutputName(), 'torikabuto_ppsf_dim32');
+
+  // 3. App root parent (lora-scripts-anima/train) is ignored in favor of the subset.
+  const appRootTrain = application('anima-lora', { ...baseParams, train_data_dir: 'D:\\lora-scripts-anima\\train' });
+  appRootTrain.stepEstimate = { subsets: [{ name: '5_alice', image_count: 10, sample_count: 50, is_reg: false }] };
+  assert.equal(appRootTrain.suggestedOutputName(), 'alice_ppsf_dim32');
+
+  // 4. Generic leaf with multiple subsets or generic subset token prefers the meaningful parent folder.
+  const multiSubset = application('anima-lora', { ...baseParams, train_data_dir: 'D:/datasets/torikabuto/train_01' });
+  multiSubset.stepEstimate = {
+    subsets: [
+      { name: '2_uniform', image_count: 10, sample_count: 20, is_reg: false },
+      { name: '10_casual', image_count: 15, sample_count: 150, is_reg: false },
+      { name: '1_reg', image_count: 50, sample_count: 50, is_reg: true },
+    ],
+  };
+  assert.equal(multiSubset.suggestedOutputName(), 'torikabuto_ppsf_dim32');
+
+  // Multiple subsets under ./train without a parent folder pick the dominant subset.
+  const localMulti = application('anima-lora', { ...baseParams, train_data_dir: './train' });
+  localMulti.stepEstimate = multiSubset.stepEstimate;
+  assert.equal(localMulti.suggestedOutputName(), 'casual_ppsf_dim32');
+
+  const genericSubset = application('anima-lora', { ...baseParams, train_data_dir: 'D:/datasets/torikabuto/训练集' });
+  genericSubset.stepEstimate = { subsets: [{ name: '10_1girl', image_count: 20, sample_count: 200, is_reg: false }] };
+  assert.equal(genericSubset.suggestedOutputName(), 'torikabuto_ppsf_dim32');
+
+  // 5. Preserve 4-digit year prefixes while stripping 1..3-digit repeat prefixes.
+  const yearFolder = application('anima-lora', { ...baseParams, train_data_dir: 'D:/datasets/2026_torikabuto' });
+  assert.equal(yearFolder.suggestedOutputName(), '2026_torikabuto_ppsf_dim32');
+  const repeatFolder = application('anima-lora', { ...baseParams, train_data_dir: 'D:/datasets/10_torikabuto' });
+  assert.equal(repeatFolder.suggestedOutputName(), 'torikabuto_ppsf_dim32');
+
+  // 6. Custom output_name is preserved idempotently across repeated clicks (appending or updating suffix).
+  const custom = application('anima-lora', {
+    ...baseParams,
+    train_data_dir: 'D:/datasets/alice',
+    output_name: 'alice_style_v2',
+  });
+  custom.scheduleOutputPathInfo = () => {};
+  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim32');
+  custom.applySuggestedOutputName();
+  assert.equal(custom.form.output_name, 'alice_style_v2_ppsf_dim32');
+  // Clicking again on the same dataset never discards the custom base.
+  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim32');
+  custom.applySuggestedOutputName();
+  assert.equal(custom.form.output_name, 'alice_style_v2_ppsf_dim32');
+
+  // Changing dim updates the suffix in place rather than duplicating it.
+  custom.form.network_dim = 64;
+  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim64');
+
+  // Non-optimizer segments like _v2_dim16 are not mistakenly stripped.
+  custom.form.output_name = 'alice_v2_dim16';
+  assert.equal(custom.suggestedOutputName(), 'alice_v2_dim16_ppsf_dim64');
+
+  // A name generated from a dataset tracks that source, survives suffix updates,
+  // and switches cleanly when the dataset directory or subset changes.
+  const switched = application('anima-lora', {
+    ...baseParams,
+    train_data_dir: 'D:/datasets/alice',
+    output_name: 'my_lora',
+  });
+  switched.scheduleOutputPathInfo = () => {};
+  switched.applySuggestedOutputName();
+  assert.equal(switched.form.output_name, 'alice_ppsf_dim32');
+  switched.form.network_dim = 64;
+  switched.applySuggestedOutputName();
+  assert.equal(switched.form.output_name, 'alice_ppsf_dim64');
+  switched.form.train_data_dir = 'D:/datasets/bob';
+  assert.equal(switched.suggestedOutputName(), 'bob_ppsf_dim64');
+  switched.applySuggestedOutputName();
+  assert.equal(switched.form.output_name, 'bob_ppsf_dim64');
+
+  // Swapping the subset inside ./train also updates a dataset-generated name.
+  switched.form.train_data_dir = './train';
+  switched.stepEstimate = { subsets: [{ name: '10_carol', image_count: 10, sample_count: 100, is_reg: false }] };
+  assert.equal(switched.suggestedOutputName(), 'carol_ppsf_dim64');
+  switched.applySuggestedOutputName();
+  assert.equal(switched.form.output_name, 'carol_ppsf_dim64');
+
+  // Once the user edits the base manually, switching datasets no longer overwrites it.
+  switched.form.output_name = 'carol_custom_ppsf_dim64';
+  switched.form.train_data_dir = 'D:/datasets/dave';
+  assert.equal(switched.suggestedOutputName(), 'carol_custom_ppsf_dim64');
+
+  // Stale stepEstimate subsets from a previous train_data_dir are ignored.
+  const stale = application('anima-lora', { ...baseParams, train_data_dir: './train' });
+  stale._stepEstimateTrainDataDir = 'D:/datasets/old';
+  stale.stepEstimate = { subsets: [{ name: '10_old_char', image_count: 10, sample_count: 100, is_reg: false }] };
+  assert.equal(stale.suggestedOutputName(), '');
+});
