@@ -147,13 +147,16 @@ service = TensorBoardService()
 def _serve():
     """TensorBoard binds port 0 itself, then publishes its actual bound URL."""
     from tensorboard import default, program
+    from backend.tensorboard_run_order import newest_first_plugins
     from backend.tensorboard_timesteps import TimestepPlugin, chart_assets_provider
     import threading
 
     endpoint, port, logdir = sys.argv[1:]
     tb_prefix = _path_prefix()
-    board = program.TensorBoard(plugins=[*default.get_plugins(), TimestepPlugin],
-                               assets_zip_provider=chart_assets_provider(tb_prefix))
+    board = program.TensorBoard(
+        plugins=[*newest_first_plugins(default.get_plugins()), TimestepPlugin],
+        assets_zip_provider=chart_assets_provider(tb_prefix),
+    )
     board.configure(argv=["tensorboard", "--host", "127.0.0.1", "--port", port,
                           "--logdir", logdir, "--path_prefix", tb_prefix])
     url = board.launch()
