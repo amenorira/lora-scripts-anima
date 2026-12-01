@@ -67,6 +67,52 @@ def _scan_history() -> list[dict]:
     return history
 
 
+def _positive_int(value: object) -> int | None:
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def summarize_run_config(params: dict, record: dict | None = None) -> dict:
+    """提取训练配置摘要，供历史卡片与运行中任务共用，保证字段语义一致。"""
+    model_path = params.get("pretrained_model_name_or_path") or params.get("dit", "")
+    try:
+        profile_id = infer_training_profile(params, record)
+    except ValueError:
+        profile_id = None
+    profile = PROFILES.get(profile_id)
+    network_args = params.get("network_args", [])
+    algorithm = ""
+    for arg in network_args if isinstance(network_args, list) else []:
+        if isinstance(arg, str) and arg.partition("=")[0].strip() == "algo":
+            algorithm = arg.partition("=")[2].strip()
+    network = algorithm or str(params.get("network_module", "")).rsplit(".", 1)[-1]
+    network = {"lora": "LoRA", "lora_anima": "LoRA", "lora_generic": "LoRA",
+               "lokr": "LoKr", "loha": "LoHa", "kohya": "LyCORIS"}.get(network, network)
+    epochs_raw = params.get("max_train_epochs", "?")
+    steps_raw = params.get("max_train_steps", "")
+    steps_mode = (
+        params.get("krea_training_duration_mode") == "steps"
+        or (_positive_int(epochs_raw) is None and _positive_int(steps_raw) is not None)
+    )
+    return {
+        "model": Path(model_path).name if model_path else "",
+        "lr": params.get("learning_rate", "?"),
+        "dim": params.get("network_dim", "?"),
+        "alpha": params.get("network_alpha", ""),
+        "epochs": epochs_raw,
+        "steps": steps_raw,
+        "duration_mode": "steps" if steps_mode else "epochs",
+        "dataset": params.get("train_data_dir", "") or params.get("dataset_config", ""),
+        "profile_id": profile_id,
+        "profile_label": profile.label.removesuffix(" LoRA") if profile else "",
+        "network": network,
+        "optimizer": str(params.get("optimizer_type", "")).rsplit(".", 1)[-1],
+    }
+
+
 def _history_item(record: dict) -> dict | None:
     run_dir = Path(record["run_path"])
     config_file = run_dir / "config.toml"
@@ -95,20 +141,7 @@ def _history_item(record: dict) -> dict | None:
         result_data = {}
         warning = "result_unreadable"
 
-    model_path = params.get("pretrained_model_name_or_path") or params.get("dit", "")
-    try:
-        profile_id = infer_training_profile(params, record)
-    except ValueError:
-        profile_id = None
-    profile = PROFILES.get(profile_id)
-    network_args = params.get("network_args", [])
-    algorithm = ""
-    for arg in network_args if isinstance(network_args, list) else []:
-        if isinstance(arg, str) and arg.partition("=")[0].strip() == "algo":
-            algorithm = arg.partition("=")[2].strip()
-    network = algorithm or str(params.get("network_module", "")).rsplit(".", 1)[-1]
-    network = {"lora": "LoRA", "lora_anima": "LoRA", "lora_generic": "LoRA",
-               "lokr": "LoKr", "loha": "LoHa", "kohya": "LyCORIS"}.get(network, network)
+    summary = summarize_run_config(params, record)
     return {
         "time": datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M"),
         "timestamp": timestamp,
@@ -121,18 +154,20 @@ def _history_item(record: dict) -> dict | None:
         "imported": record["imported"],
         "config_file": config_file.name,
         "name": params.get("output_name", run_dir.name),
-        "model": Path(model_path).name if model_path else "Unknown",
-        "lr": params.get("learning_rate", "?"),
-        "dim": params.get("network_dim", "?"),
-        "alpha": params.get("network_alpha", ""),
-        "epochs": params.get("max_train_epochs", "?"),
-        "dataset": params.get("train_data_dir", ""),
+        "model": summary["model"] or "Unknown",
+        "lr": summary["lr"],
+        "dim": summary["dim"],
+        "alpha": summary["alpha"],
+        "epochs": summary["epochs"],
+        "steps": summary["steps"],
+        "duration_mode": summary["duration_mode"],
+        "dataset": summary["dataset"],
         "status": normalize_run_status(result_data.get("status")),
         "duration": result_data.get("duration_str", ""),
-        "profile_id": profile_id,
-        "profile_label": profile.label.removesuffix(" LoRA") if profile else "",
-        "network": network,
-        "optimizer": str(params.get("optimizer_type", "")).rsplit(".", 1)[-1],
+        "profile_id": summary["profile_id"],
+        "profile_label": summary["profile_label"],
+        "network": summary["network"],
+        "optimizer": summary["optimizer"],
         "warning": warning,
         "deletion_pending": bool(record.get("deletion_pending")),
     }

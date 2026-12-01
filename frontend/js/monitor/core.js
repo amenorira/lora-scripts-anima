@@ -58,7 +58,7 @@ window.monitorCoreMixin = {
   historySearch: '', historyFilter: 'all', historyPage: 1, historyPageSize: 30, historyFilteredCount: 0,
   historyLoading: false, historyRefreshing: false, historyRefreshFeedback: false,
   historyError: '', historyDeleting: '', _historyLoaded: false, _historyRefreshFeedbackTimer: null,
-  _historyRequestSeq: 0, _historyTimer: null, _historyTaskSignature: null, _historyProgressPending: false,
+  _historyRequestSeq: 0, _historyTimer: null, _historyClockTimer: null, _runningCardSig: '', _historyTaskSignature: null, _historyProgressPending: false,
 
   // ── 节流渲染：每帧最多渲染一次 Dashboard ──
   scheduleRender() {
@@ -560,6 +560,7 @@ window.monitorCoreMixin = {
       this._observeMonitorClock(this.monitorData);
     }
     if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') this.scheduleRender();
+    else if (this.currentRoute === 'history') this._patchRunningHistoryCard?.();
   },
 
   handleRealtimeTaskLog(data) {

@@ -1,13 +1,252 @@
 /* 历史记录与配置快照、复用交互；由 monitor-render.js 装配。 */
 window.monitorHistoryRenderMixin = {
   // ═══════════════════════════════════════════════════════════
-  //  历史记录页（搜索 / 筛选 / 删除 / 下载）
+  //  历史记录页（运行中横向信息卡 + 历史记录搜索 / 筛选 / 删除 / 下载）
   // ═══════════════════════════════════════════════════════════
+  _runningCardProgress(r) {
+    const t = (k, fb) => this.tMonitor(k, fb);
+    const live = this.monitorData;
+    const sameLiveTask = !!(r?.id && live && (this.liveTaskId === r.id || live.active_task?.id === r.id));
+    const liveStep = sameLiveTask ? (Number(live.step) || 0) : 0;
+    const taskStep = Number(r?.step) || 0;
+    const preferLive = sameLiveTask && liveStep >= taskStep;
+    const pick = key => {
+      const liveVal = sameLiveTask ? live[key] : undefined;
+      const taskVal = r?.[key];
+      const hasLive = liveVal != null && liveVal !== '';
+      const hasTask = taskVal != null && taskVal !== '';
+      if (preferLive && hasLive) return liveVal;
+      if (hasTask) return taskVal;
+      return hasLive ? liveVal : null;
+    };
+
+    const isCreated = r?.status === 'CREATED';
+    const paused = !!(r?.id && this.controlTask === r.id && this.controlState?.state === 'paused');
+    const step = Number(pick('step')) || 0;
+    const totalSteps = Number(pick('total_steps')) || 0;
+    const rawPercentVal = pick('percent');
+    const rawPercent = rawPercentVal != null ? Number(rawPercentVal) : (totalSteps > 0 ? (step / totalSteps) * 100 : NaN);
+    const hasProgress = !isCreated && (
+      (totalSteps > 0 && (step > 0 || (Number.isFinite(rawPercent) && rawPercent > 0)))
+      || (Number.isFinite(rawPercent) && rawPercent > 0)
+    );
+    const percent = hasProgress ? Math.max(0, Math.min(100, Number.isFinite(rawPercent) ? rawPercent : 0)) : 0;
+    const percentText = Number.isInteger(percent) ? percent + '%' : percent.toFixed(1) + '%';
+
+    const elapsedRaw = pick('elapsed');
+    const elapsedSec = !isCreated && !paused && elapsedRaw && this._observeMonitorClock
+      ? this._observeMonitorClock({ state: 'RUNNING', elapsed: elapsedRaw })
+      : (elapsedRaw && this._monitorDurationSeconds ? this._monitorDurationSeconds(elapsedRaw) : null);
+    const elapsedText = (elapsedSec != null || elapsedRaw)
+      ? (this._formatMonitorDuration ? this._formatMonitorDuration(elapsedRaw || '', elapsedSec) : String(elapsedRaw))
+      : '';
+    const etaRaw = !isCreated && !paused ? pick('eta') : null;
+    const etaText = etaRaw
+      ? (this._formatMonitorDuration ? this._formatMonitorDuration(etaRaw) : String(etaRaw))
+      : '';
+
+    const timingParts = [];
+    if (elapsedText && elapsedText !== '—') {
+      timingParts.push(t('elapsed') + ' ' + elapsedText);
+      if (etaText && etaText !== '—') timingParts.push(t('estimatedRemaining') + ' ' + etaText);
+    } else if (r?.time) {
+      timingParts.push(String(r.time));
+    }
+
+    const stepsMode = r?.duration_mode === 'steps' || (!(Number(r?.epochs) > 0) && Number(r?.steps) > 0);
+    const epochRaw = pick('epoch');
+    let progressLabel;
+    let progressValue;
+    if (hasProgress) {
+      progressLabel = t('overallProgress') + ' (' + percentText + ')';
+      if (stepsMode) {
+        progressValue = step + ' / ' + (totalSteps || r?.steps || '—');
+      } else if (epochRaw != null && String(epochRaw).trim() !== '') {
+        let epText = String(epochRaw).trim();
+        const plannedEpochs = Number(r?.epochs);
+        if (!epText.includes('/') && Number.isInteger(plannedEpochs) && plannedEpochs > 0) {
+          epText = epText + ' / ' + plannedEpochs;
+        } else {
+          epText = epText.replace(/\s*\/\s*/, ' / ');
+        }
+        progressValue = t('epochProgress') + ' ' + epText;
+      } else if (totalSteps > 0) {
+        progressValue = step + ' / ' + totalSteps;
+      } else {
+        progressValue = percentText;
+      }
+    } else {
+      progressLabel = stepsMode ? t('snapshotSteps') : t('historyEpochs');
+      const planned = stepsMode ? r?.steps : r?.epochs;
+      progressValue = planned != null && String(planned).trim() !== '' && String(planned) !== '?' ? String(planned) : '—';
+    }
+
+    const statusLabel = paused
+      ? this.t('control.paused')
+      : t(isCreated ? 'created' : 'trainingInProgress');
+
+    return {
+      isCreated,
+      paused,
+      hasProgress,
+      percent,
+      indeterminate: !hasProgress && !paused,
+      statusLabel,
+      timingText: timingParts.join(' · '),
+      progressLabel,
+      progressValue,
+    };
+  },
+
+  _runningCardSignature(r) {
+    return [
+      this.locale, this.localeRevision,
+      r.id, r.status, r.run_dir, r.name, r.model, r.dataset,
+      r.lr, r.dim, r.alpha, r.epochs, r.steps, r.duration_mode,
+      r.profile_label, r.network, r.optimizer,
+      r.artifact_available, r.artifact_dir, r.time,
+    ].map(v => v ?? '').join('|');
+  },
+
+  renderRunningHistoryCard(force = false) {
+    const host = document.getElementById('historyRunning');
+    if (!host) return;
+    const r = this.runningTask;
+    const hasRunning = !!(r && this._isActiveState(r.status));
+    if (!hasRunning) {
+      host.hidden = true;
+      if (host.innerHTML) host.innerHTML = '';
+      this._runningCardSig = '';
+      return;
+    }
+
+    host.hidden = false;
+    const sig = this._runningCardSignature(r);
+    if (!force && this._runningCardSig === sig && host.querySelector?.('.history-running')) {
+      this._patchRunningHistoryCard();
+      return;
+    }
+
+    const t = (k, fb) => this.tMonitor(k, fb);
+    const live = this._runningCardProgress(r);
+    const artifactOffline = r.artifact_available === false;
+    const runDirJs = this.esc(this.escapeJsString(r.run_dir || ''));
+    const name = r.name || r.id || '';
+    const modelName = (r.model || '').split(/[\\\/]/).pop() || this.t('common.unknown');
+    const tags = [r.profile_label, r.network, r.optimizer].filter(Boolean);
+    const lrText = this._formatLearningRate ? this._formatLearningRate(r.lr, r.lr ?? '—') : String(r.lr ?? '—');
+    const dimText = r.dim == null || r.dim === '' || r.dim === '?' ? '—' : String(r.dim);
+    const alphaText = r.alpha == null || r.alpha === '' || r.alpha === '?' ? '—' : String(r.alpha);
+
+    let html = '<div class="hist-section-label hist-running-heading">' + this.esc(t('running')) + '</div>';
+    html += '<div class="card history-card history-running' + (artifactOffline ? ' history-artifact-offline' : '') + '"';
+    html += ' @pointerdown="_historyCardPointer = { x: $event.clientX, y: $event.clientY }"';
+    html += ' @click="_openRunningDashboard($event)">';
+
+    // 上层：身份、状态、耗时、标签、模型与数据集
+    html += '<div class="hist-running-upper" role="button" tabindex="0" aria-label="' + this.esc(t('viewDashboard') + ': ' + name) + '"';
+    html += ' @keydown.enter.prevent="navigate(\'monitor-dashboard\')" @keydown.space.prevent="navigate(\'monitor-dashboard\')">';
+    html += '<div class="hist-card-head">';
+    html += '<h2 class="hist-name" title="' + this.esc(name) + '">' + this.esc(name) + '</h2>';
+    html += '<div class="hist-running-badges">';
+    html += '<span class="m-badge m-badge-ok badge-running' + (live.paused ? ' is-paused' : '') + '" data-running-field="status"><i aria-hidden="true"></i><span data-running-field="status-label">' + this.esc(live.statusLabel) + '</span></span>';
+    if (artifactOffline) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
+    html += '</div></div>';
+
+    html += '<div class="hist-running-sub">';
+    html += '<span class="hist-running-timing" data-running-field="timing"' + (live.timingText ? '' : ' hidden') + '>' + this.esc(live.timingText) + '</span>';
+    if (tags.length) {
+      html += '<div class="hist-tags hist-running-tags">';
+      tags.forEach((label, i) => {
+        html += '<span class="hist-tag' + (i === 0 ? ' hist-tag-profile' : '') + '" title="' + this.esc(label) + '">' + this.esc(label) + '</span>';
+      });
+      html += '</div>';
+    }
+    html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(modelName) + '" x-loop-marquee.bounce><span>' + this.esc(t('historyModel')) + ' · ' + this.esc(modelName) + '</span></span>';
+    if (r.dataset) {
+      html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(r.dataset) + '" x-loop-marquee.bounce><span>' + this.esc(t('dataset')) + ' · ' + this.esc(r.dataset) + '</span></span>';
+    }
+    html += '</div>';
+    if (artifactOffline && r.artifact_dir) {
+      html += '<div class="hist-artifact is-offline">' + this.esc(r.artifact_dir) + '</div>';
+    }
+    html += '</div>';
+
+    // 下层：左侧参数 KPI + 右侧操作按钮
+    html += '<div class="hist-running-footer">';
+    html += '<dl class="hist-stats hist-running-stats">';
+    html += '<div><dt>' + this.esc(t('historyLR')) + '</dt><dd>' + this.esc(lrText) + '</dd></div>';
+    html += '<div><dt>' + this.esc(t('snapshotRankAlpha')) + '</dt><dd>' + this.esc(dimText + ' / ' + alphaText) + '</dd></div>';
+    html += '<div><dt data-running-field="progress-label">' + this.esc(live.progressLabel) + '</dt><dd data-running-field="progress-value">' + this.esc(live.progressValue) + '</dd></div>';
+    html += '</dl>';
+    html += '<div class="hist-running-actions">';
+    html += '<button type="button" id="history-running-dashboard" class="hist-action hist-action-primary" @click.stop="navigate(\'monitor-dashboard\')">' + this.esc(t('viewDashboard')) + '</button>';
+    if (r.run_dir) {
+      html += '<button type="button" id="history-running-config" class="hist-action hist-action-secondary" @click.stop="viewSnapshot(\'' + runDirJs + '\')">' + this.esc(t('viewConfig')) + '</button>';
+      html += '<button type="button" id="history-running-reuse" class="hist-action hist-action-secondary" :disabled="!!historyReuseBusy" @click.stop="reuseConfig(\'' + runDirJs + '\')" x-text="t(historyReuseBusy === \'' + runDirJs + '\' ? \'monitor.copyingConfig\' : \'monitor.reuseConfig\')">' + this.esc(t('reuseConfig')) + '</button>';
+    }
+    html += '</div></div>';
+
+    // 底边 3px 细进度条
+    html += '<div class="hist-running-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100"'
+      + (live.indeterminate ? '' : ' aria-valuenow="' + Math.round(live.percent) + '"')
+      + ' data-running-field="progress-track">';
+    html += '<div class="hist-running-progress-fill' + (live.indeterminate ? ' is-indeterminate' : '')
+      + '" data-running-field="progress-fill" style="width:' + (live.indeterminate ? 28 : live.percent) + '%"></div>';
+    html += '</div>';
+    html += '</div>';
+
+    const activeId = host.contains?.(document.activeElement) ? document.activeElement.id : '';
+    host.innerHTML = html;
+    if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
+    this._runningCardSig = sig;
+  },
+
+  _patchRunningHistoryCard() {
+    const host = document.getElementById('historyRunning');
+    if (!host || host.hidden) return;
+    const r = this.runningTask;
+    if (!r || !this._isActiveState(r.status)) {
+      this.renderRunningHistoryCard();
+      return;
+    }
+    const card = host.querySelector?.('.history-running');
+    if (!card) {
+      this.renderRunningHistoryCard(true);
+      return;
+    }
+    const live = this._runningCardProgress(r);
+    const statusBadge = card.querySelector('[data-running-field="status"]');
+    if (statusBadge) statusBadge.classList.toggle('is-paused', live.paused);
+    const statusLabel = card.querySelector('[data-running-field="status-label"]');
+    if (statusLabel && statusLabel.textContent !== live.statusLabel) statusLabel.textContent = live.statusLabel;
+    const timingEl = card.querySelector('[data-running-field="timing"]');
+    if (timingEl) {
+      timingEl.hidden = !live.timingText;
+      if (timingEl.textContent !== live.timingText) timingEl.textContent = live.timingText;
+    }
+    const labelEl = card.querySelector('[data-running-field="progress-label"]');
+    if (labelEl && labelEl.textContent !== live.progressLabel) labelEl.textContent = live.progressLabel;
+    const valueEl = card.querySelector('[data-running-field="progress-value"]');
+    if (valueEl && valueEl.textContent !== live.progressValue) valueEl.textContent = live.progressValue;
+    const trackEl = card.querySelector('[data-running-field="progress-track"]');
+    if (trackEl) {
+      if (live.indeterminate) trackEl.removeAttribute('aria-valuenow');
+      else trackEl.setAttribute('aria-valuenow', String(Math.round(live.percent)));
+    }
+    const fillEl = card.querySelector('[data-running-field="progress-fill"]');
+    if (fillEl) {
+      fillEl.classList.toggle('is-indeterminate', live.indeterminate);
+      const nextWidth = (live.indeterminate ? 28 : live.percent) + '%';
+      if (fillEl.style.width !== nextWidth) fillEl.style.width = nextWidth;
+    }
+  },
+
   renderHistory() {
+    this.renderRunningHistoryCard?.();
     const el = document.getElementById('historyList');
     if (!el) return;
     const t = (k, fb) => this.tMonitor(k, fb);
-    const hasRunning = this.runningTask && this._isActiveState(this.runningTask.status);
     const filteredItems = this.filteredHistoryItems;
     this.historyFilteredCount = filteredItems.length;
     this.historyPage = Math.max(1, Math.min(this.historyPage, Math.ceil(filteredItems.length / this.historyPageSize) || 1));
@@ -16,28 +255,12 @@ window.monitorHistoryRenderMixin = {
 
     let html = '';
 
-    if (hasRunning) {
-      const r = this.runningTask;
-      html += '<div class="card history-card history-running">';
-      html += '<div class="card-header">' + this.esc(t('running')) + ' <span class="m-badge m-badge-ok badge-running"><i aria-hidden="true"></i>' + this.esc(t(r.status === 'CREATED' ? 'created' : 'training')) + '</span>';
-      if (r.artifact_available === false) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
-      html += '</div>';
-      html += '<div class="hist-name"><b>' + this.esc(r.name || r.id || '') + '</b></div>';
-      html += '<div class="hist-meta">' + this.esc(t('historyModel')) + ': ' + this.esc((r.model || '').split(/[\\\/]/).pop() || this.t('common.unknown')) + '</div>';
-      html += '<div class="hist-meta">' + this.esc(t('historyLR')) + ': ' + this.esc(this._formatLearningRate(r.lr, r.lr ?? '?')) + ' | ' + this.esc(t('snapshotRankAlpha')) + ': ' + this.esc(r.dim ?? '?') + ' / ' + this.esc(r.alpha === '' ? '?' : r.alpha ?? '?') + ' | ' + this.esc(t('historyEpochs')) + ': ' + this.esc(r.epochs || '?') + '</div>';
-      if (r.run_dir) html += '<div class="hist-rundir">' + this.esc(t('runDir')) + ': ' + this.esc(r.run_dir) + '</div>';
-      if (r.artifact_available === false && r.artifact_dir) html += '<div class="hist-artifact is-offline">' + this.esc(r.artifact_dir) + '</div>';
-      html += '<div class="hist-actions"><button class="hist-action hist-action-primary" @click="navigate(\'monitor-dashboard\')">' + this.esc(t('viewDashboard')) + '</button></div>';
-      html += '</div>';
-    }
-
     if (!hasHistory) {
       const filtered = this.historySearch.trim() || this.historyFilter !== 'all';
       html += '<div class="dashboard-empty hist-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg><p>' + this.esc(t(filtered ? 'historyNoMatches' : 'historyNoRecords')) + '</p><p class="m-empty-sub">' + this.esc(t(filtered ? 'historyChangeFilters' : 'historyWillAppear')) + '</p>';
       if (filtered) html += '<button class="btn btn-sm btn-secondary" @click="clearHistoryFilters()">' + this.esc(t('clearHistoryFilters')) + '</button>';
       html += '</div>';
     } else {
-      if (hasRunning) html += '<div class="hist-section-label">' + this.esc(t('pastRuns')) + '</div>';
       html += '<div class="history-grid">';
       items.forEach(h => {
         const runDirJs = this.esc(this.escapeJsString(h.run_dir || ''));
@@ -101,13 +324,24 @@ window.monitorHistoryRenderMixin = {
     this._historyRenderLocaleRevision = this.localeRevision;
   },
 
-  _viewHistoryCardSnapshot(runDir, event) {
+  _isHistoryCardTextSelection(event) {
     const press = this._historyCardPointer;
     this._historyCardPointer = null;
-    if (event.detail && press && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 4) {
+    if (event?.detail && press && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 4) {
       const selection = window.getSelection?.();
-      if (selection?.isCollapsed === false && selection.containsNode(event.currentTarget, true)) return;
+      if (selection?.isCollapsed === false && selection.containsNode(event.currentTarget, true)) return true;
     }
+    return false;
+  },
+
+  _openRunningDashboard(event) {
+    if (event?.target?.closest?.('.hist-running-actions')) return;
+    if (this._isHistoryCardTextSelection(event)) return;
+    this.navigate('monitor-dashboard');
+  },
+
+  _viewHistoryCardSnapshot(runDir, event) {
+    if (this._isHistoryCardTextSelection(event)) return;
     this.viewSnapshot(runDir);
   },
 

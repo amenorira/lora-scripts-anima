@@ -372,3 +372,47 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(payload["status"], "error")
         self.assertEqual(payload["error_code"], "monitorDownloadFailed")
         self.assertIn(blocked.name, payload["message"])
+
+    def test_monitor_history_enriches_running_task_metadata_and_progress(self):
+        run = self.make_run("live-run", task_id="task-live", extra={"profile_id": "anima-lora"})
+        (run / "config.toml").write_text(
+            f'output_dir = "{self.external.as_posix()}"\n'
+            'output_name = "live-run"\n'
+            'pretrained_model_name_or_path = "D:/models/anima-base-v1.0.safetensors"\n'
+            'train_data_dir = "D:/datasets/torikabuto"\n'
+            'learning_rate = 1e-4\n'
+            'network_dim = 24\n'
+            'network_alpha = 24\n'
+            'max_train_epochs = 40\n'
+            'network_module = "networks.lora_anima"\n'
+            'optimizer_type = "automagic.Automagic4"\n',
+            encoding="utf-8",
+        )
+        task_snapshot = [{"id": "task-live", "status": "RUNNING", "kind": "training"}]
+        live_progress = {
+            "step": 140, "total_steps": 400, "percent": 35.0,
+            "epoch": "14/40", "elapsed": "12:34", "eta": "22:10",
+        }
+        with patch.object(routes.tm, "training_dump", return_value=task_snapshot), \
+                patch.object(routes.task_monitor, "latest_progress", return_value=live_progress):
+            result = asyncio.run(routes.monitor_history())
+
+        self.assertEqual(result["status"], "success")
+        running = result["data"]["running"]
+        self.assertEqual(result["data"]["history"], [])
+        self.assertEqual(running["name"], "live-run")
+        self.assertEqual(running["model"], "anima-base-v1.0.safetensors")
+        self.assertEqual(running["dataset"], "D:/datasets/torikabuto")
+        self.assertEqual(running["dim"], 24)
+        self.assertEqual(running["alpha"], 24)
+        self.assertEqual(running["epochs"], 40)
+        self.assertEqual(running["profile_label"], "Anima")
+        self.assertEqual(running["network"], "LoRA")
+        self.assertEqual(running["optimizer"], "Automagic4")
+        self.assertEqual(running["step"], 140)
+        self.assertEqual(running["total_steps"], 400)
+        self.assertEqual(running["percent"], 35.0)
+        self.assertEqual(running["epoch"], "14/40")
+        self.assertEqual(running["elapsed"], "12:34")
+        self.assertEqual(running["eta"], "22:10")
+        self.assertTrue(running["artifact_available"])

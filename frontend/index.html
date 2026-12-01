@@ -411,6 +411,12 @@
             <span x-text="t('monitor.refreshHistory')"></span><span class="m-number-accessible" role="status" aria-live="polite" x-text="historyRefreshing ? t('monitor.loading') : ''"></span>
           </button>
         </div>
+        <div class="ui-inline-alert" role="alert" x-show="historyError" x-cloak>
+          <span x-text="historyError"></span>
+          <button class="btn btn-sm btn-secondary" :disabled="historyLoading" @click="refreshHistory()" x-text="t('monitor.refreshHistory')"></button>
+        </div>
+        <div id="historyRunning" class="history-running-section" hidden></div>
+        <div class="hist-section-label hist-history-heading" x-show="runningTask && _isActiveState(runningTask.status)" x-cloak x-text="t('monitor.pastRuns')"></div>
         <div class="hist-toolbar">
           <input type="search" class="hist-search" x-model="historySearch" :placeholder="t('monitor.searchHistory')" :aria-label="t('monitor.searchHistory')" @input.debounce.200ms="historyPage = 1; renderHistory()">
           <div class="hist-filters" role="group" :aria-label="t('monitor.historyStatusFilter')">
@@ -422,10 +428,6 @@
         <div class="hist-results" role="status" aria-live="polite" x-show="_historyLoaded" x-cloak>
           <span x-text="(historyPageShown === historyFilteredCount || historyFilteredCount === historyItems.length) ? t('monitor.historyCountSimple').replace('{shown}', historyPageShown).replace('{total}', historyItems.length) : t('monitor.historyCount').replace('{shown}', historyPageShown).replace('{matched}', historyFilteredCount).replace('{total}', historyItems.length)"></span>
           <button class="hist-action" x-show="historySearch || historyFilter !== 'all'" @click="clearHistoryFilters()" x-text="t('monitor.clearHistoryFilters')"></button>
-        </div>
-        <div class="ui-inline-alert" role="alert" x-show="historyError" x-cloak>
-          <span x-text="historyError"></span>
-          <button class="btn btn-sm btn-secondary" :disabled="historyLoading" @click="refreshHistory()" x-text="t('monitor.refreshHistory')"></button>
         </div>
         <div id="historyList" class="history-list" :aria-busy="historyLoading"></div>
         <nav class="hist-pagination" x-show="historyPageCount > 1" :aria-label="t('monitor.historyPagination')" x-cloak>

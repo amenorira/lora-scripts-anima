@@ -6,11 +6,18 @@ window.monitorHistoryMixin = {
     this._historyTimer = setInterval(() => {
       if (this.currentRoute === 'history' && !document.hidden && !this.historyLoading && !this.historyDeleting) this.loadHistory(true);
     }, 15000);
+    this._historyClockTimer = setInterval(() => {
+      if (this.currentRoute === 'history' && !document.hidden && this.runningTask && this._isActiveState?.(this.runningTask.status)) {
+        this._patchRunningHistoryCard?.();
+      }
+    }, 1000);
   },
 
   stopHistoryRefresh() {
     if (this._historyTimer) clearInterval(this._historyTimer);
     this._historyTimer = null;
+    if (this._historyClockTimer) clearInterval(this._historyClockTimer);
+    this._historyClockTimer = null;
   },
 
   clearHistoryFilters() {
@@ -55,11 +62,14 @@ window.monitorHistoryMixin = {
       if (d.status !== 'success') throw new Error(d.message || this.t('monitor.historyLoadError'));
       const running = d.data.running || null;
       const items = d.data.history || [];
-      if (!this._historyLoaded || JSON.stringify([running, items]) !== JSON.stringify([this.runningTask, this.historyItems])) {
+      const itemsChanged = !this._historyLoaded || JSON.stringify(items) !== JSON.stringify(this.historyItems);
+      const runningChanged = !this._historyLoaded || JSON.stringify(running) !== JSON.stringify(this.runningTask);
+      if (itemsChanged || runningChanged) {
         this.runningTask = running;
         this.historyItems = items;
         this._historyLoaded = true;
-        this.renderHistory();
+        if (itemsChanged) this.renderHistory();
+        else this.renderRunningHistoryCard?.();
       }
     } catch(e) {
       if (seq === this._historyRequestSeq) this.historyError = e.message || this.t('monitor.historyLoadError');

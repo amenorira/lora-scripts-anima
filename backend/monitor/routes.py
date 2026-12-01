@@ -35,7 +35,7 @@ from backend.monitor.dataset_diagnostics import (
     read_dataset_diagnostic_image,
 )
 from backend.training.checkpoint_state import is_distributed_state_member
-from backend.monitor.history import scan_history
+from backend.monitor.history import scan_history, summarize_run_config
 from backend.monitor.log_files import find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
 from backend.monitor.monitor import task_monitor
@@ -202,21 +202,56 @@ async def monitor_history(refresh: bool = False):
         None,
     )
 
-    # 仅为当前活跃任务补充训练参数；终态任务由 history 列表负责展示。
+    # 仅为当前活跃任务补充训练参数与进度摘要；终态任务由 history 列表负责展示。
     if running:
-        record = await asyncio.to_thread(find_run_record_by_task_id, running.get("id", ""))
+        running = dict(running)
+        task_id = running.get("id", "")
+        record = await asyncio.to_thread(find_run_record_by_task_id, task_id)
         train_config = await asyncio.to_thread(read_run_config, record["run_path"]) if record else {}
-        running["name"] = train_config.get("output_name", "")
-        running["model"] = train_config.get("pretrained_model_name_or_path", "")
-        running["lr"] = train_config.get("learning_rate", "?")
-        running["dim"] = train_config.get("network_dim", "?")
-        running["epochs"] = train_config.get("max_train_epochs", "?")
+        summary = summarize_run_config(train_config, record)
+        running["name"] = train_config.get("output_name") or (Path(record["run_path"]).name if record else "")
+        running["model"] = summary["model"]
+        running["lr"] = summary["lr"]
+        running["dim"] = summary["dim"]
+        running["alpha"] = summary["alpha"]
+        running["epochs"] = summary["epochs"]
+        running["steps"] = summary["steps"]
+        running["duration_mode"] = summary["duration_mode"]
+        running["dataset"] = summary["dataset"]
+        running["profile_id"] = summary["profile_id"]
+        running["profile_label"] = summary["profile_label"]
+        running["network"] = summary["network"]
+        running["optimizer"] = summary["optimizer"]
         running["run_dir"] = record["run_dir"] if record else ""
         running["artifact_dir"] = record["artifact_dir"] if record else train_config.get("output_dir", "")
-        running["artifact_available"] = bool(record and record["artifact_available"])
+        running["artifact_available"] = bool(record["artifact_available"]) if record else True
         running["artifact_external"] = bool(record and record["artifact_external"])
         running["preview_enabled"] = record["preview_enabled"] if record else None
-        running["dataset"] = train_config.get("train_data_dir", "")
+        started_raw = (record.get("created_at") if record else None) or running.get("created_at") or ""
+        if started_raw:
+            try:
+                started_dt = datetime.fromisoformat(str(started_raw))
+                if started_dt.tzinfo is not None:
+                    started_dt = started_dt.astimezone()
+                running["time"] = started_dt.strftime("%Y-%m-%d %H:%M")
+            except ValueError:
+                running["time"] = ""
+        else:
+            running["time"] = ""
+        progress = task_monitor.latest_progress(task_id) if task_id else {}
+        if not progress and record and running.get("status") == "RUNNING":
+            try:
+                progress = await asyncio.to_thread(
+                    read_run_log_progress,
+                    Path(record["run_path"]),
+                    200,
+                    task_monitor.live_log(task_id),
+                )
+            except OSError:
+                progress = {}
+        for key in ("step", "total_steps", "percent", "epoch", "elapsed", "eta"):
+            if key in progress and progress[key] is not None:
+                running[key] = progress[key]
     return {"status": "success", "data": {"running": running, "history": history}}
 
 
