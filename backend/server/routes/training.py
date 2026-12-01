@@ -405,10 +405,6 @@ async def update_dataset_repeat(request: Request):
         )
     finally:
         tm.end_dataset_mutation()
-        # worker 已结束；取消请求也可能完成改名，统一清除目录缓存。
-        from backend.server.routes.system import invalidate_files_cache
-
-        invalidate_files_cache()
     return APIResponseSuccess(data=result)
 
 

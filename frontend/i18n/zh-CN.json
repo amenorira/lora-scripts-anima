@@ -2581,6 +2581,7 @@
 		"emptyParameterPreview": "暂无可预览的参数",
 		"create": "创建",
 		"pickerNewFolder": "新建文件夹",
+		"pickerRefresh": "刷新",
 		"pickerNewFolderPlaceholder": "输入文件夹名称…",
 		"pickerMkdirDone": "已创建文件夹 {name}",
 		"pickerMkdirFailed": "创建文件夹失败",

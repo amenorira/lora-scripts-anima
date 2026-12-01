@@ -2581,6 +2581,7 @@
 		"emptyParameterPreview": "No parameters to preview",
 		"create": "Create",
 		"pickerNewFolder": "New folder",
+		"pickerRefresh": "Refresh",
 		"pickerNewFolderPlaceholder": "Folder name…",
 		"pickerMkdirDone": "Created folder {name}",
 		"pickerMkdirFailed": "Failed to create folder",

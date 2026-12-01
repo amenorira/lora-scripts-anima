@@ -2581,6 +2581,7 @@
 		"emptyParameterPreview": "プレビューできるパラメータがありません",
 		"create": "作成",
 		"pickerNewFolder": "新規フォルダ",
+		"pickerRefresh": "更新",
 		"pickerNewFolderPlaceholder": "フォルダ名を入力…",
 		"pickerMkdirDone": "フォルダ {name} を作成しました",
 		"pickerMkdirFailed": "フォルダを作成できませんでした",

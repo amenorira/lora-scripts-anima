@@ -15,6 +15,8 @@ window.trainingFilePicker = {
   _pickerMkdirOpen: false,
   _pickerMkdirName: '',
   _pickerMkdirBusy: false,
+  pickerRefreshFeedback: false,
+  _pickerRefreshFeedbackTimer: null,
   _invalidateTrainingPickers() {
     this._nativePickerRequestSeq++;
     this.closeFilePickerModal();
@@ -99,10 +101,22 @@ window.trainingFilePicker = {
     this._pickerMkdirOpen = false;
     this._pickerMkdirName = '';
     this._pickerMkdirBusy = false;
+    if (this._pickerRefreshFeedbackTimer != null && typeof clearTimeout === 'function') {
+      clearTimeout(this._pickerRefreshFeedbackTimer);
+    }
+    this._pickerRefreshFeedbackTimer = null;
+    this.pickerRefreshFeedback = false;
+  },
+
+  refreshFilePicker() {
+    if (!this.showFilePickerModalFlag || !this._pickerKind || this._pickerLoading || this._pickerMkdirBusy) return;
+    this._showRefreshFeedback?.('picker');
+    return this._refreshPickerList();
   },
 
   retryFilePicker() {
-    if (this._pickerKey && this._pickerRole) this.builtinFilePicker(this._pickerKey, this._pickerRole, this._pickerTarget);
+    if (this.showFilePickerModalFlag && this._pickerKind) return this._refreshPickerList();
+    if (this._pickerKey && this._pickerRole) return this.builtinFilePicker(this._pickerKey, this._pickerRole, this._pickerTarget);
   },
 
   // 与后端 get_files 的扫描根目录保持一致，用于弹窗上下文显示与子目录分组

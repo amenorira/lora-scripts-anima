@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.server.routes import training as training_routes
-from backend.server.routes import system as system_routes
 from backend.training.datasets.dataset_repeat import (
     DatasetRepeatError,
     apply_subset_repeats,
@@ -127,10 +126,8 @@ class DatasetRepeatRouteTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.train = Path(self.tmp.name) / "train"
         (self.train / "5_cat").mkdir(parents=True)
-        system_routes._files_cache.clear()
 
     def tearDown(self):
-        system_routes._files_cache.clear()
         self.tmp.cleanup()
 
     def test_cancelled_request_keeps_mutation_slot_until_rename_finishes(self):
@@ -159,10 +156,8 @@ class DatasetRepeatRouteTests(unittest.TestCase):
             self.assertIsNotNone(reservation)
             training_routes.tm.release_reserved(reservation)
 
-        with patch.object(training_routes, "apply_subset_repeats", side_effect=slow_rename), \
-                patch.object(system_routes, "invalidate_files_cache") as invalidate:
+        with patch.object(training_routes, "apply_subset_repeats", side_effect=slow_rename):
             asyncio.run(exercise())
-        invalidate.assert_called_once()
 
 
 if __name__ == "__main__":

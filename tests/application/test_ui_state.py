@@ -37,7 +37,6 @@ class UiStateBackendTests(unittest.TestCase):
         self.train_dir.mkdir(parents=True, exist_ok=True)
 
         ui_state.clear_cache()
-        system_routes.invalidate_files_cache()
 
         self._config_patch = patch.object(constants, "CONFIG_DIR", self.config_dir)
         self._config_patch.start()

@@ -955,10 +955,8 @@ async def delete_output_artifacts(request: Request):
         if deleted:
             from backend.monitor.artifacts import _previews_cache, _previews_cache_lock
             from backend.monitor.history import invalidate_history_cache
-            from backend.server.routes.system import invalidate_files_cache
 
             invalidate_history_cache()
-            invalidate_files_cache()
             with _previews_cache_lock:
                 _previews_cache.clear()
 
