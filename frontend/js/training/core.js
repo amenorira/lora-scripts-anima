@@ -667,38 +667,42 @@ window.trainingCoreMixin = {
     return toggleKey ? [key, toggleKey] : [key];
   },
 
+  _takeTrainingUndo(readValue, replaceValue) {
+    const current = JSON.stringify(readValue(this.form));
+    for (let i = this.formHistoryIdx - 1; i >= 0; i--) {
+      const value = readValue(this.formHistory[i]);
+      if (JSON.stringify(value) === current) continue;
+      // Consume only this control's changes. Other controls keep their history,
+      // and new edits can still append to the current end of the shared list.
+      this.formHistory = this.formHistory.map((entry, index) =>
+        index > i ? replaceValue(entry, value) : entry);
+      return { value };
+    }
+    return null;
+  },
+
   undoField(key) {
     if (this.formHistoryIdx <= 0) return;
     const keys = this._fieldControlKeys(key);
     // A toggled input is one control: restore its text and enabled state together.
-    for (let i = this.formHistoryIdx - 1; i >= 0; i--) {
-      const entry = this.formHistory[i];
-      if (keys.some(fieldKey => fieldKey in entry && entry[fieldKey] !== this.form[fieldKey])) {
-        keys.forEach(fieldKey => {
-          if (!(fieldKey in entry)) return;
-          if (fieldKey === 'optimizer_type') this._switchOptimizer(entry[fieldKey]);
-          else {
-            this.form[fieldKey] = entry[fieldKey];
-            this._setFieldSource(fieldKey, 'user');
-          }
-        });
-        this._persistProfileFieldSources();
-        this.formHistoryIdx = i;
-        this.updateToml();
-        return;
-      }
-    }
-    // No different value found → restore to default
+    const previous = this._takeTrainingUndo(
+      state => Object.fromEntries(keys.filter(fieldKey => fieldKey in state).map(fieldKey => [fieldKey, state[fieldKey]])),
+      (state, value) => ({ ...state, ...value }),
+    );
+    // No earlier change remains for this control.
+    if (!previous) return;
     keys.forEach(fieldKey => {
-      const def = this._currentEffectiveFieldDefault(fieldKey);
-      if (fieldKey === 'optimizer_type') this._switchOptimizer(def !== undefined ? def : '');
+      if (!(fieldKey in previous.value)) return;
+      const value = previous.value[fieldKey];
+      if (fieldKey === 'optimizer_type') this._switchOptimizer(value);
       else {
-        this.form[fieldKey] = def !== undefined ? def : '';
+        this.form[fieldKey] = value;
         this._setFieldSource(fieldKey, 'user');
       }
     });
     this._persistProfileFieldSources();
     this.updateToml();
+    this._refreshTrainingFieldPreviews(key);
   },
 
   _defaultLrTimescale() {

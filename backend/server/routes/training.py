@@ -71,13 +71,18 @@ async def training_prompt_tags(request: Request):
 
 
 @router.post("/training/crop-preview")
-async def training_crop_preview(request: Request):
-    from backend.training.datasets.crop_preview import inspect_crops
+async def training_crop_preview(request: Request, validate: bool = False):
+    from backend.training.datasets.crop_preview import inspect_crops, validate_crops
 
     payload, error = await _read_json_object(request, with_error_code=True)
     if error is not None:
         return error
     try:
+        if validate:
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, str):
+                session_id = ""
+            return APIResponseSuccess(data=await asyncio.to_thread(validate_crops, session_id))
         return APIResponseSuccess(data=await asyncio.to_thread(inspect_crops, payload))
     except (StepEstimateError, Krea2ResolutionError, CropPreviewError) as exc:
         return APIResponseFail(

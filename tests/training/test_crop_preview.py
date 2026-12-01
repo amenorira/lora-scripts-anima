@@ -3,14 +3,16 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 from PIL import Image
 
 from backend.training.datasets import crop_preview
-from backend.training.datasets.crop_preview import _display_name, inspect_crops, resolve_preview_image
+from backend.training.datasets.crop_preview import _display_name, inspect_crops, resolve_preview_image, validate_crops
 
 
 class CropPreviewTests(unittest.TestCase):
@@ -48,10 +50,16 @@ class CropPreviewTests(unittest.TestCase):
                     min_bucket_reso=64, max_bucket_reso=512))
                 self.assertEqual(len(result['items']), 7)
                 self.assertEqual({Path(i['name']).name for i in result['items'] if 'error' in i},
-                                 {'broken.png', 'truncated.png', 'no_pixels.png', 'truncated.jpg'})
+                                 {'broken.png'})
+                by_id = {item['id']: item for item in result['items']}
+                validation = validate_crops(result['session_id'])
+                self.assertEqual(validation['session_id'], result['session_id'])
+                self.assertEqual({Path(by_id[error['id']]['name']).name for error in validation['errors']},
+                                 {'truncated.png', 'no_pixels.png', 'truncated.jpg'})
+                for error in validation['errors']:
+                    by_id[error['id']].update(error)
                 for item in result['items']:
                     if 'error' in item:
-                        self.assertNotIn('thumb', item)
                         continue
                     rw, rh = item['resized']
                     bw, bh = item['bucket']
@@ -160,7 +168,7 @@ class CropPreviewTests(unittest.TestCase):
                     external_img.resolve(),
                 )
 
-    def test_inspect_crops_decodes_images_concurrently_and_preserves_order(self):
+    def test_geometry_does_not_decode_and_validation_runs_concurrently(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subset = root / '1_batch'
@@ -189,7 +197,7 @@ class CropPreviewTests(unittest.TestCase):
                     with lock:
                         active -= 1
 
-            with patch.object(crop_preview, '_decoded_image_size', side_effect=tracked_decode):
+            with patch.object(Image.Image, 'load', side_effect=AssertionError('Geometry decoded pixels')):
                 result = inspect_crops(dict(
                     train_data_dir=str(root),
                     resolution='256,256',
@@ -199,9 +207,65 @@ class CropPreviewTests(unittest.TestCase):
                     max_bucket_reso=512,
                 ))
 
+            self.assertTrue(all('error' not in item for item in result['items']))
+            with patch.object(crop_preview, '_decoded_image_size', side_effect=tracked_decode):
+                self.assertEqual(validate_crops(result['session_id'])['errors'], [])
             self.assertGreaterEqual(peak, 2)
             self.assertEqual([item['id'] for item in result['items']], ['0', '1', '2', '3'])
             self.assertEqual(
                 [item['name'] for item in result['items']],
                 ['1_batch/img_00.png', '1_batch/img_01.png', '1_batch/img_02.png', '1_batch/img_03.png'],
             )
+
+    def test_validation_reuses_success_and_rechecks_modified_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subset = root / '1_subject'
+            subset.mkdir()
+            path = subset / 'image.png'
+            Image.new('RGB', (256, 256)).save(path)
+            result = inspect_crops(dict(train_data_dir=str(root), resolution='256,256'))
+            with patch.object(crop_preview, 'open_preview_source', wraps=crop_preview.open_preview_source) as opened:
+                self.assertEqual(validate_crops(result['session_id'])['errors'], [])
+                self.assertEqual(validate_crops(result['session_id'])['errors'], [])
+                self.assertEqual(opened.call_count, 1)
+                path.write_bytes(b'not an image')
+                errors = validate_crops(result['session_id'])['errors']
+                self.assertEqual([error['id'] for error in errors], [result['items'][0]['id']])
+                self.assertTrue(errors[0]['error'])
+                self.assertEqual(opened.call_count, 2)
+
+    def test_validation_requires_live_discovery_session(self):
+        with self.assertRaisesRegex(ValueError, 'Crop preview session expired'):
+            validate_crops('not-a-discovery-session')
+        with patch.object(crop_preview, '_sessions', {'expired': (0, {'0': Path('unopened.png')})}), \
+                patch.object(crop_preview.time, 'monotonic', return_value=86401), \
+                patch.object(crop_preview, 'open_preview_source') as opened:
+            with self.assertRaisesRegex(ValueError, 'Crop preview session expired'):
+                validate_crops('expired')
+            opened.assert_not_called()
+
+
+class CropPreviewRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_validation_returns_only_selected_session_errors(self):
+        from backend.server.routes.training import training_crop_preview
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'broken.png'
+            path.write_bytes(b'not an image')
+            sessions = {
+                'selected': (time.monotonic(), {'selected-image': path}),
+                'other': (time.monotonic(), {'other-image': path}),
+            }
+            with patch.object(crop_preview, '_sessions', sessions):
+                result = await training_crop_preview(
+                    SimpleNamespace(json=AsyncMock(return_value={'session_id': 'selected'})), validate=True,
+                )
+                self.assertEqual(result.status, 'success')
+                self.assertEqual(result.data['session_id'], 'selected')
+                self.assertEqual([error['id'] for error in result.data['errors']], ['selected-image'])
+                expired = await training_crop_preview(
+                    SimpleNamespace(json=AsyncMock(return_value={'session_id': 'missing'})), validate=True,
+                )
+                self.assertEqual(expired.status, 'fail')
+                self.assertEqual(expired.message, 'Crop preview session expired')

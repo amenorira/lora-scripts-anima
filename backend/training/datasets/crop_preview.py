@@ -55,6 +55,14 @@ def _krea_selector_class():
 
 
 @lru_cache(maxsize=16384)
+def _header_image_size(source: Path, _mtime_ns: int, _size: int) -> tuple[int, int]:
+    # Geometry needs only container dimensions; validate pixels separately so
+    # displaying a large dataset does not wait for every image to decode.
+    with open_preview_source(source) as image:
+        return image.size
+
+
+@lru_cache(maxsize=16384)
 def _decoded_image_size(source: Path, _mtime_ns: int, _size: int) -> tuple[int, int]:
     # Both trainers decode pixels without EXIF rotation or a separate container check.
     with open_preview_source(source) as image:
@@ -66,8 +74,34 @@ def _probe_image_source(path: Path) -> tuple[Path, os.stat_result, tuple[int, in
     # Authorize only the discovered image, retaining its logical name for grouping.
     source = path.resolve(strict=True)
     stat = source.stat()
-    original = _decoded_image_size(source, stat.st_mtime_ns, stat.st_size)
+    original = _header_image_size(source, stat.st_mtime_ns, stat.st_size)
     return source, stat, original
+
+
+def validate_crops(session_id: str) -> dict:
+    """Decode the already discovered images after the geometry is displayed."""
+    with _lock:
+        entry = _sessions.get(session_id)
+        if entry is None or time.monotonic() - entry[0] > 86400:
+            _sessions.pop(session_id, None)
+            raise ValueError("Crop preview session expired")
+        paths = list(entry[1].items())
+
+    def validate(record):
+        image_id, source = record
+        try:
+            stat = source.stat()
+            _decoded_image_size(source, stat.st_mtime_ns, stat.st_size)
+        except (OSError, SyntaxError, Image.DecompressionBombError, ValueError, AssertionError, ZeroDivisionError) as exc:
+            return {"id": image_id, "error": str(exc)}
+        return None
+
+    if len(paths) < 2:
+        errors = [error for record in paths if (error := validate(record)) is not None]
+    else:
+        with ThreadPoolExecutor(max_workers=min(_DECODE_WORKERS, len(paths))) as executor:
+            errors = [error for error in executor.map(validate, paths) if error is not None]
+    return {"session_id": session_id, "errors": errors}
 
 
 def _display_name(path: Path, root: Path, logical_root: Path, is_reg: bool) -> str:

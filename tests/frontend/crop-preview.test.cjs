@@ -22,6 +22,86 @@ function app(fetch, dictionary = null, localStorage = undefined) {
 }
 const sample = {id:'0',name:'a"<.png',sample_count:5,original:[300,200],bucket:[128,128],resized:[192,128],crop:[32/192,0,128/192,1],crop_percent:100/3,scale:.64,thumb:'/thumb',preview:'/preview'};
 
+function configureDataset(a) {
+  a.form = { model_train_type: 'anima-lora' };
+  a._trainingDatasetPayload = () => ({ train_data_dir: '/data' });
+}
+
+test('geometry appears before pixel checks, which update existing filters and cancel an unreadable detail', async () => {
+  const validation = deferred(), started = deferred(), frame = deferred();
+  const a = app(async (url, options) => {
+    if (url.endsWith('?validate=true')) {
+      assert.equal(JSON.parse(options.body).session_id, 'session');
+      started.resolve();
+      return validation.promise;
+    }
+    return response({ session_id: 'session', items: [{ ...sample }, { ...sample, id: '1' }], random_crop: false });
+  });
+  configureDataset(a);
+  const opening = a.openCropPreview();
+  await started.promise;
+  assert.equal(a.cropPreviewLoading, false);
+  assert.equal(a.cropPreviewView.items.length, 2);
+  assert.equal(a.cropPreviewStats.totals.count, 2);
+  a.prepareCropPreviewFrame = () => frame.promise;
+  a.document.getElementById = id => id === 'crop-image-1' ? { querySelector: () => null } : null;
+  const focusing = a.focusCropPreview(a.cropPreviewItems[1]);
+  validation.resolve(response({ errors: [{ id: '1', error: 'broken pixels' }] }));
+  await opening;
+  frame.resolve(null);
+  await focusing;
+  assert.equal(a.cropPreviewFocusOpen, false);
+  assert.equal(a._cropFocusRequested, null);
+  assert.equal(a.cropPreviewStats.totals.count, 1);
+  assert.equal(a.cropPreviewStats.errors, 1);
+  a.setCropPreviewFilter('errors');
+  assert.deepEqual(Array.from(a.cropPreviewView.items, item => item.id), ['1']);
+  assert.equal(a.cropPreviewItems[1].thumb, undefined);
+});
+
+test('pixel checks from a closed preview cannot change the reopened preview', async () => {
+  const checks = [deferred(), deferred()], started = [deferred(), deferred()];
+  let openingIndex = 0, validationIndex = 0;
+  const a = app(async url => {
+    if (url.endsWith('?validate=true')) {
+      const index = validationIndex++;
+      started[index].resolve();
+      return checks[index].promise;
+    }
+    return response({ session_id: String(openingIndex++), items: [{ ...sample }], random_crop: false });
+  });
+  configureDataset(a);
+  const first = a.openCropPreview();
+  await started[0].promise;
+  a.closeCropPreview();
+  const second = a.openCropPreview();
+  await started[1].promise;
+  checks[0].resolve(response({ errors: [{ id: '0', error: 'stale error' }] }));
+  await first;
+  assert.equal(a.cropPreviewItems[0].error, undefined);
+  assert.equal(a.cropPreviewError, '');
+  checks[1].resolve(response({ errors: [] }));
+  await second;
+  assert.equal(a.cropPreviewStats.errors, 0);
+});
+
+test('pixel check failures use the existing crop error and retry flow', async () => {
+  for (const failure of ['network', 'session']) {
+    const a = app(async url => {
+      if (url.endsWith('?validate=true')) {
+        if (failure === 'network') throw new Error('connection lost');
+        return { ok: true, json: async () => ({ status: 'fail', message: 'session expired' }) };
+      }
+      return response({ session_id: 'session', items: [{ ...sample }], random_crop: false });
+    });
+    configureDataset(a);
+    await a.openCropPreview();
+    assert.equal(a.cropPreviewLoading, false);
+    assert.equal(a.cropPreviewError, 'cropPreview.failed');
+    assert.equal(a.cropPreviewView.items.length, 1);
+  }
+});
+
 
 test('two navigation steps while decoding advance twice without showing a stale frame', async () => {
   const a = app();

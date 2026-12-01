@@ -513,12 +513,6 @@ window.trainingFieldRelations = {
     if (['timestep_sampling', 'weighting_scheme'].includes(key)) {
       this._refreshSubsetTimestepEditor();
     }
-    if (this.timestepPreviewOpen && [
-      'timestep_sampling', 'sigmoid_scale', 'discrete_flow_shift', 'weighting_scheme',
-      'logit_mean', 'logit_std', 'timestep_cutoff', 'timestep_uniform_ratio', 'mode_scale', 'resolution', 'min_timestep', 'max_timestep', 'preserve_distribution_shape'
-    ].includes(key)) {
-      this.refreshTimestepPreview();
-    }
     if (key === 'cache_latents_to_disk' && oldVal !== true && value === true) {
       this.form.cache_latents = true;
       this._setFieldSource('cache_latents', 'auto');
@@ -619,7 +613,13 @@ window.trainingFieldRelations = {
     }
   },
 
-  _refreshTrainingFieldUi(key) {
+  _refreshTrainingFieldPreviews(key) {
+    if (this.timestepPreviewOpen && [
+      'timestep_sampling', 'sigmoid_scale', 'discrete_flow_shift', 'weighting_scheme',
+      'logit_mean', 'logit_std', 'timestep_cutoff', 'timestep_uniform_ratio', 'mode_scale', 'resolution', 'min_timestep', 'max_timestep', 'preserve_distribution_shape'
+    ].includes(key)) {
+      this.refreshTimestepPreview();
+    }
     if (this.lrPreviewOpen && [
       'model_train_type', 'optimizer_type', 'learning_rate', 'unet_lr', 'text_encoder_lr',
       'lr_scheduler', 'lr_warmup_steps', 'lr_scheduler_num_cycles', 'lr_scheduler_power',
@@ -631,7 +631,10 @@ window.trainingFieldRelations = {
     ].includes(key)) {
       this.refreshLrPreview();
     }
+  },
 
+  _refreshTrainingFieldUi(key) {
+    this._refreshTrainingFieldPreviews(key);
     // The error node is reactive; rebuilding the form here would replace the
     // focused input after its first corrected keystroke.
     if (this.formErrors && this.formErrors[key]) {
