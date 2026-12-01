@@ -87,6 +87,12 @@ _PREVIEWS_CACHE_TTL = 5.0
 _PREVIEWS_CACHE_MAX_RUNS = 8
 
 
+def invalidate_previews_cache() -> None:
+    """Drop preview listings after output mutations, using the cache's own lock."""
+    with _previews_cache_lock:
+        _previews_cache.clear()
+
+
 def _store_previews(cache_key: str, result: list[dict], metadata_version: str) -> None:
     with _previews_cache_lock:
         _previews_cache[cache_key] = (time.time(), metadata_version, result)

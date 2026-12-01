@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.monitor import routes, run_registry
+from backend.monitor import artifacts, output_deletion, routes, run_registry
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
 
 
@@ -239,7 +239,7 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
             files.append(name)
 
         with patch.object(routes.tm, "training_dump", return_value=[]), \
-             patch.object(routes, "load_run_record", wraps=routes.load_run_record) as spy_load:
+             patch.object(output_deletion, "load_run_record", wraps=output_deletion.load_run_record) as spy_load:
             resp = self.client.post(
                 "/api/monitor/outputs/delete",
                 json={"run_dir": "output/batch_demo", "files": files},
@@ -293,6 +293,44 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
                 json={"run_dir": "output/../outside", "files": ["a.safetensors"]},
             )
         self.assertEqual(resp.status_code, 404)
+
+    def test_delete_request_validation_preserves_error_contract(self):
+        cases = [
+            ([], "Invalid request body", "invalidJson"),
+            ({"files": []}, "run_dir is required", "monitorRunNotFound"),
+            ({"run_dir": "   ", "files": ["a"]}, "run_dir is required", "monitorRunNotFound"),
+            ({"run_dir": "output/demo", "files": "a"}, "files must be a non-empty list", "monitorInvalidPath"),
+            ({"run_dir": "output/demo", "files": []}, "files must be a non-empty list", "monitorInvalidPath"),
+        ]
+        for body, message, code in cases:
+            with self.subTest(body=body):
+                response = self.client.post("/api/monitor/outputs/delete", json=body)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"status": "error", "message": message, "error_code": code})
+        response = self.client.post("/api/monitor/outputs/delete", content="{")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {
+            "status": "error", "message": "Invalid JSON body", "error_code": "invalidJson",
+        })
+
+    def test_delete_invalidates_cached_previews(self):
+        _run, art = self._make_run("cached_demo")
+        sample = art / "sample"
+        sample.mkdir()
+        first = sample / "demo_e000001_00_20261128000000.png"
+        keep = sample / "demo_e000002_00_20261128000001.png"
+        first.write_bytes(b"first")
+        keep.write_bytes(b"keep")
+        previews = artifacts.newest_previews(str(art), run_dir="output/cached_demo")
+        self.assertEqual(len(previews), 2)
+
+        with patch.object(routes.tm, "training_dump", return_value=[]):
+            response = self.client.post("/api/monitor/outputs/delete", json={
+                "run_dir": "output/cached_demo", "files": ["sample/" + first.name],
+            })
+        self.assertEqual(response.status_code, 200)
+        previews = artifacts.newest_previews(str(art), run_dir="output/cached_demo")
+        self.assertEqual([preview["name"] for preview in previews], [keep.name])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadGlobalFrontend, loadFrontend, composeMixins, createMemoryStorage, response, deferred, readRepo } = require('./helpers.cjs');
+const { loadGlobalFrontend, loadFrontend, composeMixins, createMemoryStorage, response, deferred, readRepo, readAppStyles } = require('./helpers.cjs');
 
 global.localStorage = createMemoryStorage();
 const zhDict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
@@ -3003,7 +3003,7 @@ test('narrow scatter and early charts flip +20% threshold label left or dodge to
 });
 
 test('CSS hides .m-dd-inline-ctl[hidden] and .m-dd-leg[hidden] so inline-flex does not override the hidden attribute', () => {
-  const css = readRepo('frontend/css/app.css');
+  const css = readAppStyles();
   assert.match(css, /\.m-dd-inline-ctl\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
   assert.match(css, /\.m-dd-leg\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
 });
@@ -3400,7 +3400,7 @@ test('status distribution card labels use bounce marquee without ellipsis and an
   assert.ok(loopMarqueeCss.includes('.loop-marquee.is-bouncing .loop-marquee-text { padding-left:var(--loop-marquee-gutter-left, 8px); padding-right:var(--loop-marquee-gutter-right, 6px); }'));
   assert.ok(loopMarqueeCss.includes('.loop-marquee.is-bouncing.is-overflowing { mask-image:linear-gradient(to right,transparent,#000 var(--loop-marquee-gutter-left, 8px),#000 calc(100% - var(--loop-marquee-gutter-right, 6px)),transparent); }'));
 
-  const appCss = readRepo('frontend/css/app.css');
+  const appCss = readAppStyles();
   assert.ok(appCss.includes('gap: 4px 6px; padding: 7px 10px;'));
   assert.ok(appCss.includes('.m-dd-status-name-marquee { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; --loop-marquee-gutter-left: 6px; }'));
   assert.ok(!appCss.includes('.m-dd-status-name-marquee.loop-marquee'));

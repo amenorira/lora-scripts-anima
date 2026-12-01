@@ -1,0 +1,135 @@
+
+/* ═══════════════════════════════════════════════════════════
+   Home Hero — large logo, typography-led identity page
+   ═══════════════════════════════════════════════════════════ */
+.home-hero {
+  max-width: 620px;
+  margin: 12vh auto 0;
+  padding: 0 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.home-hero-title {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--text-primary);
+  line-height: 1.2;
+  margin: 0 0 12px;
+}
+
+.home-hero-subtitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  letter-spacing: 0.1px;
+  margin-bottom: 28px;
+}
+
+.home-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-bottom: 36px;
+  user-select: text;
+}
+.home-hero-meta-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.home-hero-meta-k {
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+.home-hero-meta-v {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+
+/* Author + GitHub link row */
+.home-hero-author {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.home-hero-author-k {
+  color: var(--text-tertiary);
+  font-weight: 500;
+}
+.home-hero-author-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+  transition: opacity 0.15s ease;
+}
+.home-hero-author-link:hover { text-decoration: underline; opacity: 0.85; }
+.home-hero-author-link:focus-visible {
+  border-radius: var(--radius-control);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.home-hero-author-sep {
+  color: var(--text-tertiary);
+  margin: 0 2px;
+  user-select: none;
+}
+
+/* Shields-style badges */
+.home-hero-badges {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.home-badge {
+  display: inline-flex;
+  align-items: stretch;
+  height: 22px;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  font-family: 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  letter-spacing: 0.2px;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+.home-badge:hover { filter: brightness(1.08); }
+.home-badge:active { transform: translateY(1px); }
+.home-badge:focus-visible {
+  border-radius: var(--radius-control);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.home-badge-l {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: #555555;
+  color: #ffffff;
+}
+.home-badge-v {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  color: #ffffff;
+}
+.home-badge-v-license { background: #267806; }   /* green */
+.home-badge-v-release { background: #7a3fc4; }   /* purple */

@@ -1,0 +1,24 @@
+
+/* ── Training form width constraint (left-aligned workbench column) ── */
+.train-tab-card {
+  max-width: var(--train-workbench, 780px);
+  min-width: 0;
+  margin: 0 auto 24px;
+}
+#trainForm {
+  max-width: var(--train-workbench, 780px);
+  min-width: 0;
+  margin: 0 auto;
+}
+
+/* Keep the form inside the available work area when the TOML panel is open. */
+@media (max-width: 1350px) {
+  .train-tab-card,
+  #trainForm { min-width: 0; }
+}
+
+/* ── Responsive ──────────────────────────────────────────── */
+/* Wide screens: let the TOML preview panel grow */
+@media (min-width: 1600px) {
+  :root { --panel-w: clamp(380px, 34vw, 580px); }
+}

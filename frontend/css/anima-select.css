@@ -1,0 +1,237 @@
+
+/* ================================================================
+   Anima Custom Select — 2026-style dropdown
+   Replaces native <select> with a polished custom component
+   ================================================================ */
+
+/* ── Wrapper ─────────────────────────────────────────────── */
+.anima-select {
+  position: relative;
+  width: 100%;
+  font-size: 13px;
+  font-family: var(--font-sans);
+  user-select: none;
+}
+
+/* ── Trigger button ──────────────────────────────────────── */
+.anima-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px 7px 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out),
+              background var(--duration-fast) var(--ease-out);
+  text-align: left;
+  line-height: 1.4;
+}
+
+.anima-select-trigger:hover {
+  border-color: var(--text-tertiary);
+  background: var(--bg-input-hover);
+}
+
+.anima-select-trigger:focus-visible,
+.anima-select-trigger.focused,
+.anima-select-trigger[aria-expanded="true"] {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.anima-select-trigger-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Chevron ─────────────────────────────────────────────── */
+.anima-select-chevron {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.anima-select-chevron.open {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+/* ── Dropdown Menu ───────────────────────────────────────── */
+.anima-select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  min-width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+  z-index: 9998;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+/* 菜单动效统一定义于 motion.css。 */
+.anima-select-menu-positioned { visibility: visible; }
+
+.anima-select-menu-described {
+  left: auto;
+  width: min(320px, calc(100vw - 16px));
+}
+/* JS 打开时切换为 fixed 锚定到触发器，避免被 overflow:hidden 祖先裁剪 */
+.anima-select-menu[style*="position: fixed"] {
+  z-index: 10001;
+  min-width: 0;
+}
+/* Scrollable options area */
+.anima-select-menu-scroll {
+  max-height: min(520px, calc(100vh - 24px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  /* 菜单内滚到边界时不连带滚动页面。 */
+  overscroll-behavior: contain;
+}
+
+/* ── Option group ────────────────────────────────────────── */
+.anima-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.anima-select-group + .anima-select-group {
+  margin-top: 10px;
+}
+
+.anima-select-group-label {
+  position: sticky;
+  top: -6px;
+  z-index: 1;
+  margin-bottom: 3px;
+  padding: 6px 10px;
+  background: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+/* First group label doesn't need top padding if no previous group */
+.anima-select-group:first-child .anima-select-group-label {
+  padding-top: 6px;
+}
+
+/* ── Option item ─────────────────────────────────────────── */
+.anima-select-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out),
+              border-color var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out);
+  min-width: 0;
+}
+
+.anima-select-option-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.anima-select-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.anima-select-option-desc {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.anima-select-option:hover,
+.anima-select-option.kb-active {
+  background: var(--hover-overlay);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.anima-select-option[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.anima-select-option.active {
+  background: color-mix(in srgb, var(--accent) 15%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-default));
+  color: var(--text-primary);
+}
+
+.anima-select-option.active .anima-select-option-label {
+  font-weight: 700;
+}
+
+.anima-select-option.active .anima-select-option-desc {
+  color: var(--text-secondary);
+}
+
+/* ── Checkmark ───────────────────────────────────────────── */
+.anima-select-check {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+/* ── Menu scrollbar ──────────────────────────────────────── */
+.anima-select-menu-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.anima-select-menu-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-input);
+  border-radius: 2px;
+}
+
+.anima-select-menu-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}

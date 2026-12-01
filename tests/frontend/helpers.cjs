@@ -7,6 +7,17 @@ const ROOT = path.join(__dirname, '../..');
 const readRepo = name => fs.readFileSync(path.join(ROOT, name), 'utf8');
 const readFrontend = name => readRepo(`frontend/js/${name.replace(/\.js$/, '')}.js`);
 
+// Follow the production entry's application CSS order, without adding theme or tool overrides.
+function readAppStyles() {
+  const styles = Array.from(readRepo('frontend/index.html').matchAll(
+    /<link\s+rel="stylesheet"\s+href="anima-ui\/css\/([^"]+)"/g,
+  ), match => match[1]);
+  const start = styles.indexOf('app.css');
+  const end = styles.findIndex(name => name.startsWith('themes/'));
+  if (start < 0 || end <= start) throw new Error('Application styles must precede themes in index.html');
+  return styles.slice(start, end).map(name => readRepo(`frontend/css/${name}`)).join('');
+}
+
 let fieldSections;
 function trainingFieldSections() {
   const executable = path.join(ROOT, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -100,4 +111,4 @@ function composeMixins(...sources) {
   return app;
 }
 
-module.exports = { TRAINING_CORE_SCRIPTS, ROOT, readRepo, readFrontend, loadFrontend, loadTagEditor, loadGlobalFrontend, createMemoryStorage, response, deferred, composeMixins, trainingFieldSections };
+module.exports = { TRAINING_CORE_SCRIPTS, ROOT, readRepo, readFrontend, readAppStyles, loadFrontend, loadTagEditor, loadGlobalFrontend, createMemoryStorage, response, deferred, composeMixins, trainingFieldSections };
