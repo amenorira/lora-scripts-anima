@@ -45,20 +45,19 @@ window.monitorHistoryRenderMixin = {
       ? (this._formatMonitorDuration ? this._formatMonitorDuration(etaRaw) : String(etaRaw))
       : '';
 
-    const timingParts = [];
+    let elapsedDisplay = '';
+    let etaDisplay = '';
     if (elapsedText && elapsedText !== '—') {
-      timingParts.push(t('elapsed') + ' ' + elapsedText);
-      if (etaText && etaText !== '—') timingParts.push(t('estimatedRemaining') + ' ' + etaText);
+      elapsedDisplay = t('elapsed') + ' ' + elapsedText;
+      if (etaText && etaText !== '—') etaDisplay = t('estimatedRemaining') + ' ' + etaText;
     } else if (r?.time) {
-      timingParts.push(String(r.time));
+      elapsedDisplay = String(r.time);
     }
 
     const stepsMode = r?.duration_mode === 'steps' || (!(Number(r?.epochs) > 0) && Number(r?.steps) > 0);
     const epochRaw = pick('epoch');
-    let progressLabel;
     let progressValue;
     if (hasProgress) {
-      progressLabel = t('overallProgress') + ' (' + percentText + ')';
       if (stepsMode) {
         progressValue = step + ' / ' + (totalSteps || r?.steps || '—');
       } else if (epochRaw != null && String(epochRaw).trim() !== '') {
@@ -76,9 +75,10 @@ window.monitorHistoryRenderMixin = {
         progressValue = percentText;
       }
     } else {
-      progressLabel = stepsMode ? t('snapshotSteps') : t('historyEpochs');
+      const plannedLabel = stepsMode ? t('snapshotSteps') : t('historyEpochs');
       const planned = stepsMode ? r?.steps : r?.epochs;
-      progressValue = planned != null && String(planned).trim() !== '' && String(planned) !== '?' ? String(planned) : '—';
+      const plannedText = planned != null && String(planned).trim() !== '' && String(planned) !== '?' ? String(planned) : '—';
+      progressValue = plannedLabel + ' ' + plannedText;
     }
 
     const statusLabel = paused
@@ -90,10 +90,11 @@ window.monitorHistoryRenderMixin = {
       paused,
       hasProgress,
       percent,
+      percentText: hasProgress ? percentText : '',
       indeterminate: !hasProgress && !paused,
       statusLabel,
-      timingText: timingParts.join(' · '),
-      progressLabel,
+      elapsedText: elapsedDisplay,
+      etaText: etaDisplay,
       progressValue,
     };
   },
@@ -138,47 +139,19 @@ window.monitorHistoryRenderMixin = {
     const dimText = r.dim == null || r.dim === '' || r.dim === '?' ? '—' : String(r.dim);
     const alphaText = r.alpha == null || r.alpha === '' || r.alpha === '?' ? '—' : String(r.alpha);
 
-    let html = '<div class="hist-section-label hist-running-heading">' + this.esc(t('running')) + '</div>';
-    html += '<div class="card history-card history-running' + (artifactOffline ? ' history-artifact-offline' : '') + '"';
+    let html = '<div class="card history-card history-running' + (artifactOffline ? ' history-artifact-offline' : '') + '"';
     html += ' @pointerdown="_historyCardPointer = { x: $event.clientX, y: $event.clientY }"';
     html += ' @click="_openRunningDashboard($event)">';
 
-    // 上层：身份、状态、耗时、标签、模型与数据集
-    html += '<div class="hist-running-upper" role="button" tabindex="0" aria-label="' + this.esc(t('viewDashboard') + ': ' + name) + '"';
+    // 顶行：左侧任务名与状态徽章紧邻同轴，右侧操作按钮同排对齐
+    html += '<div class="hist-running-head">';
+    html += '<div class="hist-running-identity" role="button" tabindex="0" aria-label="' + this.esc(t('viewDashboard') + ': ' + name) + '"';
     html += ' @keydown.enter.prevent="navigate(\'monitor-dashboard\')" @keydown.space.prevent="navigate(\'monitor-dashboard\')">';
-    html += '<div class="hist-card-head">';
     html += '<h2 class="hist-name" title="' + this.esc(name) + '">' + this.esc(name) + '</h2>';
     html += '<div class="hist-running-badges">';
     html += '<span class="m-badge m-badge-ok badge-running' + (live.paused ? ' is-paused' : '') + '" data-running-field="status"><i aria-hidden="true"></i><span data-running-field="status-label">' + this.esc(live.statusLabel) + '</span></span>';
     if (artifactOffline) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
     html += '</div></div>';
-
-    html += '<div class="hist-running-sub">';
-    html += '<span class="hist-running-timing" data-running-field="timing"' + (live.timingText ? '' : ' hidden') + '>' + this.esc(live.timingText) + '</span>';
-    if (tags.length) {
-      html += '<div class="hist-tags hist-running-tags">';
-      tags.forEach((label, i) => {
-        html += '<span class="hist-tag' + (i === 0 ? ' hist-tag-profile' : '') + '" title="' + this.esc(label) + '">' + this.esc(label) + '</span>';
-      });
-      html += '</div>';
-    }
-    html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(modelName) + '" x-loop-marquee.bounce><span>' + this.esc(t('historyModel')) + ' · ' + this.esc(modelName) + '</span></span>';
-    if (r.dataset) {
-      html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(r.dataset) + '" x-loop-marquee.bounce><span>' + this.esc(t('dataset')) + ' · ' + this.esc(r.dataset) + '</span></span>';
-    }
-    html += '</div>';
-    if (artifactOffline && r.artifact_dir) {
-      html += '<div class="hist-artifact is-offline">' + this.esc(r.artifact_dir) + '</div>';
-    }
-    html += '</div>';
-
-    // 下层：左侧参数 KPI + 右侧操作按钮
-    html += '<div class="hist-running-footer">';
-    html += '<dl class="hist-stats hist-running-stats">';
-    html += '<div><dt>' + this.esc(t('historyLR')) + '</dt><dd>' + this.esc(lrText) + '</dd></div>';
-    html += '<div><dt>' + this.esc(t('snapshotRankAlpha')) + '</dt><dd>' + this.esc(dimText + ' / ' + alphaText) + '</dd></div>';
-    html += '<div><dt data-running-field="progress-label">' + this.esc(live.progressLabel) + '</dt><dd data-running-field="progress-value">' + this.esc(live.progressValue) + '</dd></div>';
-    html += '</dl>';
     html += '<div class="hist-running-actions">';
     html += '<button type="button" id="history-running-dashboard" class="hist-action hist-action-primary" @click.stop="navigate(\'monitor-dashboard\')">' + this.esc(t('viewDashboard')) + '</button>';
     if (r.run_dir) {
@@ -187,12 +160,48 @@ window.monitorHistoryRenderMixin = {
     }
     html += '</div></div>';
 
-    // 底边 3px 细进度条
+    // 主体：左配置信息 · 中静态参数 · 右实时进度（靠留白分组，无装饰框线）
+    html += '<div class="hist-running-body">';
+    html += '<div class="hist-running-meta-group">';
+    if (tags.length) {
+      html += '<div class="hist-tags hist-running-tags">';
+      tags.forEach((label, i) => {
+        html += '<span class="hist-tag' + (i === 0 ? ' hist-tag-profile' : '') + '" title="' + this.esc(label) + '">' + this.esc(label) + '</span>';
+      });
+      html += '</div>';
+    }
+    html += '<div class="hist-running-paths">';
+    html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(modelName) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('historyModel')) + '</span>' + this.esc(modelName) + '</span></span>';
+    if (r.dataset) {
+      html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(r.dataset) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('dataset')) + '</span>' + this.esc(r.dataset) + '</span></span>';
+    }
+    html += '</div>';
+    if (artifactOffline && r.artifact_dir) {
+      html += '<div class="hist-artifact is-offline">' + this.esc(r.artifact_dir) + '</div>';
+    }
+    html += '</div>';
+
+    html += '<dl class="hist-stats hist-running-stats">';
+    html += '<div><dt>' + this.esc(t('historyLR')) + '</dt><dd>' + this.esc(lrText) + '</dd></div>';
+    html += '<div><dt>' + this.esc(t('snapshotRankAlpha')) + '</dt><dd>' + this.esc(dimText + ' / ' + alphaText) + '</dd></div>';
+    html += '</dl>';
+
+    html += '<div class="hist-running-progress-group">';
+    html += '<div class="hist-running-progress-head">';
+    html += '<span class="hist-running-progress-value" data-running-field="progress-value">' + this.esc(live.progressValue) + '</span>';
+    html += '<span class="hist-running-progress-percent" data-running-field="progress-percent"' + (live.percentText ? '' : ' hidden') + '>' + this.esc(live.percentText) + '</span>';
+    html += '</div>';
     html += '<div class="hist-running-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100"'
       + (live.indeterminate ? '' : ' aria-valuenow="' + Math.round(live.percent) + '"')
       + ' data-running-field="progress-track">';
-    html += '<div class="hist-running-progress-fill' + (live.indeterminate ? ' is-indeterminate' : '')
+    html += '<div class="hist-running-progress-fill' + (live.indeterminate ? ' is-indeterminate' : '') + (live.paused ? ' is-paused' : '')
       + '" data-running-field="progress-fill" style="width:' + (live.indeterminate ? 28 : live.percent) + '%"></div>';
+    html += '</div>';
+    html += '<div class="hist-running-timing" data-running-field="timing"' + ((live.elapsedText || live.etaText) ? '' : ' hidden') + '>';
+    html += '<span data-running-field="elapsed"' + (live.elapsedText ? '' : ' hidden') + '>' + this.esc(live.elapsedText) + '</span>';
+    html += '<span data-running-field="eta"' + (live.etaText ? '' : ' hidden') + '>' + this.esc(live.etaText) + '</span>';
+    html += '</div>';
+    html += '</div>';
     html += '</div>';
     html += '</div>';
 
@@ -221,14 +230,24 @@ window.monitorHistoryRenderMixin = {
     const statusLabel = card.querySelector('[data-running-field="status-label"]');
     if (statusLabel && statusLabel.textContent !== live.statusLabel) statusLabel.textContent = live.statusLabel;
     const timingEl = card.querySelector('[data-running-field="timing"]');
-    if (timingEl) {
-      timingEl.hidden = !live.timingText;
-      if (timingEl.textContent !== live.timingText) timingEl.textContent = live.timingText;
+    if (timingEl) timingEl.hidden = !(live.elapsedText || live.etaText);
+    const elapsedEl = card.querySelector('[data-running-field="elapsed"]');
+    if (elapsedEl) {
+      elapsedEl.hidden = !live.elapsedText;
+      if (elapsedEl.textContent !== live.elapsedText) elapsedEl.textContent = live.elapsedText;
     }
-    const labelEl = card.querySelector('[data-running-field="progress-label"]');
-    if (labelEl && labelEl.textContent !== live.progressLabel) labelEl.textContent = live.progressLabel;
+    const etaEl = card.querySelector('[data-running-field="eta"]');
+    if (etaEl) {
+      etaEl.hidden = !live.etaText;
+      if (etaEl.textContent !== live.etaText) etaEl.textContent = live.etaText;
+    }
     const valueEl = card.querySelector('[data-running-field="progress-value"]');
     if (valueEl && valueEl.textContent !== live.progressValue) valueEl.textContent = live.progressValue;
+    const percentEl = card.querySelector('[data-running-field="progress-percent"]');
+    if (percentEl) {
+      percentEl.hidden = !live.percentText;
+      if (percentEl.textContent !== live.percentText) percentEl.textContent = live.percentText;
+    }
     const trackEl = card.querySelector('[data-running-field="progress-track"]');
     if (trackEl) {
       if (live.indeterminate) trackEl.removeAttribute('aria-valuenow');
@@ -237,6 +256,7 @@ window.monitorHistoryRenderMixin = {
     const fillEl = card.querySelector('[data-running-field="progress-fill"]');
     if (fillEl) {
       fillEl.classList.toggle('is-indeterminate', live.indeterminate);
+      fillEl.classList.toggle('is-paused', live.paused);
       const nextWidth = (live.indeterminate ? 28 : live.percent) + '%';
       if (fillEl.style.width !== nextWidth) fillEl.style.width = nextWidth;
     }
@@ -290,13 +310,13 @@ window.monitorHistoryRenderMixin = {
         [h.profile_label, h.network, h.optimizer].filter(Boolean).forEach((label, i) => {
           html += '<span class="hist-tag' + (i === 0 ? ' hist-tag-profile' : '') + '" title="' + this.esc(label) + '">' + this.esc(label) + '</span>';
         });
-        html += '</div><div class="hist-meta hist-truncate" title="' + this.esc(h.model || '') + '" x-loop-marquee.bounce><span>' + this.esc(t('historyModel')) + ' · ' + this.esc(h.model || '') + '</span></div>';
+        html += '</div><div class="hist-meta hist-truncate" title="' + this.esc(h.model || '') + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('historyModel')) + '</span>' + this.esc(h.model || '') + '</span></div>';
         html += '<dl class="hist-stats">';
         [[t('historyLR'), this._formatLearningRate(h.lr, h.lr ?? '—')], [t('snapshotRankAlpha'), String(h.dim ?? '—') + ' / ' + (h.alpha === '' ? '—' : h.alpha ?? '—')], [t('historyEpochs'), h.epochs]].forEach(([label, value]) => {
           html += '<div><dt>' + this.esc(label) + '</dt><dd>' + this.esc(value ?? '—') + '</dd></div>';
         });
         html += '</dl>';
-        if (h.dataset) html += '<div class="hist-dataset hist-truncate" title="' + this.esc(h.dataset) + '" x-loop-marquee.bounce><span>' + this.esc(t('dataset')) + ' · ' + this.esc(h.dataset) + '</span></div>';
+        if (h.dataset) html += '<div class="hist-dataset hist-truncate" title="' + this.esc(h.dataset) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('dataset')) + '</span>' + this.esc(h.dataset) + '</span></div>';
         if (artifactOffline && h.artifact_dir) html += '<div class="hist-artifact is-offline">' + this.esc(h.artifact_dir) + '</div>';
         if (h.deletion_pending || h.warning) html += '<p class="hist-warning">' + this.esc(t(h.deletion_pending ? 'historyCleanupPending' : 'historyResultUnreadable')) + '</p>';
         html += '</div></div>';

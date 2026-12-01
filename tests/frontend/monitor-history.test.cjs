@@ -113,14 +113,14 @@ test('history cards render self-hover bounce marquee on truncated model and data
     a.renderHistory();
     assert.ok(listEl.innerHTML.includes('<div class="hist-card-content is-clickable"'));
     assert.ok(!listEl.innerHTML.includes('hist-card-content is-clickable loop-marquee-host'));
-    assert.ok(listEl.innerHTML.includes('<div class="hist-meta hist-truncate" title="very-long-pretrained-model-name.safetensors" x-loop-marquee.bounce><span>historyModel · very-long-pretrained-model-name.safetensors</span></div>'));
-    assert.ok(listEl.innerHTML.includes('<div class="hist-dataset hist-truncate" title="D:/datasets/very-long-dataset-directory-name" x-loop-marquee.bounce><span>dataset · D:/datasets/very-long-dataset-directory-name</span></div>'));
+    assert.ok(listEl.innerHTML.includes('<div class="hist-meta hist-truncate" title="very-long-pretrained-model-name.safetensors" x-loop-marquee.bounce><span><span class="hist-meta-key">historyModel</span>very-long-pretrained-model-name.safetensors</span></div>'));
+    assert.ok(listEl.innerHTML.includes('<div class="hist-dataset hist-truncate" title="D:/datasets/very-long-dataset-directory-name" x-loop-marquee.bounce><span><span class="hist-meta-key">dataset</span>D:/datasets/very-long-dataset-directory-name</span></div>'));
   } finally {
     global.document = prevDoc;
   }
 });
 
-test('running card renders unified two-row layout and falls back to planned epochs when CREATED', () => {
+test('running card renders clean three-group bar layout and falls back to planned epochs when CREATED', () => {
   const runningEl = {innerHTML: '', hidden: true, querySelector: () => null};
   const listEl = {innerHTML: ''};
   const prevDoc = global.document;
@@ -144,11 +144,15 @@ test('running card renders unified two-row layout and falls back to planned epoc
     });
     a.renderHistory();
     assert.equal(runningEl.hidden, false);
-    assert.ok(runningEl.innerHTML.includes('hist-running-upper'));
-    assert.ok(runningEl.innerHTML.includes('hist-running-footer'));
+    assert.ok(runningEl.innerHTML.includes('hist-running-head'));
+    assert.ok(runningEl.innerHTML.includes('hist-running-body'));
+    assert.ok(runningEl.innerHTML.includes('hist-running-progress-group'));
+    assert.ok(!runningEl.innerHTML.includes(' · '));
     assert.ok(runningEl.innerHTML.includes('24 / 24'));
-    assert.ok(runningEl.innerHTML.includes('overallProgress (35%)'));
     assert.ok(runningEl.innerHTML.includes('epochProgress 14 / 40'));
+    assert.ok(runningEl.innerHTML.includes('data-running-field="progress-percent">35%</span>'));
+    assert.ok(runningEl.innerHTML.includes('elapsed 12:34'));
+    assert.ok(runningEl.innerHTML.includes('estimatedRemaining 22:10'));
     assert.ok(runningEl.innerHTML.includes('style="width:35%"'));
     assert.ok(runningEl.innerHTML.includes('viewDashboard'));
     assert.ok(runningEl.innerHTML.includes('viewConfig'));
@@ -157,7 +161,7 @@ test('running card renders unified two-row layout and falls back to planned epoc
 
     a.runningTask = {...a.runningTask, status: 'CREATED', step: 0, total_steps: 0, percent: 0, epoch: '', elapsed: '', eta: '', time: '2026-12-01 10:42'};
     a.renderRunningHistoryCard();
-    assert.ok(runningEl.innerHTML.includes('historyEpochs'));
+    assert.ok(runningEl.innerHTML.includes('historyEpochs 40'));
     assert.ok(runningEl.innerHTML.includes('is-indeterminate'));
     assert.ok(runningEl.innerHTML.includes('2026-12-01 10:42'));
   } finally {
@@ -169,9 +173,11 @@ test('live WebSocket progress patches the running card in place without rebuildi
   const fields = {
     status: {classList: {toggle() {}}},
     'status-label': {textContent: 'trainingInProgress'},
-    timing: {hidden: false, textContent: ''},
-    'progress-label': {textContent: ''},
+    timing: {hidden: false},
+    elapsed: {hidden: false, textContent: ''},
+    eta: {hidden: false, textContent: ''},
     'progress-value': {textContent: ''},
+    'progress-percent': {hidden: false, textContent: ''},
     'progress-track': {attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }},
     'progress-fill': {style: {width: ''}, classes: new Set(), classList: {toggle(c, on) { if (on) this._s.add(c); else this._s.delete(c); }}},
   };
@@ -198,8 +204,11 @@ test('live WebSocket progress patches the running card in place without rebuildi
     });
     a.handleRealtimeTaskProgress({data: {step: 200, total_steps: 400, percent: 50, epoch: '20/40', elapsed: '15:00', eta: '15:00'}});
     assert.equal(historyRebuilt, 0);
-    assert.equal(fields['progress-label'].textContent, 'overallProgress (50%)');
     assert.equal(fields['progress-value'].textContent, 'epochProgress 20 / 40');
+    assert.equal(fields['progress-percent'].textContent, '50%');
+    assert.equal(fields['progress-percent'].hidden, false);
+    assert.equal(fields.elapsed.textContent, 'elapsed 15:00');
+    assert.equal(fields.eta.textContent, 'estimatedRemaining 15:00');
     assert.equal(fields['progress-fill'].style.width, '50%');
     assert.equal(fields['progress-track'].attrs['aria-valuenow'], '50');
   } finally {

@@ -416,7 +416,6 @@
           <button class="btn btn-sm btn-secondary" :disabled="historyLoading" @click="refreshHistory()" x-text="t('monitor.refreshHistory')"></button>
         </div>
         <div id="historyRunning" class="history-running-section" hidden></div>
-        <div class="hist-section-label hist-history-heading" x-show="runningTask && _isActiveState(runningTask.status)" x-cloak x-text="t('monitor.pastRuns')"></div>
         <div class="hist-toolbar">
           <input type="search" class="hist-search" x-model="historySearch" :placeholder="t('monitor.searchHistory')" :aria-label="t('monitor.searchHistory')" @input.debounce.200ms="historyPage = 1; renderHistory()">
           <div class="hist-filters" role="group" :aria-label="t('monitor.historyStatusFilter')">
