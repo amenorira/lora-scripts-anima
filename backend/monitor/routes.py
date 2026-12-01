@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 from ipaddress import ip_address
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,10 +34,11 @@ from backend.monitor.dataset_diagnostics import (
     read_dataset_diagnostic_image,
 )
 from backend.training.checkpoint_state import is_distributed_state_member
-from backend.monitor.history import scan_history
+from backend.monitor.history import scan_history, summarize_run_config
 from backend.monitor.log_files import find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
 from backend.monitor.monitor import task_monitor
+from backend.monitor.output_deletion import OutputDeletionError, delete_outputs
 from backend.monitor.run_registry import (
     read_run_config,
     find_run_record_by_task_id,
@@ -47,7 +47,6 @@ from backend.monitor.run_registry import (
     RunDeletionError,
     normalize_run_status,
     resolve_artifact_file,
-    resolve_internal_run_dir,
     reusable_prompt_file,
 )
 from backend.training.config.training_config import (
@@ -59,7 +58,7 @@ from backend.training.config.training_config import (
 )
 from backend.tasks import tm
 from backend.training.config.config_import import infer_training_profile, import_native_training_form
-from backend.utils.file_io import is_link_or_junction, read_text
+from backend.utils.file_io import read_text
 
 router = APIRouter()
 
@@ -202,21 +201,56 @@ async def monitor_history(refresh: bool = False):
         None,
     )
 
-    # 仅为当前活跃任务补充训练参数；终态任务由 history 列表负责展示。
+    # 仅为当前活跃任务补充训练参数与进度摘要；终态任务由 history 列表负责展示。
     if running:
-        record = await asyncio.to_thread(find_run_record_by_task_id, running.get("id", ""))
+        running = dict(running)
+        task_id = running.get("id", "")
+        record = await asyncio.to_thread(find_run_record_by_task_id, task_id)
         train_config = await asyncio.to_thread(read_run_config, record["run_path"]) if record else {}
-        running["name"] = train_config.get("output_name", "")
-        running["model"] = train_config.get("pretrained_model_name_or_path", "")
-        running["lr"] = train_config.get("learning_rate", "?")
-        running["dim"] = train_config.get("network_dim", "?")
-        running["epochs"] = train_config.get("max_train_epochs", "?")
+        summary = summarize_run_config(train_config, record)
+        running["name"] = train_config.get("output_name") or (Path(record["run_path"]).name if record else "")
+        running["model"] = summary["model"]
+        running["lr"] = summary["lr"]
+        running["dim"] = summary["dim"]
+        running["alpha"] = summary["alpha"]
+        running["epochs"] = summary["epochs"]
+        running["steps"] = summary["steps"]
+        running["duration_mode"] = summary["duration_mode"]
+        running["dataset"] = summary["dataset"]
+        running["profile_id"] = summary["profile_id"]
+        running["profile_label"] = summary["profile_label"]
+        running["network"] = summary["network"]
+        running["optimizer"] = summary["optimizer"]
         running["run_dir"] = record["run_dir"] if record else ""
         running["artifact_dir"] = record["artifact_dir"] if record else train_config.get("output_dir", "")
-        running["artifact_available"] = bool(record and record["artifact_available"])
+        running["artifact_available"] = bool(record["artifact_available"]) if record else True
         running["artifact_external"] = bool(record and record["artifact_external"])
         running["preview_enabled"] = record["preview_enabled"] if record else None
-        running["dataset"] = train_config.get("train_data_dir", "")
+        started_raw = (record.get("created_at") if record else None) or running.get("created_at") or ""
+        if started_raw:
+            try:
+                started_dt = datetime.fromisoformat(str(started_raw))
+                if started_dt.tzinfo is not None:
+                    started_dt = started_dt.astimezone()
+                running["time"] = started_dt.strftime("%Y-%m-%d %H:%M")
+            except ValueError:
+                running["time"] = ""
+        else:
+            running["time"] = ""
+        progress = task_monitor.latest_progress(task_id) if task_id else {}
+        if not progress and record and running.get("status") == "RUNNING":
+            try:
+                progress = await asyncio.to_thread(
+                    read_run_log_progress,
+                    Path(record["run_path"]),
+                    200,
+                    task_monitor.live_log(task_id),
+                )
+            except OSError:
+                progress = {}
+        for key in ("step", "total_steps", "percent", "epoch", "elapsed", "eta"):
+            if key in progress and progress[key] is not None:
+                running[key] = progress[key]
     return {"status": "success", "data": {"running": running, "history": history}}
 
 
@@ -758,101 +792,6 @@ async def download_single_output(run_dir: str = Query(""), path: str = Query("")
     return FileResponse(p, media_type=mt, filename=p.name)
 
 
-def _collect_active_run_dirs() -> list[Path]:
-    """Collect resolved run_path and artifact_path directories for all active tasks."""
-    active_dirs: list[Path] = []
-    seen: set[Path] = set()
-    for task_data in tm.training_dump():
-        if task_data.get("status") not in {"CREATED", "RUNNING"}:
-            continue
-        active_id = task_data.get("id")
-        if not active_id:
-            continue
-        active_record = find_run_record_by_task_id(active_id)
-        if not active_record:
-            continue
-        for raw_dir in (active_record.get("run_path"), active_record.get("artifact_path")):
-            if not raw_dir:
-                continue
-            try:
-                resolved_dir = Path(raw_dir).resolve()
-            except OSError:
-                continue
-            if resolved_dir not in seen:
-                seen.add(resolved_dir)
-                active_dirs.append(resolved_dir)
-    return active_dirs
-
-
-def _is_run_active(record: dict) -> bool:
-    """Return True if this run (or another active task sharing its run/artifact dir) is active."""
-    active_tasks = [t for t in tm.training_dump() if t.get("status") in {"CREATED", "RUNNING"}]
-    if not active_tasks:
-        return False
-    tid = record.get("task_id")
-    if tid and any(t.get("id") == tid for t in active_tasks):
-        return True
-    try:
-        run_path = Path(record["run_path"]).resolve()
-        artifact_path = Path(record["artifact_path"]).resolve() if record.get("artifact_available") else None
-    except OSError:
-        return False
-    for task_data in active_tasks:
-        active_id = task_data.get("id")
-        if not active_id:
-            continue
-        active_record = find_run_record_by_task_id(active_id)
-        if not active_record:
-            continue
-        try:
-            if Path(active_record["run_path"]).resolve() == run_path:
-                return True
-            if (
-                artifact_path is not None
-                and active_record.get("artifact_available")
-                and Path(active_record["artifact_path"]).resolve() == artifact_path
-            ):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def _entry_byte_size(path: Path) -> int:
-    """Measure exact bytes of a regular file or directory tree without following symlinks."""
-    if path.is_file() and not path.is_symlink():
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
-    if path.is_dir() and not path.is_symlink():
-        total = 0
-        for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
-            for fname in filenames:
-                child = Path(dirpath) / fname
-                try:
-                    st = child.lstat()
-                    if not os.path.islink(child):
-                        total += st.st_size
-                except OSError:
-                    continue
-        return total
-    return 0
-
-
-def _has_symlink_ancestor(root: Path, entry: Path) -> bool:
-    try:
-        rel = entry.relative_to(root)
-    except ValueError:
-        return True
-    current = root
-    for part in rel.parts:
-        current = current / part
-        if is_link_or_junction(current):
-            return True
-    return False
-
-
 @router.post("/monitor/outputs/delete")
 async def delete_output_artifacts(request: Request):
     """安全删除指定历史运行的选定产物文件或状态目录（禁止删除运行中任务产物）。"""
@@ -870,109 +809,19 @@ async def delete_output_artifacts(request: Request):
     if not isinstance(files, list) or not files:
         return JSONResponse(status_code=400, content={"status": "error", "message": "files must be a non-empty list", "error_code": "monitorInvalidPath"})
 
-    internal_dir = await asyncio.to_thread(resolve_internal_run_dir, run_dir)
-    if internal_dir is None:
-        return JSONResponse(status_code=404, content={"status": "error", "message": "Run directory not found / 训练目录不存在", "error_code": "monitorRunNotFound"})
-
-    record = await asyncio.to_thread(load_run_record, run_dir)
-    if not record:
-        return JSONResponse(status_code=404, content={"status": "error", "message": "Run directory not found / 训练目录不存在", "error_code": "monitorRunNotFound"})
-    if not record.get("artifact_available"):
-        return JSONResponse(status_code=404, content={"status": "error", "message": "Artifact directory unavailable / 产物目录不可用", "error_code": "monitorArtifactUnavailable"})
-
-    if await asyncio.to_thread(_is_run_active, record):
+    try:
+        return await delete_outputs(run_dir, files)
+    except OutputDeletionError as exc:
+        status_code = {
+            "monitorRunNotFound": 404,
+            "monitorArtifactUnavailable": 404,
+            "monitorRunActive": 409,
+            "monitorInvalidPath": 400,
+        }[exc.error_code]
         return JSONResponse(
-            status_code=409,
-            content={
-                "status": "error",
-                "message": "Cannot delete outputs of a running task / 无法删除运行中任务的产物",
-                "error_code": "monitorRunActive",
-            },
+            status_code=status_code,
+            content={"status": "error", "message": str(exc), "error_code": exc.error_code},
         )
-
-    def _validate_and_delete() -> tuple[int, dict]:
-        artifact_root = Path(record["artifact_path"]).resolve()
-        protected_meta = (Path(record["run_path"]).resolve() / "task_meta.json").resolve()
-        validated: list[tuple[str, Path]] = []
-        seen_paths: set[Path] = set()
-
-        for raw_entry in files:
-            if not isinstance(raw_entry, str) or not raw_entry.strip() or "\x00" in raw_entry:
-                return 400, {"status": "error", "message": "Invalid file path / 无效文件路径", "error_code": "monitorInvalidPath"}
-            rel_text = raw_entry.strip().replace("\\", "/")
-            rel = Path(rel_text)
-            if rel.is_absolute() or rel.drive or rel.root or not rel.parts or any(part == ".." for part in rel.parts):
-                return 400, {"status": "error", "message": f"Invalid relative path: {raw_entry}", "error_code": "monitorInvalidPath"}
-
-            raw_target = artifact_root / rel
-            if _has_symlink_ancestor(artifact_root, raw_target) or is_link_or_junction(raw_target):
-                return 400, {"status": "error", "message": f"Symlink paths are not allowed: {raw_entry}", "error_code": "monitorInvalidPath"}
-            try:
-                resolved = raw_target.resolve()
-            except (OSError, ValueError, RuntimeError):
-                return 400, {"status": "error", "message": f"Path escapes artifact directory: {raw_entry}", "error_code": "monitorInvalidPath"}
-            if resolved == artifact_root or not resolved.is_relative_to(artifact_root):
-                return 400, {"status": "error", "message": "Refusing to delete artifact root directory / 禁止删除产物根目录", "error_code": "monitorInvalidPath"}
-            if resolved == protected_meta:
-                return 400, {"status": "error", "message": "Cannot delete internal run metadata / 禁止删除内部运行元数据", "error_code": "monitorInvalidPath"}
-
-            if resolved not in seen_paths:
-                seen_paths.add(resolved)
-                validated.append((rel_text, resolved))
-
-        active_dirs = _collect_active_run_dirs()
-        if active_dirs:
-            for _rel_text, target in validated:
-                if any(
-                    target.is_relative_to(active_dir) or active_dir.is_relative_to(target)
-                    for active_dir in active_dirs
-                ):
-                    return 409, {
-                        "status": "error",
-                        "message": "Cannot delete outputs of a running task / 无法删除运行中任务的产物",
-                        "error_code": "monitorRunActive",
-                    }
-
-        deleted: list[str] = []
-        errors: list[dict] = []
-        freed_bytes = 0
-
-        for rel_text, target in validated:
-            if not target.exists():
-                errors.append({"file": rel_text, "error": "File not found / 文件不存在"})
-                continue
-            size_before = _entry_byte_size(target)
-            try:
-                if target.is_dir():
-                    shutil.rmtree(target)
-                else:
-                    target.unlink()
-                deleted.append(rel_text)
-                freed_bytes += size_before
-            except OSError as exc:
-                errors.append({"file": rel_text, "error": str(exc)})
-
-        if deleted:
-            from backend.monitor.artifacts import _previews_cache, _previews_cache_lock
-            from backend.monitor.history import invalidate_history_cache
-            from backend.server.routes.system import invalidate_files_cache
-
-            invalidate_history_cache()
-            invalidate_files_cache()
-            with _previews_cache_lock:
-                _previews_cache.clear()
-
-        return 200, {
-            "status": "success",
-            "deleted": deleted,
-            "freed_bytes": freed_bytes,
-            "errors": errors,
-        }
-
-    status_code, payload = await asyncio.to_thread(_validate_and_delete)
-    if status_code != 200:
-        return JSONResponse(status_code=status_code, content=payload)
-    return payload
 
 
 @router.get("/monitor/snapshot")

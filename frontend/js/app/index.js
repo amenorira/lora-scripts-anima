@@ -447,6 +447,8 @@ document.addEventListener('alpine:init', () => {
         this.renderHistory();
       } else if (route === 'environment') {
         this.renderEnvironment();
+      } else if (route === 'home') {
+        void this.loadHomeChangelog(true);
       } else if (route === 'docs') {
         void this.loadDocsPage();
       } else if (route === 'tagger' || route === 'ai-captioning') {
@@ -482,7 +484,9 @@ document.addEventListener('alpine:init', () => {
       // Stop rendering a tagger task when leaving; the backend task continues.
       if (!['tagger', 'ai-captioning'].includes(r)) this.stopTaggerWorkspace();
       if (r !== 'regularization') this.stopRegularizationWorkspace();
-      if (r && r.startsWith('train-')) {
+      if (r === 'home') {
+        void this.loadHomeChangelog();
+      } else if (r && r.startsWith('train-')) {
         if (this._trainFormMountedRoute === r) this.buildTrainForm();
         else void this.loadTrainForm();
       } else if (['tagger', 'ai-captioning'].includes(r)) {
@@ -771,7 +775,7 @@ document.addEventListener('alpine:init', () => {
     confirmationDialog: window.confirmationDialogMixin,
     monitorCore: window.monitorCoreMixin, monitorRender: window.monitorRenderMixin,
     environmentCore: window.environmentCoreMixin, environmentRender: window.environmentRenderMixin,
-    docs: window.docsMixin, trainingCore: window.trainingCoreMixin,
+    docs: window.docsMixin, homeChangelog: window.homeChangelogMixin, trainingCore: window.trainingCoreMixin,
     datasetRepeat: window.datasetRepeatMixin, trainingLrPreview: window.trainingLrPreviewMixin,
     trainingShapePreview: window.trainingShapePreviewMixin, trainingToml: window.trainingTomlMixin,
     trainingControl: window.trainingControlMixin,

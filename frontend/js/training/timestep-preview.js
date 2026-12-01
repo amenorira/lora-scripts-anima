@@ -107,22 +107,22 @@ window.trainingTimestepPreview = {
     const drafts = { ...(this.subsetTimestepOffsetDrafts || {}) };
     delete drafts[name];
     this.subsetTimestepOffsetDrafts = drafts;
-    const current = this.subsetTimestepOffsetValue(name);
-    for (let i = this.formHistoryIdx - 1; i >= 0; i -= 1) {
-      const previous = this._subsetTimestepOffsetFromSnapshot(this.formHistory[i], name);
-      if (String(previous) !== String(current)) {
-        const next = { ...(this.form.subset_timestep_offsets || {}) };
-        if (previous === '' || previous === null || previous === undefined || Number(previous) === 0) delete next[name];
-        else next[name] = Number(previous);
-        this.form.subset_timestep_offsets = next;
-        this.formHistoryIdx = i;
-        this._setFieldSource('subset_timestep_offsets', 'user');
-        this._persistProfileFieldSources();
-        if (typeof this.updateToml === 'function') this.updateToml();
-        return;
-      }
-    }
-    this.resetSubsetTimestepOffset(name);
+    const replaceOffset = (state, value) => {
+      const offsets = { ...(state.subset_timestep_offsets || {}) };
+      if (value === '') delete offsets[name];
+      else offsets[name] = Number(value);
+      return { ...state, subset_timestep_offsets: offsets };
+    };
+    const previous = this._takeTrainingUndo(
+      state => String(this._subsetTimestepOffsetFromSnapshot(state, name)),
+      replaceOffset,
+    );
+    if (!previous) return;
+    this.form.subset_timestep_offsets = replaceOffset(this.form, previous.value).subset_timestep_offsets;
+    this._setFieldSource('subset_timestep_offsets', 'user');
+    this._persistProfileFieldSources();
+    if (typeof this.updateToml === 'function') this.updateToml();
+    if (this.timestepPreviewOpen) this.refreshTimestepPreview();
   },
 
   resetSubsetTimestepOffset(name) {

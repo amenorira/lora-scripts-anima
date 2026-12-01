@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, response, readRepo } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, response, readRepo, readAppStyles } = require('./helpers.cjs');
 
 const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =>
   [locale, JSON.parse(readRepo(`frontend/i18n/${locale}.json`))]));
@@ -566,7 +566,7 @@ test('browser completion notifications are gated by desktopNotifications prefere
 
 test('tag editor directory inputs use shared field-input-wrap with local and built-in folder pickers and confirm dialog has no copy/fold details', () => {
   const html = readRepo('frontend/index.html');
-  const css = readRepo('frontend/css/app.css');
+  const css = readAppStyles();
 
   assert.doesNotMatch(html, /te-dir-input-wrap|te-dir-browse-btn/);
   assert.doesNotMatch(css, /te-dir-input-wrap|te-dir-browse-btn/);

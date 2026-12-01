@@ -54,14 +54,10 @@ class SystemCloudRoutesTests(unittest.TestCase):
         for d in (self.repo / "backend", self.train, self.models, self.config, self.output, self.outside):
             d.mkdir(parents=True, exist_ok=True)
 
-        system_routes.invalidate_files_cache()
         app = FastAPI()
         app.include_router(system_routes.router, prefix="/api")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
-
-    def tearDown(self):
-        system_routes.invalidate_files_cache()
 
     def _patch_roots(self):
         stack = ExitStack()
@@ -125,6 +121,66 @@ class SystemCloudRoutesTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         names = {item["name"] for item in resp.json()["data"]["files"]}
         self.assertEqual(names, {"prompt.txt", "knowledge.md", "preset.toml", "notes.yaml", "meta.json"})
+
+    def test_get_files_rescans_external_filesystem_changes_immediately(self):
+        ds_a = self.train / "10_first"
+        ds_a.mkdir()
+        (ds_a / "a.png").write_bytes(b"\x89PNG")
+
+        with self._patch_roots():
+            first = self.client.get("/api/get_files", params={"pick_type": "train-dir"})
+            self.assertEqual(first.status_code, 200)
+            first_by_name = {item["name"]: item for item in first.json()["data"]["files"]}
+            self.assertEqual(set(first_by_name.keys()), {"10_first"})
+            self.assertEqual(first_by_name["10_first"]["images"], 1)
+            self.assertEqual(first_by_name["10_first"]["captioned"], 0)
+
+            # Simulate external file sync (new caption + new folder) without calling any WebUI mutation API
+            (ds_a / "a.txt").write_text("1girl", encoding="utf-8")
+            ds_b = self.train / "20_second"
+            ds_b.mkdir()
+            (ds_b / "b.png").write_bytes(b"\x89PNG")
+
+            second = self.client.get("/api/get_files", params={"pick_type": "train-dir"})
+            self.assertEqual(second.status_code, 200)
+            second_by_name = {item["name"]: item for item in second.json()["data"]["files"]}
+            self.assertEqual(set(second_by_name.keys()), {"10_first", "20_second"})
+            self.assertEqual(second_by_name["10_first"]["captioned"], 1)
+            self.assertEqual(second_by_name["20_second"]["images"], 1)
+
+    def test_get_files_model_skips_hidden_dirs_and_train_scans_multiple_folders(self):
+        # Hidden/dunder dirs inside models/ (e.g. HuggingFace .cache) must be skipped
+        sub = self.models / "anima"
+        sub.mkdir()
+        (sub / "base.safetensors").write_bytes(b"weights")
+        for skipped in (".cache", ".git", "__pycache__"):
+            d = self.models / skipped
+            d.mkdir()
+            (d / "ignored.safetensors").write_bytes(b"cache")
+
+        # Multiple train folders exercise the concurrent folder-stats path
+        (self.train / ".ipynb_checkpoints").mkdir()
+        expected = {}
+        for idx in range(5):
+            folder = self.train / f"ds_{idx}"
+            folder.mkdir()
+            for img_i in range(idx + 1):
+                (folder / f"img_{img_i}.png").write_bytes(b"\x89PNG")
+                if img_i < idx:
+                    (folder / f"img_{img_i}.txt").write_text("tag", encoding="utf-8")
+            expected[f"ds_{idx}"] = (idx + 1, idx)
+
+        with self._patch_roots():
+            model_resp = self.client.get("/api/get_files", params={"pick_type": "model-file"})
+            train_resp = self.client.get("/api/get_files", params={"pick_type": "train-dir"})
+
+        self.assertEqual(model_resp.status_code, 200)
+        model_names = {item["name"] for item in model_resp.json()["data"]["files"]}
+        self.assertEqual(model_names, {"base.safetensors"})
+
+        self.assertEqual(train_resp.status_code, 200)
+        train_by_name = {item["name"]: (item["images"], item["captioned"]) for item in train_resp.json()["data"]["files"]}
+        self.assertEqual(train_by_name, expected)
 
     def test_mkdir_defaults_to_train_dir_and_enforces_security(self):
         with self._patch_roots():

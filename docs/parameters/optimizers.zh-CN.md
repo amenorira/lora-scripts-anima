@@ -15,8 +15,8 @@
 | --- | --- | --- |
 | 建立通用基准 | `AdamW8bit` | 各阶段模型存档的生成画面、峰值显存、单步耗时 |
 | 降低状态显存占用 | `AdamW8bit`、`CAME`；极限显存用 `PagedAdamW8bit` | 峰值显存与触发换页后的单步耗时变化 |
-| 抑制更新尖峰或低精度舍入误差 | `StableAdamW` | 梯度范数尖峰是否消失、多阶段存档的画面稳定性 |
-| 自动估计步长或免外部调度 | `Prodigy`、`ProdigyPlusScheduleFree`、`AdamWScheduleFree` | 日志中 `D` 的增长轨迹、目标特征成型的最早存档 |
+| 抑制更新尖峰或低精度舍入误差 | `StableAdamW`、`ADOPT` | 梯度范数尖峰是否消失、多阶段存档的画面稳定性 |
+| 自动估计步长或免外部调度 | `Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree` | 日志中 `D` 的增长轨迹、目标特征成型的最早存档 |
 | 验证矩阵正交化或子空间预条件 | `Muon`、`LoRA-Muon`、`LoRA-RITE`、`SOAP` | 早期收敛速度、单步额外算力开销、过拟合拐点 |
 
 <a name="optimizer-type"></a>
@@ -26,7 +26,7 @@
 <span id="stable-comparison"></span>
 <span id="starting-configs"></span>
 
-下表按界面下拉框的 6 个分组列出全部 22 个优化器、四种训练类型的项目初始学习率（仅自动覆盖未手动修改的默认值）及核心限制。表中的显存说明仅指优化器状态，实际峰值显存还受分辨率、Rank、批次大小、缓存与预览采样影响。
+下表按界面下拉框的 5 个分组列出全部 23 个优化器、四种训练类型的项目初始学习率（仅自动覆盖未手动修改的默认值）及核心限制。表中的显存说明仅指优化器状态，实际峰值显存还受分辨率、Rank、批次大小、缓存与预览采样影响。
 
 **1. AdamW 及其存储变体**
 
@@ -41,33 +41,30 @@
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | 在 AdamW 上增加内部更新 RMS 裁剪与 Kahan 补偿求和 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存高于 `AdamW8bit`；项目默认 `weight_decay=0` |
-| `CAME` | 按行/列分解二阶状态，结合残差置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS：`1e-4`；Krea 2：`2e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
+| `ADOPT` | 用上一步二阶矩归一化当前梯度并按步数自动逐元素限幅 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存同 `AdamW`；第 1 步仅建立二阶统计，项目默认 `weight_decouple=True` |
+| `CAME` | 按行/列分解二阶状态，结合残差置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
+| `AdaFactor` | 行列分解状态极省显存；默认手动学习率配合内部 RMS 裁剪 | `2e-5`（手动） | SDXL / MOSS / Krea 2：`1e-4`（手动） | `max_grad_norm` 锁定为 `0`；开启 `relative_step` 后改由步数自动计算步长并禁用 LoRA+ |
 
-**3. 前瞻差分与符号更新**
-
-| 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
-| --- | --- | ---: | --- | --- |
-| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS：`5e-5`；Krea 2：`1e-4` | 使用 3 个 beta；有效步长偏大，Anima 按 AdamW 半值起步 |
-| `Lion` / `Lion8bit` / `PagedLion8bit` | 符号动量更新，仅维护一阶动量状态 | `5e-6` | SDXL / MOSS：`2e-5`；Krea 2：`1e-4` | 可用学习率区间比 AdamW 小约 3～10 倍，需单独调参 |
-
-**4. 双时间尺度梯度记忆**
+**3. 前瞻差分、方差缩减与符号更新**
 
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
-| `AdEMAMix` / `AdEMAMix8bit` | 叠加快速与慢速两组指数移动平均，兼顾近期梯度与长期趋势 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；渐增步数留空时自动按预估总步数填入 |
+| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 使用 3 个 beta；有效步长偏大，按 AdamW 半值起步 |
+| `MARS` | 利用相邻步梯度差分做方差缩减修正，抑制小批次与随机时间步波动 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 默认 `mars_type=adamw` 且 `optimize_1d=True`；切为 `lion` 时需下调学习率 |
+| `Lion` / `Lion8bit` / `PagedLion8bit` | 符号动量更新，仅维护一阶动量状态 | `5e-6` | SDXL / MOSS / Krea 2：`2e-5` | 可用学习率区间比 AdamW 小约 3～10 倍，需单独调参 |
 
-**5. 内部学习率估计与调度**
+**4. 内部学习率估计与调度**
 
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
 | `Prodigy` | D-adaptation 自动估计步长尺度 `D` | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 全训练类型均锁定 `learning_rate=1.0`，改用 `d_coef` 缩放；自动切 `cosine` 调度；不支持 [LoRA+](#loraplus) |
 | `ProdigyPlusScheduleFree` | 自动估计步长 `D` 并内置平均权重调度 | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 锁定 `learning_rate=1.0` 与外部调度 `constant`；默认开启内部缩放并锁定 `max_grad_norm=0`；不支持 LoRA+ |
-| `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS：`3e-4`；Krea 2：`0.0025` | 外部调度锁定为 `constant`，预热改用内部 [`warmup_steps`](#schedulefree-warmup) |
-| `AdaFactor` | 分解状态极省显存；默认按步数自动计算相对步长 | 自动接管（手动 `2e-5`） | SDXL / MOSS / Krea 2：自动接管（手动 `1e-4`） | `max_grad_norm` 锁定为 `0`；需同时关闭 `relative_step` 与 `warmup_init` 才可用手动 LR、外部调度与 LoRA+ |
-| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `2e-5` | SDXL / MOSS / Krea 2：`2e-5` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `RAdamScheduleFree` | 结合 RAdam 方差整流与权重平均，免预热且免外部衰减调度 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`、外部预热锁定为 `0`，无需配置内部预热步数 |
+| `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`，预热由内部 [`warmup_steps`](#schedulefree-warmup)（默认 `50`）控制 |
+| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
 | `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 实验性；要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
 
-**6. 矩阵结构更新**
+**5. 矩阵结构更新**
 
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
@@ -97,8 +94,8 @@
 
 **优化器对调度器的自动接管与联动：**
 
-- **内部管理调度的优化器**：选择 `AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`EmoSens`，或开启 `relative_step` 的 `AdaFactor` 时，界面会自动将外部 `lr_scheduler` 锁定为 `constant`、外部 `lr_warmup_steps` 锁定为 `0`。
-- **Prodigy 调度建议**：切换到 `Prodigy` 时，未手动修改的调度器会自动设为 `cosine`。避免对 `Prodigy` 使用 `cosine_with_restarts`（周期重启会干扰 `D` 步长估计）；开启外部预热时后端会自动启用 `safeguard_warmup=True`。
+- **内部管理调度的优化器**：选择 `RAdamScheduleFree`、`AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`EmoSens`，或手动开启 `relative_step` 的 `AdaFactor` 时，界面会自动将外部 `lr_scheduler` 锁定为 `constant`、外部 `lr_warmup_steps` 锁定为 `0`。
+- **Prodigy 调度建议**：切换到 `Prodigy` 时，未手动修改的调度器会自动设为 `cosine`。避免对 `Prodigy` 使用 `cosine_with_restarts`（周期重启会干扰 `D` 步长估计）；开启外部预热时后端在 sd-scripts 与 Krea 2 下均会自动启用 `safeguard_warmup=True`。
 
 | 调度器 | 曲线行为与适用场景 | 专用子参数与注意事项 |
 | --- | --- | --- |
@@ -109,7 +106,7 @@
 | `warmup_stable_decay`（WSD） | 预热 → 恒定平台期 → 末段衰减；兼顾中段充分学习与末段平稳收尾 | `lr_warmup_steps` + `lr_decay_steps` 之和不可超过总步数；`warmup_type`（默认 `linear`）与 `decay_type`（默认 `cosine`）均支持 `linear`、`cosine`、`1-sqrt`；`lr_scheduler_min_lr_ratio` 同时设定预热起点与衰减终点 |
 | `piecewise_constant` | 按指定步数阶梯切换倍率 | `step_rules` 格式为 `倍率:累计结束步数,...,最后倍率`（如 `1:1000,0.5:1600,0.1` 表示 0–999 步 100%、1000–1599 步 50%、1600 步起 10%）；外部预热锁定为 `0` |
 | `linear` / `polynomial` | 预热后按直线或幂函数衰减（sd-scripts 的 `polynomial` 终点为 `1e-7`） | `lr_scheduler_power` 控制多项式幂次（默认 `1.0`） |
-| `inverse_sqrt` | 预热后按 `1 / √(1 + Δstep / timescale)` 缓慢衰减，适合长程微调 | `lr_scheduler_timescale` 默认 `10000` |
+| `inverse_sqrt` | 预热后按 `1 / √(1 + Δstep / timescale)` 衰减 | `lr_scheduler_timescale` 自动跟随预热步数，无预热默认 `100`（上游默认 `10000` 适合万步长训） |
 | `rex`（仅 Krea 2） | 从最低学习率预热至基准值，再按 REX 倒数曲线末段加速收敛回最低值 | `lr_scheduler_min_lr_ratio` 留空默认 `0.01`（基准值的 1%）；需已知总训练步数 |
 
 在“学习率调度器”字段下点击**“查看学习率曲线”**，可实时检查预热区间、衰减拐点与开始/中途/结束三点读数；同时训练 DiT 与文本编码器或启用 Krea 2 LoRA+ 时，可在弹窗侧栏切换组件分别查看曲线。曲线展示外部调度器输出，优化器内部的自适应步长在训练中另行计算。
@@ -125,15 +122,15 @@
 
 - **强制锁定为 `0`**（改用优化器内部裁剪或防止双重缩放）：`AdaFactor`、`LoRA-RITE`，以及开启内部缩放（默认 `use_stableadamw=True` 或 `eps=None`）时的 `ProdigyPlusScheduleFree`；此外启用 `Automagic` 的 `fused=True` 时也必须为 `0`。
 - **自动推荐设为 `0`**（仍可手动修改）：`Prodigy`（外部裁剪可能压低 `D` 估计）以及 Anima / Krea 2 下的 `LoRA-Muon`。
-- **正常生效**：`AdamW` 系列、`StableAdamW`、`CAME`、`Lion` 系列、`Adan`、`AdEMAMix`、`AdamWScheduleFree`、`SOAP`、`EmoSens` 及 `fused=False` 的 `Automagic`。
+- **正常生效**：`AdamW` 系列、`StableAdamW`、`ADOPT`、`CAME`、`Lion` 系列、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree`、`SOAP`、`EmoSens` 及 `fused=False` 的 `Automagic`。
 
 <a name="weight-decay"></a>
 ### 权重衰减（weight_decay）
 
 权重衰减持续收缩可训练权重幅度。数值过大会阻碍特征拟合；`0` 关闭衰减。项目按优化器特性提供两档初始值：
 
-- **默认 `0.01`**：`AdamW`、`AdamW8bit`、`PagedAdamW8bit`、`Adan`、`AdEMAMix`、`AdEMAMix8bit`、`EmoSens`。
-- **默认 `0`**：`StableAdamW`、`CAME`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`AdamWScheduleFree`、`AdaFactor`、`Automagic3/4`、`Muon`（显式覆盖 PyTorch 原生默认 `0.1`）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（显式覆盖库默认 `0.01`）。
+- **默认 `0.01`**：`AdamW`、`AdamW8bit`、`PagedAdamW8bit`、`Adan`（覆盖库默认 `0`）、`EmoSens`。
+- **默认 `0`**：`StableAdamW`（覆盖库默认 `0.01`）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4`、`Muon`（覆盖 PyTorch 默认 `0.1`）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（覆盖库默认 `0.01`）。
 
 人物 LoRA 建议先保留项目默认值；做跨优化器纯净算法对比时（如 `AdamW8bit` 对照 `StableAdamW`），请将两组的 `weight_decay` 设为同一数值。
 
@@ -144,20 +141,22 @@
 
 | 优化器 | 默认 `betas` | 各分量控制的统计量 |
 | --- | --- | --- |
-| `AdamW` 系列、`Prodigy`、`AdamWScheduleFree`、`LoRA-RITE` | `0.9, 0.999` | 一阶梯度均值、二阶梯度平方均值 |
-| `StableAdamW`、`Lion` 系列、`ProdigyPlusScheduleFree` | `0.9, 0.99` | 一阶动量（Lion 为插值/更新双系数；其余为一阶/二阶矩） |
+| `AdamW` 系列 | `0.9, 0.999` | 一阶梯度均值、二阶梯度平方均值（`1000` 步左右短训第二项可取 `0.99～0.995`） |
+| `ADOPT` | `0.9, 0.99` | 归一化梯度动量、上一步梯度平方均值（覆盖库默认 `0.9, 0.9999`；上万步长训可用 `0.9999`） |
+| `StableAdamW`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`LoRA-RITE` | `0.9, 0.99` | 一阶动量与二阶统计（Lion 为插值/更新双系数；后三者覆盖库默认 `0.9, 0.999`，`≥ 2000` 步可用 `0.999`） |
+| `MARS` | `0.95, 0.99` | 方差修正梯度均值、修正梯度平方均值 |
 | `EmoSens` | `0.9, 0.995` | 一阶与二阶梯度统计 |
 | `SOAP` | `0.95, 0.95` | 旋转空间一阶/二阶矩（未填 `shampoo_beta` 时第二项兼管预条件矩阵） |
 | `Adan` | `0.98, 0.92, 0.99` | 梯度均值、相邻步梯度差分均值、前瞻组合梯度平方均值 |
-| `CAME`、`AdEMAMix` 系列 | `0.9, 0.999, 0.9999` | CAME：一阶矩、二阶分解矩、残差置信度；AdEMAMix：快动量、二阶矩、慢动量 |
+| `CAME` | `0.9, 0.999, 0.9999` | 一阶矩、二阶分解矩、残差置信度 |
 
 <a name="eps"></a>
 ### 数值稳定项（eps）
 
 `eps` 加在自适应归一化分母中防止除零放大。无复现的 NaN 或数值下溢时保持默认：
 
-- **默认 `1e-8`**：`AdamW` 系列、`StableAdamW`、`Prodigy`、`ProdigyPlusScheduleFree`、`AdamWScheduleFree`、`EmoSens`、`Adan`、`AdEMAMix` 系列、`SOAP`。
-- **特殊默认与语义**：`Muon` 默认 `1e-7`（正交化归一化下限）；`LoRA-RITE` 默认 `1e-6`（根 ε，内部平方后参与计算）；`Automagic3/4` 默认 `1e-30`（平方梯度下限）；`ProdigyPlusScheduleFree` 支持显式填入 `None` 切换为尺度不变的 Adam-atan2 更新（同时锁定 `max_grad_norm=0`）。`AdaFactor` 与 `CAME` 使用各自的专用稳定项字段。
+- **默认 `1e-8`**：`AdamW` 系列、`StableAdamW`、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`EmoSens`、`Adan`、`MARS`、`SOAP`。
+- **特殊默认与语义**：`ADOPT` 默认 `1e-6`（上一步梯度 RMS 分母下限）；`Muon` 默认 `1e-7`（正交化归一化下限）；`LoRA-RITE` 默认 `1e-6`（根 ε，内部平方后参与计算）；`Automagic3/4` 默认 `1e-30`（平方梯度下限）；`ProdigyPlusScheduleFree` 支持显式填入 `None` 切换为尺度不变的 Adam-atan2 更新（同时锁定 `max_grad_norm=0`）。`AdaFactor` 与 `CAME` 使用各自的专用稳定项字段。
 
 <a name="min-8bit-size"></a>
 ### 8-bit 最小量化尺寸（min_8bit_size）
@@ -167,7 +166,7 @@
 <a name="foreach"></a>
 ### 批量张量更新（foreach）
 
-适用于 `AdamW`、`StableAdamW`、`CAME`、`Adan`、`AdamWScheduleFree` 及 Krea 2 的 `Lion`：
+适用于 `AdamW`、`StableAdamW`、`ADOPT`、`CAME`、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree` 及 Krea 2 的 `Lion`：
 
 - **自动**（`auto`，默认）：沿用各优化器默认策略。
 - **启用**（`true`）：合并多张量算子减少 GPU 内核启动开销，单步更快，但会小幅提高更新瞬间的峰值显存。
@@ -195,6 +194,15 @@
 - **Kahan 补偿求和**（`kahan_sum`，默认开启）：补偿低精度权重累加时的舍入截断误差，主要在开启 `full_bf16`（LoRA 可训练权重本身转为 BF16）时发挥作用；仅开 `mixed_precision=bf16` 时可训练权重仍为 FP32。
 - **解耦权重衰减**（`weight_decouple`，默认开启）：执行标准 AdamW 解耦衰减；`weight_decay=0` 时无影响，建议保持开启。
 
+<a name="adopt-options"></a>
+### ADOPT 参数
+
+ADOPT 改用**上一步**的二阶矩 $\sqrt{v_{t-1}}$ 归一化当前梯度（第 1 步仅采集梯度平方统计，第 2 步起更新权重），并按步数以 $t^{0.25}$ 自动限幅归一化梯度，在小批次与高噪声时间步下抑制梯度尖峰：
+
+- **解耦权重衰减**（`weight_decouple`，项目默认开启）：覆盖库默认 `False`，保证非零 `weight_decay` 按 AdamW 解耦方式生效。
+- **谨慎更新**（`cautious`，默认关闭）：开启后仅保留与当前归一化梯度同向的动量分量。
+- **`betas`** 项目默认 `0.9, 0.99`（覆盖库默认 `0.9, 0.9999`；`1000` 步左右推荐 `0.99～0.995`，上万步长训可用 `0.9999`），**`eps`** 默认 `1e-6`，学习率直接沿用 `AdamW` 档位（Anima `2e-5`，其他 `1e-4`）。
+
 <a name="came-options"></a>
 ### CAME 参数
 
@@ -206,20 +214,19 @@
 <a name="adan-options"></a>
 ### Adan 参数
 
-Adan 利用当前梯度与相邻步梯度差分的组合加速收敛，有效步长大于 AdamW：Anima 从 `1e-5` 起步，SDXL / MOSS-Image 从 `5e-5` 起步，Krea 2 从 `1e-4` 起步。`weight_decouple` 默认开启（更新前按 `1 − lr × weight_decay` 收缩权重）；优化器内置的裁剪参数固定为 `0`，统一由界面的[梯度裁剪阈值](#gradient-clipping)控制。
+Adan 利用当前梯度与相邻步梯度差分的组合加速收敛，有效步长大于 AdamW：Anima 从 `1e-5` 起步，SDXL / MOSS-Image / Krea 2 从 `5e-5` 起步。`weight_decouple` 默认开启（更新前按 `1 − lr × weight_decay` 收缩权重）；优化器内置的裁剪参数固定为 `0`，统一由界面的[梯度裁剪阈值](#gradient-clipping)控制。
 
-<a name="ademamix-options"></a>
-### AdEMAMix 参数
+<a name="mars-options"></a>
+### MARS 参数
 
-AdEMAMix 同时维护快速动量（`β1=0.9`）与长期慢速动量（`β3=0.9999`），通过混合权重 `alpha` 将长期趋势叠加进每步更新（此 `alpha` 与网络 Alpha 无关）。
+MARS 利用前一步与当前步梯度的加权差分做方差缩减修正，抑制随机批次与时间步带来的梯度方差，支持全维度参数（含一维归一化、标量系数与四维卷积）：
 
 | 参数 | 默认值 | 作用与调参方向 |
 | --- | --- | --- |
-| `alpha` | `5.0` | 慢速动量混入更新的倍率；调大增强长期方向权重，`0` 退化为无慢速项 |
-| `t_alpha` | 留空（自动取预估总步数） | `alpha` 从 `0` 线性爬升到设定值的步数；填 `0` 关闭缓升立即满额生效 |
-| `t_beta3` | 留空（自动取预估总步数） | 慢速衰减率从 `β1` 过渡到 `β3` 的步数；短训若嫌慢动量介入过晚可手动缩短 |
-
-`AdEMAMix8bit` 将达到 `4096` 元素阈值的三组状态张量量化为 8-bit 以节省显存，学习率语义与全精度版一致。
+| `gamma` | `0.025` | 梯度差分方差修正强度；填 `0` 关闭方差修正 |
+| `mars_type` | `adamw` | 更新后端：`adamw` 使用二阶自适应缩放（Anima `2e-5`，其他 `1e-4`）；`lion` 改为符号更新（须将学习率下调 3～10 倍）；`shampoo` 对二维及以上张量做正交化 |
+| `cautious` | `False` | 屏蔽与当前梯度符号相反的动量更新分量 |
+| `optimize_1d` | `True` | 项目默认开启（覆盖库默认 `False`），使一维与标量参数直接沿用当前参数组的学习率与衰减，兼容组件学习率与 LoRA+ |
 
 <a name="prodigy-options"></a>
 ### Prodigy 参数
@@ -227,8 +234,8 @@ AdEMAMix 同时维护快速动量（`β1=0.9`）与长期慢速动量（`β3=0.9
 Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd-scripts 与 Krea 2）均将 `learning_rate`（及组件学习率）只读锁定为 `1.0`**，实际步长调整统一通过 `d_coef` 完成：
 
 - **`d_coef`**（默认 `1.0`）：步长估计倍率。特征学习偏慢时试 `1.2～2.0`，过早过拟合或震荡时试 `0.5～0.8`。
-- **`d0`**（默认 `1e-6`）：初始 `D` 起点，一般无需改动；日志中可观察 `D` 随步数爬升并趋稳的过程。
-- **`safeguard_warmup`**（仅 sd-scripts，默认关闭）：防止外部预热期间过早放大 `D`；设置非零 `lr_warmup_steps` 时后端会自动开启。
+- **`d0`**（默认 `1e-6`）：初始 `D` 起点，一般无需改动；项目默认 `betas=(0.9, 0.99)` 以加快短训二阶矩响应。
+- **`safeguard_warmup`**（默认关闭）：防止外部预热期间过早放大 `D`；设置非零 `lr_warmup_steps` 时后端会自动开启。
 
 <a name="prodigyplus-options"></a>
 ### ProdigyPlusScheduleFree 参数
@@ -257,18 +264,25 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 
 库内置 BF16 随机舍入按默认行为运行，无需额外开关；`use_grams`、`use_adopt`、`use_focus`、`beta3` 等可通过自定义 `optimizer_args` 传入（禁用 `fused_back_pass`）。
 
+<a name="radam-schedulefree-options"></a>
+### RAdamScheduleFree 参数
+
+`RAdamScheduleFree` 结合 RAdam 方差整流与 Schedule-Free 平均权重，**无需设置任何预热步数或总步数衰减调度**（外部调度锁定为 `constant`，外部预热锁定为 `0`），适合不确定最佳训练轮次、希望边看采样预览边随时停训的场景。
+
+- **`silent_sgd_phase`**（默认开启）：在开局二阶矩尚未满足整流条件的前几步仅积累动量统计、不直接执行未整流的原始梯度更新，建议保持开启。
+
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree 预热（warmup_steps）
 
-`AdamWScheduleFree` 忽略外部 `lr_warmup_steps`，专用 `warmup_steps`（界面字段 `schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`）设置内部线性预热步数。项目默认 `0`；若开训初期梯度范数剧烈抖动，可填入总步数的 `3%～5%` 测试。
+`AdamWScheduleFree` 忽略外部 `lr_warmup_steps`，专用 `warmup_steps`（界面字段 `schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`）设置内部线性预热步数。项目默认 `50` 以平稳度过开局二阶矩冷启动；长程训练可按总步数的 `3%～5%` 上调，或改选免预热的 [`RAdamScheduleFree`](#radam-schedulefree-options)。
 
 <a name="adafactor-options"></a>
 ### AdaFactor 参数
 
-`AdaFactor` 用行列分解替代完整二阶动量以极小化状态显存，默认运行在自动相对步长模式（`max_grad_norm` 全程锁定为 `0`，改用内部 `clip_threshold`）：
+`AdaFactor` 用行列分解替代完整二阶动量以极小化状态显存，项目默认运行在手动学习率模式（`max_grad_norm` 全程锁定为 `0`，改用内部 `clip_threshold`）：
 
-- **自动步长模式**（默认 `relative_step=True`、`scale_parameter=True`、`warmup_init=False`）：步长按更新步数和参数 RMS 自动计算，填写的 `learning_rate` 与外部调度器均不参与更新；开启 `warmup_init` 会拉长初期步长爬升。
-- **手动学习率模式**：需**同时关闭 `relative_step` 与 `warmup_init`**（关闭 `relative_step` 时界面会自动联动关闭 `scale_parameter` 和 `warmup_init`），此后方可手动指定学习率（Anima 默认 `2e-5`，其他 `1e-4`）、启用外部调度器或搭配 LoRA+。
+- **手动学习率模式**（项目默认 `relative_step=False`、`scale_parameter=False`、`warmup_init=False`）：直接使用指定的学习率（Anima 默认 `2e-5`，其他 `1e-4`），可正常配合外部调度器与 LoRA+。
+- **自动相对步长模式**：手动开启 `relative_step=True`（会自动联动开启 `scale_parameter`）后，步长按更新步数和参数 RMS 自动计算，填写的 `learning_rate`、外部调度器与 LoRA+ 均不参与更新；`warmup_init` 仅在此模式下生效。
 - **`clip_threshold`**（默认 `1.0`）与 **`eps`**（默认 `1e-30, 1e-3`，分别为梯度平方稳定项与参数尺度下限）：保持默认即可。
 
 <a name="automagic-lr"></a>
@@ -278,14 +292,15 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |
-| `learning_rate` | `2e-5` | `[min_lr, max_lr]` 内正数 | 新训练的起始学习率（含组件独立 LR 与 LoRA+ 放大后的组学习率均须落在上下限内） |
-| `min_lr` / `max_lr` | `1e-8` / `2e-4` | `0 < min_lr ≤ max_lr` | 自适应学习率下限与上限；若 TensorBoard 曲线长期顶满 `max_lr` 且欠拟合，可适当上调 `max_lr` |
+| `learning_rate` | `1e-4` | `[min_lr, max_lr]` 内正数 | 新训练的起始学习率（含组件独立 LR 与 LoRA+ 放大后的组学习率均须落在上下限内） |
+| `min_lr` / `max_lr` | `1e-8` / `1e-3` | `0 < min_lr ≤ max_lr` | 自适应学习率下限与上限；若 TensorBoard 曲线长期顶满 `max_lr` 且欠拟合，可适当上调 `max_lr` |
 | `polarity_history` | `8` | 整数 `2–64` | 记录最近多少步的更新方向；窗口填满后开始调 LR，调大更平滑但增加显存 |
 | `clip_threshold` | `1.0` | `> 0` | 内部 RMS 与逐元素裁剪阈值；越小限制越强 |
 | `sensitivity_quantile` | `0.9` | 仅 v4；`(0, 1]` | 组内敏感度分位阈值；调低会缩小更多高敏元素的更新幅度 |
 | `step_target` | `0.1` | 仅 v4；`(0, 2)` | 方向翻转率中性点；调高使学习率更容易上升 |
 | `fused` | `False` | 布尔值 | 开启后在反向传播梯度就绪时立即更新并释放梯度以省显存 |
-| `beta2` / `eps` / `weight_decay` | `0.999` / `1e-30` / `0` | 常规范围 | 二阶统计平滑、除零保护与权重衰减 |
+| `beta2` | `0.99` | `[0, 1)` | 二阶统计平滑系数（ai-toolkit 默认 `0.999`）；越接近 `1` 历史保留越久、对新梯度响应越慢。`1000` 步左右推荐 `0.99～0.995`（小批无累积或素材跨度大取 `0.995`），`≥ 2000` 步可用 `0.999`，一般不低于 `0.98` |
+| `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | 除零保护与权重衰减 |
 
 **运行与续训限制**：外部调度锁定为 `constant`；可训练参数强制保持 FP32（自动关闭 `full_bf16`，BF16 混合精度前向计算仍可用）。开启 `fused=True` 要求**单 GPU、梯度累积 `1`、`max_grad_norm=0`、禁用 `mixed_precision=fp16`**。带状态断点续训会恢复已学到的自适应学习率与方向历史（改上下限在下次调参步生效）。
 
@@ -334,7 +349,7 @@ LoRA-RITE 通过消除因子缩放影响的梯度与低秩矩阵预条件，保�
 
 - **学习率**：Anima 与 Krea 2 均从 `1e-4` 起步，建议在 `5e-5～2e-4` 区间对比存档。
 - **`clip_unmagnified_grad`**（默认 `1.0`）：裁剪去缩放后的内部梯度范数（越小越严，`0` 不裁剪）；界面全局 `max_grad_norm` 自动锁定为 `0`。
-- **`betas`** 默认 `0.9, 0.999`；**`eps`** 默认 `1e-6`（内部平方后使用），保持默认即可。
+- **`betas`** 项目默认 `0.9, 0.99`（覆盖库默认 `0.9, 0.999`，`≥ 2000` 步可用 `0.999`）；**`eps`** 默认 `1e-6`（内部平方后使用）。
 
 <a name="soap-options"></a>
 ### SOAP 参数
@@ -390,5 +405,5 @@ SOAP 每隔若干步统计梯度协方差以更新旋转特征基，在去相关
 - [pytorch-optimizer 实现](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8) · [bitsandbytes 优化器实现](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29) · [Transformers 调度器实现](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
 - [CAME 论文](https://arxiv.org/abs/2307.02047) 与 [官方实现](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610) · [Lion 论文](https://arxiv.org/abs/2302.06675) 与 [官方实现](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
 - [Prodigy 论文](https://arxiv.org/abs/2306.06101) · [Schedule-Free 论文](https://arxiv.org/abs/2405.15682) 与 [官方实现](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
-- [Adan 论文](https://arxiv.org/abs/2208.06677) · [AdEMAMix 论文](https://arxiv.org/abs/2409.03137) · [LoRA+ 论文](https://arxiv.org/abs/2402.12354)
+- [Adan 论文](https://arxiv.org/abs/2208.06677) · [ADOPT 论文](https://arxiv.org/abs/2411.02853) · [MARS 论文](https://arxiv.org/abs/2411.10438) · [LoRA+ 论文](https://arxiv.org/abs/2402.12354)
 - [LoRA-RITE 论文](https://arxiv.org/abs/2410.20625) 与 [官方实现](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc) · [LoRA-Muon 论文](https://arxiv.org/abs/2606.12921)

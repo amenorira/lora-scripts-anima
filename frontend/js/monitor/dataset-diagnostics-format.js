@@ -552,12 +552,38 @@
     },
 
     _ddScopePillInnerHtml(t, info) {
-      return (info?.pillCells || []).map(c =>
+      const cells = (info?.pillCells || []).map(c =>
         '<span class="m-dd-scope-cell' + (c.danger ? ' is-danger' : '') + '">'
         + '<small class="m-dd-scope-k">' + this.esc(c.label) + '</small>'
         + '<b class="m-dd-scope-v">' + this.esc(c.val) + '</b>'
         + '</span>'
       ).join('<i class="m-dd-scope-sep" aria-hidden="true"></i>');
+      const status = this._ddRefreshStatusText(t);
+      return cells + '<span class="m-dd-refresh-status" data-dd-refresh-status' + (status ? '' : ' hidden') + '>'
+        + '<i class="m-dd-scope-sep" aria-hidden="true"></i>'
+        + '<span class="m-dd-scope-cell m-dd-scope-k" data-dd-refresh-text>' + this.esc(status) + '</span></span>';
+    },
+
+    _ddRefreshStatusText(t = key => this.tMonitor(key)) {
+      if (this._datasetDiagRefreshPhase === 'unchanged') return t('ddUpdateUnchanged');
+      // Silent polling intentionally leaves datasetDiagLoading false.
+      if (this._datasetDiagRequest) return t('ddUpdating');
+      if (!this._datasetDiagNextPollAt) return '';
+      const seconds = Math.max(1, Math.ceil((this._datasetDiagNextPollAt - Date.now()) / 1000));
+      return t('ddUpdateCountdown').replace('{n}', seconds);
+    },
+
+    _ddPatchRefreshStatus() {
+      if (typeof document === 'undefined') return;
+      const root = document.getElementById?.('monitorTabContent');
+      const nodes = root?.querySelectorAll?.('[data-dd-refresh-status]');
+      if (!nodes?.length) return;
+      const status = this._ddRefreshStatusText();
+      for (const node of nodes) {
+        node.hidden = !status;
+        const text = node.querySelector('[data-dd-refresh-text]');
+        if (text && text.textContent !== status) text.textContent = status;
+      }
     },
 
     _ddScopePopoverInnerHtml(t, info) {

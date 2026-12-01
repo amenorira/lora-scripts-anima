@@ -15,7 +15,7 @@ from musubi_tuner.krea2_train_network import (
     Krea2NetworkTrainer, krea2_setup_parser, setup_parser_common, read_config_from_file,
 )
 from backend.training.config.krea2_optimizers import PAIRED_OPTIMIZERS, INTERNAL_OPTIMIZERS
-from backend.training.config.optimizer_contracts import ADEMAMIX_OPTIMIZERS, AUTOMAGIC_OPTIMIZERS, get_automagic_fused_conflicts
+from backend.training.config.optimizer_contracts import AUTOMAGIC_OPTIMIZERS, get_automagic_fused_conflicts
 
 
 def paired_parameter_groups(network, groups):
@@ -69,16 +69,6 @@ class Krea2Trainer(Krea2NetworkTrainer):
     def is_schedulefree_optimizer(self, optimizer, args):
         return args.optimizer_type in INTERNAL_OPTIMIZERS or super().is_schedulefree_optimizer(optimizer, args)
 
-    def get_lr_scheduler(self, args, optimizer, num_processes):
-        if args.optimizer_type in ADEMAMIX_OPTIMIZERS:
-            # The trainer has now resolved epochs to actual optimizer steps.
-            # Explicit zero disables the ramp; None requests the full duration.
-            for group in optimizer.param_groups:
-                for key in ('t_alpha', 't_beta3'):
-                    if group.get(key) is None:
-                        group[key] = args.max_train_steps
-        return super().get_lr_scheduler(args, optimizer, num_processes)
-
     def generate_step_logs(self, args, current_loss, avr_loss, lr_scheduler, lr_descriptions,
                            optimizer=None, keys_scaled=None, mean_norm=None, maximum_norm=None):
         from tools.python_startup.lr_logging import (
@@ -90,6 +80,8 @@ class Krea2Trainer(Krea2NetworkTrainer):
         if optimizer_has_lr_reporter(optimizer):
             learning_rates = read_learning_rates(optimizer, lr_scheduler)
             scheduler_view = SimpleNamespace(get_last_lr=lambda: learning_rates, optimizers=[optimizer])
+        elif optimizer is not None and not hasattr(lr_scheduler, 'optimizers'):
+            scheduler_view = SimpleNamespace(get_last_lr=lr_scheduler.get_last_lr, optimizers=[optimizer])
         return super().generate_step_logs(args, current_loss, avr_loss, scheduler_view, lr_descriptions,
                                           optimizer, keys_scaled, mean_norm, maximum_norm)
 

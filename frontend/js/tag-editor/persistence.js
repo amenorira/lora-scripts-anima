@@ -386,7 +386,7 @@ window.tagEditorPersistence = {
                 if (!alreadySaved && !matches) { remaining.push(item); return; }
                 var before = alreadySaved && typeof item.original === 'string' ? item.original : img.tags;
                 if (before !== item.tags) changes[item.path] = { before: before, after: item.tags };
-                if (!alreadySaved) self._teUpdateImageTags(img, item.tags);
+                if (!alreadySaved) self._teUpdateImageTags(img, item.tags, { deferDictionarySync: true });
               });
               self._teDraftRemainder = remaining;
               self._teRecountModified();

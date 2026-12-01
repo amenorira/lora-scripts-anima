@@ -7,7 +7,8 @@ const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =
 
 function application(fetch) {
   const { window } = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], {
-    window: {}, fetch, URLSearchParams, document: { getElementById: () => null, querySelector: () => null },
+    window: {}, fetch, URLSearchParams, setTimeout, clearTimeout,
+    document: { getElementById: () => null, querySelector: () => null },
   });
   return composeMixins(window.utilsMixin, window.trainingCoreMixin, {
     form: {}, locale: 'en-US', $nextTick: callback => callback(),
@@ -55,4 +56,51 @@ test('native picker ignores results after the form, profile, route or field chan
     pending.resolve(response({ path: 'late-vae' }));
     await choice;
   }
+});
+
+test('refreshFilePicker rescans current picker, preserves filter, guards concurrency, and clears feedback on close', async () => {
+  const calls = [];
+  const second = deferred();
+  const app = application(url => {
+    calls.push(url);
+    if (calls.length === 1) {
+      return Promise.resolve(response({
+        files: [
+          { name: 'alpha_ds', path: './train/alpha_ds', images: 3, captioned: 3 },
+          { name: 'beta_ds', path: './train/beta_ds', images: 5, captioned: 2 },
+        ],
+      }));
+    }
+    return second.promise;
+  });
+
+  app.form = { train_data_dir: './train/alpha_ds' };
+  await app.builtinFilePicker('train_data_dir', 'file-folder');
+  app._pickerFilter = 'ds';
+  assert.equal(app.filteredPickerFiles.length, 2);
+
+  const refreshing = app.refreshFilePicker();
+  assert.equal(app._pickerLoading, true);
+  assert.equal(app.pickerRefreshFeedback, true);
+  // Concurrent click while loading is ignored
+  assert.equal(app.refreshFilePicker(), undefined);
+  assert.equal(calls.length, 2);
+
+  second.resolve(response({
+    files: [
+      { name: 'alpha_ds', path: './train/alpha_ds', images: 4, captioned: 4 },
+      { name: 'beta_ds', path: './train/beta_ds', images: 5, captioned: 2 },
+      { name: 'gamma_ds', path: './train/gamma_ds', images: 10, captioned: 10 },
+    ],
+  }));
+  await refreshing;
+
+  assert.equal(app._pickerLoading, false);
+  assert.equal(app._pickerFilter, 'ds');
+  assert.deepEqual(Array.from(app.filteredPickerFiles, f => f.name), ['alpha_ds', 'beta_ds', 'gamma_ds']);
+  assert.equal(app.filteredPickerFiles[0].images, 4);
+
+  app.closeFilePickerModal();
+  assert.equal(app.pickerRefreshFeedback, false);
+  assert.equal(app._pickerRefreshFeedbackTimer, null);
 });

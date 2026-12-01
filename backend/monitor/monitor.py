@@ -177,6 +177,10 @@ class TaskMonitor:
     def live_log(self, task_id: str) -> LiveRunLog:
         return self._live_logs.setdefault(task_id, LiveRunLog())
 
+    def latest_progress(self, task_id: str) -> dict[str, Any]:
+        """返回指定任务在内存中缓存的最近一次进度快照。"""
+        return dict(self._last_progress.get(task_id) or {})
+
     async def start(self) -> None:
         """启动监控器"""
         if self._running:

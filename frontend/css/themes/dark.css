@@ -147,7 +147,6 @@
 /* Sidebar paint is owned by the shared connected-tab layer in every state. */
 [data-theme="dark"] .sidebar { --sidebar-shell-bg: var(--bg-surface); }
 [data-theme="dark"] .sidebar-bottom { border-top-color: var(--border-subtle); }
-[data-theme="dark"] .sidebar-header .brand-name { color: var(--text-sidebar-active); }
 [data-theme="dark"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
 [data-theme="dark"] .sidebar-dropdown-menu button.active { color: var(--text-sidebar-active); }
 
@@ -155,9 +154,6 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
 }
 [data-theme="dark"] .te-saving-overlay { background: rgba(0, 0, 0, 0.46); }
-[data-theme="dark"] .home-badge-l { background: #55555a; }
-[data-theme="dark"] .home-badge-v-license { background: #267806; }
-[data-theme="dark"] .home-badge-v-release { background: #7a3fc4; }
 
 /* 环境管理 */
 [data-theme="dark"] .env-log { background: var(--bg-input); color: var(--text-secondary); }

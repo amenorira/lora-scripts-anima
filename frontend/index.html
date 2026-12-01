@@ -32,7 +32,20 @@
   <link rel="preload" href="anima-ui/assets/fonts/inter-latin-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="anima-ui/js/vendor/alpine.min.js" as="script">
   <link rel="stylesheet" href="anima-ui/css/fonts.css">
+  <!-- Application styles retain their original rule order. Keep these before themes.
+       training-layout and tag-editor-history stay separate to preserve later overrides. -->
   <link rel="stylesheet" href="anima-ui/css/app.css">
+  <link rel="stylesheet" href="anima-ui/css/dialogs.css">
+  <link rel="stylesheet" href="anima-ui/css/monitor.css">
+  <link rel="stylesheet" href="anima-ui/css/tag-editor.css">
+  <link rel="stylesheet" href="anima-ui/css/training-layout.css">
+  <link rel="stylesheet" href="anima-ui/css/docs.css">
+  <link rel="stylesheet" href="anima-ui/css/anima-select.css">
+  <link rel="stylesheet" href="anima-ui/css/environment.css">
+  <link rel="stylesheet" href="anima-ui/css/settings.css">
+  <link rel="stylesheet" href="anima-ui/css/home.css">
+  <link rel="stylesheet" href="anima-ui/css/tag-editor-history.css">
+  <link rel="stylesheet" href="anima-ui/css/dataset-diagnostics.css">
   <link rel="stylesheet" href="anima-ui/css/themes/light.css">
   <link rel="stylesheet" href="anima-ui/css/themes/dark.css">
   <link rel="stylesheet" href="anima-ui/css/themes/comfy.css">
@@ -131,6 +144,8 @@
   <script src="anima-ui/js/tag-dictionary/lib.js" defer></script>
   <script src="anima-ui/js/tag-dictionary/index.js" defer></script>
   <script src="anima-ui/js/tag-dictionary/hover-card.js" defer></script>
+  <script src="anima-ui/js/app/home-wordmark.js" defer></script>
+  <script src="anima-ui/js/app/home-changelog.js" defer></script>
   <script src="anima-ui/js/app/index.js" defer></script>
   <script src="anima-ui/js/app/bootstrap.js" defer></script>
 </head>
@@ -154,6 +169,7 @@
        x-init="sidebarCollapsed = localStorage.getItem('anima-sidebar-collapsed') === '1'; $nextTick(() => $el.classList.remove('no-transition'))">
     <div class="sidebar-header">
       <button type="button" class="brand-clickable" @click="navigate('home')" :title="t('nav.home')" :aria-label="t('nav.home')">
+        <img class="brand-mark" src="anima-ui/assets/favicon-64.png" width="22" height="22" alt="" aria-hidden="true">
         <div class="brand-name">lora-scripts-anima</div>
       </button>
     </div>
@@ -310,39 +326,97 @@
   <!-- ── Main Content ─────────────────────────────────────── -->
   <div class="main-area">
     <main class="main-content" id="mainContent" tabindex="-1"
-          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization'].includes(currentRoute), 'route-page-shell': ['history', 'docs', 'environment', 'settings'].includes(currentRoute), 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
+          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-home-shell': currentRoute === 'home', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization'].includes(currentRoute), 'route-page-shell': ['history', 'docs', 'environment', 'settings'].includes(currentRoute), 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
               :aria-busy="routeTransitioning ? 'true' : 'false'">
 
       <!-- Route: Home -->
-      <div x-show="currentRoute === 'home'" x-cloak>
-        <div class="home-hero">
-          <h1 class="home-hero-title">lora-scripts-anima</h1>
-          <div class="home-hero-subtitle" x-text="t('home.subtitle')"></div>
+      <div class="route-home" x-show="currentRoute === 'home'" x-cloak>
+        <section class="home-hero">
+          <div class="home-hero-wordmark" data-home-wordmark>
+            <h1 class="home-hero-title">lora-scripts-anima</h1>
+            <canvas class="home-hero-canvas" aria-hidden="true"></canvas>
+          </div>
 
-          <div class="home-hero-meta" x-show="version && version !== displayVersion()">
-            <span class="home-hero-meta-item">
-              <span class="home-hero-meta-k" x-text="t('home.build')"></span><span class="home-hero-meta-v" x-text="version"></span>
+          <div class="home-hero-meta-row">
+            <span class="home-hero-version" x-text="displayVersion()">...</span>
+            <a class="home-hero-link home-hero-link-mono" href="https://github.com/amenorira/lora-scripts-anima/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            <span class="home-hero-author-group">
+              <span x-text="t('home.author')">Author</span>
+              <a class="home-hero-link" href="https://github.com/amenorira" target="_blank" rel="noopener">amenorira</a>
             </span>
+            <a class="home-hero-link" href="https://github.com/amenorira/lora-scripts-anima" target="_blank" rel="noopener" x-text="t('home.github')">GitHub</a>
           </div>
 
-          <div class="home-hero-author">
-            <span class="home-hero-author-k" x-text="t('home.author')">Author</span>
-            <a class="home-hero-author-link" href="https://github.com/amenorira" target="_blank" rel="noopener">amenorira</a>
-            <span class="home-hero-author-sep" aria-hidden="true">·</span>
-            <span class="home-hero-author-k" x-text="t('home.github')">GitHub</span>
-            <a class="home-hero-author-link" href="https://github.com/amenorira/lora-scripts-anima" target="_blank" rel="noopener">lora-scripts-anima</a>
+          <div class="home-hero-build" x-show="version && version !== displayVersion()">
+            <span x-text="t('home.build')"></span>
+            <span x-text="version"></span>
+          </div>
+        </section>
+
+        <div class="home-hero-sentinel" data-home-hero-sentinel aria-hidden="true"></div>
+
+        <section class="home-changelog-sheet" :aria-label="t('home.changelog')">
+          <div class="home-changelog-header">
+            <div class="home-changelog-heading">
+              <h2 class="home-changelog-title" x-text="t('home.changelog')">Changelog</h2>
+              <span class="home-changelog-lang-note" x-show="locale === 'ja-JP' && homeChangelogEffectiveLocale === 'en-US'" x-text="t('home.englishFallback')">EN</span>
+            </div>
+            <div class="home-changelog-actions">
+              <button type="button" class="home-changelog-action-btn" x-show="homeScrolledPastHero" @click="scrollHomeToTop()" x-text="t('home.backToTop')">Back to top</button>
+              <a class="home-hero-link" href="https://github.com/amenorira/lora-scripts-anima/releases" target="_blank" rel="noopener" x-text="t('home.releases')">GitHub Releases</a>
+            </div>
           </div>
 
-          <div class="home-hero-badges">
-            <a class="home-badge" href="https://github.com/amenorira/lora-scripts-anima/blob/main/LICENSE" target="_blank" rel="noopener">
-              <span class="home-badge-l" x-text="t('home.license')"></span><span class="home-badge-v home-badge-v-license">MIT</span>
-            </a>
-            <a class="home-badge" href="https://github.com/amenorira/lora-scripts-anima/releases" target="_blank" rel="noopener">
-              <span class="home-badge-l" x-text="t('home.release')"></span><span class="home-badge-v home-badge-v-release" x-text="displayVersion()">...</span>
-            </a>
+          <div class="home-changelog-state" x-show="homeChangelogLoading && homeChangelogEntries.length === 0">
+            <div class="home-changelog-loading-row">
+              <span class="home-changelog-spinner" aria-hidden="true"></span>
+              <span x-text="t('home.loadingChangelog')">Loading changelog…</span>
+            </div>
           </div>
 
-        </div>
+          <div class="home-changelog-state" x-show="!homeChangelogLoading && homeChangelogError && homeChangelogEntries.length === 0">
+            <span x-text="homeChangelogError"></span>
+            <button type="button" class="btn btn-sm btn-secondary" @click="loadHomeChangelog(true)" x-text="t('home.retry')">Retry</button>
+          </div>
+
+          <div class="home-changelog-state" x-show="!homeChangelogLoading && !homeChangelogError && homeChangelogEntries.length === 0">
+            <span x-text="t('home.changelogEmpty')">No changelog entries</span>
+          </div>
+
+          <div class="home-changelog-list" x-show="homeChangelogEntries.length > 0" @click="onHomeChangelogClick($event)">
+            <template x-for="(entry, idx) in homeChangelogEntries" :key="entry.id">
+              <article class="home-changelog-entry">
+                <div class="home-changelog-aside">
+                  <div class="home-changelog-aside-sticky">
+                    <div class="home-changelog-ver" x-text="entry.version"></div>
+                    <div class="home-changelog-date" x-show="entry.date" x-text="entry.date"></div>
+                    <div class="home-changelog-current" x-show="isCurrentChangelogEntry(entry, idx)" x-text="t('home.currentVersion')">Current</div>
+                    <a class="home-changelog-compare" x-show="entry.compare_url" :href="entry.compare_url" target="_blank" rel="noopener noreferrer" x-text="entry.compare_label || t('home.fullChanges')"></a>
+                  </div>
+                </div>
+                <div class="home-changelog-body" x-html="entry.html"></div>
+              </article>
+            </template>
+          </div>
+
+          <div class="home-changelog-footer" x-show="homeChangelogHasMore">
+            <button type="button" class="btn btn-sm btn-ghost" :disabled="homeChangelogLoadingMore" @click="loadMoreHomeChangelog()" x-text="homeChangelogLoadingMore ? t('home.loadingChangelog') : t('home.loadMore')">Load earlier releases</button>
+          </div>
+        </section>
+
+        <dialog class="modal-overlay" x-dialog="homeLightboxOpen" :aria-label="homeLightboxAlt || t('home.changelog')" @click.self="closeHomeLightbox()" @dialog-close="closeHomeLightbox()" @dialog-after-close="clearHomeLightbox()" x-cloak>
+          <div class="modal home-lightbox-modal">
+            <div class="modal-header home-lightbox-header">
+              <span class="home-lightbox-caption" x-text="homeLightboxAlt || ''"></span>
+              <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeHomeLightbox()" :aria-label="t('common.close')">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="home-lightbox-stage">
+              <img x-show="homeLightboxSrc" :src="homeLightboxSrc" :alt="homeLightboxAlt">
+            </div>
+          </div>
+        </dialog>
       </div>
 
       <!-- Route: Monitor Dashboard -->
@@ -411,6 +485,11 @@
             <span x-text="t('monitor.refreshHistory')"></span><span class="m-number-accessible" role="status" aria-live="polite" x-text="historyRefreshing ? t('monitor.loading') : ''"></span>
           </button>
         </div>
+        <div class="ui-inline-alert" role="alert" x-show="historyError" x-cloak>
+          <span x-text="historyError"></span>
+          <button class="btn btn-sm btn-secondary" :disabled="historyLoading" @click="refreshHistory()" x-text="t('monitor.refreshHistory')"></button>
+        </div>
+        <div id="historyRunning" class="history-running-section" hidden></div>
         <div class="hist-toolbar">
           <input type="search" class="hist-search" x-model="historySearch" :placeholder="t('monitor.searchHistory')" :aria-label="t('monitor.searchHistory')" @input.debounce.200ms="historyPage = 1; renderHistory()">
           <div class="hist-filters" role="group" :aria-label="t('monitor.historyStatusFilter')">
@@ -422,10 +501,6 @@
         <div class="hist-results" role="status" aria-live="polite" x-show="_historyLoaded" x-cloak>
           <span x-text="(historyPageShown === historyFilteredCount || historyFilteredCount === historyItems.length) ? t('monitor.historyCountSimple').replace('{shown}', historyPageShown).replace('{total}', historyItems.length) : t('monitor.historyCount').replace('{shown}', historyPageShown).replace('{matched}', historyFilteredCount).replace('{total}', historyItems.length)"></span>
           <button class="hist-action" x-show="historySearch || historyFilter !== 'all'" @click="clearHistoryFilters()" x-text="t('monitor.clearHistoryFilters')"></button>
-        </div>
-        <div class="ui-inline-alert" role="alert" x-show="historyError" x-cloak>
-          <span x-text="historyError"></span>
-          <button class="btn btn-sm btn-secondary" :disabled="historyLoading" @click="refreshHistory()" x-text="t('monitor.refreshHistory')"></button>
         </div>
         <div id="historyList" class="history-list" :aria-busy="historyLoading"></div>
         <nav class="hist-pagination" x-show="historyPageCount > 1" :aria-label="t('monitor.historyPagination')" x-cloak>
@@ -1992,10 +2067,18 @@
              :placeholder="t('common.pickerSearchPlaceholder')">
       <span class="picker-kbd-hint" x-text="t('common.pickerKbdHint')"></span>
     </div>
-    <div class="picker-train-toolbar" x-show="_pickerKind === 'train-dir'">
+    <div class="picker-toolbar">
       <template x-if="!_pickerMkdirOpen">
-        <div class="picker-train-toolbar-actions">
-          <button type="button" class="btn btn-secondary btn-sm" @click="pickerOpenMkdir()" :disabled="_pickerLoading" x-text="t('common.pickerNewFolder')"></button>
+        <div class="picker-toolbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm" x-show="_pickerKind === 'train-dir'" @click="pickerOpenMkdir()" :disabled="_pickerLoading" x-text="t('common.pickerNewFolder')"></button>
+          <button type="button" class="btn btn-secondary btn-sm refresh-button"
+                  :class="{ 'is-loading': _pickerLoading || pickerRefreshFeedback }"
+                  @click="refreshFilePicker()"
+                  :disabled="_pickerLoading || _pickerMkdirBusy"
+                  :aria-busy="_pickerLoading ? 'true' : 'false'">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 8a7 7 0 0 1 11.5-1.8L20 12M4 12l2.9 5.8A7 7 0 0 0 18.4 16"/></svg>
+            <span x-text="t('common.pickerRefresh')"></span>
+          </button>
         </div>
       </template>
       <template x-if="_pickerMkdirOpen">

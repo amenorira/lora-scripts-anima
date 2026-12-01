@@ -141,10 +141,42 @@ window.trainingCropPreviewMixin = {
         const content = buckets.closest('.cp-content');
         this._cropBucketResize.observe(content.querySelector('.cp-virtual-grid'));
       }
+      if (result.data.session_id) await this.validateCropPreview(result.data.session_id, seq, signal);
     } catch (error) {
       if (seq === this._cropPreviewSeq && error.name !== 'AbortError') this.cropPreviewError = error.message;
     } finally {
       if (seq === this._cropPreviewSeq) this.cropPreviewLoading = false;
+    }
+  },
+
+  async validateCropPreview(sessionId, seq, signal) {
+    try {
+      const response = await fetch(window.animaUrl('/api/training/crop-preview?validate=true'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+      const result = await response.json();
+      if (seq !== this._cropPreviewSeq) return;
+      if (!response.ok || result?.status !== 'success') {
+        this.cropPreviewError = this.t('cropPreview.failed');
+        return;
+      }
+      const errors = new Map((result.data.errors || []).map(item => [item.id, item.error]));
+      if (errors.size) {
+        // Replacing the list updates the existing cached counts and filters together.
+        this.cropPreviewItems = this.cropPreviewItems.map(item => {
+          if (!errors.has(item.id)) return item;
+          const { thumb, preview, ...rest } = item;
+          return { ...rest, error: errors.get(item.id) };
+        });
+        releaseCropPreviewDetailWarm();
+        if (errors.has(this.cropPreviewFocus?.id) || errors.has(this._cropFocusRequested)) this.unfocusCropPreview();
+        if (this.cropPreviewBucket && !this.cropPreviewBuckets.some(bucket => bucket.key === this.cropPreviewBucket)) {
+          this.cropPreviewBucket = '';
+        }
+      }
+    } catch (error) {
+      if (seq === this._cropPreviewSeq && error.name !== 'AbortError') this.cropPreviewError = this.t('cropPreview.failed');
     }
   },
 
@@ -583,22 +615,26 @@ window.trainingCropPreviewMixin = {
   async focusCropPreview(item) {
     if (item.error) return;
     const seq = ++this._cropFocusSeq;
-    this._cropFocusRequested = null;
-    const frame = await this.prepareCropPreviewFrame(item);
-    if (seq !== this._cropFocusSeq || !this.cropPreviewOpen) {
-      cancelCropPreviewDetailImage(frame);
-      return;
+    this._cropFocusRequested = item.id;
+    try {
+      const frame = await this.prepareCropPreviewFrame(item);
+      if (seq !== this._cropFocusSeq || !this.cropPreviewOpen) {
+        cancelCropPreviewDetailImage(frame);
+        return;
+      }
+      const tile = document.getElementById(`crop-image-${item.id}`) || await getCropPreviewGrid().reveal(item.id);
+      if (!tile || seq !== this._cropFocusSeq || !this.cropPreviewOpen) {
+        cancelCropPreviewDetailImage(frame);
+        return;
+      }
+      this.replaceCropPreviewFrame(frame);
+      this.cropPreviewFocus = item;
+      window.AnimaUI.setDialogOrigin(document.getElementById('cropFocusDialog'), tile);
+      this.cropPreviewFocusOpen = true;
+      this._warmCropPreviewAdjacent(item, 1, seq, frame, true);
+    } finally {
+      if (seq === this._cropFocusSeq) this._cropFocusRequested = null;
     }
-    const tile = document.getElementById(`crop-image-${item.id}`) || await getCropPreviewGrid().reveal(item.id);
-    if (!tile || seq !== this._cropFocusSeq || !this.cropPreviewOpen) {
-      cancelCropPreviewDetailImage(frame);
-      return;
-    }
-    this.replaceCropPreviewFrame(frame);
-    this.cropPreviewFocus = item;
-    window.AnimaUI.setDialogOrigin(document.getElementById('cropFocusDialog'), tile);
-    this.cropPreviewFocusOpen = true;
-    this._warmCropPreviewAdjacent(item, 1, seq, frame, true);
   },
 
   unfocusCropPreview() {

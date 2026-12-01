@@ -93,15 +93,15 @@ network_args = [
 | --- | --- | --- |
 | AdamW、AdamW8bit、PagedAdamW8bit | 支持 | 保留各参数组的独立学习率 |
 | Lion、Lion8bit、PagedLion8bit、CAME | 支持 | 保留各参数组的独立学习率 |
-| StableAdamW、Muon、Adan、AdEMAMix、AdEMAMix8bit、SOAP | 支持 | 保留各参数组的独立学习率 |
-| AdamWScheduleFree | 支持 | 保留参数组划分，内部调度会随步数调整实际更新幅度 |
+| StableAdamW、ADOPT、Muon、Adan、MARS、SOAP | 支持 | 保留各参数组的独立学习率 |
+| RAdamScheduleFree、AdamWScheduleFree | 支持 | 保留参数组划分，内部调度会随步数调整实际更新幅度 |
 | Automagic3 / Automagic4 | 条件支持 | 所有参数组的初始学习率（含乘倍率后的 `plus` 组）都须落在 `min_lr`～`max_lr` 内；训练中各组独立自适应，初始倍率会动态变化 |
-| AdaFactor | 仅手动学习率模式 | 必须同时关闭 `relative_step` 与 `warmup_init`；默认相对步长会忽略分组学习率，界面自动锁定关闭 LoRA+ |
+| AdaFactor | 手动学习率模式（默认） | 默认关闭 `relative_step` 与 `warmup_init` 直接支持 LoRA+；开启相对步长后界面会自动锁定关闭 LoRA+ |
 | Prodigy、ProdigyPlusScheduleFree | 不支持 | 当前训练路径无法可靠维持各参数组的独立倍率，界面与后端在所有训练类型（含 Krea 2）中均禁止混用 |
 | EmoSens | 不支持 | 使用单一全局 `emoPulse` 并在每步后把所有参数组重置为同一学习率，倍率会失效 |
 | LoRA-Muon、LoRA-RITE | 不支持 | 配对因子联合更新要求成对读取完整低秩矩阵，与 LoRA+ 拆分参数组不兼容 |
 
-使用 Automagic 时需留意上限校验：例如起始学习率 `2e-5` 搭配倍率 `12` 会使 `plus` 组达到 `2.4e-4`，超出默认 `max_lr`（`2e-4`），须先调低倍率或上调 `max_lr`。常规外部调度器与 Warmup 对所有参数组施加相同缩放因子，不会破坏设定倍率。
+使用 Automagic 时需留意上限校验：例如起始学习率 `1e-4` 搭配倍率 `12` 会使 `plus` 组达到 `1.2e-3`，超出默认 `max_lr`（`1e-3`），须先调低倍率或上调 `max_lr`。常规外部调度器与 Warmup 对所有参数组施加相同缩放因子，不会破坏设定倍率。
 
 <a name="support"></a>
 ### 支持的网络模块

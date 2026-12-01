@@ -82,6 +82,7 @@ window.trainingPreflight = {
 
     if (!String(payload.train_data_dir || '').trim()) {
       this.stepEstimate = null;
+      this._stepEstimateTrainDataDir = '';
       this.stepEstimateLoading = false;
       this._setStepEstimateError('stepEstimate.selectDataset');
       if (this.lrPreviewOpen) this.refreshLrPreview();
@@ -111,10 +112,12 @@ window.trainingPreflight = {
       if (requestSeq !== this._stepEstimateRequestSeq) return null;
       if (!response.ok || result.status !== 'success' || !result.data) {
         this.stepEstimate = null;
+        this._stepEstimateTrainDataDir = '';
         this._setStepEstimateErrorFromResult(result);
         return null;
       }
       this.stepEstimate = result.data;
+      this._stepEstimateTrainDataDir = String(payload.train_data_dir || '').trim();
       this.stepEstimateError = null;
       if (reconcile) {
         this._reconcileSubsetTimestepOffsets();
@@ -124,6 +127,7 @@ window.trainingPreflight = {
     } catch (error) {
       if (requestSeq !== this._stepEstimateRequestSeq) return null;
       this.stepEstimate = null;
+      this._stepEstimateTrainDataDir = '';
       this._setStepEstimateError(
         'stepEstimate.errors.requestFailed',
         '',

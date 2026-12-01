@@ -4,6 +4,31 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1201.3d594 - 2026-12-01
+
+This release focuses on optimizing **optimizers and default training parameters for short-run LoRA training** (addressing upstream defaults tuned for 10k+ step pretraining that caused sluggish adaptation, overridden learning rates, or excess VRAM usage), adds an **in-app changelog and animated wordmark on the Home page**, and improves **running task cards**, **TensorBoard default sorting**, **parameter undo and crop preview latency**, as well as **output quick-naming and live file scanning**.
+
+### Optimizers & Default Parameters
+
+- **Refined optimizer lineup:** Added **`ADOPT`** (normalizes current gradients using the previous step's second moment with step-wise clipping to suppress gradient spikes in small batches and noisy timesteps), **`MARS`** (variance reduction from consecutive gradient differences, with `optimize_1d=True` by default so 1D parameters follow the group learning rate), and **`RAdamScheduleFree`** (variance-rectified, warmup-free, and schedule-free); removed **`AdEMAMix` / `AdEMAMix8bit`**, whose complex scheduling offered limited benefit in short LoRA runs.
+- **Shortened smoothing and decay timescales for LoRA:** Upstream 10k-step defaults slowed early adaptation and barely decayed learning rates within ~1,000 steps. Updated default `beta2` from `0.999` / `0.9999` to **`0.99`** for `Automagic3 / 4`, `ADOPT`, `Prodigy`, `AdamWScheduleFree`, `RAdamScheduleFree`, and `LoRA-RITE` (still user-overridable for longer runs), and shortened the default no-warmup `lr_scheduler_timescale` for `inverse_sqrt` from `10000` to **`100`**.
+- **Fixed default control modes, VRAM limits, and warmup safeguards:** Switched `AdaFactor` to **manual learning-rate mode** by default (`relative_step=False`, `scale_parameter=False`, `warmup_init=False`) so configured learning rates, schedulers, and LoRA+ take effect directly instead of being ignored (native config import preserves legacy behavior); lowered `SOAP`'s default `max_precondition_dim` from `10000` to **`256`** to reduce VRAM and eigendecomposition overhead; set `AdamWScheduleFree` default internal warmup from `0` to **`50`** steps to stabilize early steps; and automatically enabled `safeguard_warmup=True` when `Prodigy` uses non-zero external warmup.
+- **Aligned weight decay and initial learning rates:** Explicitly standardized project weight decay (`0` for PyTorch `Muon` replacing `0.1`, and `0` for `StableAdamW` and `SOAP` replacing `0.01`; `0.01` for `Adan`) to avoid over-regularization and inconsistent cross-optimizer comparisons; raised `Automagic3 / 4` default start/max LR from `2e-5 / 2e-4` to **`1e-4 / 1e-3`**; and adjusted starting LRs for `Krea 2` (`Lion` `2e-5`, `CAME` `1e-4`, `ScheduleFree` `3e-4`, `Adan` `5e-5`) and `Anima` (`LoRA-Muon` `0.02`) to prevent early overshoot. Updated trilingual UI hints and the Optimizer / LoRA+ parameter guides accordingly.
+
+### Training Monitor & Diagnostics
+
+- **Redesigned running task cards:** Placed active runs in a dedicated section above the history search bar with a layered layout for identity, configuration summary, and progress bar (supporting narrow desktop windows and paused state styling), added **View Config** and **Clone as New Run** actions, and updated progress, elapsed time, and ETA in place.
+- **Newest-first TensorBoard run order:** Built-in TensorBoard now sorts runs by training start time descending by default, with column-header click toggling; pinned TensorBoard to `2.21.0`.
+- **Dataset Diagnostics refresh countdown:** Added a countdown indicator for the next refresh along with updating status synced to scatter transitions and pulse animations.
+
+### UI & Performance Improvements
+
+- **Home changelog and wordmark motion:** Displays release notes directly on the Home page with pagination, back-to-top navigation, and image lightbox previews, plus an on-demand interactive canvas wordmark adapted to themes and reduced-motion preferences.
+- **Output quick-naming and live file browser:** Expanded `output_name` to full width and moved the quick-name button beside the heading, skipping generic folder names (`train`, `dataset`, `img`, etc.) while preserving custom user prefixes; removed the 60-second directory cache in the built-in file picker and added a manual refresh button for live model and dataset scanning.
+- **Parameter undo, crop preview, and draft restore fixes:** Unified parameter and subset offset undo logic and synced open LR preview curves on undo; crop previews now read image dimensions first to display buckets immediately before async pixel validation, reducing initial wait time on large images; batched dictionary sync during bulk caption draft restoration to avoid redundant scans on large datasets.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1129.13b58...v26.1201.3d594)
+
 ## v26.1129.13b58 - 2026-11-29
 
 - Fixed a mismatch between the training log and the monitor’s speed readout and trend chart. The monitor now shows the speed and unit logged for each step. Removed the compute percentage and ratio bar from the speed card.

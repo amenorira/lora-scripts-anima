@@ -50,10 +50,20 @@ def import_native_training_form(params: dict, *, profile_id: str | None = None) 
     if imported_type == "krea2-lora":
         from backend.training.config.musubi_krea2 import extract_krea2_optimizer_form
         form = extract_krea2_optimizer_form(form)
+        if form.get("optimizer_type") == "AdaFactor":
+            form.setdefault("krea_adafactor_relative_step", True)
+            form.setdefault("krea_adafactor_scale_parameter", True)
+        elif form.get("optimizer_type") == "schedulefree.AdamWScheduleFree":
+            form.setdefault("krea_schedulefree_warmup_steps", 0)
         if "split_attn" in form:
             form.setdefault("krea_split_attn", "true" if form.pop("split_attn") else "false")
     else:
         form = extract_optimizer_form(form)
+        if str(form.get("optimizer_type") or "").lower() == "adafactor":
+            form.setdefault("adafactor_relative_step", True)
+            form.setdefault("adafactor_scale_parameter", True)
+        elif str(form.get("optimizer_type") or "").lower() == "adamwschedulefree":
+            form.setdefault("schedulefree_warmup_steps", 0)
         # Native TOML carries the schedule directly, without the desktop preview toggle.
         if (form.get("sample_prompts") or form.get("prompt_file")) and "enable_preview" not in form:
             from backend.training.config.option_contracts import sample_interval_mode

@@ -6,6 +6,7 @@ window.trainingFieldRelations = {
   _optimizerDrafts: {},
   _optimizerRestore: null,
   _optimizerRestoreEpoch: 0,
+  _quickNamedDataset: null,
 
   _enforceCheckpointingUiConstraints(changedKey) {
     const dependentKeys = this.form.model_train_type === 'krea2-lora'
@@ -512,12 +513,6 @@ window.trainingFieldRelations = {
     if (['timestep_sampling', 'weighting_scheme'].includes(key)) {
       this._refreshSubsetTimestepEditor();
     }
-    if (this.timestepPreviewOpen && [
-      'timestep_sampling', 'sigmoid_scale', 'discrete_flow_shift', 'weighting_scheme',
-      'logit_mean', 'logit_std', 'timestep_cutoff', 'timestep_uniform_ratio', 'mode_scale', 'resolution', 'min_timestep', 'max_timestep', 'preserve_distribution_shape'
-    ].includes(key)) {
-      this.refreshTimestepPreview();
-    }
     if (key === 'cache_latents_to_disk' && oldVal !== true && value === true) {
       this.form.cache_latents = true;
       this._setFieldSource('cache_latents', 'auto');
@@ -618,7 +613,13 @@ window.trainingFieldRelations = {
     }
   },
 
-  _refreshTrainingFieldUi(key) {
+  _refreshTrainingFieldPreviews(key) {
+    if (this.timestepPreviewOpen && [
+      'timestep_sampling', 'sigmoid_scale', 'discrete_flow_shift', 'weighting_scheme',
+      'logit_mean', 'logit_std', 'timestep_cutoff', 'timestep_uniform_ratio', 'mode_scale', 'resolution', 'min_timestep', 'max_timestep', 'preserve_distribution_shape'
+    ].includes(key)) {
+      this.refreshTimestepPreview();
+    }
     if (this.lrPreviewOpen && [
       'model_train_type', 'optimizer_type', 'learning_rate', 'unet_lr', 'text_encoder_lr',
       'lr_scheduler', 'lr_warmup_steps', 'lr_scheduler_num_cycles', 'lr_scheduler_power',
@@ -630,7 +631,10 @@ window.trainingFieldRelations = {
     ].includes(key)) {
       this.refreshLrPreview();
     }
+  },
 
+  _refreshTrainingFieldUi(key) {
+    this._refreshTrainingFieldPreviews(key);
     // The error node is reactive; rebuilding the form here would replace the
     // focused input after its first corrected keystroke.
     if (this.formErrors && this.formErrors[key]) {
@@ -642,23 +646,112 @@ window.trainingFieldRelations = {
     this.updateTomlDebounced();
   },
 
-  suggestedOutputName() {
+  _OUTPUT_NAME_SHORT_OPTIMIZERS: Object.freeze({
+    prodigyplusschedulefree: 'ppsf',
+    adamwschedulefree: 'adamwsf',
+    automagic3: 'automagic',
+    automagic4: 'automagic4',
+  }),
+
+  _OUTPUT_NAME_GENERIC_DIRS: Object.freeze(new Set([
+    'train', 'traindata', 'traindir', 'training', 'trainingdata',
+    'dataset', 'datasets', 'data', 'img', 'imgs', 'image', 'images',
+    'input', 'inputs', 'raw', 'src', 'source', 'pic', 'pics', 'picture', 'pictures',
+    'file', 'files', 'lora', 'loras', 'kohya', 'reg', 'regdata', 'regularization',
+    'output', 'outputs', 'work', 'workspace', 'project', 'projects',
+    'temp', 'tmp', 'newfolder',
+    '训练', '训练集', '训练数据', '训练图片', '数据集', '数据', '图片', '图像', '素材', '原图', '新建文件夹', '输出',
+    '学習', '学習データ', 'データセット', '画像',
+  ])),
+
+  _OUTPUT_NAME_IGNORED_PARENTS: Object.freeze(new Set([
+    'users', 'user', 'home', 'desktop', 'documents', 'downloads',
+    'appdata', 'programfiles', 'windows', 'mnt', 'media', 'volumes', 'root',
+    'lorascriptsanima', 'lorascripts', 'sdscripts', 'musubituner',
+    'comfyui', 'webui', 'stablediffusion', 'sdwebui', 'forge',
+  ])),
+
+  _OUTPUT_NAME_GENERIC_SUBSETS: Object.freeze(new Set([
+    '1girl', '1boy', 'girl', 'boy', 'woman', 'man', 'person', 'people',
+    'character', 'char', 'style', 'concept', 'object', 'subject',
+    'main', 'default', 'base', 'general', 'misc', 'other', 'test', 'demo', 'sample', 'subset',
+  ])),
+
+  _shortOutputNameOptimizer(raw) {
+    const optimizer = String(raw || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
+    return this._OUTPUT_NAME_SHORT_OPTIMIZERS[optimizer] || optimizer;
+  },
+
+  _sanitizeOutputNameBase(raw, stripRepeat = false) {
+    let value = String(raw || '').trim();
+    if (!value || ['.', '..'].includes(value) || /^[a-z]:$/i.test(value)) return '';
+    if (stripRepeat) {
+      // Only strip Kohya 1..999 repeat prefixes; keep 4-digit years such as 2026_name.
+      const match = value.match(/^\d{1,3}_(.+)$/);
+      if (match && match[1].trim()) value = match[1].trim();
+    }
+    value = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim();
+    return ['.', '..'].includes(value) ? '' : value;
+  },
+
+  _matchesOutputNameWordList(name, wordSet, allowNumberedSuffix = false) {
+    const token = String(name || '').trim().toLowerCase().replace(/[\s\-_]+/g, '');
+    if (!token) return true;
+    if (wordSet.has(token)) return true;
+    if (!allowNumberedSuffix) return false;
+    const stripped = token.replace(/\d+$/, '');
+    return stripped.length > 0 && wordSet.has(stripped);
+  },
+
+  _isGenericOutputDir(name) {
+    return this._matchesOutputNameWordList(name, this._OUTPUT_NAME_GENERIC_DIRS, true);
+  },
+
+  _isIgnoredOutputParent(name) {
+    return this._matchesOutputNameWordList(name, this._OUTPUT_NAME_IGNORED_PARENTS, false);
+  },
+
+  _isGenericOutputSubset(name) {
+    return this._matchesOutputNameWordList(name, this._OUTPUT_NAME_GENERIC_SUBSETS, false);
+  },
+
+  _knownOutputNameOptimizers() {
+    const known = new Set(Object.values(this._OUTPUT_NAME_SHORT_OPTIMIZERS));
+    const currentOpt = this._shortOutputNameOptimizer(this.form?.optimizer_type);
+    if (currentOpt) known.add(currentOpt);
+    const optField = this._fieldDefinition('optimizer_type');
+    (optField?.options || []).forEach(opt => {
+      const value = typeof opt === 'string' ? opt : opt?.v;
+      const short = this._shortOutputNameOptimizer(value);
+      if (short) known.add(short);
+    });
+    [
+      'adamw', 'adamw8bit', 'prodigy', 'adafactor', 'lion', 'lion8bit',
+      'came', 'compass', 'raven', 'emosens', 'loramuon', 'sgdnesterov', 'dadaptation',
+    ].forEach(name => known.add(name));
+    return known;
+  },
+
+  _stripOutputNameSuffix(raw) {
+    const value = String(raw || '').trim();
+    const match = value.match(/^(.+?)_([a-z0-9]+)(?:_(?:loha|lokr))?_(?:f(?:auto|\d+)(?:full|dim\d+)|dim\d+|full)$/i);
+    if (!match) return { base: value, hadSuffix: false };
+    if (!this._knownOutputNameOptimizers().has(match[2].toLowerCase())) {
+      return { base: value, hadSuffix: false };
+    }
+    return { base: match[1].trim(), hadSuffix: true };
+  },
+
+  _outputNameSuffix() {
     const f = this.form;
-    const path = String(f.train_data_dir || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
-    const basename = path.split('/').pop();
-    if (!basename || ['.', '..'].includes(basename) || /^[a-z]:$/i.test(basename)) return '';
-    const folder = basename.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
-    const optimizer = String(f.optimizer_type || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
-    const shortOptimizer = {
-      prodigyplusschedulefree: 'ppsf', adamwschedulefree: 'adamwsf', automagic3: 'automagic', automagic4: 'automagic4',
-    }[optimizer] || optimizer;
+    const shortOptimizer = this._shortOutputNameOptimizer(f.optimizer_type);
     const lycoris = f.network_module === 'lycoris.kohya';
     const algorithm = lycoris ? f.lycoris_algo : {
       'networks.lora': 'lora', 'networks.lora_anima': 'lora',
       'networks.lora_generic': 'lora', 'networks.lora_krea2': 'lora',
       'networks.loha': 'loha', 'networks.lokr': 'lokr',
     }[f.network_module];
-    if (!folder || !shortOptimizer || !['lora', 'loha', 'lokr'].includes(algorithm)) return '';
+    if (!shortOptimizer || !['lora', 'loha', 'lokr'].includes(algorithm)) return '';
     const full = algorithm === 'lokr' && lycoris && f.full_matrix === true;
     const dim = this._fieldQuickActionNumber(f.network_dim, this._fieldDefinition('network_dim'));
     if (!full && dim === null) return '';
@@ -670,12 +763,98 @@ window.trainingFieldRelations = {
       size = `f${factor === -1 ? 'auto' : factor}${size}`;
     }
     const algorithmSuffix = algorithm === 'lora' ? '' : `_${algorithm}`;
-    return `${folder}_${shortOptimizer}${algorithmSuffix}_${size}`;
+    return `_${shortOptimizer}${algorithmSuffix}_${size}`;
+  },
+
+  _outputNameDatasetBase() {
+    const rawDir = String(this.form.train_data_dir || '').trim();
+    const normalizedPath = rawDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const segments = normalizedPath
+      .split('/')
+      .filter(seg => seg && seg !== '.' && seg !== '..' && !/^[a-z]:$/i.test(seg));
+    const leafClean = this._sanitizeOutputNameBase(segments.at(-1) || '', true);
+    if (leafClean && !this._isGenericOutputDir(leafClean)) return leafClean;
+
+    let parentBase = '';
+    const minParentIdx = Math.max(0, segments.length - 4);
+    for (let i = segments.length - 2; i >= minParentIdx; i--) {
+      const seg = this._sanitizeOutputNameBase(segments[i], true);
+      if (!seg) continue;
+      if (this._isIgnoredOutputParent(seg)) break;
+      if (this._isGenericOutputDir(seg)) continue;
+      parentBase = seg;
+      break;
+    }
+
+    const estimateMatchesDir = !this._stepEstimateTrainDataDir || this._stepEstimateTrainDataDir === rawDir;
+    const trainSubsets = estimateMatchesDir
+      ? ((this.stepEstimate && this.stepEstimate.subsets) || []).filter(s => s && !s.is_reg)
+      : [];
+    const sortedSubsets = [...trainSubsets].sort((a, b) =>
+      (Number(b.sample_count || 0) - Number(a.sample_count || 0))
+      || (Number(b.image_count || 0) - Number(a.image_count || 0))
+    );
+    const meaningfulSubsets = [];
+    const fallbackSubsets = [];
+    sortedSubsets.forEach(subset => {
+      const clean = this._sanitizeOutputNameBase(subset.name, true);
+      if (!clean || this._isGenericOutputDir(clean)) return;
+      if (this._isGenericOutputSubset(clean)) fallbackSubsets.push(clean);
+      else meaningfulSubsets.push(clean);
+    });
+
+    if (trainSubsets.length === 1 && meaningfulSubsets.length === 1) {
+      return meaningfulSubsets[0];
+    }
+    return parentBase || meaningfulSubsets[0] || fallbackSubsets[0] || '';
+  },
+
+  _resolveOutputNameSuggestion() {
+    const suffix = this._outputNameSuffix();
+    if (!suffix) return null;
+
+    const rawDir = String(this.form.train_data_dir || '').trim();
+    const datasetBase = this._outputNameDatasetBase();
+    const rawCurrent = String(this.form.output_name || '').trim();
+    const fieldDef = this._fieldDefinition('output_name');
+    const defaultNames = new Set(['', 'my_lora', 'krea2_lora', String(fieldDef?.default || '').trim()]);
+    let currentBase = '';
+    if (!defaultNames.has(rawCurrent)) {
+      const { base: strippedBase } = this._stripOutputNameSuffix(rawCurrent);
+      const cleanCurrent = this._sanitizeOutputNameBase(strippedBase, false);
+      if (cleanCurrent && !defaultNames.has(cleanCurrent)) currentBase = cleanCurrent;
+    }
+
+    const tracked = this._quickNamedDataset;
+    const matchesTracked = Boolean(tracked && currentBase && currentBase === tracked.base);
+    if (matchesTracked && datasetBase && (rawDir !== tracked.dir || datasetBase !== tracked.base)) {
+      return { value: `${datasetBase}${suffix}`, source: 'dataset', base: datasetBase, dir: rawDir };
+    }
+    if (currentBase) {
+      return {
+        value: `${currentBase}${suffix}`,
+        source: matchesTracked ? 'dataset' : 'custom',
+        base: currentBase,
+        dir: rawDir,
+      };
+    }
+    if (datasetBase) {
+      return { value: `${datasetBase}${suffix}`, source: 'dataset', base: datasetBase, dir: rawDir };
+    }
+    return null;
+  },
+
+  suggestedOutputName() {
+    return this._resolveOutputNameSuggestion()?.value || '';
   },
 
   applySuggestedOutputName() {
-    const name = this.suggestedOutputName();
-    if (name) this.setField('output_name', name);
+    const suggestion = this._resolveOutputNameSuggestion();
+    if (!suggestion) return;
+    this._quickNamedDataset = suggestion.source === 'dataset'
+      ? { base: suggestion.base, dir: suggestion.dir }
+      : null;
+    this.setField('output_name', suggestion.value);
   },
 
   // Declarative numeric shortcuts: { label, source, factor?, offset? } or { label, value }.

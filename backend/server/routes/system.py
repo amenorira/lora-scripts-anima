@@ -166,17 +166,6 @@ async def pick_file(
     return APIResponseSuccess(data={"path": _to_picker_path(result)})
 
 
-_files_cache: dict[str, tuple[float, list[dict]]] = {}
-_files_cache_lock = threading.Lock()
-_FILES_CACHE_TTL = 60
-
-
-def invalidate_files_cache() -> None:
-    """数据集目录被改名/增删后清缓存，避免选择器在 TTL 内继续列出旧名字。"""
-    with _files_cache_lock:
-        _files_cache.clear()
-
-
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
 _TEXT_FILE_EXTS = {".txt", ".md", ".json", ".toml", ".yaml", ".yml"}
 _STATE_SCAN_SKIP_DIRS = {"sample", "log", "logs"}
@@ -470,12 +459,6 @@ def _dataset_folder_stats(
 
 @router.get("/get_files")
 async def get_files(pick_type) -> APIResponse:
-    now = time.time()
-    with _files_cache_lock:
-        cached = _files_cache.get(pick_type)
-        if cached and now - cached[0] < _FILES_CACHE_TTL:
-            return APIResponseSuccess(data={"files": cached[1]})
-
     pick_preset = {
         "model-file": {"type": "file", "path": SD_MODELS_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
         "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
@@ -505,7 +488,8 @@ async def get_files(pick_type) -> APIResponse:
                         for entry in entries:
                             try:
                                 if entry.is_dir(follow_symlinks=False):
-                                    subdirs.append(Path(entry.path))
+                                    if not entry.name.startswith((".", "__")):
+                                        subdirs.append(Path(entry.path))
                                     continue
                                 if pattern is not None and not pattern.search(entry.name):
                                     continue
@@ -525,40 +509,58 @@ async def get_files(pick_type) -> APIResponse:
                     continue
                 pending.extend(reversed(subdirs))
         elif file_type == "folder":
-            folders = [folder for folder in path.iterdir() if folder.is_dir()]
-            for folder in folders:
-                if folder.name in hidden_dir_names:
-                    continue
-                entry = {
+            folder_entries: list[tuple[Path, str, float]] = []
+            try:
+                with os.scandir(path) as entries:
+                    for dir_entry in entries:
+                        if dir_entry.name in hidden_dir_names:
+                            continue
+                        try:
+                            if not dir_entry.is_dir():
+                                continue
+                            mtime = dir_entry.stat().st_mtime
+                        except OSError:
+                            continue
+                        folder_entries.append((Path(dir_entry.path), dir_entry.name, mtime))
+            except OSError:
+                return result_list
+
+            def _build_folder_item(item: tuple[Path, str, float]) -> dict:
+                folder, name, mtime = item
+                result = {
                     "path": _to_picker_path(folder),
-                    "name": folder.name,
+                    "name": name,
                     "size": 0,
                     "size_bytes": 0,
-                    "mtime": folder.stat().st_mtime,
+                    "mtime": mtime,
                 }
-                entry.update(_dataset_folder_stats(folder))
-                result_list.append(entry)
+                result.update(_dataset_folder_stats(folder))
+                return result
+
+            if len(folder_entries) <= 1:
+                result_list = [_build_folder_item(item) for item in folder_entries]
+            else:
+                workers = min(4, len(folder_entries))
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=workers,
+                    thread_name_prefix="picker-scan",
+                ) as pool:
+                    result_list = list(pool.map(_build_folder_item, folder_entries))
 
         return result_list
 
     if pick_type == "state-dir":
         dirs = await asyncio.to_thread(_list_state_dirs, OUTPUT_DIR)
-        with _files_cache_lock:
-            _files_cache[pick_type] = (now, dirs)
         return APIResponseSuccess(data={"files": dirs})
 
     if pick_type == "text-file":
         dirs = await asyncio.to_thread(_list_text_files, (CONFIG_DIR, TRAIN_DIR))
-        with _files_cache_lock:
-            _files_cache[pick_type] = (now, dirs)
         return APIResponseSuccess(data={"files": dirs})
 
     if pick_type not in pick_preset:
         return APIResponseFail(message="Invalid request / 无效请求")
 
     dirs = await asyncio.to_thread(list_path_or_files, pick_preset[pick_type])
-    with _files_cache_lock:
-        _files_cache[pick_type] = (now, dirs)
     return APIResponseSuccess(data={"files": dirs})
 
 
@@ -615,7 +617,6 @@ async def create_directory(request: Request):
             return 409, {"status": "error", "message": "Folder already exists / 目录已存在"}
 
         target.mkdir(exist_ok=False)
-        invalidate_files_cache()
         return 200, {
             "status": "success",
             "path": _to_picker_path(display_parent / name),

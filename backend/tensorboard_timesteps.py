@@ -74,8 +74,9 @@ class TimestepPlugin(base_plugin.TBPlugin):
 
 
 def chart_assets_provider(prefix):
-    """Add an external bootstrap module to the in-memory web asset bundle."""
+    """Add an external bootstrap module and run-time sorting to the web asset bundle."""
     from tensorboard import assets
+    from backend.tensorboard_run_order import patch_runs_time_sort
 
     source = assets.get_default_assets_zip_provider()
     script = f'<script type="module" src="{prefix}/data/plugin/{PLUGIN_NAME}/index.js"></script>'
@@ -85,6 +86,8 @@ def chart_assets_provider(prefix):
             content = original.read(entry.filename)
             if entry.filename == "index.html":
                 content = content.replace(b"</body>", script.encode("utf-8") + b"</body>")
+            elif entry.filename == "index.js":
+                content = patch_runs_time_sort(content)
             target.writestr(entry, content)
     bundle = result.getvalue()
     return lambda: BytesIO(bundle)

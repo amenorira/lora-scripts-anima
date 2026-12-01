@@ -42,6 +42,7 @@ window.trainingControlMixin = {
         && (previous?.state !== state?.state || previous?.allowed?.join() !== state?.allowed?.join()
           || last?.id !== state?.command?.id || last?.status !== state?.command?.status
           || last?.phase !== state?.command?.phase)) this.scheduleRender();
+    if (this.currentRoute === 'history' && previous?.state !== state?.state) this._patchRunningHistoryCard?.();
     if (refreshed && !this.selectedRunDir && this.liveTaskId === id && state?.progress && this.monitorData) {
       // 面板的计时来自训练日志，控制轮询只同步其余进度字段。
       const {speed, eta, elapsed, ...progress} = state.progress;

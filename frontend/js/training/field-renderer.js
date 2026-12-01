@@ -258,7 +258,7 @@ window.trainingFieldRenderer = {
     }
     if (field.key === 'learning_rate' && values?.optimizer_type === 'AdaFactor') {
       const prefix = values.model_train_type === 'krea2-lora' ? 'krea_' : '';
-      return values[`${prefix}adafactor_relative_step`] !== false || values[`${prefix}adafactor_warmup_init`] === true
+      return values[`${prefix}adafactor_relative_step`] === true || values[`${prefix}adafactor_warmup_init`] === true
         ? 'field.learning_rateHint_adafactor_relative'
         : 'field.learning_rateHint_adafactor_manual';
     }
@@ -317,11 +317,13 @@ window.trainingFieldRenderer = {
   },
 
 
+  _renderOutputNameQuickAction(field) {
+    if (field.readonly || field.key !== 'output_name' || field.type !== 'text') return '';
+    return `<button type="button" class="field-quick-action" :disabled="!suggestedOutputName()" :title="suggestedOutputName() || t('common.quickNameUnavailable')" :aria-label="t('common.quickName')" @click="applySuggestedOutputName()">${this.trainingText('common.quickName')}</button>`;
+  },
+
   _renderFieldQuickActions(field) {
     if (field.readonly) return '';
-    if (field.key === 'output_name' && field.type === 'text') {
-      return `<div class="field-quick-actions"><button type="button" class="field-quick-action" :disabled="!suggestedOutputName()" :title="suggestedOutputName() || t('common.quickNameUnavailable')" :aria-label="t('common.quickName')" @click="applySuggestedOutputName()">${this.trainingText('common.quickName')}</button></div>`;
-    }
     if (!['number', 'stepper'].includes(field.type)
         || !Array.isArray(field.quickActions) || !field.quickActions.length) return '';
     const key = this.escapeJsString(field.key);
@@ -364,7 +366,7 @@ window.trainingFieldRenderer = {
     const staticReadonlyAttrs = (isStaticReadonly ? ' readonly aria-readonly="true"' : '')
       + (toggleKey ? ` :disabled="!form.${toggleKey}"` : '');
     // Text/textarea/path fields get their input on a separate row (full-width)
-    const isFullWidth = toggleKey || field.type === 'textarea' || field.type === 'lora-list' || (field.role && field.role.startsWith('file-'));
+    const isFullWidth = toggleKey || field.key === 'output_name' || field.type === 'textarea' || field.type === 'lora-list' || (field.role && field.role.startsWith('file-'));
 
     // ── Generate input HTML ──
     let inputHtml = '';
@@ -535,6 +537,7 @@ window.trainingFieldRenderer = {
     // 优化器参数显示写入 optimizer_args 的名称，与文档和日志保持一致。
     // 表单每次只显示当前优化器的参数。
     const displayKey = field.argKey || dataKey;
+    const inlineQuickAction = this._renderOutputNameQuickAction(field);
     const infoHtml = field.labelOnly
       ? `<div class="field-info"><div class="field-key">${labelHtml}${requiredMark}${docLink}</div>${field.helpKey ? `<div class="field-desc">${this.trainingText(field.helpKey)}</div>` : ''}</div>`
       : `<div class="field-info"><div class="field-key">${this.esc(displayKey)}${requiredMark}</div><div class="field-desc">${labelHtml}${docLink}</div></div>`;
@@ -547,7 +550,10 @@ window.trainingFieldRenderer = {
         : '';
       const promptAction = ['positive_prompts', 'krea_sample_prompts'].includes(dataKey)
         ? `<button type="button" class="btn btn-preview btn-sm" data-dialog-opens="promptWorkbenchDialog" @click="openPromptWorkbench('${dataKey}')"><span x-text="t('promptWorkbench.open')"></span></button>` : '';
-      controlSection = infoHtml + toggleHtml + (field.controlActions || '');
+      const headerInfoHtml = inlineQuickAction
+        ? `<div class="field-info-group">${infoHtml}${inlineQuickAction}</div>`
+        : infoHtml;
+      controlSection = headerInfoHtml + toggleHtml + (field.controlActions || '');
       fullWidthRow = (promptAction ? `<div class="pw-entry">${promptAction}</div>` : '')
         + `<div class="field-input-row">${controlHtml}</div>`;
     } else {

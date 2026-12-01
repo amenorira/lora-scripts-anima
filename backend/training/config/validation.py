@@ -15,7 +15,9 @@ from backend.training.fields.field_registry import (
     field_applies_to_profile,
 )
 from backend.training.config.optimizer_contracts import (
+    emosens_learning_rate,
     ADAFACTOR_OPTIMIZER_TYPE,
+    AUTOMAGIC_BETA2_DEFAULT,
     AUTOMAGIC_MAX_LR_DEFAULT,
     AUTOMAGIC_START_LR_DEFAULT,
     AUTOMAGIC4_OPTIMIZER_TYPE,
@@ -104,7 +106,7 @@ def _validate_emosens(config: dict[str, Any], gpu_ids: Any = None) -> list[str]:
         return []
 
     errors = [f"EmoSens: {conflict}" for conflict in get_emosens_conflicts(config, gpu_ids)]
-    learning_rate = config.get("learning_rate", 1e-4)
+    learning_rate = config.get("learning_rate", emosens_learning_rate(config.get("model_train_type", "sdxl-lora")))
     try:
         rate = float(learning_rate)
     except (TypeError, ValueError):
@@ -221,7 +223,7 @@ def _validate_automagic(
     defaults = {
         "min_lr": 1e-8,
         "max_lr": AUTOMAGIC_MAX_LR_DEFAULT,
-        "beta2": 0.999,
+        "beta2": AUTOMAGIC_BETA2_DEFAULT,
         "eps": 1e-30,
         "clip_threshold": 1.0,
         "weight_decay": 0.0,

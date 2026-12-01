@@ -57,6 +57,9 @@ function draftClient(storage) {
 
 test('draft recovery loads missing pages, preserves raw text and supports undo/redo', async () => {
   const {ctx,context,tick}=draftClient();
+  ctx._updateEditorPanel=context.window.tagEditorMixin._updateEditorPanel;
+  const synchronizedTags=[];
+  ctx.tagDictionarySyncChips=()=>synchronizedTags.push(Array.from(ctx.tagEditorImages,img=>img.tags));
   ctx._teCaptionRevisions={a:'r-a'};
   ctx._teEditVersions={};
   const raw='  跨页,  描述\r\n\r\n末段  \r\n';
@@ -71,6 +74,7 @@ test('draft recovery loads missing pages, preserves raw text and supports undo/r
   ctx.openConfirm=({onConfirm:action})=>{recover=action;};ctx._teCheckDraft();await recover();
   assert.equal(loaded,1);assert.equal(ctx._teFindByPath('b').tags,raw);
   assert.equal(ctx.tagEditorModifiedCount(),2);assert.equal(ctx.tagEditorHistory.length,1);
+  assert.deepEqual(synchronizedTags,[['new a',raw]],'dictionary synchronization sees the complete restored batch once');
   tick();assert.equal(JSON.parse(context.localStorage.getItem('tagEditor_draft_/dataset')).items[1].revision,'r-b');
   ctx.tagEditorUndo();assert.equal(ctx._teFindByPath('b').tags,'old b');
   assert.equal(context.localStorage.getItem('tagEditor_draft_/dataset'),null);

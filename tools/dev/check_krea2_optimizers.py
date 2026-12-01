@@ -29,6 +29,9 @@ def main():
     from musubi_tuner.krea2.krea2_mmdit import SingleStreamDiT, SingleMMDiTConfig
     from backend.training.execution.krea2_train import Krea2Trainer, krea2_setup_parser, setup_parser_common
     from backend.training.config.musubi_krea2 import KREA2_FIELDS, validate_krea2_config, build_krea2_train_config
+    from backend.training.config.optimizer_contracts import (
+        AUTOMAGIC_START_LR_DEFAULT_TEXT, PRODIGY_LR_FACTOR, emosens_learning_rate,
+    )
     from backend.training.fields.optimizer_metadata import optimizer_entries, KREA2_PROFILE
     from backend.training.config.krea2_network import build_krea2_network_preset, KREA2_PRESET_FILENAME
     from backend.training.config import toml_writer
@@ -54,11 +57,11 @@ def main():
                             mixed_precision='bf16')
                 # Keep the form production-valid; CPU probes use FP32 via the accelerator above.
                 if 'Prodigy' in entry.selector:
-                    form['learning_rate'] = '1.0'
+                    form['learning_rate'] = PRODIGY_LR_FACTOR
                 if entry.label in ('Automagic3', 'Automagic4'):
-                    form['learning_rate'] = '2e-5'
+                    form['learning_rate'] = AUTOMAGIC_START_LR_DEFAULT_TEXT
                 if entry.label == 'EmoSens':
-                    form.update(learning_rate='0.1', notify=False)
+                    form.update(learning_rate=emosens_learning_rate(KREA2_PROFILE), notify=False)
                 if entry.label == 'SOAP':
                     form.update(max_precondition_dim=64, precondition_frequency=2)
                 if options.advanced:
@@ -70,14 +73,15 @@ def main():
                         'StableAdamW': dict(stableadamw_kahan_sum=False, stableadamw_weight_decouple=False),
                         'CAME': dict(came_weight_decouple=True, came_fixed_decay=True, came_clip_threshold=0.7,
                                      came_ams_bound=True, came_eps1='1e-20', came_eps2='1e-10'),
+                        'ADOPT': dict(adopt_weight_decouple=False, adopt_cautious=True),
                         'Adan': dict(adan_weight_decouple=False, krea_optimizer_betas='0.9, 0.8, 0.99'),
-                        'AdEMAMix': dict(ademamix_alpha=3, ademamix_t_alpha=0, ademamix_t_beta3=5),
-                        'AdEMAMix8bit': dict(ademamix_alpha=3, ademamix_t_alpha=5, ademamix_t_beta3=0),
+                        'MARS': dict(mars_gamma=0.02, mars_type='shampoo', mars_cautious=True, mars_optimize_1d=False),
                         'Prodigy': dict(krea_prodigy_d_coef=0.8, krea_prodigy_d0='2e-6', prodigy_safeguard_warmup=True),
                         'ProdigyPlusScheduleFree': dict(krea_prodigyplus_use_stableadamw=False, d_limiter=False,
                             schedulefree_c=6, prodigy_steps=10, use_bias_correction=True, use_speed=True,
                             use_cautious=True, use_orthograd=True, factored=False, factored_fp32=False,
                             split_groups=False, split_groups_mean=True, weight_decay_by_lr=False),
+                        'RAdamScheduleFree': dict(radam_schedulefree_silent_sgd_phase=False),
                         'AdamWScheduleFree': dict(krea_schedulefree_warmup_steps=2),
                         'AdaFactor': dict(krea_adafactor_scale_parameter=False, krea_adafactor_clip_threshold=0.8,
                                           krea_adafactor_eps='1e-20, 1e-4'),
@@ -153,7 +157,13 @@ def main():
                     scheduler.step()
                     assert all(torch.isfinite(p).all() for p in network.parameters())
                     return float(loss.detach())
-                steps = 12 if options.advanced and entry.label == 'ProdigyPlusScheduleFree' else 3
+                if options.advanced and entry.label == 'ProdigyPlusScheduleFree':
+                    steps = 12
+                elif entry.label == 'RAdamScheduleFree':
+                    # RAdamScheduleFree's silent_sgd_phase=True accumulates variance for the first 4 steps before updating weights on step 5.
+                    steps = 6
+                else:
+                    steps = 3
                 for _ in range(steps):
                     losses.append(step(base, network, optimizer, scheduler))
                 assert any(not torch.equal(value, before[key]) for key, value in network.state_dict().items())

@@ -5,9 +5,19 @@ from typing import Any
 
 from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
 from backend.training.config.metrics_config import training_metric_fields
+from backend.training.config.optimizer_contracts import (
+    BASE_LEARNING_RATE,
+    INVERSE_SQRT_TIMESCALE_DEFAULT,
+    SCHEDULEFREE_WARMUP_DEFAULT,
+)
 from backend.training.config.krea2_network import KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE, KREA2_NETWORK_FIELDS
 from backend.training.config.krea2_optimizers import extend_fields as _extend_optimizer_fields
-from backend.training.fields.optimizer_metadata import KREA2_OPTIMIZER_AUTO_VALUES, KREA2_PROFILE, optimizer_groups
+from backend.training.fields.optimizer_metadata import (
+    KREA2_OPTIMIZER_AUTO_VALUES,
+    KREA2_PROFILE,
+    KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+    optimizer_groups,
+)
 from backend.training.config.krea2_options import (
     KREA2_PROFILE_ID,
     BETA_HINTS as _KREA2_BETA_HINTS,
@@ -194,7 +204,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "key": "learning_rate",
         "type": "text",
         "value_type": "number",
-        "default": "1e-4",
+        "default": BASE_LEARNING_RATE,
         "section": "optimizer",
         "desc_key": "field.krea_learning_rate",
         "hint_key": "field.krea_learning_rateHint",
@@ -375,6 +385,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         ],
         "auto_value": [
             {"watch": "optimizer_type", "when": "schedulefree.AdamWScheduleFree", "set": "constant"},
+            {"watch": "optimizer_type", "when": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": "constant"},
             {"watch": "optimizer_type", "when": _KREA2_PRODIGYPLUS_OPTIMIZER, "set": "constant"},
             {
                 "watch": {"optimizer_type": "AdaFactor", "krea_adafactor_relative_step": True},
@@ -383,6 +394,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         ],
         "readonly_if_any": [
             {"key": "optimizer_type", "eq": "schedulefree.AdamWScheduleFree"},
+            {"key": "optimizer_type", "eq": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE},
             {"key": "optimizer_type", "eq": _KREA2_PRODIGYPLUS_OPTIMIZER},
             [
                 {"key": "optimizer_type", "eq": "AdaFactor"},
@@ -405,6 +417,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
             {"watch": "lr_scheduler", "when": "constant", "set": 0},
             {"watch": "lr_scheduler", "when": "piecewise_constant", "set": 0},
             {"watch": "optimizer_type", "when": "schedulefree.AdamWScheduleFree", "set": 0},
+            {"watch": "optimizer_type", "when": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": 0},
             {"watch": "optimizer_type", "when": _KREA2_PRODIGYPLUS_OPTIMIZER, "set": 0},
             {
                 "watch": {"optimizer_type": "AdaFactor", "krea_adafactor_relative_step": True},
@@ -459,7 +472,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
     {
         "key": "lr_scheduler_timescale",
         "type": "number",
-        "default": 10000,
+        "default": INVERSE_SQRT_TIMESCALE_DEFAULT,
         "section": "optimizer",
         "desc_key": "field.krea_lr_scheduler_timescale",
         "hint_key": "field.krea_lr_scheduler_timescaleHint",
@@ -587,7 +600,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
     {
         "key": "krea_schedulefree_warmup_steps",
         "type": "number",
-        "default": 0,
+        "default": SCHEDULEFREE_WARMUP_DEFAULT,
         "section": "optimizer",
         "desc_key": "field.krea_schedulefree_warmup_steps",
         "hint_key": "field.krea_schedulefree_warmup_stepsHint",
@@ -601,7 +614,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
     {
         "key": "krea_adafactor_relative_step",
         "type": "toggle",
-        "default": True,
+        "default": False,
         "section": "optimizer",
         "desc_key": "field.krea_adafactor_relative_step",
         "hint_key": "field.krea_adafactor_relative_stepHint",
@@ -613,7 +626,7 @@ KREA2_FIELDS: list[dict[str, Any]] = [
     {
         "key": "krea_adafactor_scale_parameter",
         "type": "toggle",
-        "default": True,
+        "default": False,
         "section": "optimizer",
         "desc_key": "field.krea_adafactor_scale_parameter",
         "hint_key": "field.krea_adafactor_scale_parameterHint",

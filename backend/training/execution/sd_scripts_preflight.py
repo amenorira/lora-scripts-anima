@@ -84,14 +84,6 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
             code="invalidTrainingConfig", details=scheduler_errors,
         )
 
-    # AdEMAMix 的 α/β3 调度按预估总步数自动注入（仅在用户留空对应字段时）
-    from backend.training.config.optimizer_contracts import apply_ademamix_step_schedule
-
-    schedule_warnings = apply_ademamix_step_schedule(config, step_estimate["total_steps"])
-    adapter_warnings.extend(schedule_warnings)
-    for warning in schedule_warnings:
-        log.warning(f"[Adapter] {warning}")
-
     if "attn_mode" in config:
         attn_requested = config.get("attn_mode", "torch")
         attn_actual, attn_warning = detect_attention_backend(attn_requested)

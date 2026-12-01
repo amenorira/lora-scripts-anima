@@ -3,9 +3,12 @@ from copy import deepcopy
 
 from backend.training.config.optimizer_contracts import (
     FORM_ARGUMENTS, FormArgument, AUTOMAGIC_OPTIMIZERS, EMOSENS_OPTIMIZER_TYPE,
-    AUTOMAGIC_MAX_LR_DEFAULT,
+    AUTOMAGIC_BETA2_DEFAULT, AUTOMAGIC_MAX_LR_DEFAULT,
+    PROJECT_BETAS_OVERRIDES, PROJECT_WEIGHT_DECAY_OVERRIDES,
+    SOAP_MAX_PRECONDITION_DIM_DEFAULT, SOAP_OPTIMIZER_TYPE,
     LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE,
     collect_optimizer_args, validate_optimizer_contract, parse_optimizer_args,
+    _numeric_value,
 )
 from backend.training.fields.optimizer_metadata import KREA2_OPTIMIZER_SELECTORS
 
@@ -68,16 +71,7 @@ def extend_fields(fields):
     for attribute in ('hint_key_by', 'readonly_if'):
         existing['learning_rate'][attribute] = translate_metadata(deepcopy(reference['learning_rate'][attribute]))
     existing['learning_rate']['hint_key_by']['values'][LORA_MUON_OPTIMIZER_TYPE] = 'field.krea_learning_rateHint_lora_muon'
-    existing['learning_rate']['auto_value'] = deepcopy(existing['learning_rate']['auto_value'])
-    for rule in existing['learning_rate']['auto_value']:
-        if rule.get('set') == '1.0':
-            rule.pop('set_if_default', None)
-    existing['learning_rate']['auto_value'] += [
-        {'watch': 'optimizer_type', 'when': key, 'set': value, 'set_if_default': True}
-        for key, value in ((EMOSENS_OPTIMIZER_TYPE, '0.1'), (LORA_MUON_OPTIMIZER_TYPE, '0.1'),
-                           (LORARITE_OPTIMIZER_TYPE, '1e-4'))
-    ]
-    for key in ('betas', 'eps', 'weight_decay'):
+    for key in ('betas', 'eps', 'weight_decay', 'adafactor_scale_parameter', 'adafactor_warmup_init'):
         for attribute in ('auto_value', 'hint_key_by'):
             if attribute in reference[key]:
                 existing[FIELD_ALIASES[key]][attribute] = translate_metadata(deepcopy(reference[key][attribute]))
@@ -139,4 +133,22 @@ def collect_arguments(config, defaults, mappings, *, warnings=None):
             arguments['fused'] = values['krea_adamw_fused']
     if values['optimizer_type'] == 'pytorch_optimizer.CAME' and arguments.get('weight_decouple') is False:
         arguments.pop('fixed_decay', None)
+    canonical_optimizer = canonical['optimizer_type']
+    if canonical_optimizer in PROJECT_WEIGHT_DECAY_OVERRIDES:
+        arguments.setdefault('weight_decay', PROJECT_WEIGHT_DECAY_OVERRIDES[canonical_optimizer])
+    if canonical_optimizer in PROJECT_BETAS_OVERRIDES:
+        arguments.setdefault('betas', PROJECT_BETAS_OVERRIDES[canonical_optimizer])
+    if canonical_optimizer == SOAP_OPTIMIZER_TYPE:
+        arguments.setdefault('max_precondition_dim', SOAP_MAX_PRECONDITION_DIM_DEFAULT)
+    if canonical_optimizer in AUTOMAGIC_OPTIMIZERS:
+        arguments.setdefault('max_lr', AUTOMAGIC_MAX_LR_DEFAULT)
+        arguments.setdefault('beta2', AUTOMAGIC_BETA2_DEFAULT)
+    if values['optimizer_type'] == 'prodigyopt.Prodigy' and _numeric_value(values.get('lr_warmup_steps'), 0.0) > 0:
+        if 'safeguard_warmup' not in parsed and arguments.get('safeguard_warmup') is not True:
+            arguments['safeguard_warmup'] = True
+            if warnings is not None:
+                warnings.append(
+                    'Prodigy: safeguard_warmup=True enabled for external warmup / '
+                    '检测到预热，已启用 safeguard_warmup'
+                )
     return arguments

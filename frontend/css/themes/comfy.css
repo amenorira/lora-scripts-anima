@@ -165,7 +165,6 @@
 [data-theme="comfy"] .sidebar { --sidebar-shell-bg: var(--bg-surface); }
 [data-theme="comfy"] .sidebar-item.active .nav-icon { color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-bottom { border-top-color: var(--border-subtle); }
-[data-theme="comfy"] .sidebar-header .brand-name { color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-dropdown-menu button.active { color: var(--text-sidebar-active); }
 
@@ -179,9 +178,6 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 [data-theme="comfy"] .te-saving-overlay { background: rgba(0, 0, 0, 0.46); }
-[data-theme="comfy"] .home-badge-l { background: #3c3d42; }
-[data-theme="comfy"] .home-badge-v-license { background: #267806; }
-[data-theme="comfy"] .home-badge-v-release { background: #7a3fc4; }
 
 /* 环境管理 */
 [data-theme="comfy"] .env-log { background: var(--bg-input-action); color: var(--text-secondary); }

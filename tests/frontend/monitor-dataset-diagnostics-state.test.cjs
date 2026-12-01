@@ -31,6 +31,253 @@ function snapshot(revision, options = {}) {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const paramsFrom = url => new URL(url, 'http://localhost').searchParams;
 
+test('refresh countdown shares the poll deadline, stays busy for slow requests, and pauses with the view', async () => {
+  const original = { setTimeout, clearTimeout, now: Date.now, document: global.document, fetch: global.fetch };
+  const timers = new Map();
+  const requests = [];
+  let now = 10000;
+  let timerId = 0;
+  let renders = 0;
+  const label = { textContent: '' };
+  const status = { hidden: true, querySelector: () => label };
+  const fakeDoc = { hidden: false, getElementById: () => ({ querySelectorAll: () => [status] }) };
+  global.document = fakeDoc;
+  Date.now = () => now;
+  global.setTimeout = (callback, delay) => {
+    const id = ++timerId;
+    timers.set(id, { callback, at: now + delay });
+    return id;
+  };
+  global.clearTimeout = id => timers.delete(id);
+  global.fetch = () => {
+    const request = deferred();
+    requests.push(request);
+    return request.promise;
+  };
+  const tickAfter = ms => {
+    now += ms;
+    for (const [id, timer] of [...timers]) {
+      if (timer.at <= now && timers.delete(id)) timer.callback();
+    }
+  };
+  const app = makeApp({
+    selectedRunDir: '', liveTaskId: 'task', monitorData: { state: 'RUNNING' },
+    _datasetDiagSourceKey: 'task:task', _datasetDiagLoaded: true,
+    datasetDiagData: snapshot('r1'), renderDashboard() { renders++; },
+  });
+  try {
+    app._syncDatasetDiagPolling();
+    const deadline = app._datasetDiagNextPollAt;
+    assert.equal(label.textContent, '6 秒后更新');
+    assert.equal(status.hidden, false);
+    tickAfter(1000);
+    assert.equal(label.textContent, '5 秒后更新');
+    app._syncDatasetDiagPolling();
+    assert.equal(app._datasetDiagNextPollAt, deadline, 'rendering must not reset the countdown');
+    assert.equal(timers.size, 1);
+    assert.equal(renders, 0, 'countdown must not redraw charts');
+
+    // Simulate delayed browser timers: elapsed time, not callback count, drives polling.
+    tickAfter(5500);
+    assert.equal(requests.length, 1);
+    assert.equal(label.textContent, '更新中...');
+    assert.equal(app.datasetDiagLoading, false, 'silent polls still show updating');
+    tickAfter(20000);
+    app._syncDatasetDiagPolling();
+    assert.equal(requests.length, 1, 'slow requests must not overlap');
+    assert.equal(timers.size, 0);
+    requests[0].resolve(response({ unchanged: true, revision: 'r1' }));
+    await flush();
+    assert.equal(label.textContent, '无变化');
+    assert.equal(app._datasetDiagNextPollAt, 0);
+    tickAfter(999);
+    assert.equal(label.textContent, '无变化');
+    tickAfter(1);
+    await flush();
+    assert.equal(label.textContent, '6 秒后更新');
+    assert.equal(app._datasetDiagNextPollAt, now + 6000);
+    assert.equal(renders, 0, 'unchanged polls only update the status label');
+
+    tickAfter(6000);
+    requests[1].reject(new Error('offline'));
+    await flush();
+    assert.equal(app.datasetDiagError, 'loadFailed');
+    assert.equal(label.textContent, '6 秒后更新', 'failed requests schedule the next retry');
+
+    fakeDoc.hidden = true;
+    app._handleDatasetDiagVisibilityChange();
+    assert.equal(timers.size, 0);
+    assert.equal(app._datasetDiagNextPollAt, 0);
+    assert.equal(status.hidden, true);
+    fakeDoc.hidden = false;
+    app._handleDatasetDiagVisibilityChange();
+    assert.equal(requests.length, 3, 'returning to the view catches up immediately');
+    assert.equal(label.textContent, '更新中...');
+    requests[2].resolve(response({ unchanged: true, revision: 'r1' }));
+    await flush();
+    assert.equal(label.textContent, '无变化');
+    const replacement = app.loadDatasetDiagnostics({ silent: true, force: true });
+    await flush();
+    assert.equal(label.textContent, '更新中...', 'cancelled feedback cannot clear the new request status');
+    assert.equal(timers.size, 0, 'replacing feedback cancels its old timer');
+    requests[3].resolve(response({ unchanged: true, revision: 'r1' }));
+    await flush();
+    assert.equal(label.textContent, '无变化');
+    tickAfter(1000);
+    await flush();
+    await replacement;
+
+    app.monitorData.state = 'FINISHED';
+    app._syncDatasetDiagPolling();
+    assert.equal(status.hidden, true);
+    assert.equal(timers.size, 0);
+    app.monitorData.state = 'RUNNING';
+    app.selectedRunDir = 'output/history';
+    app._syncDatasetDiagPolling();
+    assert.equal(timers.size, 0, 'history has no automatic refresh countdown');
+    const manual = app.loadDatasetDiagnostics();
+    assert.equal(label.textContent, '更新中...');
+    app._suspendDatasetDiagnostics();
+    assert.equal(status.hidden, true);
+    requests[4].resolve(response(snapshot('late')));
+    await manual;
+    assert.equal(app.datasetDiagData, null, 'cancelled requests cannot restore stale data');
+  } finally {
+    app._stopDatasetDiagPolling();
+    global.setTimeout = original.setTimeout;
+    global.clearTimeout = original.clearTimeout;
+    Date.now = original.now;
+    global.document = original.document;
+    global.fetch = original.fetch;
+  }
+});
+
+test('refresh stays updating through scatter movement and pulses, and cancellation releases presentation', async () => {
+  const original = { document: global.document, fetch: global.fetch, raf: global.requestAnimationFrame, caf: global.cancelAnimationFrame };
+  const frames = new Map();
+  const listeners = new Map();
+  let frameId = 0;
+  const pulse = { playState: 'running', effect: { getComputedTiming: () => ({ endTime: 1200 }) } };
+  const persistent = { playState: 'running', effect: { getComputedTiming: () => ({ endTime: Infinity }) } };
+  const wrap = { isConnected: true, querySelector: () => ({ getAnimations: () => [pulse, persistent] }) };
+  const doc = {
+    hidden: false,
+    getElementById: () => ({ querySelector: () => wrap }),
+    addEventListener: (type, callback) => listeners.set(type, callback),
+    removeEventListener: type => listeners.delete(type),
+  };
+  global.document = doc;
+  global.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId; };
+  global.cancelAnimationFrame = id => frames.delete(id);
+  global.fetch = async () => response(snapshot('r2'));
+  const stepFrame = async () => {
+    for (const [id, callback] of [...frames]) {
+      if (frames.delete(id)) callback();
+    }
+    await flush();
+  };
+  const app = makeApp({
+    selectedRunDir: '', liveTaskId: 'task', monitorData: { state: 'RUNNING' },
+    _datasetDiagSourceKey: 'task:task', _datasetDiagLoaded: true,
+    datasetDiagData: snapshot('r1'),
+    renderDashboard() {
+      wrap._ddDotChoreoToken = (wrap._ddDotChoreoToken || 0) + 1;
+      wrap._ddDotChoreoCommit = () => {};
+      wrap._ddDotChoreoTimer = 1;
+      this._syncDatasetDiagPolling();
+    },
+  });
+  try {
+    const load = app.loadDatasetDiagnostics({ silent: true });
+    await flush();
+    assert.equal(app.datasetDiagData.revision, 'r2');
+    assert.equal(app._ddRefreshStatusText(), '更新中...');
+    assert.equal(app._datasetDiagPollTimer, null);
+    await stepFrame();
+    assert.equal(app._ddRefreshStatusText(), '更新中...', 'arrow hold counts as animation even with no active RAF');
+    wrap._ddDotChoreoTimer = 0;
+    wrap._ddDotChoreoRaf = 12;
+    await stepFrame();
+    assert.equal(app._datasetDiagNextPollAt, 0, 'moving dots must not overlap the countdown');
+    wrap._ddDotChoreoRaf = 0;
+    wrap._ddDotChoreoCommit = null;
+    await stepFrame();
+    assert.equal(app._ddRefreshStatusText(), '更新中...', 'finite CSS pulses finish with the update');
+    pulse.playState = 'finished';
+    await stepFrame();
+    await load;
+    assert.equal(app._ddRefreshStatusText(), '6 秒后更新');
+    assert.equal(frames.size, 0);
+    assert.equal(listeners.size, 0, 'persistent status animation must not block polling');
+
+    const renderMotion = app.renderDashboard;
+    app.renderDashboard = function () {
+      wrap._ddPendingDataRefresh = true;
+      this._syncDatasetDiagPolling();
+    };
+    const deferredByPan = app.loadDatasetDiagnostics({ silent: true });
+    await flush();
+    await stepFrame();
+    assert.equal(app._ddRefreshStatusText(), '更新中...', 'a snapshot deferred by dragging is still updating');
+    wrap._ddPendingDataRefresh = false;
+    wrap._ddDotChoreoToken++;
+    wrap._ddDotChoreoCommit = () => {};
+    await stepFrame();
+    assert.equal(app._datasetDiagNextPollAt, 0, 'motion started on pointer release must finish first');
+    wrap._ddDotChoreoCommit = null;
+    await stepFrame();
+    await deferredByPan;
+    assert.equal(app._ddRefreshStatusText(), '6 秒后更新');
+    app.renderDashboard = renderMotion;
+
+    const cancelled = app.loadDatasetDiagnostics({ silent: true });
+    await flush();
+    app._suspendDatasetDiagnostics();
+    await cancelled;
+    assert.equal(frames.size, 0);
+    assert.equal(listeners.size, 0);
+    assert.equal(app._ddRefreshStatusText(), '');
+
+    const hidden = app.loadDatasetDiagnostics({ silent: true });
+    await flush();
+    doc.hidden = true;
+    listeners.get('visibilitychange')();
+    await hidden;
+    assert.equal(frames.size, 0, 'background RAF suspension cannot leave the request stuck');
+    assert.equal(app._datasetDiagRequest, null);
+    assert.equal(app._datasetDiagPollTimer, null);
+    assert.equal(app._datasetDiagNeedsRefresh, true);
+  } finally {
+    app._stopDatasetDiagPolling();
+    global.document = original.document;
+    global.fetch = original.fetch;
+    global.requestAnimationFrame = original.raf;
+    global.cancelAnimationFrame = original.caf;
+  }
+});
+
+test('rendering after an interrupted drag consumes its pending snapshot without leaving refresh stuck', () => {
+  let renders = 0;
+  const app = makeApp({
+    datasetDiagData: snapshot('new'),
+    _monitorMotionAllowed: () => true,
+    _renderDatasetDiagEarlySvg() { renders++; },
+    _ddStopScatterDotChoreo() {},
+    _ddStopScatterCameraAnim() {},
+  });
+  const wrap = { dataset: { mode: 'quadrant' }, _ddPan: { active: true }, _ddRenderedData: snapshot('old') };
+  const stage = { clientWidth: 500, clientHeight: 300 };
+  const svg = { classList: { toggle() {} } };
+  app._renderDatasetDiagHeroSvg(wrap, stage, svg, { animate: true });
+  assert.equal(wrap._ddPendingDataRefresh, true);
+  assert.equal(renders, 0);
+  // Chart cleanup can interrupt a drag without passing through pointer release.
+  wrap._ddPan = null;
+  app._renderDatasetDiagHeroSvg(wrap, stage, svg, { animate: true });
+  assert.equal(wrap._ddPendingDataRefresh, false);
+  assert.equal(renders, 1);
+});
+
 test('initial selection follows the latest run and failed segment selection keeps committed data together', async () => {
   const requests = [];
   let next = response(snapshot('r1'));

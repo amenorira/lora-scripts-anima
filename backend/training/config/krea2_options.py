@@ -4,9 +4,16 @@ from __future__ import annotations
 from backend.training.config.optimizer_contracts import FormArgument
 from backend.training.config.krea2_optimizers import ARGUMENTS as _SHARED_KREA2_OPTIMIZER_ARGUMENTS
 from backend.training.fields.optimizer_metadata import (
-    KREA2_PRODIGYPLUS_OPTIMIZER_TYPE, KREA2_SCHEDULEFREE_OPTIMIZER_TYPE, KREA2_PROFILE,
-    internal_scheduler_selectors, optimizer_beta_hint_map, optimizer_beta_lengths,
-    optimizer_entries, optimizer_eps_selectors, optimizer_selectors,
+    KREA2_PRODIGYPLUS_OPTIMIZER_TYPE,
+    KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+    KREA2_SCHEDULEFREE_OPTIMIZER_TYPE,
+    KREA2_PROFILE,
+    internal_scheduler_selectors,
+    optimizer_beta_hint_map,
+    optimizer_beta_lengths,
+    optimizer_entries,
+    optimizer_eps_selectors,
+    optimizer_selectors,
 )
 
 
@@ -93,6 +100,7 @@ LEGACY_OPTIMIZER_ALIASES = {
     "prodigyplus": PRODIGYPLUS_OPTIMIZER,
     "prodigyplusschedulefree": PRODIGYPLUS_OPTIMIZER,
     "adamwschedulefree": "schedulefree.AdamWScheduleFree",
+    "radamschedulefree": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     "came": "pytorch_optimizer.CAME",
 }
 VISIBLE_OPTIMIZERS = optimizer_selectors(KREA2_PROFILE)

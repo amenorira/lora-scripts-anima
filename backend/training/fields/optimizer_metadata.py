@@ -8,18 +8,20 @@ from backend.training.config.optimizer_contracts import (
     ADAFACTOR_OPTIMIZER_TYPE,
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADAN_OPTIMIZER_TYPE,
-    ADEMAMIX8BIT_OPTIMIZER_TYPE,
-    ADEMAMIX_OPTIMIZER_TYPE,
+    ADOPT_OPTIMIZER_TYPE,
     AUTOMAGIC_OPTIMIZER_TYPE,
     AUTOMAGIC4_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
     EMOSENS_OPTIMIZER_TYPE,
-    EMOSENS_TRANSFORMER_LORA_PROFILES,
     LORA_MUON_OPTIMIZER_TYPE,
     LORARITE_OPTIMIZER_TYPE,
+    MARS_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
+    OPTIMIZER_LEARNING_RATES,
+    PRODIGY_OPTIMIZERS,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     SOAP_OPTIMIZER_TYPE,
     STABLE_ADAMW_OPTIMIZER_TYPE,
 )
@@ -30,22 +32,23 @@ KREA2_PROFILE = "krea2-lora"
 KREA2_PRODIGY_OPTIMIZER_TYPE = "prodigyopt.Prodigy"
 KREA2_PRODIGYPLUS_OPTIMIZER_TYPE = "prodigyplus.ProdigyPlusScheduleFree"
 KREA2_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.AdamWScheduleFree"
+KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.RAdamScheduleFree"
 
 # 分组按技术特征命名（机制/状态存储/学习率归属），不做推荐性表述。
 GROUP_BASELINE = "opt.optimizer_group_baseline"
 GROUP_STABLE = "opt.optimizer_group_stable"
 GROUP_FAST = "opt.optimizer_group_fast"
-GROUP_LONGRUN = "opt.optimizer_group_longrun"
 GROUP_AUTOLR = "opt.optimizer_group_autolr"
 GROUP_MATRIX = "opt.optimizer_group_matrix"
 
 BETA_HINT_ADAM = "field.betasHint_adam"
+BETA_HINT_ADOPT = "field.betasHint_adopt"
 BETA_HINT_LION = "field.betasHint_lion"
 BETA_HINT_CAME = "field.betasHint_came"
 BETA_HINT_PRODIGY = "field.betasHint_prodigy"
 BETA_HINT_SCHEDULEFREE = "field.betasHint_schedulefree"
 BETA_HINT_ADAN = "field.betasHint_adan"
-BETA_HINT_ADEMAMIX = "field.betasHint_ademamix"
+BETA_HINT_MARS = "field.betasHint_mars"
 BETA_HINT_SOAP = "field.betasHint_soap"
 
 
@@ -100,6 +103,15 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         True,
     ),
     OptimizerUIEntry(
+        ADOPT_OPTIMIZER_TYPE,
+        "ADOPT",
+        "opt.optimizer_type_ADOPT",
+        GROUP_STABLE,
+        2,
+        BETA_HINT_ADOPT,
+        True,
+    ),
+    OptimizerUIEntry(
         CAME_OPTIMIZER_TYPE,
         "CAME",
         "opt.optimizer_type_CAME",
@@ -108,12 +120,27 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_CAME,
     ),
     OptimizerUIEntry(
+        ADAFACTOR_OPTIMIZER_TYPE,
+        "AdaFactor",
+        "opt.optimizer_type_AdaFactor",
+        GROUP_STABLE,
+    ),
+    OptimizerUIEntry(
         ADAN_OPTIMIZER_TYPE,
         "Adan",
         "opt.optimizer_type_Adan",
         GROUP_FAST,
         3,
         BETA_HINT_ADAN,
+        True,
+    ),
+    OptimizerUIEntry(
+        MARS_OPTIMIZER_TYPE,
+        "MARS",
+        "opt.optimizer_type_MARS",
+        GROUP_FAST,
+        2,
+        BETA_HINT_MARS,
         True,
     ),
     OptimizerUIEntry(
@@ -141,24 +168,6 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_LION,
     ),
     OptimizerUIEntry(
-        ADEMAMIX_OPTIMIZER_TYPE,
-        "AdEMAMix",
-        "opt.optimizer_type_AdEMAMix",
-        GROUP_LONGRUN,
-        3,
-        BETA_HINT_ADEMAMIX,
-        True,
-    ),
-    OptimizerUIEntry(
-        ADEMAMIX8BIT_OPTIMIZER_TYPE,
-        "AdEMAMix8bit",
-        "opt.optimizer_type_AdEMAMix8bit",
-        GROUP_LONGRUN,
-        3,
-        BETA_HINT_ADEMAMIX,
-        True,
-    ),
-    OptimizerUIEntry(
         PRODIGY_OPTIMIZER_TYPE,
         "Prodigy",
         "opt.optimizer_type_Prodigy",
@@ -178,6 +187,16 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         "internal",
     ),
     OptimizerUIEntry(
+        RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+        "RAdamScheduleFree",
+        "opt.optimizer_type_RAdamScheduleFree",
+        GROUP_AUTOLR,
+        2,
+        BETA_HINT_SCHEDULEFREE,
+        True,
+        "internal",
+    ),
+    OptimizerUIEntry(
         ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
         "AdamWScheduleFree",
         "opt.optimizer_type_AdamWScheduleFree",
@@ -186,12 +205,6 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         BETA_HINT_SCHEDULEFREE,
         True,
         "internal",
-    ),
-    OptimizerUIEntry(
-        ADAFACTOR_OPTIMIZER_TYPE,
-        "AdaFactor",
-        "opt.optimizer_type_AdaFactor",
-        GROUP_AUTOLR,
     ),
     OptimizerUIEntry(
         MUON_OPTIMIZER_TYPE,
@@ -265,6 +278,7 @@ KREA2_OPTIMIZER_SELECTORS = {
     "PagedLion8bit": "bitsandbytes.optim.PagedLion8bit",
     PRODIGY_OPTIMIZER_TYPE: KREA2_PRODIGY_OPTIMIZER_TYPE,
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_SCHEDULEFREE_OPTIMIZER_TYPE,
+    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE: "torch.optim.Muon",
 }
 KREA2_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = tuple(
@@ -290,7 +304,6 @@ def optimizer_groups(profile: str) -> list[dict[str, Any]]:
         GROUP_BASELINE,
         GROUP_STABLE,
         GROUP_FAST,
-        GROUP_LONGRUN,
         GROUP_AUTOLR,
         GROUP_MATRIX,
     ):
@@ -345,225 +358,29 @@ def internal_scheduler_selectors(profile: str) -> frozenset[str]:
     )
 
 
+def _learning_rate_rules(profile: str) -> list[dict[str, Any]]:
+    rules = []
+    for selectors, rates in OPTIMIZER_LEARNING_RATES.items():
+        for selector in selectors:
+            options = {} if selector in PRODIGY_OPTIMIZERS else {"set_if_default": True}
+            if profile == SD_SCRIPTS_PROFILE:
+                # 前端优先采用第一条匹配规则，模型专用值须排在通用值之前。
+                for model, value in rates.items():
+                    if model in ("all", SD_SCRIPTS_PROFILE, KREA2_PROFILE):
+                        continue
+                    watch = {"optimizer_type": selector, "model_train_type": model}
+                    if selector == ADAFACTOR_OPTIMIZER_TYPE:
+                        watch["adafactor_relative_step"] = False
+                    rules.append({"watch": watch, "set": value, **options})
+            value = rates.get(profile, rates.get("all"))
+            if value is not None:
+                name = KREA2_OPTIMIZER_SELECTORS.get(selector, selector) if profile == KREA2_PROFILE else selector
+                rules.append({"watch": "optimizer_type", "when": name, "set": value, **options})
+    return rules
+
+
 SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": [
-        {"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": "1.0"},
-        {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": "1.0"},
-        {
-            "watch": {"optimizer_type": "AdamW", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "AdamW8bit", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "PagedAdamW8bit", "model_train_type": "anima-lora"},
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "Lion", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "Lion8bit", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": "PagedLion8bit", "model_train_type": "anima-lora"},
-            "set": "5e-6",
-            "set_if_default": True,
-        },
-        {"watch": "optimizer_type", "when": "Lion", "set": "2e-5", "set_if_default": True},
-        {"watch": "optimizer_type", "when": "Lion8bit", "set": "2e-5", "set_if_default": True},
-        {
-            "watch": "optimizer_type",
-            "when": "PagedLion8bit",
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": MUON_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": MUON_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # LoRA-Muon 的论文 0.1 只在小型 Transformer 上验证；Anima 的
-        # 短程真实训练对照显示 0.1/0.05 过于激进，因此仅把 Anima
-        # 的未手动修改值设为更保守的工程起点。通用规则仍保留 0.1。
-        {
-            "watch": {
-                "optimizer_type": LORA_MUON_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "0.02",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": LORA_MUON_OPTIMIZER_TYPE,
-            "set": "0.1",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": AUTOMAGIC_OPTIMIZER_TYPE,
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": AUTOMAGIC4_OPTIMIZER_TYPE,
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {"optimizer_type": CAME_OPTIMIZER_TYPE, "model_train_type": "anima-lora"},
-            "set": "1.5e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": CAME_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": STABLE_ADAMW_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": STABLE_ADAMW_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
-            "set": "3e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADAFACTOR_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-                "adafactor_relative_step": False,
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        *[
-            {
-                "watch": {
-                    "optimizer_type": EMOSENS_OPTIMIZER_TYPE,
-                    "model_train_type": profile,
-                },
-                "set": "0.1",
-                "set_if_default": True,
-            }
-            for profile in EMOSENS_TRANSFORMER_LORA_PROFILES
-        ],
-        {
-            "watch": "optimizer_type",
-            "when": EMOSENS_OPTIMIZER_TYPE,
-            "set": "1.0",
-            "set_if_default": True,
-        },
-        # Adan 的有效步长比 AdamW 大，从 0.5× 基线起步
-        {
-            "watch": {
-                "optimizer_type": ADAN_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADAN_OPTIMIZER_TYPE,
-            "set": "5e-5",
-            "set_if_default": True,
-        },
-        # AdEMAMix 论文沿用 AdamW 同量级学习率
-        {
-            "watch": {
-                "optimizer_type": ADEMAMIX_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": {
-                "optimizer_type": ADEMAMIX8BIT_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADEMAMIX_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": ADEMAMIX8BIT_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # LoRA-RITE 的更新量级与 Adam 不同，anima 上从 1e-4 起步
-        {
-            "watch": {
-                "optimizer_type": LORARITE_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-        # SOAP 在旋转坐标系里跑 Adam 归一化步，量级与 AdamW 同尺度
-        {
-            "watch": {
-                "optimizer_type": SOAP_OPTIMIZER_TYPE,
-                "model_train_type": "anima-lora",
-            },
-            "set": "2e-5",
-            "set_if_default": True,
-        },
-        {
-            "watch": "optimizer_type",
-            "when": SOAP_OPTIMIZER_TYPE,
-            "set": "1e-4",
-            "set_if_default": True,
-        },
-    ],
+    "learning_rate": _learning_rate_rules(SD_SCRIPTS_PROFILE),
     "betas": [
         {
             "watch": "optimizer_type",
@@ -580,14 +397,15 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             ("PagedLion8bit", "0.9, 0.99"),
             (CAME_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
             (STABLE_ADAMW_OPTIMIZER_TYPE, "0.9, 0.99"),
+            (ADOPT_OPTIMIZER_TYPE, "0.9, 0.99"),
             (EMOSENS_OPTIMIZER_TYPE, "0.9, 0.995"),
-            (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.999"),
-            (PRODIGY_OPTIMIZER_TYPE, "0.9, 0.999"),
+            (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.99"),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.99"),
+            (PRODIGY_OPTIMIZER_TYPE, "0.9, 0.99"),
             (PRODIGYPLUS_OPTIMIZER_TYPE, "0.9, 0.99"),
             (ADAN_OPTIMIZER_TYPE, "0.98, 0.92, 0.99"),
-            (ADEMAMIX_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
-            (LORARITE_OPTIMIZER_TYPE, "0.9, 0.999"),
+            (MARS_OPTIMIZER_TYPE, "0.95, 0.99"),
+            (LORARITE_OPTIMIZER_TYPE, "0.9, 0.99"),
             (SOAP_OPTIMIZER_TYPE, "0.95, 0.95"),
         )
     ],
@@ -603,16 +421,17 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             ("AdamW8bit", "1e-8"),
             ("PagedAdamW8bit", "1e-8"),
             (STABLE_ADAMW_OPTIMIZER_TYPE, "1e-8"),
+            (ADOPT_OPTIMIZER_TYPE, "1e-6"),
             (EMOSENS_OPTIMIZER_TYPE, "1e-8"),
             (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
             (PRODIGY_OPTIMIZER_TYPE, "1e-8"),
             (PRODIGYPLUS_OPTIMIZER_TYPE, "1e-8"),
             (AUTOMAGIC_OPTIMIZER_TYPE, "1e-30"),
             (AUTOMAGIC4_OPTIMIZER_TYPE, "1e-30"),
             (MUON_OPTIMIZER_TYPE, "1e-7"),
             (ADAN_OPTIMIZER_TYPE, "1e-8"),
-            (ADEMAMIX_OPTIMIZER_TYPE, "1e-8"),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, "1e-8"),
+            (MARS_OPTIMIZER_TYPE, "1e-8"),
             (LORARITE_OPTIMIZER_TYPE, "1e-6"),
             (SOAP_OPTIMIZER_TYPE, "1e-8"),
         )
@@ -636,14 +455,15 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
             (ADAFACTOR_OPTIMIZER_TYPE, 0.0),
             (CAME_OPTIMIZER_TYPE, 0.0),
             (STABLE_ADAMW_OPTIMIZER_TYPE, 0.0),
+            (ADOPT_OPTIMIZER_TYPE, 0.0),
             (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
+            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
             (AUTOMAGIC_OPTIMIZER_TYPE, 0.0),
             (AUTOMAGIC4_OPTIMIZER_TYPE, 0.0),
             (EMOSENS_OPTIMIZER_TYPE, 0.01),
             (MUON_OPTIMIZER_TYPE, 0.0),
             (ADAN_OPTIMIZER_TYPE, 0.01),
-            (ADEMAMIX_OPTIMIZER_TYPE, 0.01),
-            (ADEMAMIX8BIT_OPTIMIZER_TYPE, 0.01),
+            (MARS_OPTIMIZER_TYPE, 0.0),
             (LORARITE_OPTIMIZER_TYPE, 0.0),
             (LORA_MUON_OPTIMIZER_TYPE, 0.0),
             # 库里默认 0.01，界面沿用项目的 0；差值由前端显式写出
@@ -653,23 +473,5 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
 }
 
 KREA2_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": [
-        {
-            "watch": "optimizer_type",
-            "when": selector,
-            "set": value,
-            "set_if_default": True,
-        }
-        for selector, value in (
-            ("bitsandbytes.optim.Lion8bit", "1e-4"),
-            ("bitsandbytes.optim.PagedLion8bit", "1e-4"),
-            ("pytorch_optimizer.Lion", "1e-4"),
-            (CAME_OPTIMIZER_TYPE, "2e-4"),
-            (KREA2_PRODIGY_OPTIMIZER_TYPE, "1.0"),
-            (KREA2_PRODIGYPLUS_OPTIMIZER_TYPE, "1.0"),
-            (KREA2_SCHEDULEFREE_OPTIMIZER_TYPE, "0.0025"),
-            (AUTOMAGIC_OPTIMIZER_TYPE, "2e-5"),
-            (AUTOMAGIC4_OPTIMIZER_TYPE, "2e-5"),
-        )
-    ]
+    "learning_rate": _learning_rate_rules(KREA2_PROFILE),
 }

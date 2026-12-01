@@ -81,6 +81,8 @@
     _datasetDiagLoaded: false,
     _datasetDiagNeedsRefresh: false,
     _datasetDiagPollTimer: null,
+    _datasetDiagNextPollAt: 0,
+    _datasetDiagRefreshPhase: '',
 
     // Query & view state
     datasetDiagRunId: '',
@@ -201,7 +203,9 @@
       const request = this._datasetDiagRequest;
       this._datasetDiagRequest = null;
       request?.controller.abort();
+      this._datasetDiagRefreshPhase = '';
       this.datasetDiagLoading = false;
+      this._ddPatchRefreshStatus?.();
     },
 
     _stopDatasetDiagPolling() {
@@ -209,6 +213,8 @@
         clearTimeout(this._datasetDiagPollTimer);
         this._datasetDiagPollTimer = null;
       }
+      this._datasetDiagNextPollAt = 0;
+      this._ddPatchRefreshStatus?.();
     },
 
     _suspendDatasetDiagnostics() {
@@ -237,15 +243,31 @@
         return;
       }
       if (this._datasetDiagPollTimer || this._datasetDiagRequest) return;
-      this._datasetDiagPollTimer = setTimeout(() => {
+      // The countdown and the request share one deadline and timer. Repaints must
+      // not restart the six-second wait or cause a second request.
+      this._datasetDiagNextPollAt = Date.now() + 6000;
+      const tick = () => {
         this._datasetDiagPollTimer = null;
-        if (!canPoll()) return;
+        if (!canPoll()) {
+          this._stopDatasetDiagPolling();
+          return;
+        }
         if (typeof document !== 'undefined' && document.hidden) {
+          this._stopDatasetDiagPolling();
           this._datasetDiagNeedsRefresh = true;
           return;
         }
+        const remaining = this._datasetDiagNextPollAt - Date.now();
+        if (remaining > 0) {
+          this._ddPatchRefreshStatus?.();
+          this._datasetDiagPollTimer = setTimeout(tick, Math.min(1000, remaining));
+          return;
+        }
+        this._datasetDiagNextPollAt = 0;
         void this.loadDatasetDiagnostics({ silent: true });
-      }, 6000);
+      };
+      this._ddPatchRefreshStatus?.();
+      this._datasetDiagPollTimer = setTimeout(tick, 1000);
     },
 
     _handleDatasetDiagVisibilityChange() {
@@ -266,6 +288,36 @@
       } else if (this._datasetDiagTrainingActive()) {
         this._syncDatasetDiagPolling();
       }
+    },
+
+    _waitDatasetDiagRefreshFeedback(signal, pending = null) {
+      if (signal.aborted || (typeof document !== 'undefined' && document.hidden)) return;
+      if (pending && (!pending() || typeof requestAnimationFrame !== 'function')) return;
+      return new Promise(resolve => {
+        let timer = 0;
+        let frame = 0;
+        const finish = () => {
+          if (timer) clearTimeout(timer);
+          if (frame) cancelAnimationFrame(frame);
+          signal.removeEventListener('abort', finish);
+          if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisibility);
+          resolve();
+        };
+        const onVisibility = () => { if (document.hidden) finish(); };
+        const tick = () => {
+          frame = 0;
+          if (this.currentRoute !== 'monitor-dashboard' || this.monitorTab !== 'dataset'
+            || this.datasetDiagSubTab !== 'overview' || !pending()) {
+            finish();
+          } else {
+            frame = requestAnimationFrame(tick);
+          }
+        };
+        signal.addEventListener('abort', finish, { once: true });
+        if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisibility);
+        if (pending) frame = requestAnimationFrame(tick);
+        else timer = setTimeout(finish, 1000);
+      });
     },
 
     _hydrateDatasetDiagOverview(rawData) {
@@ -418,6 +470,7 @@
       const request = { key, runId, minCount, regMode, controller: new AbortController(), promise: null };
       this._datasetDiagRequest = request;
       this.datasetDiagLoading = !silent || !this._datasetDiagLoaded;
+      this._ddPatchRefreshStatus?.();
       if (this.datasetDiagLoading) this.datasetDiagError = '';
       request.promise = this._fetchDatasetDiagnostics(source, request, options);
       if (this.datasetDiagLoading && options.renderStart !== false) this.renderDashboard?.();
@@ -429,6 +482,8 @@
       const isCurrent = () => this._datasetDiagRequest?.controller === request.controller
         && this._datasetDiagSource().key === source.key;
       let repaint = this.datasetDiagLoading;
+      let unchanged = false;
+      let snapshotChanged = false;
       try {
         const params = new URLSearchParams({
           min_count: String(request.minCount),
@@ -467,6 +522,7 @@
         repaint ||= !!this.datasetDiagError;
         this.datasetDiagError = '';
         if (rawData.unchanged) {
+          unchanged = true;
           if (options.refreshLocal && (this.datasetDiagModalOpen || this._datasetDiagModalOpening)) {
             void this.loadDatasetDiagImageDetail(this.datasetDiagModalImageId, true, false);
           }
@@ -503,6 +559,7 @@
           this._datasetDiagLastMismatchSyncRev = '';
         }
         this.datasetDiagData = data;
+        snapshotChanged = true;
         this.datasetDiagEffectiveRegMode = ['exclude', 'only', 'all'].includes(data.reg_mode) ? data.reg_mode : '';
         this._datasetDiagQueryKey = request.key;
         this._datasetDiagUpdatedIds = updatedIds;
@@ -547,10 +604,28 @@
         this.datasetDiagError = 'loadFailed';
       } finally {
         if (this._datasetDiagRequest?.controller === request.controller) {
-          this._datasetDiagRequest = null;
           this.datasetDiagLoading = false;
-          if (repaint || this._datasetDiagSource().key !== source.key) this.renderDashboard?.();
-          this._syncDatasetDiagPolling();
+          try {
+            // Keep the request owner through presentation so rendering cannot
+            // start the next countdown while this snapshot is still moving.
+            if (repaint || this._datasetDiagSource().key !== source.key) this.renderDashboard?.();
+            if (isCurrent() && unchanged && this.datasetDiagData?.available && !this.selectedRunDir
+              && this.currentRoute === 'monitor-dashboard' && this.monitorTab === 'dataset'
+              && this._datasetDiagTrainingActive()) {
+              this._datasetDiagRefreshPhase = 'unchanged';
+              this._ddPatchRefreshStatus?.();
+              await this._waitDatasetDiagRefreshFeedback(request.controller.signal);
+            } else if (isCurrent() && snapshotChanged) {
+              const pending = this._ddScatterUpdatePending?.();
+              if (pending?.()) await this._waitDatasetDiagRefreshFeedback(request.controller.signal, pending);
+            }
+          } finally {
+            if (this._datasetDiagRequest?.controller === request.controller) {
+              this._datasetDiagRequest = null;
+              this._datasetDiagRefreshPhase = '';
+              this._syncDatasetDiagPolling();
+            }
+          }
         }
       }
     },

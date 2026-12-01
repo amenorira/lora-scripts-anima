@@ -93,15 +93,15 @@ network_args = [
 | --- | --- | --- |
 | AdamW・AdamW8bit・PagedAdamW8bit | 対応 | パラメータ群ごとの学習率を保持 |
 | Lion・Lion8bit・PagedLion8bit・CAME | 対応 | パラメータ群ごとの学習率を保持 |
-| StableAdamW・Muon・Adan・AdEMAMix・AdEMAMix8bit・SOAP | 対応 | パラメータ群ごとの学習率を保持 |
-| AdamWScheduleFree | 対応 | グループ分けは保持しつつ、内部調整で実効更新幅が変化 |
+| StableAdamW・ADOPT・Muon・Adan・MARS・SOAP | 対応 | パラメータ群ごとの学習率を保持 |
+| RAdamScheduleFree・AdamWScheduleFree | 対応 | グループ分けは保持しつつ、内部調整で実効更新幅が変化 |
 | Automagic3 / Automagic4 | 条件付き | 倍率適用後の `plus` 群を含む全グループの初期学習率を `min_lr`〜`max_lr` 内に収める必要あり。学習中は各群が独立に調整される |
-| AdaFactor | 手動学習率のみ | `relative_step` と `warmup_init` を両方オフにする必要あり。既定の相対ステップは群別学習率を無視するため画面で LoRA+ をロック |
+| AdaFactor | 手動学習率（既定） | 既定の `relative_step=False`・`warmup_init=False` ではそのまま利用可能。相対ステップ有効時は画面で LoRA+ をロック |
 | Prodigy・ProdigyPlusScheduleFree | 未対応 | 群別の学習率比率を確実に維持できないため、Krea 2 を含む全モデル種別で画面・バックエンドとも併用不可 |
 | EmoSens | 未対応 | 単一の `emoPulse` で全パラメータを更新し、毎ステップ全群を同じ学習率へ戻すため倍率が失われる |
 | LoRA-Muon・LoRA-RITE | 未対応 | 因子対の共同更新に完全な低ランク行列ペアが必要で、LoRA+ のグループ分割と非互換 |
 
-Automagic では上限チェックに注意してください。たとえば開始学習率 `2e-5`・倍率 `12` では `plus` 群が `2.4e-4` となり、既定の `max_lr`（`2e-4`）を超えるため、倍率を下げるか `max_lr` を引き上げてから開始します。通常の外部スケジューラやウォームアップは全群に同じ係数を掛けるため、設定した倍率比は維持されます。
+Automagic では上限チェックに注意してください。たとえば開始学習率 `1e-4`・倍率 `12` では `plus` 群が `1.2e-3` となり、既定の `max_lr`（`1e-3`）を超えるため、倍率を下げるか `max_lr` を引き上げてから開始します。通常の外部スケジューラやウォームアップは全群に同じ係数を掛けるため、設定した倍率比は維持されます。
 
 <a name="support"></a>
 ### 対応するネットワークモジュール
