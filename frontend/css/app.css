@@ -144,50 +144,83 @@ summary:focus-visible {
   transition: none !important;
 }
 
-/* ── Brand (logo + name) ───────────────────────────────── */
+/* ── Brand (favicon mark + wordmark) ───────────────────── */
 .sidebar-header {
-  padding: 16px 12px 14px;
+  padding: 12px 10px 10px;
   transition: padding var(--duration-slow) var(--ease-out);
 }
 .brand-clickable {
   border: 0; background: transparent; width: 100%; font: inherit; color: inherit;
   cursor: pointer;
   user-select: none;
-  border-radius: var(--radius-sm);
-  padding: 2px 6px;
-  margin: -2px -6px;
+  border-radius: var(--radius-control);
+  padding: 6px 8px;
+  margin: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
-  transition: opacity var(--duration-normal) var(--ease-out);
+  gap: 8px;
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              padding var(--duration-slow) var(--ease-out),
+              gap var(--duration-slow) var(--ease-out);
 }
-.brand-clickable:hover { opacity: 0.72; }
+.brand-clickable:hover {
+  background: var(--sidebar-hover-bg);
+}
+.brand-clickable:active {
+  background: var(--sidebar-pressed-bg);
+}
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: max(4px, var(--radius-control));
+  object-fit: cover;
+  display: block;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-sidebar-active) 14%, transparent);
+  transition: width var(--duration-slow) var(--ease-out),
+              height var(--duration-slow) var(--ease-out),
+              transform var(--duration-normal) var(--ease-out);
+}
+.brand-clickable:hover .brand-mark {
+  transform: scale(1.04);
+}
 
 .brand-name {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
-  letter-spacing: 0.4px;
+  letter-spacing: -0.02em;
+  line-height: 1;
   color: var(--text-sidebar-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
-  transition: opacity var(--duration-normal) var(--ease-out),
-              max-height var(--duration-slow) var(--ease-out);
-  max-height: 20px;
+  min-width: 0;
+  max-width: 140px;
   opacity: 1;
-  text-align: center;
+  transition: color var(--duration-fast) var(--ease-out),
+              opacity var(--duration-fast) var(--ease-out),
+              max-width var(--duration-slow) var(--ease-out);
+}
+.brand-clickable:hover .brand-name {
+  color: var(--text-sidebar-active);
 }
 
-/* ── Collapsed Sidebar: show only logo ─────────────────── */
+/* ── Collapsed Sidebar: show only favicon mark ─────────── */
 .sidebar.collapsed .brand-clickable {
   gap: 0;
-  padding: 2px 4px;
+  justify-content: center;
+  padding: 6px 0;
+}
+.sidebar.collapsed .brand-mark {
+  width: 26px;
+  height: 26px;
 }
 .sidebar.collapsed .brand-name {
   opacity: 0;
-  max-height: 0;
+  max-width: 0;
 }
 
 .sidebar-nav { position: relative; z-index: 1; flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 0; }
@@ -371,7 +404,7 @@ summary:focus-visible {
 .sidebar.collapsed {
   width: 56px; min-width: 56px;
 }
-.sidebar.collapsed .sidebar-header { padding: 18px 8px 14px; text-align: center; }
+.sidebar.collapsed .sidebar-header { padding: 12px 8px 10px; text-align: center; }
 .sidebar.collapsed .sidebar-item {
   padding: 10px 16px 10px 8px; gap: 0;
   justify-content: center;

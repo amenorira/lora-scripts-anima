@@ -17,7 +17,7 @@ from markdown.extensions.toc import slugify_unicode
 from markdown.preprocessors import Preprocessor
 from markdown.treeprocessors import Treeprocessor
 
-from backend.constants import DOCS_DIR, get_root_path, with_root_path
+from backend.constants import DOCS_DIR, REPO_ROOT, get_root_path, with_root_path
 from backend.server.models import APIResponseSuccess
 
 
@@ -300,3 +300,198 @@ async def get_doc(slug: str, locale: str = Query(_DEFAULT_LOCALE)):
             "toc": toc,
         }
     )
+
+
+_CHANGELOG_HEADING_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
+_CHANGELOG_TITLE_SPLIT_RE = re.compile(r"^(.+?)\s+-\s+(\d{4}-\d{2}-\d{2})$")
+_CHANGELOG_COMPARE_RE = re.compile(
+    r"^\[([^\]]+)\]\((https?://[^)\s]+/compare/[^)\s]+)\)[ \t]*$"
+)
+
+_CHANGELOG_CACHE_LOCK = threading.Lock()
+_CHANGELOG_CACHE: dict[tuple[str, int, int, str], list[dict[str, str]]] = {}
+_CHANGELOG_CACHE_MAX = 8
+
+
+def _changelog_locale_and_path(locale: str | None) -> tuple[str, Path]:
+    selected = _normalize_locale(locale)
+    if selected == "zh-CN":
+        return "zh-CN", REPO_ROOT / "CHANGELOG.md"
+    # en-US and ja-JP both use the English changelog.
+    return "en-US", REPO_ROOT / "CHANGELOG-en.md"
+
+
+def _changelog_asset_url(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme or parts.netloc or parts.path.startswith(("/", "#")):
+        return url
+    normalized = posixpath.normpath(unquote(parts.path).replace("\\", "/"))
+    if normalized.startswith("docs/"):
+        rel = normalized[len("docs/"):]
+        if rel and not rel.startswith(".."):
+            encoded_path = quote(rel, safe="/")
+            return urlunsplit(("", "", with_root_path(f"/api/docs/assets/{encoded_path}"), parts.query, parts.fragment))
+    return url
+
+
+class _ChangelogTreeprocessor(Treeprocessor):
+    def run(self, root):
+        import xml.etree.ElementTree as etree
+
+        for element in root.iter("a"):
+            target = urlsplit(element.get("href", ""))
+            if target.scheme.lower() in {"http", "https"} or (not target.scheme and target.netloc):
+                element.set("target", "_blank")
+                element.set("rel", "noopener noreferrer")
+
+        for element in root.iter("img"):
+            source = element.get("src")
+            if source:
+                element.set("src", _changelog_asset_url(source))
+            element.set("loading", "lazy")
+            element.set("decoding", "async")
+
+        # Promote standalone image paragraphs to semantic figures with caption.
+        for parent in root.iter():
+            children = list(parent)
+            for idx, child in enumerate(children):
+                if child.tag != "p":
+                    continue
+                if (child.text or "").strip():
+                    continue
+                imgs = list(child)
+                if len(imgs) != 1 or imgs[0].tag != "img" or (imgs[0].tail or "").strip():
+                    continue
+                img = imgs[0]
+                fig = etree.Element("figure", {"class": "home-changelog-figure"})
+                img.set("class", "home-changelog-img")
+                fig.append(img)
+                alt = (img.get("alt") or "").strip()
+                if alt:
+                    cap = etree.Element("figcaption", {"class": "home-changelog-caption"})
+                    cap.text = alt
+                    fig.append(cap)
+                parent[idx] = fig
+        return root
+
+
+class _ChangelogExtension(Extension):
+    def extendMarkdown(self, markdown: Markdown) -> None:
+        markdown.treeprocessors.register(
+            _ChangelogTreeprocessor(markdown),
+            "changelog_resources",
+            5,
+        )
+
+
+def _render_changelog_body(source: str) -> str:
+    if not source.strip():
+        return ""
+    renderer = Markdown(
+        extensions=["extra", _ChangelogExtension()],
+        output_format="html5",
+    )
+    return renderer.convert(source)
+
+
+def _parse_changelog_entries(source: str) -> list[dict[str, str]]:
+    sections: list[tuple[str, list[str]]] = []
+    current_heading: str | None = None
+    current_lines: list[str] = []
+
+    for line in source.splitlines():
+        match = _CHANGELOG_HEADING_RE.match(line)
+        if match:
+            if current_heading is not None:
+                sections.append((current_heading, current_lines))
+            current_heading = match.group(1).strip()
+            current_lines = []
+        elif current_heading is not None:
+            current_lines.append(line)
+
+    if current_heading is not None:
+        sections.append((current_heading, current_lines))
+
+    entries: list[dict[str, str]] = []
+    for index, (heading, lines) in enumerate(sections):
+        title_match = _CHANGELOG_TITLE_SPLIT_RE.match(heading)
+        if title_match:
+            version = title_match.group(1).strip()
+            date = title_match.group(2).strip()
+        else:
+            version = heading
+            date = ""
+
+        # Trim trailing blank lines and extract standalone compare link if present.
+        trimmed = list(lines)
+        while trimmed and not trimmed[-1].strip():
+            trimmed.pop()
+        compare_url = ""
+        compare_label = ""
+        if trimmed:
+            cmp_match = _CHANGELOG_COMPARE_RE.match(trimmed[-1].strip())
+            if cmp_match:
+                compare_label = cmp_match.group(1).strip()
+                compare_url = cmp_match.group(2).strip()
+                trimmed.pop()
+                while trimmed and not trimmed[-1].strip():
+                    trimmed.pop()
+
+        body_md = "\n".join(trimmed).strip()
+        entries.append(
+            {
+                "id": f"rel-{index}-{_slugify_heading(version, '-')}",
+                "version": version,
+                "date": date,
+                "compare_url": compare_url,
+                "compare_label": compare_label,
+                "html": _render_changelog_body(body_md),
+            }
+        )
+    return entries
+
+
+def _load_changelog(locale: str | None) -> tuple[str, list[dict[str, str]]]:
+    effective_locale, path = _changelog_locale_and_path(locale)
+    if not path.is_file():
+        return effective_locale, []
+    st = path.stat()
+    cache_key = (str(path), st.st_mtime_ns, st.st_size, get_root_path())
+    with _CHANGELOG_CACHE_LOCK:
+        cached = _CHANGELOG_CACHE.get(cache_key)
+    if cached is not None:
+        return effective_locale, cached
+
+    source = path.read_text(encoding="utf-8")
+    entries = _parse_changelog_entries(source)
+    with _CHANGELOG_CACHE_LOCK:
+        if len(_CHANGELOG_CACHE) >= _CHANGELOG_CACHE_MAX:
+            _CHANGELOG_CACHE.clear()
+        _CHANGELOG_CACHE[cache_key] = entries
+    return effective_locale, entries
+
+
+def _changelog_page(locale: str | None, offset: int = 0, limit: int = 8) -> dict[str, object]:
+    requested_locale = _normalize_locale(locale)
+    effective_locale, entries = _load_changelog(requested_locale)
+    total = len(entries)
+    page = entries[offset : offset + limit]
+    return {
+        "locale": requested_locale,
+        "effective_locale": effective_locale,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(page) < total,
+        "entries": page,
+    }
+
+
+@router.get("/changelog")
+async def get_changelog(
+    locale: str = Query(_DEFAULT_LOCALE),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(8, ge=1, le=50),
+):
+    data = await asyncio.to_thread(_changelog_page, locale, offset, limit)
+    return APIResponseSuccess(data=data)

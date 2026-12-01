@@ -3593,7 +3593,18 @@
 		"build": "ビルド",
 		"license": "ライセンス",
 		"release": "リリース",
-		"github": "GitHub"
+		"github": "GitHub",
+		"changelog": "更新履歴",
+		"releases": "GitHub Releases",
+		"currentVersion": "現在のバージョン",
+		"fullChanges": "変更の詳細",
+		"backToTop": "先頭へ戻る",
+		"loadMore": "以前のバージョンを読み込む",
+		"loadingChangelog": "更新履歴を読み込み中…",
+		"changelogError": "更新履歴を読み込めません",
+		"changelogEmpty": "更新履歴はありません",
+		"retry": "再試行",
+		"englishFallback": "EN"
 	},
 	"moss": {
 		"pageTitle": "AI キャプション",

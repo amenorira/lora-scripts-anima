@@ -3593,7 +3593,18 @@
 		"build": "Build",
 		"license": "License",
 		"release": "Release",
-		"github": "GitHub"
+		"github": "GitHub",
+		"changelog": "Changelog",
+		"releases": "GitHub Releases",
+		"currentVersion": "Current",
+		"fullChanges": "Full changes",
+		"backToTop": "Back to top",
+		"loadMore": "Load earlier releases",
+		"loadingChangelog": "Loading changelog…",
+		"changelogError": "Unable to load changelog",
+		"changelogEmpty": "No changelog entries",
+		"retry": "Retry",
+		"englishFallback": "EN"
 	},
 	"moss": {
 		"pageTitle": "AI Annotation",

@@ -3593,7 +3593,18 @@
 		"build": "构建版本",
 		"license": "许可证",
 		"release": "发布版本",
-		"github": "GitHub"
+		"github": "GitHub",
+		"changelog": "更新日志",
+		"releases": "GitHub Releases",
+		"currentVersion": "当前版本",
+		"fullChanges": "完整变更",
+		"backToTop": "返回顶部",
+		"loadMore": "加载更早版本",
+		"loadingChangelog": "正在加载更新日志…",
+		"changelogError": "无法加载更新日志",
+		"changelogEmpty": "暂无更新日志",
+		"retry": "重试",
+		"englishFallback": "EN"
 	},
 	"moss": {
 		"pageTitle": "AI 标注",
