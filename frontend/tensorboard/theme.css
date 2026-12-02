@@ -1,0 +1,36 @@
+/* Keep TensorBoard's header neutral, using the trainer's light/dark palette.
+   Scoped overrides also cover the plugin selector and its overflow controls. */
+body app-header {
+  --anima-header-bg: var(--anima-theme-header-bg, #eceef1);
+  --anima-header-text: var(--anima-theme-header-text, #1b1e23);
+  --anima-header-border: var(--anima-theme-header-border, #c9ced6);
+  --anima-header-accent: var(--anima-theme-header-accent, #2d6bc4);
+  box-shadow: 0 1px 0 var(--anima-header-border) !important;
+}
+
+body.dark-mode app-header {
+  --anima-header-bg: var(--anima-theme-header-bg, #1f1f21);
+  --anima-header-text: var(--anima-theme-header-text, #f4f5f6);
+  --anima-header-border: var(--anima-theme-header-border, #424247);
+  --anima-header-accent: var(--anima-theme-header-accent, #6b9fe8);
+}
+
+/* The trainer owns the theme while embedded; standalone keeps TB's toggle. */
+html[data-anima-theme] app-header-dark-mode-toggle {
+  display: none;
+}
+
+body app-header mat-toolbar,
+body app-header .mdc-text-field,
+body app-header .mat-mdc-tab-header-pagination {
+  background: var(--anima-header-bg) !important;
+  color: var(--anima-header-text) !important;
+}
+
+body app-header .active-plugin-list .mat-mdc-tab.mdc-tab--active .mdc-tab__text-label {
+  color: var(--anima-header-accent) !important;
+}
+
+body app-header .active-plugin-list .mat-mdc-tab .mdc-tab-indicator__content--underline {
+  border-color: var(--anima-header-accent) !important;
+}

@@ -1,8 +1,10 @@
 import json
+import hashlib
 from html.parser import HTMLParser
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from tensorboard import assets, default, program
@@ -16,13 +18,15 @@ from tensorboard.plugins.core import core_plugin
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
 from werkzeug.test import Client
 
-from backend.tensorboard_run_order import (
+from backend.tensorboard.run_order import (
     _NewestFirstCorePluginLoader,
     newest_first_plugins,
     patch_runs_time_sort,
 )
-from backend.tensorboard_timesteps import TimestepPlugin, chart_assets_provider
-from backend.tensorboard_ui_state import patch_settings_bootstrap
+from backend.tensorboard.timesteps import TimestepPlugin
+from backend.tensorboard.assets import build_assets_provider
+from backend.tensorboard.theme import patch_theme_bridge
+from backend.tensorboard.ui_state import patch_settings_bootstrap
 
 
 class _FakeDataProvider:
@@ -76,16 +80,22 @@ class TensorBoardRunOrderTests(unittest.TestCase):
 
     def test_patch_runs_time_sort_falls_back_when_pattern_missing(self):
         sample = b'sortingInfo:{name:"run",order:Mo.ASCENDING};console.log(1);'
-        with self.assertLogs("backend.tensorboard_run_order", level="WARNING"):
+        with self.assertLogs("backend.tensorboard.run_order", level="WARNING"):
             self.assertEqual(patch_runs_time_sort(sample), sample)
 
-    def test_chart_assets_provider_includes_script_and_patched_js(self):
-        provider_fn = chart_assets_provider("/proxy/7860/tensorboard")
+    def test_assets_provider_includes_scripts_styles_and_patched_js(self):
+        provider_fn = build_assets_provider("/proxy/7860/tensorboard")
         with provider_fn() as handle, zipfile.ZipFile(handle) as archive:
             html = archive.read("index.html").decode("utf-8")
             js = archive.read("index.js").decode("utf-8")
+            self.assertIn(b'--anima-theme-header-bg', archive.read('anima-theme.css'))
+            self.assertIn(b'MutationObserver', archive.read('anima-theme.js'))
         self.assertIn("/proxy/7860/tensorboard/data/plugin/anima_timesteps/index.js", html)
         self.assertIn('sortingInfo:{name:"run",order:Mo.DESCENDING}', js)
+        self.assertIn('animaSyncTheme', js)
+        self.assertIn('href="/proxy/7860/tensorboard/anima-theme.css"', html)
+        self.assertIn('src="/proxy/7860/tensorboard/anima-theme.js"', html)
+        self.assertLess(html.index('/anima-theme.js'), html.index('/bootstrap.js'))
 
         class Scripts(HTMLParser):
             def __init__(self):
@@ -103,12 +113,30 @@ class TensorBoardRunOrderTests(unittest.TestCase):
         self.assertEqual(bootstrap['data-api-url'], '/proxy/7860/api/ui-state')
         self.assertEqual(bootstrap['data-ui-state-src'], '/proxy/7860/anima-ui/js/shared/ui-state.js')
         self.assertTrue(bootstrap['data-main-src'].startswith('index.js?'))
+        self.assertEqual(bootstrap['data-main-src'],
+                         'index.js?_file_hash=' + hashlib.sha256(js.encode('utf-8')).hexdigest()[:16])
         self.assertFalse(any(s.get('src', '').startswith('index.js') for s in parser.scripts))
+
+    def test_main_script_cache_key_changes_with_our_patches(self):
+        def main_src():
+            with build_assets_provider('/tensorboard')() as handle, zipfile.ZipFile(handle) as archive:
+                html = archive.read('index.html').decode('utf-8')
+            return html.split('data-main-src="', 1)[1].split('"', 1)[0]
+
+        initial = main_src()
+        with mock.patch('backend.tensorboard.assets.patch_theme_bridge',
+                        side_effect=lambda content: patch_theme_bridge(content) + b'\n/* updated integration */'):
+            self.assertNotEqual(initial, main_src())
 
     def test_settings_bootstrap_preserves_unknown_tensorboard_html(self):
         original = b'<body><script src="future-entry.js"></script></body>'
-        with self.assertLogs('backend.tensorboard_ui_state', level='WARNING'):
+        with self.assertLogs('backend.tensorboard.ui_state', level='WARNING'):
             self.assertEqual(patch_settings_bootstrap(original, '/tensorboard'), original)
+
+    def test_theme_bridge_preserves_unknown_tensorboard_bundle(self):
+        original = b'future_tensorboard();'
+        with self.assertLogs('backend.tensorboard.theme', level='WARNING'):
+            self.assertEqual(patch_theme_bridge(original), original)
 
     def test_tensorboard_wsgi_app_serves_runs_newest_first_with_path_prefix(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -126,7 +154,7 @@ class TensorBoardRunOrderTests(unittest.TestCase):
 
             board = program.TensorBoard(
                 plugins=[*newest_first_plugins(default.get_plugins()), TimestepPlugin],
-                assets_zip_provider=chart_assets_provider("/tensorboard"),
+                assets_zip_provider=build_assets_provider("/tensorboard"),
             )
             board.configure(
                 argv=[
@@ -167,6 +195,13 @@ class TensorBoardRunOrderTests(unittest.TestCase):
             js_resp = client.get("/tensorboard/index.js")
             self.assertEqual(js_resp.status_code, 200)
             self.assertIn('sortingInfo:{name:"run",order:Mo.DESCENDING}', js_resp.get_data(as_text=True))
+            self.assertIn('animaSyncTheme', js_resp.get_data(as_text=True))
+            for name, mime in [('anima-theme.css', 'text/css'), ('anima-theme.js', 'text/javascript')]:
+                response = client.get('/tensorboard/' + name)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, mime)
+            chart_resp = client.get('/tensorboard/data/plugin/anima_timesteps/index.js')
+            self.assertEqual(chart_resp.status_code, 200)
 
 
 if __name__ == "__main__":

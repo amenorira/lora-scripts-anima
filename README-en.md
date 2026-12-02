@@ -224,6 +224,7 @@ lora-scripts-anima/
 │   ├── core/                   ← Real-time task coordination and install-job lifecycle
 │   ├── training/               ← Field registry, config validation, step estimation, caches, and execution
 │   ├── monitor/                ← Resource monitoring, sample comparison, history, and dataset diagnostics
+│   ├── tensorboard/            ← Embedded TensorBoard service, plugins, and UI integration
 │   ├── tageditor/              ← Tag Editor backend
 │   ├── tagger/                 ← Local taggers (WD / CL / Camie / PixAI) and AI captioning endpoints
 │   ├── regularization/         ← Regularization image generation, sampling, and recovery
@@ -231,6 +232,7 @@ lora-scripts-anima/
 ├── frontend/                   ← Alpine.js SPA frontend
 │   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared)
 │   ├── templates/              ← On-demand workspace HTML templates
+│   ├── tensorboard/            ← TensorBoard bootstrap, themes, and timestep charts
 │   └── css/ · i18n/ · assets/   ← Stylesheets, trilingual locale bundles, and static assets
 ├── docs/                       ← Built-in parameter guides (docs/parameters/) and UI screenshots
 ├── tools/                      ← Launcher bootstrap, accelerator installers, and runtime utilities (dev scripts in tools/dev/)

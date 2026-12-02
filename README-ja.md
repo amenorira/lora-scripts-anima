@@ -224,6 +224,7 @@ lora-scripts-anima/
 │   ├── core/                   ← リアルタイムタスク調整・インストール処理管理
 │   ├── training/               ← フィールド定義、設定検証、ステップ数推定、キャッシュ、実行管理
 │   ├── monitor/                ← リソース監視、サンプル比較、履歴、データセット診断
+│   ├── tensorboard/            ← 内蔵 TensorBoard サービス・プラグイン・UI 連携
 │   ├── tageditor/              ← タグ編集バックエンド
 │   ├── tagger/                 ← 自動タグ付け（WD / CL / Camie / PixAI）・AI キャプション API
 │   ├── regularization/         ← 正則化画像の生成・サンプリング・復旧
@@ -231,6 +232,7 @@ lora-scripts-anima/
 ├── frontend/                   ← Alpine.js SPA フロントエンド
 │   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared）
 │   ├── templates/              ← オンデマンド読み込みのワークスペース HTML
+│   ├── tensorboard/            ← TensorBoard 起動・テーマ・タイムステップグラフ
 │   └── css/ · i18n/ · assets/   ← スタイル、3 言語翻訳ファイル、静的アセット
 ├── docs/                       ← 内蔵パラメータガイド（docs/parameters/）と画面スクリーンショット
 ├── tools/                      ← 起動・高速化モジュール導入・実行補助ツール（開発用は tools/dev/）

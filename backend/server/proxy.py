@@ -9,7 +9,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from backend.constants import normalize_root_path
-from backend.tensorboard_service import PREFIX, service
+from backend.tensorboard.service import PREFIX, service
 
 router = APIRouter()
 
