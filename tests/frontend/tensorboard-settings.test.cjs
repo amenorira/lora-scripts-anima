@@ -1,0 +1,161 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {readRepo, deferred} = require('./helpers.cjs');
+
+const KEY = 'anima-tensorboard-settings';
+const uiSource = readRepo('frontend/js/shared/ui-state.js');
+const bootstrap = readRepo('frontend/tensorboard/bootstrap.js');
+const settle = () => new Promise(setImmediate);
+const ok = data => ({ok: true, status: 200, json: async () => ({status: 'success', data})});
+
+// Each document gets its own Storage prototype, sharing only the origin's data.
+function realm({map = new Map(), parent, fetchHandler, prefix = '/proxy/7860'} = {}) {
+  const requests = [], scripts = [], snapshots = [], listeners = new Map(), timers = new Map();
+  let timerId = 0;
+  const context = vm.createContext({
+    map, console, TextEncoder, AbortController,
+    location: {hostname: 'new-address.trycloudflare.com'},
+    isRemoteOrigin: () => true,
+    setTimeout(fn, delay) { const id = ++timerId; timers.set(id, {fn, delay}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    fetch(url, options = {}) {
+      const req = {url, method: options.method || 'GET', body: options.body && JSON.parse(options.body), keepalive: options.keepalive};
+      requests.push(req);
+      return fetchHandler ? fetchHandler(req) : Promise.resolve(ok({exists: true, entries: {}}));
+    },
+    document: {
+      currentScript: {dataset: {
+        mainSrc: 'index.js?_file_hash=test', apiUrl: prefix + '/api/ui-state',
+        uiStateSrc: prefix + '/anima-ui/js/shared/ui-state.js',
+      }},
+      createElement: () => ({}),
+      head: {appendChild(el) {
+        scripts.push(el.src);
+        if (el.src.endsWith('/shared/ui-state.js')) vm.runInContext(uiSource, context);
+        else snapshots.push(Object.fromEntries(map));
+        el.onload();
+      }},
+    },
+  });
+  vm.runInContext(`
+    window = globalThis;
+    class Storage {
+      constructor(data) { this.data = data; }
+      get length() { return this.data.size; }
+      key(i) { return [...this.data.keys()][i] ?? null; }
+      getItem(k) { return this.data.get(String(k)) ?? null; }
+      setItem(k, v) { this.data.set(String(k), String(v)); }
+      removeItem(k) { this.data.delete(String(k)); }
+      clear() { this.data.clear(); }
+    }
+    window.Storage = Storage;
+    localStorage = new Storage(map);
+    sessionStorage = new Storage(new Map());
+  `, context);
+  context.parent = parent || context;
+  return {
+    context, requests, scripts, snapshots, listeners, timers, map,
+    initUi() { vm.runInContext(uiSource, context); return context.ANIMA_UI_STATE.ready; },
+    start() { vm.runInContext(bootstrap, context); return settle(); },
+  };
+}
+
+test('iframe waits for restored preferences, shares parent queue, and restores on a new origin', async () => {
+  let server = {[KEY]: JSON.stringify({'_tb_global_settings': '{"scalarSmoothing":0.8}', 'tb-saved-scalar-pins': '["loss"]'})};
+  const initial = deferred();
+  const parent = realm({fetchHandler(req) {
+    if (req.method === 'GET') return initial.promise;
+    Object.assign(server, req.body.set);
+    return Promise.resolve(ok({exists: true}));
+  }});
+  const ready = parent.initUi();
+  const frame = realm({map: parent.map, parent: parent.context});
+  await frame.start();
+  assert.equal(frame.scripts.length, 0, 'TensorBoard must not read defaults before hydration');
+  initial.resolve(ok({exists: true, entries: server}));
+  await ready;
+  await settle();
+  assert.equal(frame.snapshots[0]._tb_global_settings, '{"scalarSmoothing":0.8}');
+  assert.equal(frame.requests.length, 0, 'iframe reuses parent instead of fetching settings again');
+  assert.equal(parent.requests.length, 1, 'restoration does not echo writes');
+  assert.equal(parent.timers.size, 0, 'no polling or idle timers');
+
+  frame.context.localStorage.setItem('_tb_global_settings', '{"scalarSmoothing":0.2}');
+  frame.context.localStorage.setItem('_tb_global_settings', '{"scalarSmoothing":0.4}');
+  frame.context.localStorage.setItem('tb_feature_flag_storage_key', '{"defaultEnableDarkMode":true}');
+  frame.context.sessionStorage.setItem('tb-saved-scalar-pins', '["session-only"]');
+  frame.context.localStorage.setItem('vaadin.statistics', 'ignored');
+  assert.equal(parent.timers.size, 1);
+  assert.equal([...parent.timers.values()][0].delay, 1500);
+  await parent.context.ANIMA_UI_STATE.flush();
+  assert.equal(parent.requests.length, 2);
+  const stored = JSON.parse(server[KEY]);
+  assert.equal(stored._tb_global_settings, '{"scalarSmoothing":0.4}');
+  assert.equal(stored['tb-saved-scalar-pins'], '["loss"]');
+  assert.equal(stored['vaadin.statistics'], undefined);
+
+  const fresh = realm({fetchHandler: () => Promise.resolve(ok({exists: true, entries: server}))});
+  await fresh.start();
+  assert.equal(fresh.requests[0].url, '/proxy/7860/api/ui-state');
+  assert.equal(fresh.snapshots[0]._tb_global_settings, stored._tb_global_settings);
+  assert.equal(fresh.snapshots[0]['tb_feature_flag_storage_key'], stored['tb_feature_flag_storage_key']);
+  assert.equal(fresh.requests.length, 1);
+  assert.equal(fresh.timers.size, 0);
+});
+
+test('existing browser preferences migrate even when the main UI already has a file', async () => {
+  const parent = realm({map: new Map([
+    ['_tb_global_settings', '{"theme":"dark"}'],
+    ['tb-saved-scalar-pins', '["loss/train"]'],
+    ['_markdownEnabled', 'false'],
+    ['vaadin.developmentmode.force', 'true'],
+  ])});
+  await parent.initUi();
+  const frame = realm({map: parent.map, parent: parent.context});
+  await frame.start();
+  await parent.context.ANIMA_UI_STATE.flush();
+  const migrated = JSON.parse(parent.requests[1].body.set[KEY]);
+  assert.deepEqual(migrated, {
+    '_tb_global_settings': '{"theme":"dark"}', 'tb-saved-scalar-pins': '["loss/train"]', '_markdownEnabled': 'false',
+  });
+  frame.context.localStorage.removeItem('tb-saved-scalar-pins');
+  frame.listeners.get('pagehide')();
+  assert.equal(parent.requests.at(-1).keepalive, true);
+  assert.equal(JSON.parse(parent.requests.at(-1).body.set[KEY])['tb-saved-scalar-pins'], undefined);
+});
+
+test('standalone scope preserves unrelated drafts and an explicit reset survives reload', async () => {
+  const map = new Map([
+    ['anima-form-train-basic', 'unsynced main form'],
+    ['_tb_global_settings', '{"theme":"dark"}'],
+    ['tb-saved-scalar-pins', '["obsolete"]'],
+  ]);
+  let server = {[KEY]: '{}', 'anima-form-train-basic': 'server form'};
+  const h = realm({map, fetchHandler(req) {
+    if (req.method === 'GET') return Promise.resolve(ok({exists: true, entries: server}));
+    Object.assign(server, req.body.set);
+    return Promise.resolve(ok({exists: true}));
+  }});
+  await h.start();
+  assert.equal(map.get('anima-form-train-basic'), 'unsynced main form');
+  assert.equal(map.has('_tb_global_settings'), false);
+  assert.equal(map.has('tb-saved-scalar-pins'), false);
+  assert.equal(h.requests.length, 1);
+  h.context.localStorage.setItem('_tb_global_settings', '{"theme":"light"}');
+  h.context.localStorage.clear();
+  await h.context.ANIMA_UI_STATE.flush();
+  assert.deepEqual(h.requests.at(-1).body, {set: {[KEY]: '{}'}});
+  assert.equal(server['anima-form-train-basic'], 'server form');
+});
+
+test('failed settings fetch starts TensorBoard with local preferences without automatic overwrite', async () => {
+  const h = realm({map: new Map([['_tb_global_settings', '{"theme":"dark"}']]),
+    fetchHandler: () => Promise.reject(new Error('offline'))});
+  await h.start();
+  assert.equal(h.snapshots[0]._tb_global_settings, '{"theme":"dark"}');
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.map.has(KEY), false);
+});

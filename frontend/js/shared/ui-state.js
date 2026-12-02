@@ -13,6 +13,9 @@
 
   if (window.ANIMA_UI_STATE) return;
 
+  // Standalone TensorBoard uses the same queue for its own settings only.
+  const options = window.ANIMA_UI_STATE_OPTIONS || {};
+  const scopedKeys = Array.isArray(options.keys) ? new Set(options.keys) : null;
   const API_PATH = '/api/ui-state';
   const HYDRATE_TIMEOUT_MS = 5000;
   const KEEPALIVE_MAX_BYTES = 60000;
@@ -37,6 +40,7 @@
 
   function isAllowedKey(key) {
     if (typeof key !== 'string' || !key || key.length > 256) return false;
+    if (scopedKeys) return scopedKeys.has(key);
     if (EXCLUDED_EXACT.has(key)) return false;
     for (let i = 0; i < EXCLUDED_PREFIXES.length; i++) {
       if (key.startsWith(EXCLUDED_PREFIXES[i])) return false;
@@ -111,6 +115,7 @@
   const state = {
     exists: false,
     hydrated: false,
+    loaded: false,
     ready: Promise.resolve(),
     isAllowedKey,
     sanitizeForServer,
@@ -146,11 +151,12 @@
   }
 
   function apiUrl() {
+    if (options.apiPath) return options.apiPath;
     return typeof window.animaUrl === 'function' ? window.animaUrl(API_PATH) : API_PATH;
   }
 
   function debounceDelayMs() {
-    return (typeof window.isRemoteOrigin === 'function' && window.isRemoteOrigin()) ? 1500 : 600;
+    return (options.remote || (typeof window.isRemoteOrigin === 'function' && window.isRemoteOrigin())) ? 1500 : 600;
   }
 
   function scheduleFlush(delayMs = debounceDelayMs()) {
@@ -389,6 +395,7 @@
   }
 
   function applyDomBootHints(entries) {
+    if (scopedKeys) return;
     if (typeof document === 'undefined' || !document.documentElement) return;
     const root = document.documentElement;
     if (Object.prototype.hasOwnProperty.call(entries, 'anima-theme')) {
@@ -474,6 +481,7 @@
       if (!body || body.status !== 'success' || !body.data || typeof body.data !== 'object') return;
 
       const data = body.data;
+      state.loaded = !data.corrupt;
       if (data.exists && data.entries && typeof data.entries === 'object') {
         state.exists = true;
         _hydratedFromServer = true;
@@ -500,7 +508,7 @@
         applyDomBootHints(entries);
 
         const serverLocale = entries['anima-locale'];
-        if (typeof serverLocale === 'string' && serverLocale && window.I18N) {
+        if (!scopedKeys && typeof serverLocale === 'string' && serverLocale && window.I18N) {
           try {
             await Promise.resolve(window.I18N.ready);
             if (window.I18N.getLocale && window.I18N.getLocale() !== serverLocale

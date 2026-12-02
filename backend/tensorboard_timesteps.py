@@ -77,6 +77,7 @@ def chart_assets_provider(prefix):
     """Add an external bootstrap module and run-time sorting to the web asset bundle."""
     from tensorboard import assets
     from backend.tensorboard_run_order import patch_runs_time_sort
+    from backend.tensorboard_ui_state import patch_settings_bootstrap
 
     source = assets.get_default_assets_zip_provider()
     script = f'<script type="module" src="{prefix}/data/plugin/{PLUGIN_NAME}/index.js"></script>'
@@ -85,6 +86,7 @@ def chart_assets_provider(prefix):
         for entry in original.infolist():
             content = original.read(entry.filename)
             if entry.filename == "index.html":
+                content = patch_settings_bootstrap(content, prefix)
                 content = content.replace(b"</body>", script.encode("utf-8") + b"</body>")
             elif entry.filename == "index.js":
                 content = patch_runs_time_sort(content)

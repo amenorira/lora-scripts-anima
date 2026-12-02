@@ -1,4 +1,5 @@
 import json
+from html.parser import HTMLParser
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ from backend.tensorboard_run_order import (
     patch_runs_time_sort,
 )
 from backend.tensorboard_timesteps import TimestepPlugin, chart_assets_provider
+from backend.tensorboard_ui_state import patch_settings_bootstrap
 
 
 class _FakeDataProvider:
@@ -78,12 +80,35 @@ class TensorBoardRunOrderTests(unittest.TestCase):
             self.assertEqual(patch_runs_time_sort(sample), sample)
 
     def test_chart_assets_provider_includes_script_and_patched_js(self):
-        provider_fn = chart_assets_provider("/tensorboard")
+        provider_fn = chart_assets_provider("/proxy/7860/tensorboard")
         with provider_fn() as handle, zipfile.ZipFile(handle) as archive:
             html = archive.read("index.html").decode("utf-8")
             js = archive.read("index.js").decode("utf-8")
-        self.assertIn("/tensorboard/data/plugin/anima_timesteps/index.js", html)
+        self.assertIn("/proxy/7860/tensorboard/data/plugin/anima_timesteps/index.js", html)
         self.assertIn('sortingInfo:{name:"run",order:Mo.DESCENDING}', js)
+
+        class Scripts(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.scripts = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == 'script':
+                    self.scripts.append(dict(attrs))
+
+        parser = Scripts()
+        parser.feed(html)
+        bootstrap = next(s for s in parser.scripts if s.get('src', '').endswith('/bootstrap.js'))
+        self.assertEqual(bootstrap['src'], '/proxy/7860/anima-ui/tensorboard/bootstrap.js')
+        self.assertEqual(bootstrap['data-api-url'], '/proxy/7860/api/ui-state')
+        self.assertEqual(bootstrap['data-ui-state-src'], '/proxy/7860/anima-ui/js/shared/ui-state.js')
+        self.assertTrue(bootstrap['data-main-src'].startswith('index.js?'))
+        self.assertFalse(any(s.get('src', '').startswith('index.js') for s in parser.scripts))
+
+    def test_settings_bootstrap_preserves_unknown_tensorboard_html(self):
+        original = b'<body><script src="future-entry.js"></script></body>'
+        with self.assertLogs('backend.tensorboard_ui_state', level='WARNING'):
+            self.assertEqual(patch_settings_bootstrap(original, '/tensorboard'), original)
 
     def test_tensorboard_wsgi_app_serves_runs_newest_first_with_path_prefix(self):
         with tempfile.TemporaryDirectory() as tmpdir:
