@@ -103,6 +103,27 @@ summary:focus-visible {
 }
 ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, rgba(120,113,108,0.45)); }
 
+/* ── Boot shell: keep sidebar chrome steady on refresh, fade in hydrated content ── */
+html[data-sidebar-collapsed="1"] .sidebar {
+  width: 56px;
+  min-width: 56px;
+}
+html[data-app-boot="loading"] .main-area,
+html[data-app-boot="loading"] .right-panel,
+html[data-app-boot="loading"] .resize-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+html[data-app-boot="loading"] .sidebar-item-label,
+html[data-app-boot="loading"] .sidebar-section-text,
+html[data-app-boot="loading"] .backend-status {
+  opacity: 0;
+}
+html[data-app-boot="ready"] .main-area,
+html[data-app-boot="ready"] .right-panel {
+  transition: opacity 120ms var(--ease-out);
+}
+
 /* ── App Layout: sidebar | main | panel ──────────────────── */
 .app-layout {
   display: flex;
@@ -115,11 +136,12 @@ summary:focus-visible {
 
 /* ── Sidebar ─────────────────────────────────────────────── */
 .sidebar {
-  --sidebar-tab-radius: 8px;
+  --sidebar-tab-radius: 6px;
+  --sidebar-item-h: 36px;
   --sidebar-shell-bg: var(--bg-sidebar);
   --sidebar-tab-border: var(--border-default);
-  --sidebar-hover-bg: color-mix(in srgb, var(--text-sidebar) 6%, var(--sidebar-shell-bg));
-  --sidebar-pressed-bg: color-mix(in srgb, var(--text-sidebar) 10%, var(--sidebar-shell-bg));
+  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 45%, var(--sidebar-shell-bg));
+  --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 65%, var(--sidebar-shell-bg));
   position: relative;
   width: var(--sidebar-w);
   min-width: var(--sidebar-w);
@@ -127,8 +149,8 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   z-index: 20;
-  transition: width var(--duration-slow) var(--ease-out),
-              min-width var(--duration-slow) var(--ease-out);
+  transition: width 165ms var(--ease-out),
+              min-width 165ms var(--ease-out);
 }
 /* Draw the seam behind navigation, so the selected tab can open into the page. */
 .sidebar::after {
@@ -144,26 +166,23 @@ summary:focus-visible {
   transition: none !important;
 }
 
-/* ── Brand (favicon mark + wordmark) ───────────────────── */
+/* ── Brand (favicon mark + wordmark, anchored at x = 28px) ─ */
 .sidebar-header {
-  padding: 12px 10px 10px;
-  transition: padding var(--duration-slow) var(--ease-out);
+  padding: 12px 10px 8px;
 }
 .brand-clickable {
   border: 0; background: transparent; width: 100%; font: inherit; color: inherit;
   cursor: pointer;
   user-select: none;
   border-radius: var(--radius-control);
-  padding: 6px 8px;
+  height: 34px;
+  padding: 0;
   margin: 0;
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
   text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out),
-              padding var(--duration-slow) var(--ease-out),
-              gap var(--duration-slow) var(--ease-out);
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 .brand-clickable:hover {
   background: var(--sidebar-hover-bg);
@@ -175,20 +194,20 @@ summary:focus-visible {
 .brand-mark {
   width: 22px;
   height: 22px;
+  margin-left: 7px;
   flex-shrink: 0;
   border-radius: max(4px, var(--radius-control));
   object-fit: cover;
   display: block;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-sidebar-active) 14%, transparent);
-  transition: width var(--duration-slow) var(--ease-out),
-              height var(--duration-slow) var(--ease-out),
-              transform var(--duration-normal) var(--ease-out);
+  transition: transform var(--duration-normal) var(--ease-out);
 }
 .brand-clickable:hover .brand-mark {
   transform: scale(1.04);
 }
 
 .brand-name {
+  margin-left: 9px;
   font-size: 12px;
   font-weight: 500;
   letter-spacing: -0.02em;
@@ -198,130 +217,196 @@ summary:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
-  max-width: 140px;
   opacity: 1;
   transition: color var(--duration-fast) var(--ease-out),
-              opacity var(--duration-fast) var(--ease-out),
-              max-width var(--duration-slow) var(--ease-out);
+              opacity 90ms var(--ease-out) 40ms;
 }
 .brand-clickable:hover .brand-name {
   color: var(--text-sidebar-active);
 }
 
-/* ── Collapsed Sidebar: show only favicon mark ─────────── */
-.sidebar.collapsed .brand-clickable {
-  gap: 0;
-  justify-content: center;
-  padding: 6px 0;
-}
-.sidebar.collapsed .brand-mark {
-  width: 26px;
-  height: 26px;
-}
+/* ── Collapsed Sidebar: icon stays anchored at x = 28px ── */
 .sidebar.collapsed .brand-name {
   opacity: 0;
-  max-width: 0;
+  transition: opacity 55ms var(--ease-out);
 }
 
-.sidebar-nav { position: relative; z-index: 1; flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 0; }
+/* ── Navigation container (zero-width scrollbars to preserve connected tab) ── */
+.sidebar-nav-wrap {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sidebar-nav {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 0 8px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar-nav::-webkit-scrollbar {
+  display: none;
+}
+.sidebar-nav-fade {
+  position: absolute;
+  left: 0;
+  right: 1px;
+  height: 18px;
+  pointer-events: none;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out);
+}
+.sidebar-nav-fade--top {
+  top: 0;
+  background: linear-gradient(to bottom, var(--sidebar-shell-bg) 15%, transparent 100%);
+}
+.sidebar-nav-fade--bottom {
+  bottom: 0;
+  background: linear-gradient(to top, var(--sidebar-shell-bg) 15%, transparent 100%);
+}
+.sidebar-nav-wrap.can-scroll-up .sidebar-nav-fade--top { opacity: 1; }
+.sidebar-nav-wrap.can-scroll-down .sidebar-nav-fade--bottom { opacity: 1; }
+
+.sidebar-scroll-track {
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 180ms var(--ease-out);
+}
+.sidebar-nav-wrap.is-scrollable:hover .sidebar-scroll-track,
+.sidebar-nav-wrap.is-scrollable.is-scrolling .sidebar-scroll-track {
+  opacity: 1;
+}
+.sidebar-scroll-thumb {
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text-sidebar-muted) 55%, transparent);
+  transform: translateY(0);
+  will-change: transform, height;
+}
 
 .sidebar-section-label {
-  padding: 12px 20px 5px;
-  font-size: 11px; font-weight: 600;
-  letter-spacing: 0; color: var(--text-sidebar-muted);
-  user-select: none; white-space: nowrap; overflow: hidden;
-  border-top: 1px solid transparent;
-  transition: opacity var(--duration-normal) var(--ease-out),
-              max-height var(--duration-slow) var(--ease-out),
-              padding var(--duration-slow) var(--ease-out),
-              margin var(--duration-slow) var(--ease-out),
-              border-color var(--duration-normal) var(--ease-out),
-              font-size var(--duration-fast) var(--ease-out);
-  max-height: 30px; opacity: 1;
+  position: relative;
+  padding: 13px 16px 8px 19px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--text-sidebar-muted);
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  height: 33px;
+  display: flex;
+  align-items: flex-end;
+  transition: height 160ms var(--ease-out),
+              padding 160ms var(--ease-out);
+}
+.sidebar-section-label:first-of-type {
+  padding-top: 6px;
+  height: 26px;
+}
+.sidebar-section-text {
+  opacity: 0.85;
+  transition: opacity 90ms var(--ease-out) 40ms;
+}
+.sidebar-section-label::after {
+  content: '';
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 50%;
+  height: 1px;
+  background: var(--border-subtle);
+  opacity: 0;
+  transition: opacity 100ms var(--ease-out);
 }
 .sidebar.collapsed .sidebar-section-label {
-  opacity: 1; max-height: 1px;
-  padding: 0; margin: 6px 12px;
-  font-size: 0; letter-spacing: 0;
-  border-top-color: var(--border-default);
+  height: 13px;
+  padding: 0;
+}
+.sidebar.collapsed .sidebar-section-text {
+  opacity: 0;
+  transition: opacity 55ms var(--ease-out);
+}
+.sidebar.collapsed .sidebar-section-label::after {
+  opacity: 1;
+  transition: opacity 110ms var(--ease-out) 50ms;
 }
 
-.sidebar-item {
-  display: flex; align-items: center; gap: 9px;
-  position: relative;
-  min-height: 40px;
-  padding: 10px 12px; margin: 0 0 0 8px;
-  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
-  color: var(--text-sidebar);
-  font-size: 14px; font-weight: 400; line-height: 20px;
-  cursor: pointer; text-decoration: none;
-  border: none; background: none;
-  width: calc(100% - 8px); text-align: left;
-  transition: color var(--duration-normal) var(--ease-out),
-              padding var(--duration-slow) var(--ease-out),
-              margin var(--duration-slow) var(--ease-out),
-              gap var(--duration-slow) var(--ease-out);
-  user-select: none;
-}
-
-/* Stable hit targets with independent fill/edge layers. Reference: VS Code's
-   modernUI/browser/media/connectedEditorTabs.css (230f18f). */
-.sidebar-tab-fill {
+/* ── Shared hover & connected active tab layers ──────────── */
+.sidebar-hover-pill {
   position: absolute;
-  inset: 0;
-  background: transparent;
-  border-radius: 6px 0 0 6px;
-  pointer-events: none;
-  transition: background-color var(--duration-fast) var(--ease-out);
-}
-.sidebar-item > .nav-icon,
-.sidebar-item > span:not(.sidebar-tab-fill) {
-  position: relative;
-  z-index: 1;
-}
-.sidebar-item:hover {
-  color: var(--text-sidebar-active);
-  text-decoration: none;
-}
-.sidebar-item:not(.active):hover .sidebar-tab-fill {
+  left: 8px;
+  right: 1px;
+  top: 0;
+  height: var(--sidebar-item-h);
+  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
   background: var(--sidebar-hover-bg);
-}
-.sidebar-item:hover .nav-icon { opacity: 1; }
-
-.sidebar-item:not(.active):active .sidebar-tab-fill {
-  background: var(--sidebar-pressed-bg);
-  transition-duration: 50ms;
-}
-.sidebar-item:focus-visible {
-  outline-offset: -3px;
-}
-
-.sidebar-item.active {
+  pointer-events: none;
   z-index: 1;
-  color: var(--text-sidebar-active);
-  font-weight: 500;
+  opacity: 0;
+  will-change: transform, opacity;
 }
-.sidebar-item.active .sidebar-tab-fill {
-  inset: 0;
-  border-radius: inherit;
+.sidebar-hover-pill.visible { opacity: 1; }
+.sidebar-hover-pill.appear {
+  transition: opacity 80ms var(--ease-out);
+}
+.sidebar-hover-pill.glide {
+  transition: transform 110ms var(--ease-out),
+              height 110ms var(--ease-out),
+              opacity 80ms var(--ease-out),
+              background-color 60ms var(--ease-out);
+}
+.sidebar-hover-pill.pressed {
+  background: var(--sidebar-pressed-bg);
+}
+
+/* Connected tab layer sits above hover so curved shoulders cleanly mask adjacent hover corners. */
+.sidebar-active-pill {
+  position: absolute;
+  left: 8px;
+  right: 0;
+  top: 0;
+  height: var(--sidebar-item-h);
   background: var(--bg-root);
-  transition: none;
+  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  will-change: transform, opacity;
 }
-/* Clip the cap's straight edge before the curved shoulders take over. */
-.sidebar-item.active::before {
+.sidebar-active-pill.visible { opacity: 1; }
+.sidebar-active-pill.fade-only {
+  transition: opacity 90ms var(--ease-out);
+}
+.sidebar-active-pill.animate {
+  transition: transform 165ms var(--ease-out),
+              height 165ms var(--ease-out),
+              opacity 90ms var(--ease-out);
+}
+.sidebar-active-pill::before {
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 1;
   border: 1px solid var(--sidebar-tab-border);
   border-right: 0;
   border-radius: inherit;
   clip-path: inset(0 var(--sidebar-tab-radius) 0 0);
   pointer-events: none;
 }
-.sidebar-item.active .sidebar-tab-fill::before,
-.sidebar-item.active .sidebar-tab-fill::after {
-  content: '';
+.sidebar-tab-shoulder {
   position: absolute;
   right: 0;
   width: var(--sidebar-tab-radius);
@@ -329,25 +414,82 @@ summary:focus-visible {
   clip-path: inset(0);
   pointer-events: none;
 }
-.sidebar-item.active .sidebar-tab-fill::before {
+.sidebar-tab-shoulder--top {
   top: calc(-1 * var(--sidebar-tab-radius));
   border-right: 1px solid var(--sidebar-tab-border);
   border-bottom: 1px solid var(--sidebar-tab-border);
   border-bottom-right-radius: var(--sidebar-tab-radius);
   box-shadow: calc(var(--sidebar-tab-radius) / 2) calc(var(--sidebar-tab-radius) / 2) 0 calc(var(--sidebar-tab-radius) / 2) var(--bg-root);
 }
-.sidebar-item.active .sidebar-tab-fill::after {
+.sidebar-tab-shoulder--bottom {
   bottom: calc(-1 * var(--sidebar-tab-radius));
   border-right: 1px solid var(--sidebar-tab-border);
   border-top: 1px solid var(--sidebar-tab-border);
   border-top-right-radius: var(--sidebar-tab-radius);
   box-shadow: calc(var(--sidebar-tab-radius) / 2) calc(var(--sidebar-tab-radius) / -2) 0 calc(var(--sidebar-tab-radius) / 2) var(--bg-root);
 }
+
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  position: relative;
+  z-index: 3;
+  height: var(--sidebar-item-h);
+  padding: 0 12px 0 0;
+  margin: 0 0 0 8px;
+  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
+  color: var(--text-sidebar);
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 20px;
+  cursor: pointer;
+  text-decoration: none;
+  border: none;
+  background: none;
+  width: calc(100% - 8px);
+  text-align: left;
+  transition: color var(--duration-normal) var(--ease-out);
+  user-select: none;
+}
+.sidebar-item-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  transition: transform 55ms var(--ease-out),
+              opacity 55ms var(--ease-out);
+}
+.sidebar-item:not(.active):active .sidebar-item-inner {
+  transform: translateX(1px);
+  opacity: 0.78;
+  transition-duration: 40ms;
+}
+.sidebar-item:hover {
+  color: var(--text-sidebar-active);
+  text-decoration: none;
+}
+.sidebar-item:hover .nav-icon { opacity: 1; }
+.sidebar-item:focus-visible {
+  outline-offset: -3px;
+}
+
+.sidebar-item.active {
+  color: var(--text-sidebar-active);
+  font-weight: 500;
+}
 .sidebar-item:active .nav-icon { opacity: 1; }
 
+/* Icon center stays anchored at x = 28px (8px item margin + 11px icon margin + 9px half width). */
 .sidebar-item .nav-icon {
-  width: 19px; height: 19px; flex-shrink: 0;
-  opacity: 0.70; display: flex; align-items: center; justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 11px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   transition: opacity var(--duration-normal) var(--ease-out),
               color var(--duration-normal) var(--ease-out);
 }
@@ -355,14 +497,18 @@ summary:focus-visible {
 .sidebar-item.active .nav-icon { opacity: 1; color: var(--accent); }
 .sidebar-item .nav-icon svg { width: 16px; height: 16px; }
 
-/* ── Sidebar item text (animatable collapse) ────────────── */
-.sidebar-item > span:not(.nav-icon):not(.sidebar-tab-fill) {
-  white-space: nowrap; overflow: hidden;
-  transition: opacity var(--duration-fast) var(--ease-out),
-              max-width var(--duration-slow) var(--ease-out);
-  max-width: 200px; opacity: 1;
+/* ── Sidebar item text (fade in place on collapse) ──────── */
+.sidebar-item-label {
+  margin-left: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 95ms var(--ease-out) 40ms;
 }
-.sidebar.collapsed .sidebar-item > span:not(.nav-icon):not(.sidebar-tab-fill) { opacity: 0; max-width: 0; }
+.sidebar.collapsed .sidebar-item-label {
+  opacity: 0;
+  transition: opacity 55ms var(--ease-out);
+}
 
 /* ── Sidebar bottom ─────────────────────────────────────── */
 .sidebar-bottom {
@@ -392,7 +538,7 @@ summary:focus-visible {
   color: var(--text-sidebar-active);
   border-color: var(--text-sidebar-muted);
 }
-.sidebar-pin-btn svg { width: 15px; height: 15px; transition: transform 0.25s var(--ease-out); }
+.sidebar-pin-btn svg { width: 15px; height: 15px; transition: transform 165ms var(--ease-out); }
 
 /* Show open icon by default, closed icon when collapsed */
 .pin-icon-open { display: block; }
@@ -403,11 +549,6 @@ summary:focus-visible {
 /* ── Collapsed Sidebar ──────────────────────────────────── */
 .sidebar.collapsed {
   width: 56px; min-width: 56px;
-}
-.sidebar.collapsed .sidebar-header { padding: 12px 8px 10px; text-align: center; }
-.sidebar.collapsed .sidebar-item {
-  padding: 10px 16px 10px 8px; gap: 0;
-  justify-content: center;
 }
 .sidebar.collapsed .sidebar-item .nav-icon { opacity: 0.75; }
 .sidebar.collapsed .sidebar-item.active .nav-icon { opacity: 1; }

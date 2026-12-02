@@ -21,30 +21,38 @@
   transition: opacity 100ms linear;
 }
 .page-progress.active,
-.page-progress.done {
+.page-progress.done,
+.page-progress.boot-active,
+.page-progress.boot-done {
   opacity: 1;
 }
 
 .page-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--accent);
   box-shadow: none;
-  transition: width 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-/* During active loading: smooth width transitions */
-.page-progress.active .page-progress-fill {
-  transition: width 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+/* During active loading: smooth GPU scaleX transitions */
+.page-progress.active .page-progress-fill,
+.page-progress.boot-active .page-progress-fill {
+  transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-/* Done: snap to 100% instantly, then fade the whole bar */
-.page-progress.done .page-progress-fill {
-  width: 100% !important;
-  transition: width 120ms ease-out;
+/* Done: complete to 100%, then fade out fully before resetting */
+.page-progress.done .page-progress-fill,
+.page-progress.boot-done .page-progress-fill {
+  transform: scaleX(1) !important;
+  transition: transform 120ms ease-out;
 }
-.page-progress.done {
-  animation: progress-fade-out 260ms 120ms ease-out forwards;
+.page-progress.done,
+.page-progress.boot-done {
+  animation: progress-fade-out 240ms 120ms ease-out forwards;
 }
 
 @keyframes progress-fade-out {

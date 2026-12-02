@@ -145,7 +145,12 @@
 [data-theme="dark"] .theme-icon-dark { display: block; }
 
 /* Sidebar paint is owned by the shared connected-tab layer in every state. */
-[data-theme="dark"] .sidebar { --sidebar-shell-bg: var(--bg-surface); }
+[data-theme="dark"] .sidebar {
+  --sidebar-shell-bg: var(--bg-surface);
+  --sidebar-tab-radius: 6px;
+  --sidebar-hover-bg: rgba(0, 0, 0, 0.16);
+  --sidebar-pressed-bg: rgba(0, 0, 0, 0.25);
+}
 [data-theme="dark"] .sidebar-bottom { border-top-color: var(--border-subtle); }
 [data-theme="dark"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
 [data-theme="dark"] .sidebar-dropdown-menu button.active { color: var(--text-sidebar-active); }
