@@ -461,7 +461,7 @@
 		"documents": {
 			"memory-optimization": {
 				"title": "VRAM と速度の実測",
-				"summary": "勾配チェックポイントの省略、ブロックスワップ、エンコーダの層スワップによる VRAM 使用量と所要時間。"
+				"summary": "勾配チェックポイントの省略、VRAM 使用量の制限、ブロックスワップ、エンコーダの層スワップによる VRAM 使用量と所要時間。"
 			},
 			"dataset-diagnostics": {
 				"title": "データセット診断",
@@ -1603,8 +1603,8 @@
 		"gradient_checkpointingHint": "保存する中間テンソルを減らし、逆伝播時に再計算することで VRAM を節約します。その分、計算の繰り返しが増えます。",
 		"gradient_checkpointing_skip_blocks": "勾配チェックポイントを省く末尾ブロック数",
 		"partialCheckpointH2dConflict": "H2D スワップ時は、勾配チェックポイントを省くブロック数とスワップ数の両方が GPU バッファ数を超える設定は使えません。省く数を減らすか、バッファ数を増やすか、H2D スワップを無効にしてください。",
-		"gradient_checkpointing_skip_blocksHint": "末尾 N ブロックの活性値を保持し、VRAM 使用量と引き換えに逆伝播時の再計算を減らします。上限はモデルの DiT ブロック数です（Anima-Preview は 28、Anima-2.9B は 40）。0 で全ブロックに勾配チェックポイントを適用します。",
-		"gradient_checkpointing_skip_blocksHint_moss": "末尾 N 個のメインブロックの活性値を保持し、逆伝播時の再計算を減らします。VRAM 使用量は増えます。範囲は 0〜42。0 では全メインブロックで勾配チェックポイントを使います。テキスト埋め込みブロックは常に勾配チェックポイントを使います。",
+		"gradient_checkpointing_skip_blocksHint": "末尾 N ブロックの活性値を保持し、VRAM 使用量と引き換えに逆伝播時の再計算を減らします。上限はモデルの DiT ブロック数です（Anima-Preview は 28、Anima-2.9B は 40）。0 で全ブロックに勾配チェックポイントを適用します。増やした際に共有 GPU メモリが使われて学習が遅くなる場合は、vram_limit_fraction もあわせて設定してください。",
+		"gradient_checkpointing_skip_blocksHint_moss": "末尾 N 個のメインブロックの活性値を保持し、逆伝播時の再計算を減らします。VRAM 使用量は増えます。範囲は 0〜42。0 では全メインブロックで勾配チェックポイントを使います。テキスト埋め込みブロックは常に勾配チェックポイントを使います。増やした際に共有 GPU メモリが使われて学習が遅くなる場合は、vram_limit_fraction もあわせて設定してください。",
 		"network_train_unet_only": "バックボーンだけを学習",
 		"network_train_unet_only_anima": "DiT のみを学習",
 		"network_train_unet_only_sdxl": "UNet のみを学習",
@@ -2100,6 +2100,9 @@
 		"persistent_data_loader_workersLocked": "ワーカー数が 0 のため、メインプロセスでデータを読み込みます。保持するワーカーはありません。",
 		"max_data_loader_n_workers": "DataLoader の最大ワーカー数",
 		"max_data_loader_n_workersHint": "並列でデータを読み込むワーカープロセス数の上限です。0 はメインプロセスで読み込みます。データ待ちがある場合は少しずつ増やし、システムメモリが不足する場合は減らしてください。",
+		"vram_limit_fraction": "VRAM 使用量を制限",
+		"vram_limit_fractionHint": "総 VRAM に対する割合で上限を指定します。たとえば 0.95 で 95% になり、空欄なら無制限です。バケット有効時に勾配チェックポイントを無効化したり gradient_checkpointing_skip_blocks を増やしたりすると、上限を設定することで PyTorch が空きキャッシュを早めに解放し、Windows の共有 GPU メモリ使用による学習速度の低下を防げます。まずは 0.95 を試し、画面出力や他アプリと併用する場合やローカル LLM 用に VRAM を残したい場合は 0.9 以下に下げてください。設定しても学習中に VRAM が不足する場合は、そのまま OOM で学習を停止します。",
+		"vram_limit_fractionHint_sdxl": "総 VRAM に対する割合で上限を指定します。たとえば 0.95 で 95% になり、空欄なら無制限です。バケット有効時に勾配チェックポイントを無効化すると、上限を設定することで PyTorch が空きキャッシュを早めに解放し、Windows の共有 GPU メモリ使用による学習速度の低下を防げます。まずは 0.95 を試し、画面出力や他アプリと併用する場合やローカル LLM 用に VRAM を残したい場合は 0.9 以下に下げてください。設定しても学習中に VRAM が不足する場合は、そのまま OOM で学習を停止します。",
 		"save_last_n_epochs": "エポック保存モデルの保持数",
 		"save_last_n_epochsHint": "エポック単位で保存したモデルを、直近 N 回分残します。ステップ単位の保存や学習終了時のモデルには作用しません。空欄は保持数を制限しません。",
 		"save_state_on_train_end": "学習終了時に最終状態を保存",
@@ -2459,9 +2462,6 @@
 	},
 	"notifications": {
 		"details": "詳細を表示",
-		"copy": "詳細をコピー",
-		"copied": "コピーしました",
-		"copyFailed": "コピーできません。詳細のテキストを選択してコピーしてください",
 		"dismiss": "通知を閉じる"
 	},
 	"common": {
@@ -2508,8 +2508,8 @@
 		"decreaseField": "{field} を減らす",
 		"increaseField": "{field} を増やす",
 		"setFieldValue": "{field} を {value} に設定",
-		"quickName": "名前を自動入力",
-		"quickNameUnavailable": "名前のベースまたは有効な学習フォルダを指定し、オプティマイザ、ネットワーク種類、次元数の設定を確認してください",
+		"quickName": "クリアして自動命名",
+		"quickNameUnavailable": "有効な学習フォルダを指定し、オプティマイザ、ネットワーク種類、次元数の設定を確認してください",
 		"fieldQuickActionUnavailable": "読み取り専用、無効な参照値、または結果が範囲・刻みに適合しません",
 		"panelResizeHint": "ドラッグまたは左右キーで幅を変更・ダブルクリックでリセット",
 		"requestFailed": "リクエストが失敗しました",

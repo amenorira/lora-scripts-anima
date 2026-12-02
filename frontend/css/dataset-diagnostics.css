@@ -335,6 +335,8 @@
 .m-dd-select { min-width: 86px; }
 .m-dd-section :is(.m-compact-select, .m-sample-select) .preview-select-trigger,
 .m-dd-topbar .preview-select-trigger { min-height: var(--control-h-sm); padding: 4px 8px; border: 1px solid var(--border-default); background: var(--bg-input); color: var(--text-primary); font: 500 12px var(--font-sans); font-variant-numeric: tabular-nums; }
+.m-dd-section :is(.m-compact-select, .m-sample-select) .preview-select-trigger:hover:not(:disabled),
+.m-dd-topbar .preview-select-trigger:hover:not(:disabled) { border-color: var(--text-tertiary); background: var(--bg-input-hover); }
 .m-dd-section .m-segmented { gap: 0; }
 .m-dd-section .m-segmented-btn {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px;
@@ -974,7 +976,7 @@
 .m-dd-filter-chip { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h-sm); padding: 0 10px; border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border-default)); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--accent); font: 550 12px var(--font-sans); cursor: pointer; font-variant-numeric: tabular-nums; animation: m-dd-chip-in var(--duration-normal) var(--ease-out) both; }
 .m-dd-filter-chip:hover { filter: brightness(1.06); }
 
-.m-dd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(216px, 1fr)); gap: 10px; padding: 14px 18px 18px; }
+.m-dd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; padding: 14px 18px 18px; }
 .m-dd-images.is-frameless .m-dd-grid { padding: 4px 0 6px; }
 .m-dd-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--monitor-card-border); border-radius: var(--radius-tile); background: var(--monitor-tile-bg); overflow: hidden; cursor: pointer; contain: layout style paint; content-visibility: auto; contain-intrinsic-size: auto 260px; transition: border-color var(--duration-normal) var(--ease-out), background var(--duration-normal) var(--ease-out), transform var(--duration-fast) var(--ease-out); }
 .m-dd-card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-default)); background: var(--bg-surface-raised); }
@@ -994,10 +996,10 @@
 .m-dd-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
 .m-dd-card-name { display: block; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font: 600 12.5px/1.25 var(--font-sans); }
 .m-dd-card-res { flex: none; display: inline-flex; align-items: baseline; font: 700 12px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
-.m-dd-card-metrics { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; white-space: nowrap; }
-.m-dd-card-slope { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: baseline; font: 600 11.5px/1.25 var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-dd-card-metrics { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; min-width: 0; white-space: nowrap; }
+.m-dd-card-slope { flex: none; display: inline-flex; align-items: baseline; font: 600 11.5px/1.25 var(--font-mono); font-variant-numeric: tabular-nums; }
 .m-dd-card-kv { color: var(--text-secondary); font: 500 10.5px/1.2 var(--font-sans); margin-right: 4px; }
-.m-dd-card-reso { flex: none; font: 500 11px/1.25 var(--font-mono); color: var(--text-secondary); }
+.m-dd-card-reso { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 500 11px/1.25 var(--font-mono); color: var(--text-secondary); }
 .m-dd-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 18px; min-width: 0; }
 .m-dd-card-flag { flex: none; font: 600 11.5px/1.2 var(--font-sans); overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .m-dd-card-flag.is-danger { color: var(--diag-tone-danger, var(--danger)); }

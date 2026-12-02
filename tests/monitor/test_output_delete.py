@@ -1,8 +1,6 @@
 """Unit tests for POST /api/monitor/outputs/delete."""
 from __future__ import annotations
 
-import os
-import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,21 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend.monitor import artifacts, output_deletion, routes, run_registry
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
-
-
-def _make_link(link_path: Path, target_path: Path, *, is_dir: bool) -> bool:
-    try:
-        os.symlink(target_path, link_path, target_is_directory=is_dir)
-        return True
-    except OSError:
-        if os.name == "nt" and is_dir:
-            res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
-                capture_output=True,
-                text=True,
-            )
-            return res.returncode == 0 and link_path.exists()
-        return False
+from tests.helpers import make_directory_link
 
 
 class OutputArtifactDeleteTests(CrossDriveSandbox):
@@ -220,7 +204,7 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
         outside_dir.mkdir()
         (outside_dir / "keep.txt").write_text("keep", encoding="utf-8")
         escape_link = art / "escape_link"
-        if _make_link(escape_link, outside_dir, is_dir=True):
+        if make_directory_link(escape_link, outside_dir):
             with patch.object(routes.tm, "training_dump", return_value=[]):
                 for target_rel in ("escape_link", "escape_link/keep.txt"):
                     resp = self.client.post(

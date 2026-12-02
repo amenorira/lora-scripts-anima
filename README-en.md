@@ -149,7 +149,7 @@ Built-in parameter documentation lives in `docs/parameters/` (also accessible fr
 - [Matrix Structure and File Size Guide](docs/parameters/matrix-preview.en-US.md): Per-module shapes, parameter-count alignment across algorithms, support boundaries, and disk-size estimates
 - [Optimizer and Scheduler Guide](docs/parameters/optimizers.en-US.md): Quick selection across six optimizer groups, starting learning rates per model, scheduler curves, and optimizer-specific options
 - [Timestep Guide](docs/parameters/timesteps.en-US.md): Flow-matching timestep sampling, high / mid / low noise learning roles, loss weighting, and subset offsets
-- [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md): Recommended settings by VRAM tier, partial gradient checkpointing, ConvRot INT8, and block-swap benchmarks
+- [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md): Recommended settings by VRAM tier, partial gradient checkpointing, VRAM usage limits, ConvRot INT8, and block-swap benchmarks
 - [Dataset Diagnostics Guide](docs/parameters/dataset-diagnostics.en-US.md): Six-state residual and slope rules, zone-shading filters, and single-image inspection workflow
 
 ## Updating and Remote Access
@@ -224,6 +224,7 @@ lora-scripts-anima/
 │   ├── core/                   ← Real-time task coordination and install-job lifecycle
 │   ├── training/               ← Field registry, config validation, step estimation, caches, and execution
 │   ├── monitor/                ← Resource monitoring, sample comparison, history, and dataset diagnostics
+│   ├── tensorboard/            ← Embedded TensorBoard service, plugins, and UI integration
 │   ├── tageditor/              ← Tag Editor backend
 │   ├── tagger/                 ← Local taggers (WD / CL / Camie / PixAI) and AI captioning endpoints
 │   ├── regularization/         ← Regularization image generation, sampling, and recovery
@@ -231,6 +232,7 @@ lora-scripts-anima/
 ├── frontend/                   ← Alpine.js SPA frontend
 │   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared)
 │   ├── templates/              ← On-demand workspace HTML templates
+│   ├── tensorboard/            ← TensorBoard bootstrap, themes, and timestep charts
 │   └── css/ · i18n/ · assets/   ← Stylesheets, trilingual locale bundles, and static assets
 ├── docs/                       ← Built-in parameter guides (docs/parameters/) and UI screenshots
 ├── tools/                      ← Launcher bootstrap, accelerator installers, and runtime utilities (dev scripts in tools/dev/)

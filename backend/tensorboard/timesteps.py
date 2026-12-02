@@ -1,9 +1,7 @@
 """Timestep counts API and chart injection for TensorBoard Time Series."""
 from __future__ import annotations
 
-from io import BytesIO
 from pathlib import Path
-import zipfile
 
 from tensorboard import errors, plugin_util
 from tensorboard.backend import http_util
@@ -14,7 +12,7 @@ from werkzeug import wrappers
 
 PLUGIN_NAME = "anima_timesteps"
 TAG = "timestep/distribution"
-SCRIPT = Path(__file__).resolve().parents[1] / "frontend" / "tensorboard" / "timesteps.mjs"
+SCRIPT = Path(__file__).resolve().parents[2] / "frontend" / "tensorboard" / "timesteps.mjs"
 
 
 class TimestepPlugin(base_plugin.TBPlugin):
@@ -71,23 +69,3 @@ class TimestepPlugin(base_plugin.TBPlugin):
             "run": run, "step": event.step, "wall_time": event.wall_time,
             "counts": counts.tolist(), "total": sum(int(value) for value in counts),
         }, "application/json")
-
-
-def chart_assets_provider(prefix):
-    """Add an external bootstrap module and run-time sorting to the web asset bundle."""
-    from tensorboard import assets
-    from backend.tensorboard_run_order import patch_runs_time_sort
-
-    source = assets.get_default_assets_zip_provider()
-    script = f'<script type="module" src="{prefix}/data/plugin/{PLUGIN_NAME}/index.js"></script>'
-    result = BytesIO()
-    with source() as handle, zipfile.ZipFile(handle) as original, zipfile.ZipFile(result, "w") as target:
-        for entry in original.infolist():
-            content = original.read(entry.filename)
-            if entry.filename == "index.html":
-                content = content.replace(b"</body>", script.encode("utf-8") + b"</body>")
-            elif entry.filename == "index.js":
-                content = patch_runs_time_sort(content)
-            target.writestr(entry, content)
-    bundle = result.getvalue()
-    return lambda: BytesIO(bundle)

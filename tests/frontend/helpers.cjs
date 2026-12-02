@@ -27,7 +27,7 @@ function trainingFieldSections() {
     'configure_test_paths()',
     'from backend.training.fields.field_registry import get_fields_json',
     'print(json.dumps(get_fields_json()["sections"]))',
-  ].join('\n')], {cwd: ROOT, encoding: 'utf8'}));
+  ].join('\n')], {cwd: ROOT, encoding: 'utf8', timeout: 30000}));
   return fieldSections;
 }
 

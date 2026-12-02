@@ -4,6 +4,10 @@
 window.trainingFilePicker = {
   showFilePickerModalFlag: false,
   _pickerKey: '',
+  _pickerKind: '',
+  _pickerRoot: '',
+  _pickerCurrent: '',
+  _pickerIndex: -1,
   _pickerFiles: [],
   _pickerFilter: '',
   _pickerLoading: false,

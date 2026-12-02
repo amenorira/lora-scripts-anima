@@ -162,7 +162,12 @@
 [data-theme="comfy"] .theme-icon-comfy { display: block; }
 
 /* A raised sidebar lets the selected page merge into the darker workspace. */
-[data-theme="comfy"] .sidebar { --sidebar-shell-bg: var(--bg-surface); }
+[data-theme="comfy"] .sidebar {
+  --sidebar-shell-bg: var(--bg-surface);
+  --sidebar-tab-radius: 8px;
+  --sidebar-hover-bg: rgba(0, 0, 0, 0.24);
+  --sidebar-pressed-bg: rgba(0, 0, 0, 0.36);
+}
 [data-theme="comfy"] .sidebar-item.active .nav-icon { color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-bottom { border-top-color: var(--border-subtle); }
 [data-theme="comfy"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
@@ -174,9 +179,6 @@
 [data-theme="comfy"] .monitor-tab.active,
 [data-theme="comfy"] .env-tab.active { color: var(--text-primary); }
 
-[data-theme="comfy"] .toast {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
 [data-theme="comfy"] .te-saving-overlay { background: rgba(0, 0, 0, 0.46); }
 
 /* 环境管理 */

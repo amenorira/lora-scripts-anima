@@ -152,7 +152,7 @@
   border: 2px solid var(--border-default);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: docs-spin 0.7s linear infinite;
+  animation: anima-spin 0.7s linear infinite;
 }
 .docs-outline {
   position: sticky;
@@ -194,15 +194,6 @@
 }
 .docs-error { flex-direction: column; }
 .docs-empty { color: var(--text-tertiary); }
-.docs-loading .spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--border-default);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: docs-spin 0.7s linear infinite;
-}
-@keyframes docs-spin { to { transform: rotate(360deg); } }
 .docs-toc {
   color: var(--text-secondary);
   font-size: 12.5px;

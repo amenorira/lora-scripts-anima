@@ -6,7 +6,6 @@ window.trainingFieldRelations = {
   _optimizerDrafts: {},
   _optimizerRestore: null,
   _optimizerRestoreEpoch: 0,
-  _quickNamedDataset: null,
 
   _enforceCheckpointingUiConstraints(changedKey) {
     const dependentKeys = this.form.model_train_type === 'krea2-lora'
@@ -682,14 +681,12 @@ window.trainingFieldRelations = {
     return this._OUTPUT_NAME_SHORT_OPTIMIZERS[optimizer] || optimizer;
   },
 
-  _sanitizeOutputNameBase(raw, stripRepeat = false) {
+  _sanitizeOutputNameBase(raw) {
     let value = String(raw || '').trim();
     if (!value || ['.', '..'].includes(value) || /^[a-z]:$/i.test(value)) return '';
-    if (stripRepeat) {
-      // Only strip Kohya 1..999 repeat prefixes; keep 4-digit years such as 2026_name.
-      const match = value.match(/^\d{1,3}_(.+)$/);
-      if (match && match[1].trim()) value = match[1].trim();
-    }
+    // Only strip Kohya 1..999 repeat prefixes; keep 4-digit years such as 2026_name.
+    const match = value.match(/^\d{1,3}_(.+)$/);
+    if (match && match[1].trim()) value = match[1].trim();
     value = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim();
     return ['.', '..'].includes(value) ? '' : value;
   },
@@ -713,33 +710,6 @@ window.trainingFieldRelations = {
 
   _isGenericOutputSubset(name) {
     return this._matchesOutputNameWordList(name, this._OUTPUT_NAME_GENERIC_SUBSETS, false);
-  },
-
-  _knownOutputNameOptimizers() {
-    const known = new Set(Object.values(this._OUTPUT_NAME_SHORT_OPTIMIZERS));
-    const currentOpt = this._shortOutputNameOptimizer(this.form?.optimizer_type);
-    if (currentOpt) known.add(currentOpt);
-    const optField = this._fieldDefinition('optimizer_type');
-    (optField?.options || []).forEach(opt => {
-      const value = typeof opt === 'string' ? opt : opt?.v;
-      const short = this._shortOutputNameOptimizer(value);
-      if (short) known.add(short);
-    });
-    [
-      'adamw', 'adamw8bit', 'prodigy', 'adafactor', 'lion', 'lion8bit',
-      'came', 'compass', 'raven', 'emosens', 'loramuon', 'sgdnesterov', 'dadaptation',
-    ].forEach(name => known.add(name));
-    return known;
-  },
-
-  _stripOutputNameSuffix(raw) {
-    const value = String(raw || '').trim();
-    const match = value.match(/^(.+?)_([a-z0-9]+)(?:_(?:loha|lokr))?_(?:f(?:auto|\d+)(?:full|dim\d+)|dim\d+|full)$/i);
-    if (!match) return { base: value, hadSuffix: false };
-    if (!this._knownOutputNameOptimizers().has(match[2].toLowerCase())) {
-      return { base: value, hadSuffix: false };
-    }
-    return { base: match[1].trim(), hadSuffix: true };
   },
 
   _outputNameSuffix() {
@@ -772,13 +742,13 @@ window.trainingFieldRelations = {
     const segments = normalizedPath
       .split('/')
       .filter(seg => seg && seg !== '.' && seg !== '..' && !/^[a-z]:$/i.test(seg));
-    const leafClean = this._sanitizeOutputNameBase(segments.at(-1) || '', true);
+    const leafClean = this._sanitizeOutputNameBase(segments.at(-1) || '');
     if (leafClean && !this._isGenericOutputDir(leafClean)) return leafClean;
 
     let parentBase = '';
     const minParentIdx = Math.max(0, segments.length - 4);
     for (let i = segments.length - 2; i >= minParentIdx; i--) {
-      const seg = this._sanitizeOutputNameBase(segments[i], true);
+      const seg = this._sanitizeOutputNameBase(segments[i]);
       if (!seg) continue;
       if (this._isIgnoredOutputParent(seg)) break;
       if (this._isGenericOutputDir(seg)) continue;
@@ -797,7 +767,7 @@ window.trainingFieldRelations = {
     const meaningfulSubsets = [];
     const fallbackSubsets = [];
     sortedSubsets.forEach(subset => {
-      const clean = this._sanitizeOutputNameBase(subset.name, true);
+      const clean = this._sanitizeOutputNameBase(subset.name);
       if (!clean || this._isGenericOutputDir(clean)) return;
       if (this._isGenericOutputSubset(clean)) fallbackSubsets.push(clean);
       else meaningfulSubsets.push(clean);
@@ -809,52 +779,17 @@ window.trainingFieldRelations = {
     return parentBase || meaningfulSubsets[0] || fallbackSubsets[0] || '';
   },
 
-  _resolveOutputNameSuggestion() {
-    const suffix = this._outputNameSuffix();
-    if (!suffix) return null;
-
-    const rawDir = String(this.form.train_data_dir || '').trim();
-    const datasetBase = this._outputNameDatasetBase();
-    const rawCurrent = String(this.form.output_name || '').trim();
-    const fieldDef = this._fieldDefinition('output_name');
-    const defaultNames = new Set(['', 'my_lora', 'krea2_lora', String(fieldDef?.default || '').trim()]);
-    let currentBase = '';
-    if (!defaultNames.has(rawCurrent)) {
-      const { base: strippedBase } = this._stripOutputNameSuffix(rawCurrent);
-      const cleanCurrent = this._sanitizeOutputNameBase(strippedBase, false);
-      if (cleanCurrent && !defaultNames.has(cleanCurrent)) currentBase = cleanCurrent;
-    }
-
-    const tracked = this._quickNamedDataset;
-    const matchesTracked = Boolean(tracked && currentBase && currentBase === tracked.base);
-    if (matchesTracked && datasetBase && (rawDir !== tracked.dir || datasetBase !== tracked.base)) {
-      return { value: `${datasetBase}${suffix}`, source: 'dataset', base: datasetBase, dir: rawDir };
-    }
-    if (currentBase) {
-      return {
-        value: `${currentBase}${suffix}`,
-        source: matchesTracked ? 'dataset' : 'custom',
-        base: currentBase,
-        dir: rawDir,
-      };
-    }
-    if (datasetBase) {
-      return { value: `${datasetBase}${suffix}`, source: 'dataset', base: datasetBase, dir: rawDir };
-    }
-    return null;
-  },
-
   suggestedOutputName() {
-    return this._resolveOutputNameSuggestion()?.value || '';
+    const suffix = this._outputNameSuffix();
+    if (!suffix) return '';
+    const datasetBase = this._outputNameDatasetBase();
+    return datasetBase ? `${datasetBase}${suffix}` : '';
   },
 
   applySuggestedOutputName() {
-    const suggestion = this._resolveOutputNameSuggestion();
+    const suggestion = this.suggestedOutputName();
     if (!suggestion) return;
-    this._quickNamedDataset = suggestion.source === 'dataset'
-      ? { base: suggestion.base, dir: suggestion.dir }
-      : null;
-    this.setField('output_name', suggestion.value);
+    this.setField('output_name', suggestion);
   },
 
   // Declarative numeric shortcuts: { label, source, factor?, offset? } or { label, value }.
@@ -914,7 +849,12 @@ window.trainingFieldRelations = {
   },
 
   stepField(key, delta) {
-    const current = Number(this.form[key]) || 0;
+    const raw = this.form[key];
+    if (key === 'vram_limit_fraction' && (raw === '' || raw === null || raw === undefined)) {
+      if (delta > 0) this.setField(key, 0.9);
+      return;
+    }
+    const current = Number(raw) || 0;
     const field = this.findFieldDef(key);
     const constraints = this._numberConstraints(field);
     const step = constraints.step || 1;

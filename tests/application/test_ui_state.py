@@ -127,6 +127,21 @@ class UiStateBackendTests(unittest.TestCase):
         self.assertEqual(parsed["api"]["baseUrl"], "https://api.example.com/v1")
         self.assertNotIn("apiKey", parsed["api"])
 
+    def test_tensorboard_preferences_survive_reload_and_reset_without_affecting_main_ui(self):
+        key = 'anima-tensorboard-settings'
+        preferences = {
+            '_tb_global_settings': '{"scalarSmoothing":0.8,"theme":"dark"}',
+            'tb-saved-scalar-pins': '["loss/train"]',
+        }
+        ui_state.patch_ui_state({'anima-theme': 'light', key: json.dumps(preferences)})
+        ui_state.clear_cache()
+        self.assertEqual(json.loads(ui_state.load_ui_state()['entries'][key]), preferences)
+        disk = json.loads((self.config_dir / 'ui_state.json').read_text(encoding='utf-8'))
+        self.assertEqual(disk['entries'][key], preferences)
+        ui_state.patch_ui_state({key: '{}'})
+        ui_state.clear_cache()
+        self.assertEqual(ui_state.load_ui_state()['entries'], {'anima-theme': 'light', key: '{}'})
+
     def test_remove_and_noop_patch_skips_disk_write(self):
         first = ui_state.patch_ui_state({"anima-theme": "dark", "anima-panel-w": "420"})
         disk_path = self.config_dir / "ui_state.json"

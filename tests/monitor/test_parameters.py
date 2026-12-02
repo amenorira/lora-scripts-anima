@@ -87,6 +87,16 @@ class TrainingParameterTests(unittest.TestCase):
         self.assertIn('id="1-第一步"', html)
         self.assertIn('id="section-123"', html)
 
+    def test_memory_optimization_docs_expose_vram_limit_fraction_h2_anchor_in_all_locales(self):
+        from backend.constants import DOCS_DIR
+
+        for locale in ("zh-CN", "en-US", "ja-JP"):
+            rel_path = PurePosixPath(f"parameters/memory-optimization.{locale}.md")
+            text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
+            html, toc = _render_markdown(text, rel_path)
+            self.assertIn('<h2 id="vram-limit-fraction">', html)
+            self.assertIn('href="#vram-limit-fraction"', toc)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -201,7 +201,7 @@ class StorageConstantsAndRootPathTests(unittest.TestCase):
         from pathlib import PurePosixPath
         from backend.image_preview import build_image_preview_url
         from backend.server.routes.docs import _asset_url
-        from backend import tensorboard_service
+        from backend.tensorboard import service as tensorboard_service
 
         os.environ.pop("ANIMA_ROOT_PATH", None)
         self.assertEqual(constants.get_root_path(), "")

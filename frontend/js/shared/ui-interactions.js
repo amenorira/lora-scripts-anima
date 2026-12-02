@@ -754,4 +754,184 @@
       },
     }));
   });
+
+  // ── Sidebar connected-tab indicator, hover glide & zero-width scroll chrome ──
+  let sidebarInitialized = false;
+  function initSidebarNav() {
+    if (sidebarInitialized) return;
+    const sidebar = document.getElementById('sidebar');
+    const navWrap = document.getElementById('sidebarNavWrap');
+    const nav = document.getElementById('sidebarNav');
+    const activePill = document.getElementById('sidebarActivePill');
+    const hoverPill = document.getElementById('sidebarHoverPill');
+    const scrollTrack = document.getElementById('sidebarScrollTrack');
+    const scrollThumb = document.getElementById('sidebarScrollThumb');
+    if (!sidebar || !navWrap || !nav || !activePill || !hoverPill) return;
+    sidebarInitialized = true;
+
+    const items = [...nav.querySelectorAll('.sidebar-item')];
+    let currentActive = null;
+    let hasActiveVisible = false;
+    let hoveredItem = null;
+    let hoverVisible = false;
+    let syncFrame = null;
+    let scrollHideTimer = null;
+
+    function positionActivePill(item, animate) {
+      if (!item) {
+        activePill.classList.remove('animate');
+        activePill.classList.add('fade-only');
+        activePill.classList.remove('visible');
+        hasActiveVisible = false;
+        currentActive = null;
+        return;
+      }
+      const top = item.offsetTop;
+      const height = item.offsetHeight;
+      const noTrans = sidebar.classList.contains('no-transition');
+
+      if (!animate || !hasActiveVisible || noTrans) {
+        activePill.classList.remove('animate', 'fade-only');
+        activePill.style.transform = `translateY(${top}px)`;
+        activePill.style.height = `${height}px`;
+        if (!noTrans) void activePill.offsetHeight;
+        activePill.classList.add('fade-only', 'visible');
+      } else {
+        activePill.classList.remove('fade-only');
+        activePill.classList.add('animate', 'visible');
+        activePill.style.transform = `translateY(${top}px)`;
+        activePill.style.height = `${height}px`;
+      }
+      hasActiveVisible = true;
+      currentActive = item;
+    }
+
+    function syncActive(animate) {
+      const next = nav.querySelector('.sidebar-item.active');
+      if (next && hoveredItem === next) {
+        hoverPill.classList.remove('visible', 'pressed');
+        hoverVisible = false;
+      }
+      const shouldAnimate = animate && hasActiveVisible && next !== currentActive;
+      positionActivePill(next, shouldAnimate);
+    }
+
+    function scheduleSync(animate) {
+      if (syncFrame !== null) cancelAnimationFrame(syncFrame);
+      syncFrame = requestAnimationFrame(() => {
+        syncFrame = null;
+        syncActive(animate);
+      });
+    }
+
+    function positionHoverPill(item) {
+      if (!item || item.classList.contains('active')) {
+        hoverPill.classList.remove('visible', 'pressed');
+        hoverVisible = false;
+        return;
+      }
+      const top = item.offsetTop;
+      const height = item.offsetHeight;
+      if (!hoverVisible) {
+        hoverPill.classList.remove('glide', 'appear');
+        hoverPill.style.transform = `translateY(${top}px)`;
+        hoverPill.style.height = `${height}px`;
+        void hoverPill.offsetHeight;
+        hoverPill.classList.add('appear', 'visible');
+        hoverVisible = true;
+      } else {
+        hoverPill.classList.remove('appear');
+        hoverPill.classList.add('glide', 'visible');
+        hoverPill.style.transform = `translateY(${top}px)`;
+        hoverPill.style.height = `${height}px`;
+      }
+    }
+
+    function updateScrollUI(fromScroll) {
+      const { scrollTop, scrollHeight, clientHeight } = nav;
+      const maxScroll = scrollHeight - clientHeight;
+      const scrollable = maxScroll > 2;
+      navWrap.classList.toggle('is-scrollable', scrollable);
+      navWrap.classList.toggle('can-scroll-up', scrollable && scrollTop > 2);
+      navWrap.classList.toggle('can-scroll-down', scrollable && scrollTop < maxScroll - 2);
+      if (scrollable && scrollTrack && scrollThumb) {
+        const trackH = scrollTrack.clientHeight;
+        const thumbH = Math.max(24, Math.round((clientHeight / scrollHeight) * trackH));
+        const thumbY = Math.round((scrollTop / maxScroll) * (trackH - thumbH));
+        scrollThumb.style.height = `${thumbH}px`;
+        scrollThumb.style.transform = `translateY(${thumbY}px)`;
+      }
+      if (fromScroll) {
+        navWrap.classList.add('is-scrolling');
+        clearTimeout(scrollHideTimer);
+        scrollHideTimer = setTimeout(() => navWrap.classList.remove('is-scrolling'), 650);
+      }
+    }
+
+    items.forEach(item => {
+      item.addEventListener('mouseenter', () => {
+        hoveredItem = item;
+        positionHoverPill(item);
+      });
+      item.addEventListener('pointerdown', () => {
+        if (hoverVisible && !item.classList.contains('active')) {
+          hoverPill.classList.add('pressed');
+        }
+      });
+    });
+
+    nav.addEventListener('mouseleave', () => {
+      hoveredItem = null;
+      hoverPill.classList.remove('visible', 'pressed');
+      hoverVisible = false;
+    });
+
+    window.addEventListener('pointerup', () => hoverPill.classList.remove('pressed'));
+    window.addEventListener('pointercancel', () => hoverPill.classList.remove('pressed'));
+    nav.addEventListener('scroll', () => updateScrollUI(true), { passive: true });
+
+    const navObserver = new MutationObserver(records => {
+      if (records.some(r => r.target.classList?.contains('sidebar-item'))) {
+        scheduleSync(true);
+      }
+    });
+    navObserver.observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
+
+    let collapseTrackRaf = null;
+    const sidebarObserver = new MutationObserver(records => {
+      const changed = records.some(r => r.target === sidebar);
+      if (!changed) return;
+      if (collapseTrackRaf !== null) cancelAnimationFrame(collapseTrackRaf);
+      const start = performance.now();
+      const trackCollapse = now => {
+        syncActive(false);
+        updateScrollUI(false);
+        if (now - start < 200) {
+          collapseTrackRaf = requestAnimationFrame(trackCollapse);
+        } else {
+          collapseTrackRaf = null;
+        }
+      };
+      collapseTrackRaf = requestAnimationFrame(trackCollapse);
+    });
+    sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
+
+    if (typeof ResizeObserver === 'function') {
+      const resizeObserver = new ResizeObserver(() => {
+        syncActive(false);
+        updateScrollUI(false);
+      });
+      resizeObserver.observe(nav);
+    }
+
+    scheduleSync(false);
+    updateScrollUI(false);
+  }
+
+  document.addEventListener('alpine:initialized', initSidebarNav);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSidebarNav);
+  } else {
+    initSidebarNav();
+  }
 })();

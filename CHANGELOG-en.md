@@ -4,6 +4,30 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1202.53c98 - 2026-12-02
+
+This release syncs the bundled `sd-scripts` training core and adds the **VRAM limit** option, enhances the **built-in TensorBoard with theme sync and state persistence**, and refines **sidebar motion, page transitions**, and several UI and preview details.
+
+### Training Core & VRAM Control
+
+- **Added VRAM limit (`vram_limit_fraction`):** Synced bundled `sd-scripts` to upstream `dev` (`6e896669`) and added a process VRAM cap option under **Performance & Caching** (supports SDXL, Anima, MOSS-Image, and Replica multi-GPU training; leave empty for unlimited, with a `0.9` quick-set shortcut), along with trilingual hints and memory optimization documentation.
+  - **Prevents shared-VRAM slowdowns:** During multi-resolution bucketing with gradient checkpointing disabled or high `gradient_checkpointing_skip_blocks`, PyTorch allocates new blocks for larger inputs while holding smaller cached blocks; on Windows, spilling into shared GPU memory slows training without throwing an error. Setting a limit (e.g., `0.95` or `0.9`) prompts PyTorch to release idle cache before hitting the cap, also making it easier to raise skip blocks or disable checkpointing for higher speed.
+  - **Reserves VRAM for other apps:** When the GPU drives a display or shares memory with local LLMs, taggers, or other workloads, set `0.7`–`0.9` to reserve headroom on Windows or Linux.
+
+### Built-in TensorBoard
+
+- **Automatic theme sync:** Embedded TensorBoard automatically follows the trainer's light/dark mode and header colors, while standalone tabs keep independent theme controls.
+- **Persistent settings and run selection:** Global preferences, pinned cards, and run checkbox states (including none selected) are saved to the UI settings file and restored across page refreshes, reverse-proxy subpaths, and Colab URL changes; new runs are auto-selected and deleted runs are pruned.
+
+### UI Polish & Fixes
+
+- **Sidebar motion and page transitions:** Refined sidebar active/hover transitions, eliminated collapse jitter and scrollbar clipping, and smoothed initial load and tab transitions to reduce flicker.
+- **Simplified output quick-naming:** Changed quick-naming to **Clear & Quick Name**, regenerating the full output name directly from the current dataset folder and parameters while keeping one-step undo.
+- **Unified controls and notifications:** Streamlined toast notifications with direct text selection, standardized disabled controls, spinners, and modal close buttons, and refined diagnostics card and tagger workspace layouts.
+- **Fixed inverse-sqrt LR preview fallback:** When `inverse_sqrt` has no warmup and `lr_scheduler_timescale` is left blank, the LR preview now falls back to the trainer default of `10000`.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1201.3d594...v26.1202.53c98)
+
 ## v26.1201.3d594 - 2026-12-01
 
 This release focuses on optimizing **optimizers and default training parameters for short-run LoRA training** (addressing upstream defaults tuned for 10k+ step pretraining that caused sluggish adaptation, overridden learning rates, or excess VRAM usage), adds an **in-app changelog and animated wordmark on the Home page**, and improves **running task cards**, **TensorBoard default sorting**, **parameter undo and crop preview latency**, as well as **output quick-naming and live file scanning**.

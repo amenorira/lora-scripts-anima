@@ -854,7 +854,7 @@
 .m-outputs-scroll { flex: 1; min-height: 0; overflow: auto; padding: 1px 2px 8px 0; }
 .m-output-search { position: relative; display: flex; align-items: center; flex: 1 1 200px; min-width: 160px; }
 .m-output-search svg { position: absolute; left: 9px; width: 14px; height: 14px; fill: none; stroke: var(--text-tertiary); stroke-width: 1.8; pointer-events: none; }
-.m-output-search input { width: 100%; height: 32px; padding: 4px 9px 4px 30px; border-radius: var(--radius-control); border: 1px solid var(--border-input); background: var(--bg-input); color: var(--text-primary); font: 12px var(--font-sans); }
+.m-output-search input { width: 100%; height: 32px; min-height: 32px; padding: 4px 9px 4px 30px; border-radius: var(--radius-control); border: 1px solid var(--border-input); background: var(--bg-input); color: var(--text-primary); font: 12px var(--font-sans); }
 .m-output-search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .output-table { min-width: 760px; gap: 0; border: 1px solid var(--monitor-card-border); border-radius: var(--monitor-radius); overflow: visible; }
 .output-table-head,
@@ -1472,7 +1472,7 @@ dialog.preview-lightbox::backdrop { background: transparent; }
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin: 0 0 4px;
 }
-.hist-search {
+.hist-toolbar .hist-search {
   flex: 1; min-width: 240px; min-height: 36px; font-size: 13px; padding: 8px 12px;
   border-radius: var(--radius-sm); border: 1px solid var(--border-input);
   background: var(--bg-input); color: var(--text-primary);

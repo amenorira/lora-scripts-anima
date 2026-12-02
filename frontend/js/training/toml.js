@@ -79,10 +79,16 @@ window.trainingTomlMixin = {
         if (f.target && f.target !== 'toml') continue;
 
         if (typeof v === 'boolean') { pushLine(section.key, `${k} = ${v}`); }
-        else if (typeof v === 'number') { pushLine(section.key, `${k} = ${v}`); }
+        else if (typeof v === 'number') {
+          const formatted = k === 'vram_limit_fraction' && Number.isInteger(v) ? v.toFixed(1) : v;
+          pushLine(section.key, `${k} = ${formatted}`);
+        }
         else {
           const coerced = (f.valueType || f.type) === 'number' ? this._coerceNum(v) : v;
-          if (coerced !== v) { pushLine(section.key, `${k} = ${coerced}`); }
+          if (coerced !== v) {
+            const formatted = k === 'vram_limit_fraction' && Number.isInteger(coerced) ? coerced.toFixed(1) : coerced;
+            pushLine(section.key, `${k} = ${formatted}`);
+          }
           else { pushLine(section.key, `${k} = "${String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"')}"`); }
         }
       }

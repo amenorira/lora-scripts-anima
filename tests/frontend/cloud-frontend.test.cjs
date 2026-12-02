@@ -1,6 +1,26 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, response } = require('./helpers.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { ROOT, readRepo, loadFrontend, composeMixins, response } = require('./helpers.cjs');
+
+test('entry assets work under a proxy subpath and load networking before application scripts', () => {
+  const html = readRepo('frontend/index.html');
+  const assets = [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)=["']([^"']+)["']/g)].map(match => match[1]);
+  assert.ok(assets.length > 0);
+  assert.ok(assets.every(url => !url.startsWith('/')), 'Entry assets must resolve relative to the proxy path');
+  const scripts = [...html.matchAll(/<script\b[^>]*src=["']([^"']+)["']/g)].map(match => match[1]);
+  assert.equal(scripts[0], 'anima-ui/js/shared/net.js');
+});
+
+test('all application scripts parse without starting a separate Node process for each file', () => {
+  const directory = path.join(ROOT, 'frontend/js');
+  const scripts = fs.readdirSync(directory, { recursive: true }).filter(file =>
+    file.endsWith('.js') && !file.split(/[\\/]/).includes('vendor'));
+  assert.ok(scripts.length > 0);
+  for (const file of scripts) new vm.Script(fs.readFileSync(path.join(directory, file), 'utf8'), { filename: file });
+});
 
 test('animaBasePath, animaUrl, animaWsUrl and isRemoteOrigin handle root and subpath proxies', () => {
   const root = loadFrontend('shared/net', {

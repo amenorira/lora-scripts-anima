@@ -56,7 +56,7 @@ class TensorBoardService:
             # The child inherits its own handle; the parent need not retain it.
             with log_path.open("ab", buffering=0) as output:
                 self.process = subprocess.Popen(
-                    [sys.executable, "-m", "backend.tensorboard_service", str(endpoint),
+                    [sys.executable, "-m", "backend.tensorboard.service", str(endpoint),
                      str(port), str(logdir or OUTPUT_DIR)],
                     cwd=REPO_ROOT, stdout=output, stderr=subprocess.STDOUT,
                 )
@@ -147,15 +147,16 @@ service = TensorBoardService()
 def _serve():
     """TensorBoard binds port 0 itself, then publishes its actual bound URL."""
     from tensorboard import default, program
-    from backend.tensorboard_run_order import newest_first_plugins
-    from backend.tensorboard_timesteps import TimestepPlugin, chart_assets_provider
+    from backend.tensorboard.run_order import newest_first_plugins
+    from backend.tensorboard.timesteps import TimestepPlugin
+    from backend.tensorboard.assets import build_assets_provider
     import threading
 
     endpoint, port, logdir = sys.argv[1:]
     tb_prefix = _path_prefix()
     board = program.TensorBoard(
         plugins=[*newest_first_plugins(default.get_plugins()), TimestepPlugin],
-        assets_zip_provider=chart_assets_provider(tb_prefix),
+        assets_zip_provider=build_assets_provider(tb_prefix),
     )
     board.configure(argv=["tensorboard", "--host", "127.0.0.1", "--port", port,
                           "--logdir", logdir, "--path_prefix", tb_prefix])

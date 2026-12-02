@@ -149,7 +149,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工具_
 - [矩阵结构与文件大小指南](docs/parameters/matrix-preview.zh-CN.md)：逐模块矩阵形状、参数量对齐方法、支持边界与保存体积估算
 - [优化器与学习率调度指南](docs/parameters/optimizers.zh-CN.md)：6 大分组快速选型、各底模初始学习率、调度器对比与专属参数
 - [时间步指南](docs/parameters/timesteps.zh-CN.md)：流匹配时间步采样、高/中/低噪学习目标、Loss 权重与子集采样偏移
-- [显存与速度实测指南](docs/parameters/memory-optimization.zh-CN.md)：不同显存档位推荐配置、梯度检查点跳过块数、ConvRot INT8 与块交换实测
+- [显存与速度实测指南](docs/parameters/memory-optimization.zh-CN.md)：不同显存档位推荐配置、梯度检查点跳过块数、限制显存占用、ConvRot INT8 与块交换实测
 - [训练集诊断指南](docs/parameters/dataset-diagnostics.zh-CN.md)：逐样本残差与斜率 6 态判定、区域着色筛选与异常图片排查流程
 
 ## 日常更新与远程访问
@@ -224,6 +224,7 @@ lora-scripts-anima/
 │   ├── core/                   ← 实时任务协调与安装任务生命周期
 │   ├── training/               ← 字段注册表、配置校验、数据集估算、缓存与进程执行
 │   ├── monitor/                ← 训练监控、样本对比、历史记录与训练集诊断
+│   ├── tensorboard/            ← 内置 TensorBoard 服务、插件与界面集成
 │   ├── tageditor/              ← 标签编辑器后端
 │   ├── tagger/                 ← 自动打标（WD / CL / Camie / PixAI）与 AI 标注接口
 │   ├── regularization/         ← 正则图生成、采样与任务恢复
@@ -231,6 +232,7 @@ lora-scripts-anima/
 ├── frontend/                   ← Alpine.js SPA 前端
 │   ├── js/                     ← 按模块组织的脚本（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared）
 │   ├── templates/              ← 按需加载的工作区 HTML 模板
+│   ├── tensorboard/            ← TensorBoard 启动、主题与时间步图表
 │   └── css/ · i18n/ · assets/   ← 样式、三语词条与静态资源
 ├── docs/                       ← 内置参数指南（docs/parameters/）与界面截图
 ├── tools/                      ← 启动引导、加速器安装与运行时工具（开发脚本位于 tools/dev/）

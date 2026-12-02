@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from backend.server.api import router as api_router
 from backend.server.auth import BasicAuthMiddleware, WS_TOKEN_TTL, get_route_path, issue_ws_token
 from backend.server.routes.training import router as training_router
-from backend.tensorboard_service import PREFIX, service as tensorboard
+from backend.tensorboard.service import PREFIX, service as tensorboard
 from backend.server.proxy import router as proxy_router
 from backend.monitor.routes import router as monitor_router
 from backend.tageditor import router as tageditor_router

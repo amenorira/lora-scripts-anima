@@ -149,7 +149,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 に対応したローカル LoRA 学習ツ�
 - [行列構造とファイルサイズのガイド](docs/parameters/matrix-preview.ja-JP.md)：モジュール別の行列形状、アルゴリズム間のパラメータ数の揃え方、対応範囲、保存容量の推定
 - [オプティマイザとスケジューラのガイド](docs/parameters/optimizers.ja-JP.md)：6 グループ別の選び方、モデル別の初期学習率、スケジューラ比較、専用オプション
 - [タイムステップガイド](docs/parameters/timesteps.ja-JP.md)：flow matching のサンプリング、高・中・低ノイズ域の役割、損失の重み、サブセットオフセット
-- [VRAM と速度の実測ガイド](docs/parameters/memory-optimization.ja-JP.md)：VRAM 容量別の推奨設定、勾配チェックポイントの部分スキップ、ConvRot INT8、ブロックスワップ実測値
+- [VRAM と速度の実測ガイド](docs/parameters/memory-optimization.ja-JP.md)：VRAM 容量別の推奨設定、勾配チェックポイントの部分スキップ、VRAM 使用量の制限、ConvRot INT8、ブロックスワップ実測値
 - [データセット診断ガイド](docs/parameters/dataset-diagnostics.ja-JP.md)：サンプル別の残差と傾きによる 6 段階判定、領域着色フィルタ、問題画像の確認手順
 
 ## 更新方法とリモート接続
@@ -224,6 +224,7 @@ lora-scripts-anima/
 │   ├── core/                   ← リアルタイムタスク調整・インストール処理管理
 │   ├── training/               ← フィールド定義、設定検証、ステップ数推定、キャッシュ、実行管理
 │   ├── monitor/                ← リソース監視、サンプル比較、履歴、データセット診断
+│   ├── tensorboard/            ← 内蔵 TensorBoard サービス・プラグイン・UI 連携
 │   ├── tageditor/              ← タグ編集バックエンド
 │   ├── tagger/                 ← 自動タグ付け（WD / CL / Camie / PixAI）・AI キャプション API
 │   ├── regularization/         ← 正則化画像の生成・サンプリング・復旧
@@ -231,6 +232,7 @@ lora-scripts-anima/
 ├── frontend/                   ← Alpine.js SPA フロントエンド
 │   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared）
 │   ├── templates/              ← オンデマンド読み込みのワークスペース HTML
+│   ├── tensorboard/            ← TensorBoard 起動・テーマ・タイムステップグラフ
 │   └── css/ · i18n/ · assets/   ← スタイル、3 言語翻訳ファイル、静的アセット
 ├── docs/                       ← 内蔵パラメータガイド（docs/parameters/）と画面スクリーンショット
 ├── tools/                      ← 起動・高速化モジュール導入・実行補助ツール（開発用は tools/dev/）

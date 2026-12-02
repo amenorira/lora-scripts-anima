@@ -4,17 +4,9 @@
 
 保留失败回滚、原文件保护、任务互斥与取消、训练配置往返，以及前端保存和异步请求的关键回归。静态文案、字段排列、重复兼容分支和第三方算法一致性检查已精简；新增测试优先覆盖会影响训练、文件或未保存编辑的行为。
 
-2026-11-14 精简快照：
+用例数量以运行结果为准：Python 前端运行器在 unittest 中计为一个用例，具体前端用例由 Node.js 单独报告。手动 Windows 启动器检查不计入默认套件。
 
-| 用例 | 精简前 | 当前 | 减少 |
-| --- | ---: | ---: | ---: |
-| Python 行为回归 | 308 | 64 | 79.2% |
-| Node.js 前端回归 | 569 | 111 | 80.5% |
-| 合计 | 877 | 175 | 80.0% |
-
-按 unittest 用例方法与 Node.js 运行时用例计数，`subTest` 不单独展开。Python 前端运行器只负责启动 Node.js，不重复计数；统一入口因此报告 65 个 Python 用例。手动 Windows 启动器检查不计入上表。测试及夹具代码从 20,143 行减至 5,951 行，减少 70.5%；保留用例的原有参数化边界与关键断言未合并或削弱。
-
-在项目根目录使用项目 venv 执行；测试基于标准库 unittest，前端检查需要 PATH 中的 Node.js，版本检查需要 Git。
+在项目根目录使用项目 venv 和统一入口执行，不使用 pytest。测试基于标准库 unittest，前端检查需要 PATH 中支持 `--test-timeout` 的 Node.js，版本检查需要 Git。
 
 ```bash
 # Windows：精简回归套件（包含 JavaScript 检查）
@@ -23,7 +15,19 @@ venv/Scripts/python.exe -B tools/dev/run_tests.py
 ./venv/bin/python -B tools/dev/run_tests.py
 # 只运行相关模块
 venv/Scripts/python.exe -B tools/dev/run_tests.py tests.training.test_network_config
+# 只运行前端回归（包含入口资源路径和全量应用脚本语法检查）
+venv/Scripts/python.exe -B tools/dev/run_tests.py tests.test_frontend
+# 单个或多个前端文件也走统一入口，复用并发、超时和缓存隔离
+venv/Scripts/python.exe -B tools/dev/run_tests.py tests/frontend/cloud-frontend.test.cjs
+# 排查耗时：限制搜集范围，并列出最慢的 15 项
+venv/Scripts/python.exe -B tools/dev/run_tests.py discover -s tests -t . --durations 15
 ```
+
+默认逐项显示测试名，前端输出实时透传。测试发现或单项 Python 测试超过 60 秒会打印线程调用栈，供定位等待位置；这项诊断不会强制中断 Python 测试。前端最多并发 4 个文件，单文件限时 60 秒、整套限时 120 秒；整套超时或中断会终止前端进程树。测试中的训练字段读取和配置往返 Python 子进程限时 30 秒，Windows 目录联接命令限时 10 秒。
+
+训练控制回归保留一次完整训练器子进程启动和真实断点保存/恢复检查，其余控制文件、进度与提示词场景在当前测试进程复用依赖，并在每次执行后恢复入口安装的钩子，避免重复冷启动训练依赖。
+
+代理运行时若长时间没有进展，保留最后一个测试名和调用栈，用统一入口只重跑对应模块；不要再启动一份全量测试。开发日志写入 `cache/dev/<任务名>/`。
 
 ## Windows 启动器
 

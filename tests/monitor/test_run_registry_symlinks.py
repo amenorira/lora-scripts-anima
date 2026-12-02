@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -11,22 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.monitor import artifacts, checkpoints, history, run_registry
-
-
-def _make_dir_link(link_path: Path, target_path: Path) -> bool:
-    """Create a directory symlink (or NTFS junction on unprivileged Windows)."""
-    try:
-        os.symlink(target_path, link_path, target_is_directory=True)
-        return True
-    except OSError:
-        if os.name == "nt":
-            res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
-                capture_output=True,
-                text=True,
-            )
-            return res.returncode == 0 and link_path.exists()
-        return False
+from tests.helpers import make_directory_link
 
 
 class RunRegistrySymlinkAndExternalOutputTests(unittest.TestCase):
@@ -141,15 +124,15 @@ class RunRegistrySymlinkAndExternalOutputTests(unittest.TestCase):
     def test_symlinked_output_dir_pointing_outside_repo_root(self):
         linked_output = self.repo / "output"
         linked_config = self.repo / "config"
-        if not _make_dir_link(linked_output, self.drive_output):
+        if not make_directory_link(linked_output, self.drive_output):
             self.skipTest("Directory symlink/junction creation not permitted in this environment")
-        self.assertTrue(_make_dir_link(linked_config, self.drive / "config"))
+        self.assertTrue(make_directory_link(linked_config, self.drive / "config"))
 
         self._assert_full_run_lifecycle(linked_output, linked_config / "autosave")
 
         # Symlink inside output/ escaping outside OUTPUT_DIR must be rejected
         escape_link = self.drive_output / "escape_dir"
-        if _make_dir_link(escape_link, self.other_disk):
+        if make_directory_link(escape_link, self.other_disk):
             with (
                 patch.object(run_registry, "REPO_ROOT", self.repo),
                 patch.object(run_registry, "OUTPUT_DIR", linked_output),

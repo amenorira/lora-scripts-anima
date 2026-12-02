@@ -22,6 +22,22 @@ function application() {
   return app;
 }
 
+test('quick naming replaces the whole name in one undoable step', () => {
+  const app = application();
+  Object.assign(app.form, {
+    output_name: 'alice_style_v2', train_data_dir: 'D:/datasets/bob',
+    optimizer_type: 'AdamW8bit', network_module: 'networks.lora_anima', network_dim: 32,
+  });
+  app.formHistory = [{ ...app.form }];
+  app.scheduleOutputPathInfo = () => {};
+  app.applySuggestedOutputName();
+  assert.equal(app.form.output_name, 'bob_adamw8bit_dim32');
+  app.applySuggestedOutputName();
+  app.undoField('output_name');
+  assert.equal(app.form.output_name, 'alice_style_v2');
+  assert.equal(app.form.train_data_dir, 'D:/datasets/bob');
+});
+
 test('field undo preserves other controls, supports repeated undo and branches after editing', () => {
   const app = application();
   app.setField('learning_rate', 0.0002);

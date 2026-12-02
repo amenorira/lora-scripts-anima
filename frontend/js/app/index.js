@@ -245,7 +245,7 @@ document.addEventListener('alpine:init', () => {
           }
           if (this.progressPercent > maxPct) this.progressPercent = maxPct;
         }, 80);
-      }, 180);
+      }, 150);
     },
 
     finishProgress() {
@@ -258,9 +258,10 @@ document.addEventListener('alpine:init', () => {
       const complete = () => {
         if (progressSeq !== this._progressSeq) return;
         this.progressPercent = 100;
+        // Wait for the full 120ms fill + 240ms fade-out animation before resetting.
         this._progressResetTimer = setTimeout(() => {
           if (progressSeq === this._progressSeq) this.progressPercent = 0;
-        }, 200);
+        }, 380);
       };
       // Prevent a sub-frame flash while still keeping route feedback crisp.
       this._progressFinishTimer = setTimeout(complete, Math.max(0, 120 - (Date.now() - this._progressVisibleAt)));

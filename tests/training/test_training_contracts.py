@@ -54,5 +54,42 @@ class TrainingValidationTests(unittest.TestCase):
                     self.assertEqual(original["gradient_checkpointing_skip_blocks"], skipped)
                     self.assertEqual(original["block_swap_ring_size"], ring)
 
+    def test_vram_limit_fraction_enforces_bounds_and_exports_toml_float(self):
+        import tomllib
+        from backend.training.config import toml_writer
+
+        profiles = (
+            ("sdxl-lora", lambda: dict(valid_anima_config(), model_train_type="sdxl-lora", network_module="networks.lora")),
+            ("anima-lora", valid_anima_config),
+            ("moss-image-lora", moss_config),
+        )
+        for profile_id, factory in profiles:
+            with self.subTest(profile=profile_id, case="empty"):
+                config = factory()
+                config["vram_limit_fraction"] = ""
+                self.assertEqual(validate_training_config(config), [])
+                adapted, _ = adapt_config(config)
+                self.assertNotIn("vram_limit_fraction", adapted)
+
+            for raw, expected in ((0.9, 0.9), (0.92, 0.92), (1, 1.0), ("1", 1.0)):
+                with self.subTest(profile=profile_id, raw=raw):
+                    config = factory()
+                    config["vram_limit_fraction"] = raw
+                    self.assertEqual(validate_training_config(config), [])
+                    self.assertIsInstance(config["vram_limit_fraction"], float)
+                    adapted, _ = adapt_config({**factory(), "vram_limit_fraction": raw})
+                    self.assertIs(type(adapted["vram_limit_fraction"]), float)
+                    parsed = tomllib.loads(toml_writer.dumps(adapted))
+                    self.assertIs(type(parsed["vram_limit_fraction"]), float)
+                    self.assertEqual(parsed["vram_limit_fraction"], expected)
+
+            for invalid in (0, 0.0, -0.1, 1.01, True):
+                with self.subTest(profile=profile_id, invalid=invalid):
+                    config = factory()
+                    config["vram_limit_fraction"] = invalid
+                    errors = validate_training_config(config)
+                    self.assertTrue(any("vram_limit_fraction" in error for error in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()

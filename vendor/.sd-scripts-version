@@ -4,11 +4,10 @@
 
 [upstream]
 repo = "kohya-ss/sd-scripts"
-branch = "main"
-commit = "88ff6b5391e89822d0463df8769591273d0d28b1"
-sync_date = "2026-11-25T09:23:38+08:00"
-tag = "v0.13.1"
-last_check = "2026-11-25"
+branch = "dev"
+commit = "6e89666991f0e96b9353d0ae1c062349b974c042"
+sync_date = "2026-12-02T19:29:00+08:00"
+last_check = "2026-12-02"
 
 [local]
 # Files/directories added locally (not from upstream)

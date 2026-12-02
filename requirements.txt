@@ -63,7 +63,7 @@ imagesize==1.4.1
 # SDXL 已有的 LMS 预览采样器依赖 scipy；上游将其作为可选依赖。
 scipy>=1.11,<2
 rich==14.1.0
-# 固定 2.21.0：backend/tensorboard_run_order.py 依赖此版本内置 index.js 结构
+# 固定 2.21.0：backend/tensorboard/ 中的排序和主题集成依赖此版本内置 index.js 结构
 # 实现 Run 默认按时间倒序，升级时需重新验证。
 tensorboard==2.21.0
 

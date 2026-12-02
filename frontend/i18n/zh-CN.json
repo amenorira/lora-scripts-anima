@@ -461,7 +461,7 @@
 		"documents": {
 			"memory-optimization": {
 				"title": "显存与速度实测",
-				"summary": "跳过梯度检查点、块交换和文本编码器换层的显存与耗时。"
+				"summary": "跳过梯度检查点、限制显存占用、块交换和文本编码器换层的显存与耗时。"
 			},
 			"dataset-diagnostics": {
 				"title": "训练集诊断",
@@ -1603,8 +1603,8 @@
 		"gradient_checkpointingHint": "少保存一部分中间张量，在反向传播时重新计算，以减少显存占用。代价是增加重复计算。",
 		"gradient_checkpointing_skip_blocks": "末尾跳过梯度检查点的块数",
 		"partialCheckpointH2dConflict": "启用 H2D 块交换时，跳过梯度检查点的块数与交换块数不能同时超过 GPU 缓冲块数。请减少跳过数量、增加缓冲块数或关闭 H2D 块交换。",
-		"gradient_checkpointing_skip_blocksHint": "保留末尾 N 个块的激活，减少反向传播时的重算，但会增加显存占用。上限是底模的 DiT 块数（Anima-Preview 为 28，Anima-2.9B 为 40）。设为 0 时，所有块都使用梯度检查点。",
-		"gradient_checkpointing_skip_blocksHint_moss": "保留末尾 N 个主块的激活，减少反向传播时的重算，但会增加显存占用。范围 0–42；0 表示所有主块都使用梯度检查点。文本嵌入块始终使用梯度检查点。",
+		"gradient_checkpointing_skip_blocksHint": "保留末尾 N 个块的激活，减少反向传播时的重算，但会增加显存占用。上限是底模的 DiT 块数（Anima-Preview 为 28，Anima-2.9B 为 40）。设为 0 时，所有块都使用梯度检查点。调高后如果占用共享显存导致训练变慢，可配合设置 vram_limit_fraction。",
+		"gradient_checkpointing_skip_blocksHint_moss": "保留末尾 N 个主块的激活，减少反向传播时的重算，但会增加显存占用。范围 0–42；0 表示所有主块都使用梯度检查点。文本嵌入块始终使用梯度检查点。调高后如果占用共享显存导致训练变慢，可配合设置 vram_limit_fraction。",
 		"network_train_unet_only": "仅训练主干网络",
 		"network_train_unet_only_anima": "仅训练 DiT",
 		"network_train_unet_only_sdxl": "仅训练 UNet",
@@ -2100,6 +2100,9 @@
 		"persistent_data_loader_workersLocked": "工作进程数为 0，数据在主进程中加载，无需保留工作进程。",
 		"max_data_loader_n_workers": "DataLoader 最大工作进程数",
 		"max_data_loader_n_workersHint": "设置并行加载数据的工作进程数上限，0 在主进程中加载。训练等待数据时逐步增加；系统内存不足时减小。",
+		"vram_limit_fraction": "限制显存占用",
+		"vram_limit_fractionHint": "按总显存比例设置上限，例如 0.95 表示 95%，留空不限制。开启分桶且关闭梯度检查点或调高 gradient_checkpointing_skip_blocks 时，设上限可让 PyTorch 及时释放空闲缓存，避免占用 Windows 共享显存拖慢训练速度。可从 0.95 试起，显卡同时接显示器、运行其他程序或需为 LLM 等预留显存时可设为 0.9 或更低；设置后如果训练时显存仍不够，会直接报 OOM 停止训练。",
+		"vram_limit_fractionHint_sdxl": "按总显存比例设置上限，例如 0.95 表示 95%，留空不限制。开启分桶且关闭梯度检查点时，设上限可让 PyTorch 及时释放空闲缓存，避免占用 Windows 共享显存拖慢训练速度。可从 0.95 试起，显卡同时接显示器、运行其他程序或需为 LLM 等预留显存时可设为 0.9 或更低；设置后如果训练时显存仍不够，会直接报 OOM 停止训练。",
 		"save_last_n_epochs": "按轮保存的模型保留数",
 		"save_last_n_epochsHint": "只保留最近 N 次按轮保存的模型；不控制按步保存或训练结束时保存的模型。留空时不限制数量。",
 		"save_state_on_train_end": "训练结束时保存最终训练状态",
@@ -2459,9 +2462,6 @@
 	},
 	"notifications": {
 		"details": "查看详情",
-		"copy": "复制详情",
-		"copied": "已复制",
-		"copyFailed": "复制失败，请在详情中选择文字复制",
 		"dismiss": "关闭通知"
 	},
 	"common": {
@@ -2508,8 +2508,8 @@
 		"decreaseField": "减少 {field}",
 		"increaseField": "增加 {field}",
 		"setFieldValue": "将 {field} 设为 {value}",
-		"quickName": "快速命名",
-		"quickNameUnavailable": "请填写名称主体或有效训练目录，并检查优化器、网络类型和维度设置",
+		"quickName": "清空并快速命名",
+		"quickNameUnavailable": "请填写有效训练目录，并检查优化器、网络类型和维度设置",
 		"fieldQuickActionUnavailable": "字段只读、来源无效或结果不符合取值范围及步长",
 		"panelResizeHint": "拖拽或用左右方向键调整宽度，双击恢复默认",
 		"requestFailed": "请求失败",
