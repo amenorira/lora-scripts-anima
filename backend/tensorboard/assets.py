@@ -9,6 +9,7 @@ import zipfile
 from tensorboard import assets
 
 from .run_order import patch_runs_time_sort
+from .run_selection import patch_run_selection
 from .theme import patch_theme_bridge
 from .timesteps import PLUGIN_NAME
 from .ui_state import patch_settings_bootstrap
@@ -27,7 +28,7 @@ def build_assets_provider(prefix: str):
     chart = f'<script type="module" src="{url}/data/plugin/{PLUGIN_NAME}/index.js"></script>'.encode("utf-8")
     result = BytesIO()
     with source() as handle, zipfile.ZipFile(handle) as original, zipfile.ZipFile(result, "w") as target:
-        main_js = patch_theme_bridge(patch_runs_time_sort(original.read("index.js")))
+        main_js = patch_run_selection(patch_theme_bridge(patch_runs_time_sort(original.read("index.js"))))
         # TensorBoard caches hashed JS for a day. The upstream hash does not
         # change when our patches change, so version the final served content.
         main_hash = hashlib.sha256(main_js).hexdigest()[:16].encode("ascii")

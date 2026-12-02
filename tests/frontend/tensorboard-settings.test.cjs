@@ -159,3 +159,103 @@ test('failed settings fetch starts TensorBoard with local preferences without au
   assert.equal(h.timers.size, 0);
   assert.equal(h.map.has(KEY), false);
 });
+
+const RUN_KEY = 'tb-run-selection';
+const runId = name => `default/${name}`;
+function fetchRunSelection(h, names, previous = new Map(), experiment = 'default') {
+  const runs = names.map(name => ({id: `${experiment}/${name}`}));
+  const defaults = new Map(previous);
+  for (const {id} of runs) if (!defaults.has(id)) defaults.set(id, runs.length <= 500);
+  return h.context.ANIMA_TB_RUN_SELECTION.restore(previous, defaults, {[experiment]: {runs}});
+}
+const selectedIds = selection => [...selection].filter(([, selected]) => selected).map(([id]) => id);
+const savedRuns = h => JSON.parse(h.map.get(RUN_KEY)).experiments;
+
+test('run selection survives iframe reload and origin changes, selects new runs, and prunes deleted runs', async () => {
+  let server = {};
+  const parent = realm({fetchHandler(req) {
+    if (req.method === 'GET') return Promise.resolve(ok({exists: true, entries: server}));
+    Object.assign(server, req.body.set);
+    return Promise.resolve(ok({exists: true}));
+  }});
+  await parent.initUi();
+  const frame = realm({map: parent.map, parent: parent.context});
+  await frame.start();
+  const first = fetchRunSelection(frame, ['A', 'B', 'deleted']);
+  assert.deepEqual(selectedIds(first), ['A', 'B', 'deleted'].map(runId));
+  first.set(runId('B'), false);
+  frame.context.ANIMA_TB_RUN_SELECTION.save(first);
+  assert.equal(parent.timers.size, 1, 'selection shares the existing debounced queue');
+  frame.listeners.get('pagehide')();
+  await settle();
+  assert.equal(parent.requests.at(-1).keepalive, true);
+
+  const fresh = realm({fetchHandler: () => Promise.resolve(ok({exists: true, entries: server}))});
+  await fresh.start();
+  const restored = fetchRunSelection(fresh, ['A', 'B', 'new']);
+  assert.deepEqual(selectedIds(restored), ['A', 'new'].map(runId));
+  assert.deepEqual(savedRuns(fresh).default, {'default/A': true, 'default/B': false, 'default/new': true});
+  assert.equal(restored.has(runId('deleted')), false);
+  await fresh.context.ANIMA_UI_STATE.flush();
+  assert.equal(fresh.timers.size, 0);
+  fetchRunSelection(fresh, ['A', 'B', 'new'], restored);
+  assert.equal(fresh.timers.size, 0, 'unchanged refresh does not schedule writes');
+});
+
+test('all deselected and empty lists survive reload while later new runs are selected', async () => {
+  const h = realm();
+  await h.start();
+  const first = fetchRunSelection(h, ['A', 'B']);
+  first.forEach((_, id) => first.set(id, false));
+  h.context.ANIMA_TB_RUN_SELECTION.save(first);
+  const reloaded = realm({map: h.map, parent: h.context});
+  await reloaded.start();
+  const restored = fetchRunSelection(reloaded, ['A', 'B']);
+  assert.deepEqual(selectedIds(restored), []);
+  const added = fetchRunSelection(reloaded, ['B', 'C'], restored);
+  assert.deepEqual(selectedIds(added), [runId('C')]);
+  assert.equal(added.has(runId('A')), false);
+  const empty = fetchRunSelection(reloaded, [], added);
+  assert.equal(empty.size, 0);
+  assert.deepEqual(savedRuns(reloaded).default, {});
+  assert.deepEqual(selectedIds(fetchRunSelection(reloaded, ['A'], empty)), [runId('A')]);
+});
+
+test('first visit retains the upstream large-list default, but subsequent additions are selected', async () => {
+  const h = realm();
+  await h.start();
+  const names = Array.from({length: 501}, (_, i) => `run-${i}`);
+  const first = fetchRunSelection(h, names);
+  assert.deepEqual(selectedIds(first), []);
+  const second = fetchRunSelection(h, [...names, 'new'], first);
+  assert.deepEqual(selectedIds(second), [runId('new')]);
+});
+
+test('refresh only prunes successfully fetched experiments and keeps in-page choices', async () => {
+  const h = realm();
+  await h.start();
+  let state = fetchRunSelection(h, ['A']);
+  state = fetchRunSelection(h, ['B'], state, 'other');
+  state.set('other/B', false);
+  h.context.ANIMA_TB_RUN_SELECTION.save(state);
+  state = h.context.ANIMA_TB_RUN_SELECTION.restore(state, state, {});
+  assert.equal(state.get('other/B'), false);
+  state = fetchRunSelection(h, [], state);
+  assert.deepEqual(Object.fromEntries(state), {'other/B': false});
+  assert.deepEqual(savedRuns(h).other, {'other/B': false});
+});
+
+test('malformed or unavailable selection storage never prevents selecting and fetching runs', async () => {
+  const h = realm({map: new Map([[RUN_KEY, '{invalid']])});
+  const warnings = [];
+  h.context.console = {warn: (...args) => warnings.push(args)};
+  await h.start();
+  assert.equal(h.scripts.at(-1), 'index.js?_file_hash=test');
+  let state = fetchRunSelection(h, ['A']);
+  h.context.localStorage.setItem = () => { throw new Error('storage full'); };
+  state.set(runId('A'), false);
+  assert.doesNotThrow(() => h.context.ANIMA_TB_RUN_SELECTION.save(state));
+  state = fetchRunSelection(h, ['A', 'new'], state);
+  assert.deepEqual(selectedIds(state), [runId('new')]);
+  assert.equal(warnings.length, 3);
+});

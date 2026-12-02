@@ -4,12 +4,14 @@
 
   const script = document.currentScript;
   const SETTINGS_KEY = 'anima-tensorboard-settings';
+  const RUN_SELECTION_KEY = 'tb-run-selection';
   // Only user preferences: never collect Vaadin telemetry or arbitrary storage.
   const keys = new Set([
     '_tb_global_settings', '_tb_global_settings.timeseries',
     'notificationLastReadTimestamp', 'tb-saved-scalar-pins',
     'tb_feature_flag_storage_key', 'TF.TensorBoard.PaginatedView.limit',
     '_showDownloadLinks', '_ignoreYOutliers', '_markdownEnabled',
+    RUN_SELECTION_KEY,
   ]);
 
   function loadScript(src) {
@@ -30,6 +32,72 @@
       throw new Error('Invalid TensorBoard preferences');
     }
     return Object.fromEntries(Object.entries(parsed).filter(([k, v]) => keys.has(k) && typeof v === 'string'));
+  }
+
+  function installRunSelection() {
+    // Keep a complete map, including false, to distinguish new runs from ones
+    // the user deselected. Group by experiment so unrelated lists survive.
+    const experiments = new Map();
+    let lastEncoded = null;
+    try {
+      const raw = window.localStorage.getItem(RUN_SELECTION_KEY);
+      const saved = raw === null ? null : JSON.parse(raw);
+      if (saved?.version === 1 && saved.experiments &&
+          typeof saved.experiments === 'object' && !Array.isArray(saved.experiments)) {
+        for (const [id, runs] of Object.entries(saved.experiments)) {
+          if (!runs || typeof runs !== 'object' || Array.isArray(runs)) continue;
+          experiments.set(id, new Map(Object.entries(runs).filter(([, value]) => typeof value === 'boolean')));
+        }
+        lastEncoded = raw;
+      }
+    } catch (error) {
+      console.warn('TensorBoard run selection could not be restored', error);
+    }
+
+    function persist() {
+      const encoded = JSON.stringify({version: 1, experiments: Object.fromEntries(
+        [...experiments].map(([id, runs]) => [id, Object.fromEntries(runs)]))});
+      if (encoded === lastEncoded) return;
+      try {
+        window.localStorage.setItem(RUN_SELECTION_KEY, encoded);
+        lastEncoded = encoded;
+      } catch (error) {
+        // Viewing and selecting runs must still work if storage is unavailable.
+        console.warn('TensorBoard run selection could not be saved', error);
+      }
+    }
+
+    window.ANIMA_TB_RUN_SELECTION = {
+      restore(previous, selection, newRuns) {
+        const next = new Map(selection);
+        // Only successful, complete experiment responses may prune saved runs.
+        for (const [experimentId, {runs}] of Object.entries(newRuns)) {
+          const saved = experiments.get(experimentId);
+          const current = new Map();
+          const ids = new Set(runs.map(run => run.id));
+          for (const id of next.keys()) {
+            if (id.startsWith(experimentId + '/') && !ids.has(id)) next.delete(id);
+          }
+          for (const {id} of runs) {
+            const selected = previous.has(id) ? previous.get(id)
+              : saved ? (saved.get(id) ?? true) : selection.get(id);
+            current.set(id, selected);
+            next.set(id, selected);
+          }
+          experiments.set(experimentId, current);
+        }
+        persist();
+        return next;
+      },
+      save(selection) {
+        for (const runs of experiments.values()) {
+          for (const id of runs.keys()) {
+            if (selection.has(id)) runs.set(id, selection.get(id));
+          }
+        }
+        persist();
+      },
+    };
   }
 
   function connect(owner) {
@@ -106,6 +174,7 @@
       // Preference storage being unavailable must not prevent viewing training logs.
       console.warn('TensorBoard preferences could not be restored', error);
     }
+    installRunSelection();
     await loadScript(script.dataset.mainSrc);
   }
 
