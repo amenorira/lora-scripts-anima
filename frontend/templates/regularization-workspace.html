@@ -104,7 +104,7 @@
     <div class="modal modal-workbench parameter-doc-modal reg-source-help">
       <header class="modal-header">
         <span id="reg-source-help-title" x-text="regT('sourceFolderRules')"></span>
-        <button type="button" class="btn-icon" data-dialog-autofocus @click="regSourceHelpOpen = false" :aria-label="regT('close')">×</button>
+        <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="regSourceHelpOpen = false" :aria-label="regT('close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
       </header>
       <div class="modal-body markdown-body" tabindex="0">
         <h3 x-text="regT('sourceHelp.folderTitle')"></h3>
@@ -129,7 +129,7 @@
           <div class="reg-preview-actions">
             <button type="button" class="btn btn-ghost btn-sm" :disabled="regBusy || !regCanNavigateImage(-1)" @click="regNavigateImage(-1)" x-text="regT('previousImage')"></button>
             <button type="button" class="btn btn-ghost btn-sm" :disabled="regBusy || !regCanNavigateImage(1)" @click="regNavigateImage(1)" x-text="regT('nextImage')"></button>
-            <button type="button" class="btn-icon" data-dialog-autofocus @click="regSelected = null" :aria-label="regT('close')">×</button>
+            <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="regSelected = null" :aria-label="regT('close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
           </div>
         </header>
         <div class="modal-body" tabindex="0">

@@ -1857,8 +1857,8 @@
         <div class="lycoris-modal-title" x-text="t('field.lycorisConfigTitle')">LyCORIS configuration</div>
         <div class="lycoris-modal-subtitle" x-text="lycorisSummary()"></div>
       </div>
-      <button type="button" class="btn-icon lycoris-modal-close" @click="closeLycorisConfig()" :aria-label="t('common.close')">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button type="button" class="btn-icon preview-close lycoris-modal-close" @click="closeLycorisConfig()" :aria-label="t('common.close')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="lycoris-modal-body">
@@ -2057,8 +2057,8 @@
         <span x-text="pickerTitle()"></span>
         <span class="picker-context" x-text="pickerContextText()"></span>
       </div>
-      <button class="btn-icon" @click="closeFilePickerModal()" :aria-label="t('common.close')">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button type="button" class="btn-icon preview-close" @click="closeFilePickerModal()" :aria-label="t('common.close')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="picker-filter-row">
@@ -2542,7 +2542,7 @@
       <span class="cp-filename" x-loop-marquee.bounce :title="cropPreviewFocus?.name"><span x-text="cropPreviewFocus?.name"></span></span>
       <button type="button" class="btn-icon" @click="stepCropPreview(-1)" :disabled="!cropPreviewAdjacent(-1)" :aria-label="t('cropPreview.previous')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
       <button type="button" class="btn-icon" @click="stepCropPreview(1)" :disabled="!cropPreviewAdjacent(1)" :aria-label="t('cropPreview.next')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-      <button type="button" id="cropFocusBack" class="btn-icon" data-dialog-autofocus @click="unfocusCropPreview()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
+      <button type="button" id="cropFocusBack" class="btn-icon preview-close" data-dialog-autofocus @click="unfocusCropPreview()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
     </header>
     <div class="cp-focus-body">
       <div id="cropFocusOriginal" class="cp-stage"></div>
@@ -2562,7 +2562,7 @@
   <div class="modal modal-workbench parameter-doc-modal">
     <div class="modal-header">
       <span style="flex:1" x-text="docsDocumentTitle(parameterDocSlug)"></span>
-      <button type="button" class="btn-icon" data-dialog-autofocus @click="closeParameterDoc()" :aria-label="t('common.close')">×</button>
+      <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeParameterDoc()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
     </div>
     <div id="parameterDocBody" class="modal-body" tabindex="0" :aria-busy="parameterDocLoading">
       <div class="docs-loading" x-show="parameterDocLoading" role="status" aria-live="polite">
@@ -2583,7 +2583,7 @@
   <div class="modal config-snapshot-modal">
     <div class="modal-header">
       <div class="snapshot-heading" x-text="snapshotTitle()" :title="configSnapshotRunDir"></div>
-      <button class="btn-icon" data-dialog-autofocus @click="closeSnapshotModal()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeSnapshotModal()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
     <div class="modal-body" id="configSnapshotBody" :aria-busy="configSnapshotLoading">
       <div class="snapshot-state" x-show="configSnapshotLoading" role="status"><span class="snapshot-spinner" aria-hidden="true"></span><p x-text="t('monitor.loading')"></p></div>

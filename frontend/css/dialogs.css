@@ -249,7 +249,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .picker-mkdir-inline {
   display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
 }
-.picker-mkdir-inline .input { flex: 1; min-width: 0; height: 28px; padding: 0 10px; font-size: 12px; }
+.picker-mkdir-inline .input { flex: 1; min-width: 0; height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0 10px; font-size: 12px; }
 .picker-list { flex: 1; overflow-y: auto; padding: 8px 12px; }
 .picker-group-header {
   padding: 10px 10px 4px; font-size: 11px; font-weight: 600; color: var(--text-tertiary);
@@ -745,7 +745,8 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .shape-preview-selector { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px 0; font-size: 12px; }
 .shape-preview-selector > .preview-select { flex: 1; }
 .preview-select, .timestep-preview-select { min-width: 0; }
-.preview-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-surface); font: inherit; text-align: left; cursor: pointer; }
+.preview-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-surface); font: inherit; text-align: left; cursor: pointer; transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out); }
+.preview-select-trigger:hover:not(:disabled) { border-color: var(--text-tertiary); background: var(--bg-input-hover); }
 .preview-select-trigger > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .preview-select-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .preview-select-chevron { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); flex-shrink: 0; margin: -3px 3px 0; }

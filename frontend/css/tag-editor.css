@@ -118,6 +118,7 @@
 
 .te-sidebar-search { position: relative; flex-shrink: 0; }
 .te-sidebar-search input { width: 100%; font-size: 11px; padding: 6px 24px 6px 8px; border: 1px solid var(--border-input); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-primary); outline: none; }
+.te-sidebar-search input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .te-sidebar-search input:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--accent-soft); }
 .te-search-clear { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; border: none; background: none; color: var(--text-tertiary); cursor: pointer; font-size: 12px; display: flex; align-items: center; justify-content: center; border-radius: 50%; }
 .te-search-clear:hover { color: var(--text-primary); background: var(--hover-overlay); }
@@ -470,7 +471,3 @@ body.te-lightbox-open { overflow: hidden; }
 .te-grid::-webkit-scrollbar-thumb,
 .te-editor-inner::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 2px; }
 .te-tagcloud, .te-editor-inner { scrollbar-width: thin; scrollbar-color: var(--border-default) transparent; }
-
-.btn:disabled, .btn[disabled] { opacity: var(--disabled-opacity); cursor: not-allowed; pointer-events: none; }
-input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; background: var(--bg-surface-raised); }
-.toggle input:disabled + .toggle-track { opacity: var(--disabled-opacity); cursor: not-allowed; }

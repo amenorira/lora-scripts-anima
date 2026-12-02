@@ -1039,7 +1039,7 @@ input[type="checkbox"]:focus-visible {
 
 /* ── Input wrapper with embedded file buttons ────────────── */
 .preview-loras { display: grid; gap: 8px; width: 100%; }
-.preview-lora-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px 28px; gap: 8px; align-items: center; }
+.preview-lora-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px var(--control-h-icon); gap: 8px; align-items: center; }
 .preview-lora-row .field-input-wrap { min-width: 0; }
 .preview-lora-multiplier { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .preview-lora-multiplier span { flex-shrink: 0; }
@@ -1172,6 +1172,7 @@ select:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--ac
 select option { background: var(--bg-surface); color: var(--text-primary); padding: 8px; }
 
 textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 13px; line-height: 1.55; }
+input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; background: var(--bg-surface-raised); }
 
 /* ── Number Stepper ──────────────────────────────────────── */
 .stepper {
@@ -1244,7 +1245,7 @@ textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 
 }
 .toggle input:disabled + .toggle-track {
   cursor: not-allowed;
-  opacity: 0.48;
+  opacity: var(--disabled-opacity);
 }
 .toggle input:disabled ~ * { cursor: not-allowed; }
 
@@ -1264,6 +1265,7 @@ textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 
   white-space: nowrap; user-select: none; letter-spacing: 0;
 }
 .btn:active:where(:not(.btn-preview)) { opacity: 0.82; }
+.btn:disabled, .btn[disabled] { opacity: var(--disabled-opacity); cursor: not-allowed; pointer-events: none; }
 
 .btn-primary { background: var(--btn-primary-bg, var(--accent-soft)); color: var(--btn-accent-color, var(--accent)); border-color: var(--btn-accent-border, var(--accent)); }
 .btn-primary:hover { background: var(--btn-accent-hover-bg, var(--accent-solid)); color: var(--btn-accent-hover-color, #fff); border-color: var(--btn-accent-hover-bg, var(--accent-solid)); }
@@ -1294,13 +1296,11 @@ textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 
   background: var(--btn-start-bg, transparent); color: var(--btn-accent-color, var(--accent)); border-color: var(--btn-accent-border, var(--accent));
 }
 .btn-start:hover { background: var(--btn-accent-hover-bg, var(--accent-solid)); color: var(--btn-accent-hover-color, #fff); border-color: var(--btn-accent-hover-bg, var(--accent-solid)); }
-.btn-start:disabled { opacity: 0.35; pointer-events: none; }
 
 .btn-stop {
   background: transparent; color: var(--danger); border-color: var(--danger);
 }
 .btn-stop:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
-.btn-stop:disabled { opacity: 0.35; pointer-events: none; }
 
 .btn-sm { min-height: var(--control-h-sm); padding: 5px 11px; font-size: 11.5px; }
 
@@ -1313,6 +1313,16 @@ textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 
 }
 .btn-icon:hover { background: var(--bg-surface-raised); color: var(--text-primary); }
 .btn-icon svg { width: 15px; height: 15px; }
+
+.spinner {
+  display: inline-block; flex: none;
+  width: 16px; height: 16px;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: anima-spin 0.7s linear infinite;
+}
+@keyframes anima-spin { to { transform: rotate(360deg); } }
 
 
 
