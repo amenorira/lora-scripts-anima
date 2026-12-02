@@ -193,8 +193,9 @@ window.trainingLrPreviewMixin = {
       minRatio: String(source.lr_scheduler_min_lr_ratio ?? '').trim() === ''
         ? (scheduler === 'rex' ? 0.01 : 0) : this._lrPreviewNumber(source.lr_scheduler_min_lr_ratio, NaN),
       totalSteps: schedulerSteps,
+      // An omitted value uses the trainer fallback; the form supplies its own default explicitly.
       timescale: String(source.lr_scheduler_timescale ?? '').trim() === ''
-        ? (Math.floor(warmup.fraction * schedulerSteps) || 100)
+        ? (Math.floor(warmup.fraction * schedulerSteps) || 10000)
         : this._lrPreviewNumber(source.lr_scheduler_timescale, NaN),
     };
     const stepCountRequiredNote = this.t(isKrea2
