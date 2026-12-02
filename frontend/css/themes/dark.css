@@ -150,9 +150,6 @@
 [data-theme="dark"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
 [data-theme="dark"] .sidebar-dropdown-menu button.active { color: var(--text-sidebar-active); }
 
-[data-theme="dark"] .toast {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
-}
 [data-theme="dark"] .te-saving-overlay { background: rgba(0, 0, 0, 0.46); }
 
 /* 环境管理 */

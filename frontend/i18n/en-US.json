@@ -2459,9 +2459,6 @@
 	},
 	"notifications": {
 		"details": "Details",
-		"copy": "Copy details",
-		"copied": "Copied",
-		"copyFailed": "Copy failed; select and copy the details",
 		"dismiss": "Dismiss notification"
 	},
 	"common": {

@@ -2459,9 +2459,6 @@
 	},
 	"notifications": {
 		"details": "詳細を表示",
-		"copy": "詳細をコピー",
-		"copied": "コピーしました",
-		"copyFailed": "コピーできません。詳細のテキストを選択してコピーしてください",
 		"dismiss": "通知を閉じる"
 	},
 	"common": {

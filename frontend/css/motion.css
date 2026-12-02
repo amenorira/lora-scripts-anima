@@ -153,7 +153,7 @@ dialog.modal-overlay--morph[data-dialog-nested]::backdrop {
   to { opacity: 0; transform: translateY(-4px); }
 }
 .sidebar-item:active { transform: none; }
-:is(.btn-icon, .bottom-btn, .btn-menu, .toast-close):active:not(:disabled) {
+:is(.btn-icon, .bottom-btn, .btn-menu):active:not(:disabled) {
   background: var(--active-overlay); transition-duration: 50ms;
 }
 .btn:active:not(:disabled):where(:not(.btn-preview)) { opacity: .9; transition-duration: 50ms; }

@@ -2459,9 +2459,6 @@
 	},
 	"notifications": {
 		"details": "查看详情",
-		"copy": "复制详情",
-		"copied": "已复制",
-		"copyFailed": "复制失败，请在详情中选择文字复制",
 		"dismiss": "关闭通知"
 	},
 	"common": {

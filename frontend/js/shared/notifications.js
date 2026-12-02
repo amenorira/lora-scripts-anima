@@ -1,16 +1,32 @@
-/* Basic feedback with dismissible errors, copyable details and pausable lifetimes.
+/* Basic feedback with dismissible errors and pausable lifetimes.
    The existing toast(message, type) API remains valid. */
 (function () {
   'use strict';
 
+  const CLOSE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>';
+  const ICON_SVGS = {
+    success: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>',
+    warning: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4.1 2.1 18.3A1.8 1.8 0 0 0 3.7 21h16.6a1.8 1.8 0 0 0 1.6-2.7L13.7 4.1a2 2 0 0 0-3.4 0Z"/><path d="M12 9v5m0 3v.5"/></svg>',
+    error: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.5"/></svg>',
+    info: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.5"/></svg>',
+  };
+
   function createNotifications(container, translate) {
     const records = new Map();
+    let liveSeq = 0;
     const text = key => translate('notifications.' + key);
-    const button = (label, className, handler) => {
-      const node = document.createElement('button');
-      node.type = 'button'; node.className = className; node.textContent = label;
-      node.addEventListener('click', handler);
-      return node;
+    const announce = (type, message) => {
+      const statusLive = document.getElementById?.('toastLiveStatus');
+      const alertLive = document.getElementById?.('toastLiveAlert');
+      const target = type === 'error' ? alertLive : statusLive;
+      const other = type === 'error' ? statusLive : alertLive;
+      if (!target) return;
+      const seq = ++liveSeq;
+      if (other) other.textContent = '';
+      target.textContent = '';
+      requestAnimationFrame(() => {
+        if (seq === liveSeq) target.textContent = message;
+      });
     };
     const stop = record => {
       if (record.timer !== null) {
@@ -68,16 +84,15 @@
       }
       if (hasExplicitKey && records.has(key)) dismiss(key);
 
+      const displayMessage = detailsText === message ? message.split('\n')[0].slice(0, 180) + (message.length > 180 ? '…' : '') : message;
       const node = document.createElement('div');
-      node.className = 'toast' + (type ? ' ' + type : '');
+      const multiline = !!detailsText || displayMessage.includes('\n');
+      node.className = 'toast' + (type ? ' ' + type : '') + (multiline ? ' is-multiline' : '') + (detailsText ? ' has-details' : '');
       const content = document.createElement('div');
       content.className = 'toast-content';
       const messageNode = document.createElement('div');
       messageNode.className = 'toast-message';
-      // Announce only the message, keeping action buttons out of the live region.
-      messageNode.setAttribute('role', type === 'error' ? 'alert' : 'status');
-      messageNode.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
-      messageNode.textContent = detailsText === message ? message.split('\n')[0].slice(0, 180) + (message.length > 180 ? '…' : '') : message;
+      messageNode.textContent = displayMessage;
       content.appendChild(messageNode);
       if (detailsText) {
         const details = document.createElement('details');
@@ -94,22 +109,16 @@
         started: 0, timer: null, hovered: false, focused: false,
         previousFocus: document.activeElement,
       };
-      if (type === 'error' || detailsText) {
-        const copy = button(text('copy'), 'toast-copy', async () => {
-          try {
-            const payload = detailsText && detailsText !== message ? message + '\n\n' + detailsText : message;
-            await window.copyToClipboard(payload);
-            copy.textContent = text('copied');
-          } catch (_) { copy.textContent = text('copyFailed'); }
-        });
-        content.appendChild(copy);
-      }
-      const close = button('×', 'toast-close', () => dismiss(key));
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'btn-icon toast-close';
+      close.innerHTML = CLOSE_SVG;
       close.setAttribute('aria-label', text('dismiss'));
       close.title = text('dismiss');
+      close.addEventListener('click', () => dismiss(key));
       const icon = document.createElement('span');
       icon.className = 'toast-symbol'; icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = type === 'error' ? '!' : type === 'warning' ? '!' : type === 'success' ? '✓' : 'i';
+      icon.innerHTML = ICON_SVGS[type] || ICON_SVGS.info;
       node.append(icon, content, close);
       node.addEventListener('mouseenter', () => { record.hovered = true; stop(record); });
       node.addEventListener('mouseleave', () => { record.hovered = false; start(record); });
@@ -120,6 +129,7 @@
       });
       records.set(key, record);
       container.appendChild(node);
+      announce(type, displayMessage);
       start(record);
       return node;
     }
@@ -131,7 +141,13 @@
   window.AnimaUI.placeNotifications = () => {
     const container = document.getElementById('toastContainer');
     const parent = window.AnimaUI.topDialog() || document.body;
-    if (container && container.parentElement !== parent) parent.appendChild(container);
+    if (container && container.parentElement !== parent) {
+      for (const id of ['toastLiveStatus', 'toastLiveAlert']) {
+        const live = document.getElementById(id);
+        if (live) live.textContent = '';
+      }
+      parent.appendChild(container);
+    }
   };
   window.AnimaUI.notify = (message, type, options, translate) => {
     window.AnimaUI.placeNotifications();
