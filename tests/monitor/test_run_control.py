@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -7,7 +8,9 @@ import tempfile
 import textwrap
 import unittest
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 from backend.monitor.run_control import ControlRequest, TrainingControl, read_object, saved_training_state
 from backend.monitor.sample_loss import _apply_sample_events
@@ -32,17 +35,38 @@ class TrainingControlTests(unittest.TestCase):
     def submit(self, action, **options):
         return self.control.submit(ControlRequest(action=action, **options), {})
 
-    def run_trainer(self, source, filename="trainer.py"):
+    def run_trainer(self, source, filename="trainer.py", *, load_training_loop=False):
         project = Path(__file__).resolve().parents[2]
         sd_scripts = project / "vendor/sd-scripts"
         trainer = self.root / filename
         trainer.write_text(textwrap.dedent(source), encoding="utf-8")
-        # The desktop entry point loads the shared training loop beside the selected trainer.
-        shutil.copyfile(sd_scripts / "train_network.py", trainer.with_name("train_network.py"))
+        # Controller tests exercise the real desktop entry and hooks. Only the checkpoint
+        # integration needs to import the full diffusion training loop in a fresh process.
+        if load_training_loop:
+            shutil.copyfile(sd_scripts / "train_network.py", trainer.with_name("train_network.py"))
         env = {**os.environ, "ANIMA_RUN_CONTROL_DIR": str(self.root),
                "PYTHONPATH": os.pathsep.join((str(sd_scripts), str(project)))}
-        result = subprocess.run([sys.executable, "-B", str(project / "backend/training/execution/sd_scripts_entry.py"),
-                                 str(trainer)], env=env, capture_output=True, timeout=90)
+        entry = project / "backend/training/execution/sd_scripts_entry.py"
+        if load_training_loop:
+            command = [sys.executable, "-B", str(entry), str(trainer)]
+        else:
+            # Reuse imports for controller-only cases, restoring every hook installed
+            # by the desktop entry so scenarios cannot wrap each other's functions.
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(sys, "path", [str(sd_scripts), *sys.path]))
+                stack.enter_context(patch.object(sys, "argv", [str(entry), str(trainer)]))
+                stack.enter_context(patch.dict(os.environ, {"ANIMA_RUN_CONTROL_DIR": str(self.root)}))
+                stack.enter_context(patch("backend.training.execution.sd_scripts_resume.load_resume_trainer"))
+                from accelerate import Accelerator
+                from library import run_control, sampling
+
+                for module, name in ((Accelerator, "save_state"), (sampling, "load_prompts"),
+                                     (sampling, "build_forced_prompts"), (run_control, "create_run_controller"),
+                                     (run_control, "build_manifest")):
+                    stack.enter_context(patch.object(module, name, getattr(module, name)))
+                runpy.run_path(str(entry), run_name="__main__")
+            return
+        result = subprocess.run(command, env=env, capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
     def test_stop_modes_are_serialized_and_acknowledged_by_the_same_run(self):
@@ -304,7 +328,7 @@ class TrainingControlTests(unittest.TestCase):
                 (internal / "config.toml").write_text(f'optimizer_type = "{kind}"')
                 assert list_output_files(str(root), internal)[0]["resumable"] == valid
                 assert bool(saved_training_state(internal, root, internal)) == valid
-        """)
+        """, load_training_loop=True)
 
     def test_selected_and_edited_prompts_use_complete_startup_snapshot(self):
         self.run_trainer("""

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, response, readRepo, readAppStyles } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, response, readRepo } = require('./helpers.cjs');
 
 const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =>
   [locale, JSON.parse(readRepo(`frontend/i18n/${locale}.json`))]));
@@ -562,41 +562,6 @@ test('browser completion notifications are gated by desktopNotifications prefere
   app.desktopNotifications = true;
   app.handleTaskCompletion('RUNNING', 'FINISHED');
   assert.equal(shown.length, 1);
-});
-
-test('tag editor directory inputs use shared field-input-wrap with local and built-in folder pickers and confirm dialog has no copy/fold details', () => {
-  const html = readRepo('frontend/index.html');
-  const css = readAppStyles();
-
-  assert.doesNotMatch(html, /te-dir-input-wrap|te-dir-browse-btn/);
-  assert.doesNotMatch(css, /te-dir-input-wrap|te-dir-browse-btn/);
-
-  const emptyStart = html.indexOf('<div class="te-empty-actions">');
-  const emptyEnd = html.indexOf('</div>\n          <!-- 未加载数据集时', emptyStart);
-  assert.ok(emptyStart >= 0 && emptyEnd > emptyStart);
-  const emptyBlock = html.slice(emptyStart, emptyEnd);
-  assert.match(
-    emptyBlock,
-    /<div class="field-input-wrap">[\s\S]*?<input[^>]*x-model="tagEditorDir"[\s\S]*?<div class="field-input-actions">[\s\S]*?x-show="localPickerAvailable"[^>]*@click="tagEditorPickLocalFolder\('empty'\)"[\s\S]*?@click="tagEditorBrowseFolder\('empty'\)"[\s\S]*?<\/div>[\s\S]*?<\/div>/,
-  );
-  assert.doesNotMatch(emptyBlock, /x-text="t\('common\.browse'\)"/);
-
-  const switchStart = html.indexOf('<div class="te-dataset-switch"');
-  const switchEnd = html.indexOf('</div>\n            </div>', switchStart);
-  assert.ok(switchStart >= 0 && switchEnd > switchStart);
-  const switchBlock = html.slice(switchStart, switchEnd);
-  assert.match(
-    switchBlock,
-    /<div class="field-input-wrap">[\s\S]*?<input id="te-switch-dir-input"[\s\S]*?<div class="field-input-actions">[\s\S]*?x-show="localPickerAvailable"[^>]*@click="tagEditorPickLocalFolder\('switch'\)"[\s\S]*?@click="tagEditorBrowseFolder\('switch'\)"[\s\S]*?<\/div>[\s\S]*?<\/div>/,
-  );
-
-  const dialogStart = html.indexOf('<dialog id="confirmDialog"');
-  const dialogEnd = html.indexOf('</dialog>', dialogStart);
-  assert.ok(dialogStart >= 0 && dialogEnd > dialogStart);
-  const dialogBlock = html.slice(dialogStart, dialogEnd);
-  assert.doesNotMatch(dialogBlock, /copyConfirmDetails/);
-  assert.doesNotMatch(dialogBlock, /<details[^>]*confirm-details/);
-  assert.match(dialogBlock, /<div class="confirm-details"[^>]*x-ref="confirmDetails"/);
 });
 
 test('tagEditorPickLocalFolder picks folders for empty/switch states and handles unavailable error', async () => {

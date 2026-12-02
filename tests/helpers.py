@@ -1,12 +1,29 @@
 """测试共享工具。"""
 
 import json
+import os
+import subprocess
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 from starlette.requests import Request
 
 from backend.training.fields.field_registry import FIELDS
+
+
+def make_directory_link(link_path: Path, target_path: Path) -> bool:
+    """Use a symlink, falling back to an NTFS junction without administrator rights."""
+    try:
+        os.symlink(target_path, link_path, target_is_directory=True)
+        return True
+    except OSError:
+        if os.name != "nt":
+            return False
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
+            capture_output=True, timeout=10,
+        )
+        return result.returncode == 0 and link_path.exists()
 
 
 def config_from_field_defaults(**overrides) -> dict:

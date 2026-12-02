@@ -17,6 +17,7 @@
 - **必须使用 venv**：项目运行在 `venv/` 虚拟环境。任何 Python 命令（版本检查、测试、pip 等）都必须通过 `venv\Scripts\python.exe`（Windows）或 `venv/bin/python`（Linux）执行，**禁止使用系统 Python**。系统 Python 可能版本不同或缺少关键依赖（如 CUDA torch）。使用 PowerShell 时尽量使用 PowerShell 7（`pwsh`）。
 - **开发产物统一归入 cache**：诊断脚本、截图、测试日志和临时提交说明放入 `cache/dev/<任务名>/`，禁止散落在项目根目录；`.anima_tmp/` 仅供 Windows 启动器保存恢复状态。测试使用 venv Python 执行 `-B tools/dev/run_tests.py`，临时文件与编译缓存强制进入 `cache/tests/`，禁写 Python 字节码；独立诊断脚本使用 `tempfile` 或导入训练依赖前可调用 `tools.runtime_paths.configure_test_paths()`，该配置仅用于测试和诊断，不得接入正常启动或训练流程。
 - **测试按改动范围运行**：日常优先向统一入口传入相关测试模块，不要求每次全量测试。行为变更应验证关键路径和相关边界情况；不为静态文案、字段排列或第三方实现补大量测试。Windows 启动器的 3 项集成检查在 `tools/dev/check_windows_bootstrap.py`，仅修改启动器或更新流程时手动运行，不加入默认发现。
+- **测试卡住时先定位**：使用统一入口，不直接运行 pytest。入口默认显示测试名，单项 Python 测试超过 60 秒会打印调用栈；保留最后的测试名与调用栈，只重跑相关模块，避免并行叠加全量测试。耗时统计使用 `venv/Scripts/python.exe -B tools/dev/run_tests.py discover -s tests -t . --durations 15`。
 - **PyTorch 环境**：训练环境可能安装了特定 CUDA 版本的 PyTorch，版本号和依赖关系以 venv 中实际安装为准。
 
 ## 提交与发布

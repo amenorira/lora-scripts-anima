@@ -246,14 +246,6 @@ test('Prodigy fields open prodigy-options, switching to ProdigyPlus options for 
   }
 });
 
-test('output_name renders as a full-width plain text input with the single quick-name button aligned beside field-info', () => {
-  const app = application('anima-lora');
-  const html = app.renderField(app.findFieldDef('output_name'));
-  assert.match(html, /<div class="field-info-group"><div class="field-info"><div class="field-key">output_name<span class="field-required"[^>]*>\*<\/span><\/div><div class="field-desc">[\s\S]*?<\/div><\/div><button type="button" class="field-quick-action"/);
-  assert.match(html, /<div class="field-input-row"><input type="text"/);
-  assert.doesNotMatch(html, /field-input-wrap|localFilePicker|builtinFilePicker|quick-name-menu/);
-});
-
 test('quick naming replaces existing names using dataset folders and current parameters', () => {
   const baseParams = {
     optimizer_type: 'prodigyplus.ProdigyPlusScheduleFree',

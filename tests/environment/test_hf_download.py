@@ -23,10 +23,14 @@ class HFDownloadTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.dest = Path(self.temp.name) / "model.bin"
+        cache = patch("backend.constants.CACHE_DIR", Path(self.temp.name) / "cache")
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.partial = Path(f"{hf._staging_prefix(self.dest)}.partial")
 
     def test_wrong_resume_offset_never_replaces_destination(self):
         self.dest.write_bytes(b"original")
-        self.dest.with_suffix(".bin.partial").write_bytes(b"abc")
+        self.partial.write_bytes(b"abc")
         response = reply(b"xyz", 206, {"content-range": "bytes 0-2/6"})
         with patch.object(hf, "_head_total", return_value=6), patch("requests.get", return_value=response):
             with self.assertRaises(hf.IntegrityError):
@@ -78,7 +82,7 @@ class HFDownloadTests(unittest.TestCase):
             )
 
         self.assertEqual(out.read_bytes(), good_payload)
-        self.assertFalse(self.dest.with_suffix(".bin.partial").exists())
+        self.assertFalse(self.partial.exists())
 
     def test_public_wheel_fallback_keeps_head_range_and_full_get_anonymous(self):
         urls = ["https://huggingface.co/wheel", "https://github.com/wheel"]
