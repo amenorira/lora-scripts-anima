@@ -254,7 +254,7 @@ test('output_name renders as a full-width plain text input with the single quick
   assert.doesNotMatch(html, /field-input-wrap|localFilePicker|builtinFilePicker|quick-name-menu/);
 });
 
-test('quick naming avoids generic train directories and resolves subsets, parent folders, and custom bases', () => {
+test('quick naming replaces existing names using dataset folders and current parameters', () => {
   const baseParams = {
     optimizer_type: 'prodigyplus.ProdigyPlusScheduleFree',
     network_module: 'networks.lora_anima',
@@ -265,6 +265,9 @@ test('quick naming avoids generic train directories and resolves subsets, parent
   // 1. Default ./train without subsets does not emit a useless "train_*" name.
   const emptyTrain = application('anima-lora', { ...baseParams, train_data_dir: './train' });
   assert.equal(emptyTrain.suggestedOutputName(), '');
+  emptyTrain.form.output_name = 'keep_this_name';
+  emptyTrain.applySuggestedOutputName();
+  assert.equal(emptyTrain.form.output_name, 'keep_this_name');
 
   // 2. ./train with a single meaningful subset strips its repeat prefix.
   const singleSubset = application('anima-lora', { ...baseParams, train_data_dir: './train' });
@@ -302,31 +305,32 @@ test('quick naming avoids generic train directories and resolves subsets, parent
   const repeatFolder = application('anima-lora', { ...baseParams, train_data_dir: 'D:/datasets/10_torikabuto' });
   assert.equal(repeatFolder.suggestedOutputName(), 'torikabuto_ppsf_dim32');
 
-  // 6. Custom output_name is preserved idempotently across repeated clicks (appending or updating suffix).
+  // 6. Replace a custom name; repeated clicks are idempotent.
   const custom = application('anima-lora', {
     ...baseParams,
     train_data_dir: 'D:/datasets/alice',
     output_name: 'alice_style_v2',
   });
   custom.scheduleOutputPathInfo = () => {};
-  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim32');
+  assert.equal(custom.suggestedOutputName(), 'alice_ppsf_dim32');
   custom.applySuggestedOutputName();
-  assert.equal(custom.form.output_name, 'alice_style_v2_ppsf_dim32');
-  // Clicking again on the same dataset never discards the custom base.
-  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim32');
+  assert.equal(custom.form.output_name, 'alice_ppsf_dim32');
   custom.applySuggestedOutputName();
-  assert.equal(custom.form.output_name, 'alice_style_v2_ppsf_dim32');
+  assert.equal(custom.form.output_name, 'alice_ppsf_dim32');
 
   // Changing dim updates the suffix in place rather than duplicating it.
   custom.form.network_dim = 64;
-  assert.equal(custom.suggestedOutputName(), 'alice_style_v2_ppsf_dim64');
+  assert.equal(custom.suggestedOutputName(), 'alice_ppsf_dim64');
 
-  // Non-optimizer segments like _v2_dim16 are not mistakenly stripped.
+  // Existing suffixes and arbitrary custom text never influence the generated name.
   custom.form.output_name = 'alice_v2_dim16';
-  assert.equal(custom.suggestedOutputName(), 'alice_v2_dim16_ppsf_dim64');
+  assert.equal(custom.suggestedOutputName(), 'alice_ppsf_dim64');
+  custom.form.network_module = 'unsupported';
+  assert.equal(custom.suggestedOutputName(), '');
+  custom.applySuggestedOutputName();
+  assert.equal(custom.form.output_name, 'alice_v2_dim16');
 
-  // A name generated from a dataset tracks that source, survives suffix updates,
-  // and switches cleanly when the dataset directory or subset changes.
+  // Always use the current dataset and parameters, including after a directory change.
   const switched = application('anima-lora', {
     ...baseParams,
     train_data_dir: 'D:/datasets/alice',
@@ -350,10 +354,12 @@ test('quick naming avoids generic train directories and resolves subsets, parent
   switched.applySuggestedOutputName();
   assert.equal(switched.form.output_name, 'carol_ppsf_dim64');
 
-  // Once the user edits the base manually, switching datasets no longer overwrites it.
+  // Manual edits are also replaced on the next click after switching datasets.
   switched.form.output_name = 'carol_custom_ppsf_dim64';
   switched.form.train_data_dir = 'D:/datasets/dave';
-  assert.equal(switched.suggestedOutputName(), 'carol_custom_ppsf_dim64');
+  assert.equal(switched.suggestedOutputName(), 'dave_ppsf_dim64');
+  switched.applySuggestedOutputName();
+  assert.equal(switched.form.output_name, 'dave_ppsf_dim64');
 
   // Stale stepEstimate subsets from a previous train_data_dir are ignored.
   const stale = application('anima-lora', { ...baseParams, train_data_dir: './train' });
