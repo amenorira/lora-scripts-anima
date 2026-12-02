@@ -442,7 +442,12 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
             if not math.isfinite(number):
                 errors.append(f"{key}: must be finite / 必须是有限数字")
                 continue
-            normalized_number: int | float = int(number) if number.is_integer() else number
+            # PyTorch set_per_process_memory_fraction rejects int(1); keep TOML float.
+            normalized_number: int | float = (
+                float(number)
+                if key == "vram_limit_fraction"
+                else (int(number) if number.is_integer() else number)
+            )
             config[key] = normalized_number
             if key == "lr_decay_steps" and number >= 1 and not number.is_integer():
                 errors.append(f"{key}: use an integer step count or a fraction below 1 / 请填写整数步数或小于 1 的比例")

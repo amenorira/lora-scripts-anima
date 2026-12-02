@@ -572,6 +572,12 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         if key in SUPPORTED_FIELDS:
             if key == "attn_mode" and value in ("", None):
                 continue
+            if key == "vram_limit_fraction" and not isinstance(value, bool):
+                try:
+                    adapted[key] = float(value)
+                    continue
+                except (TypeError, ValueError):
+                    pass
             # base_weights / base_weights_multiplier：sd-scripts argparse nargs="*"，期望 list。
             # 前端传逗号分隔字符串，这里转成 list（weights→str list，multiplier→float list）。
             if key in ("base_weights", "base_weights_multiplier") and isinstance(value, str):

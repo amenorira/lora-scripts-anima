@@ -149,7 +149,7 @@ Built-in parameter documentation lives in `docs/parameters/` (also accessible fr
 - [Matrix Structure and File Size Guide](docs/parameters/matrix-preview.en-US.md): Per-module shapes, parameter-count alignment across algorithms, support boundaries, and disk-size estimates
 - [Optimizer and Scheduler Guide](docs/parameters/optimizers.en-US.md): Quick selection across six optimizer groups, starting learning rates per model, scheduler curves, and optimizer-specific options
 - [Timestep Guide](docs/parameters/timesteps.en-US.md): Flow-matching timestep sampling, high / mid / low noise learning roles, loss weighting, and subset offsets
-- [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md): Recommended settings by VRAM tier, partial gradient checkpointing, ConvRot INT8, and block-swap benchmarks
+- [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md): Recommended settings by VRAM tier, partial gradient checkpointing, VRAM usage limits, ConvRot INT8, and block-swap benchmarks
 - [Dataset Diagnostics Guide](docs/parameters/dataset-diagnostics.en-US.md): Six-state residual and slope rules, zone-shading filters, and single-image inspection workflow
 
 ## Updating and Remote Access

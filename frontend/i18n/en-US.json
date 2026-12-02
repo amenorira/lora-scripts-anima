@@ -461,7 +461,7 @@
 		"documents": {
 			"memory-optimization": {
 				"title": "Measured VRAM and speed",
-				"summary": "VRAM usage and timings for partial checkpointing, block swap, and text encoder layer swap."
+				"summary": "VRAM usage and timings for partial checkpointing, VRAM limits, block swap, and text encoder layer swap."
 			},
 			"dataset-diagnostics": {
 				"title": "Dataset diagnostics",
@@ -1603,8 +1603,8 @@
 		"gradient_checkpointingHint": "Stores fewer intermediate tensors and recomputes them during backpropagation to reduce VRAM use. Adds repeated computation.",
 		"gradient_checkpointing_skip_blocks": "Final blocks to skip checkpointing",
 		"partialCheckpointH2dConflict": "With H2D block swapping, skipped checkpoint blocks and swapped blocks cannot both exceed the GPU ring size. Reduce skipped blocks, increase the ring size, or disable H2D swapping.",
-		"gradient_checkpointing_skip_blocksHint": "Keeps activations for the last N blocks to reduce recomputation at the cost of more VRAM. The maximum is the model’s DiT block count (28 for Anima-Preview, 40 for Anima-2.9B). Set to 0 to checkpoint every block.",
-		"gradient_checkpointing_skip_blocksHint_moss": "Retains activations for the final N main blocks to reduce recomputation during backpropagation, at the cost of more VRAM. Range: 0–42; 0 keeps gradient checkpointing on for all main blocks. Text embedder blocks always use gradient checkpointing.",
+		"gradient_checkpointing_skip_blocksHint": "Keeps activations for the last N blocks to reduce recomputation at the cost of more VRAM. The maximum is the model’s DiT block count (28 for Anima-Preview, 40 for Anima-2.9B). Set to 0 to checkpoint every block. If raising this count uses shared GPU memory and slows down training, set vram_limit_fraction as well.",
+		"gradient_checkpointing_skip_blocksHint_moss": "Retains activations for the final N main blocks to reduce recomputation during backpropagation, at the cost of more VRAM. Range: 0–42; 0 keeps gradient checkpointing on for all main blocks. Text embedder blocks always use gradient checkpointing. If raising this count uses shared GPU memory and slows down training, set vram_limit_fraction as well.",
 		"network_train_unet_only": "Train backbone only",
 		"network_train_unet_only_anima": "Train DiT only",
 		"network_train_unet_only_sdxl": "Train UNet only",
@@ -2100,6 +2100,9 @@
 		"persistent_data_loader_workersLocked": "The worker count is 0. Data loads in the main process, so there are no worker processes to keep alive.",
 		"max_data_loader_n_workers": "Max DataLoader workers",
 		"max_data_loader_n_workersHint": "Upper limit on parallel data-loading workers. 0 loads in the main process. Increase gradually if training waits for data; lower it if system RAM runs short.",
+		"vram_limit_fraction": "Limit VRAM usage",
+		"vram_limit_fractionHint": "Sets a cap as a fraction of total VRAM, such as 0.95 for 95%, or leave empty for no limit. With bucketing enabled and gradient checkpointing disabled or partially skipped via gradient_checkpointing_skip_blocks, setting a cap makes PyTorch release unused cache promptly so training avoids Windows shared GPU memory slowdowns. Try 0.95 first, or 0.9 and lower when the GPU also drives a display, runs other apps, or reserves VRAM for a local LLM; if VRAM is still insufficient during training after setting the cap, training stops immediately with OOM.",
+		"vram_limit_fractionHint_sdxl": "Sets a cap as a fraction of total VRAM, such as 0.95 for 95%, or leave empty for no limit. With bucketing enabled and gradient checkpointing disabled, setting a cap makes PyTorch release unused cache promptly so training avoids Windows shared GPU memory slowdowns. Try 0.95 first, or 0.9 and lower when the GPU also drives a display, runs other apps, or reserves VRAM for a local LLM; if VRAM is still insufficient during training after setting the cap, training stops immediately with OOM.",
 		"save_last_n_epochs": "Epoch checkpoints to keep",
 		"save_last_n_epochsHint": "Keeps the latest N epoch-based model saves. Does not control step-based saves or the model saved at training end. Blank sets no retention limit.",
 		"save_state_on_train_end": "Save final training state at training end",

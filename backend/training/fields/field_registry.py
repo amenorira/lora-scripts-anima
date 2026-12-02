@@ -620,6 +620,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
     # DataLoader
     shared_training_field('persistent_data_loader_workers', default=True, target="toml"),
     shared_training_field('max_data_loader_n_workers', default="", default_by_group={"anima": 2}, target="toml"),
+    {"key": "vram_limit_fraction", "type": "number", "default": "", "section": "performance", "desc_key": "field.vram_limit_fraction", "hint_key": "field.vram_limit_fractionHint", "target": "toml", "min": 0, "min_exclusive": True, "max": 1, "step": 0.05, "doc_slug": "memory-optimization", "doc_anchor": "vram-limit-fraction", "quick_actions": [{"label": "0.9", "value": 0.9}]},
 # ── Save ──
 shared_training_field('output_name', default="my_lora", target="toml"),
 shared_training_field('output_dir', default="./output", target="toml"),

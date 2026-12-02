@@ -849,7 +849,12 @@ window.trainingFieldRelations = {
   },
 
   stepField(key, delta) {
-    const current = Number(this.form[key]) || 0;
+    const raw = this.form[key];
+    if (key === 'vram_limit_fraction' && (raw === '' || raw === null || raw === undefined)) {
+      if (delta > 0) this.setField(key, 0.9);
+      return;
+    }
+    const current = Number(raw) || 0;
     const field = this.findFieldDef(key);
     const constraints = this._numberConstraints(field);
     const step = constraints.step || 1;

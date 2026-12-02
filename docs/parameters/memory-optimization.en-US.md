@@ -27,6 +27,17 @@ Enable memory controls in order—**lossless caching → quantization + compile 
   - When **`H2D-only`** is combined with **Final blocks to skip checkpointing**, at least one of the two counts must stay `≤ block_swap_ring_size` (default `2`)—keep skipped checkpoint blocks at `0` whenever swapping many blocks.
   - Per-block `torch.compile` with block swap requires `compile_fullgraph = false`.
 
+<a name="vram-limit-fraction"></a>
+## Limit VRAM usage
+
+**Limit VRAM usage** (`vram_limit_fraction`) caps the VRAM available to the training process as a fraction of total GPU memory on SDXL, Anima, and MOSS-Image, or leaves it unlimited when blank. With multi-bucket resolutions or variable-length captions, disabling gradient checkpointing or raising `gradient_checkpointing_skip_blocks` causes PyTorch to allocate new memory whenever a larger input arrives while keeping smaller cached blocks reserved; on Windows, exceeding dedicated VRAM spills into shared GPU memory without raising an error, noticeably slowing down training. Setting a cap makes PyTorch release unused cached blocks before crossing the limit so shared GPU memory is avoided.
+
+- **Common values**: If shared GPU memory rises in Task Manager and step times slow down during training, start with **`0.95`**, or **`0.9`** when the GPU also drives a display or runs other applications. When running a local LLM, tagger, or other GPU workloads alongside training on Windows or Linux, set `0.7`–`0.85` to keep headroom free.
+- **Interaction with gradient checkpointing**: With full gradient checkpointing enabled and `gradient_checkpointing_skip_blocks = 0`, activation cache growth is small, so leaving this field blank is usually sufficient. If you previously lowered `gradient_checkpointing_skip_blocks` or left gradient checkpointing enabled to stay out of shared GPU memory, capping unused cache often leaves enough headroom to skip more blocks—or disable gradient checkpointing when VRAM permits—for faster training.
+- **Scope and OOM behavior**: Applies only to the CUDA GPUs selected for the current run and excludes the small amount of VRAM used by the CUDA runtime itself; if VRAM is still insufficient during training after setting the cap, training stops immediately with `CUDA out of memory`.
+
+Sources: [sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
+
 <a name="anima"></a>
 ## Anima
 
