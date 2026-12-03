@@ -165,8 +165,8 @@
 [data-theme="comfy"] .sidebar {
   --sidebar-shell-bg: var(--bg-surface);
   --sidebar-tab-radius: 8px;
-  --sidebar-hover-bg: rgba(0, 0, 0, 0.24);
-  --sidebar-pressed-bg: rgba(0, 0, 0, 0.36);
+  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 76%, var(--sidebar-shell-bg));
+  --sidebar-pressed-bg: color-mix(in srgb, #000000 36%, var(--sidebar-shell-bg));
 }
 [data-theme="comfy"] .sidebar-item.active .nav-icon { color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-bottom { border-top-color: var(--border-subtle); }

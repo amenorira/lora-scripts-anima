@@ -148,8 +148,8 @@
 [data-theme="dark"] .sidebar {
   --sidebar-shell-bg: var(--bg-surface);
   --sidebar-tab-radius: 6px;
-  --sidebar-hover-bg: rgba(0, 0, 0, 0.16);
-  --sidebar-pressed-bg: rgba(0, 0, 0, 0.25);
+  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 76%, var(--sidebar-shell-bg));
+  --sidebar-pressed-bg: color-mix(in srgb, #000000 25%, var(--sidebar-shell-bg));
 }
 [data-theme="dark"] .sidebar-bottom { border-top-color: var(--border-subtle); }
 [data-theme="dark"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }

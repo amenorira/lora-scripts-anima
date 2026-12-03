@@ -119,6 +119,9 @@ html[data-app-boot="loading"] .sidebar-section-text,
 html[data-app-boot="loading"] .backend-status {
   opacity: 0;
 }
+html[data-app-boot="loading"] .sidebar-tab-body {
+  transition: none !important;
+}
 html[data-app-boot="ready"] .main-area,
 html[data-app-boot="ready"] .right-panel {
   transition: opacity 120ms var(--ease-out);
@@ -142,6 +145,7 @@ html[data-app-boot="ready"] .right-panel {
   --sidebar-tab-border: var(--border-default);
   --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 45%, var(--sidebar-shell-bg));
   --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 65%, var(--sidebar-shell-bg));
+  --sidebar-hover-text: color-mix(in srgb, var(--text-sidebar-active) 55%, var(--text-sidebar));
   position: relative;
   width: var(--sidebar-w);
   min-width: var(--sidebar-w);
@@ -349,7 +353,7 @@ html[data-app-boot="ready"] .right-panel {
 .sidebar-hover-pill {
   position: absolute;
   left: 8px;
-  right: 1px;
+  right: 0;
   top: 0;
   height: var(--sidebar-item-h);
   border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
@@ -373,30 +377,30 @@ html[data-app-boot="ready"] .right-panel {
   background: var(--sidebar-pressed-bg);
 }
 
-/* Connected tab layer sits above hover so curved shoulders cleanly mask adjacent hover corners. */
-.sidebar-active-pill {
+/* Per-item connected tab: extrudes right-to-left from the seam on open, retracts left-to-right on close. */
+.sidebar-tab-clip {
   position: absolute;
-  left: 8px;
+  inset: calc(-1 * var(--sidebar-tab-radius)) 0 calc(-1 * var(--sidebar-tab-radius)) 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.sidebar-tab-body {
+  position: absolute;
+  left: 0;
   right: 0;
-  top: 0;
+  top: var(--sidebar-tab-radius);
   height: var(--sidebar-item-h);
   background: var(--bg-root);
   border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  will-change: transform, opacity;
+  transform: translateX(calc(100% + 2px));
+  transition: transform 195ms cubic-bezier(0.4, 0, 0.85, 0.35);
 }
-.sidebar-active-pill.visible { opacity: 1; }
-.sidebar-active-pill.fade-only {
-  transition: opacity 90ms var(--ease-out);
+.sidebar-item.active .sidebar-tab-body {
+  transform: translateX(0);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.sidebar-active-pill.animate {
-  transition: transform 165ms var(--ease-out),
-              height 165ms var(--ease-out),
-              opacity 90ms var(--ease-out);
-}
-.sidebar-active-pill::before {
+.sidebar-tab-body::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -433,7 +437,7 @@ html[data-app-boot="ready"] .right-panel {
   display: flex;
   align-items: center;
   position: relative;
-  z-index: 3;
+  z-index: 2;
   height: var(--sidebar-item-h);
   padding: 0 12px 0 0;
   margin: 0 0 0 8px;
@@ -453,7 +457,7 @@ html[data-app-boot="ready"] .right-panel {
 }
 .sidebar-item-inner {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   align-items: center;
   width: 100%;
@@ -466,15 +470,18 @@ html[data-app-boot="ready"] .right-panel {
   transition-duration: 40ms;
 }
 .sidebar-item:hover {
-  color: var(--text-sidebar-active);
   text-decoration: none;
 }
-.sidebar-item:hover .nav-icon { opacity: 1; }
+.sidebar-item:not(.active):hover {
+  color: var(--sidebar-hover-text);
+}
+.sidebar-item:not(.active):hover .nav-icon { opacity: 0.88; }
 .sidebar-item:focus-visible {
   outline-offset: -3px;
 }
 
 .sidebar-item.active {
+  z-index: 3;
   color: var(--text-sidebar-active);
   font-weight: 500;
 }
