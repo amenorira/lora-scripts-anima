@@ -419,9 +419,7 @@ def dump_training_config(document: dict[str, Any]) -> str:
 
 def write_training_config(path: str | Path, document: dict[str, Any]) -> None:
     """Atomically write a generated training YAML document."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(target, dump_training_config(document))
+    atomic_write_text(Path(path), dump_training_config(document))
 
 
 def _validate_training_document(

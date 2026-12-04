@@ -87,7 +87,7 @@ const I18N = (() => {
    * Look up a dotted key path (e.g. "tagger.imageDir").
    * Returns fallback or the key itself if not found.
    */
-  function t(key, fallback) {
+  function lookup(key, fallback) {
     if (!_messages) return fallback || key || '';
     if (key == null || typeof key !== 'string') return fallback || key || '';
     let val = _keyCache.get(key);
@@ -102,6 +102,11 @@ const I18N = (() => {
       if (_keyCache.size < 4096) _keyCache.set(key, val);
     }
     return val !== _MISSING ? val : (fallback || key);
+  }
+
+  function t(key, fallback, params) {
+    const value = lookup(key, fallback);
+    return params && typeof value === 'string' ? window.formatMessage(value, params) : value;
   }
 
   /** Return the current locale code. */
@@ -141,4 +146,4 @@ const I18N = (() => {
 })();
 
 window.I18N = I18N;
-window.t = (key, fallback) => I18N.t(key, fallback);
+window.t = I18N.t;

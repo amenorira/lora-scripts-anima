@@ -9,13 +9,14 @@ ANIMA_TRAIN_METRICS_* flags enable them independently.
 """
 from __future__ import annotations
 
-import builtins
 from array import array
 from contextlib import ExitStack, contextmanager
 import functools
 import inspect
 import os
 import sys
+
+from tools.python_startup.import_hooks import watch_imports
 
 
 _FLAG = "_anima_training_metrics"
@@ -547,29 +548,18 @@ def _patch_trainer(module, engine):
 
 def install_import_hook():
     """Lazy loading keeps torch and training engines out of Python startup."""
-    if getattr(builtins, _IMPORT_FLAG, False):
-        return
-    original_import = builtins.__import__
-    pending = {"train_network": "sd_scripts", "musubi_tuner.training.trainer_base": "musubi_tuner"}
+    targets = {"train_network": "sd_scripts", "musubi_tuner.training.trainer_base": "musubi_tuner"}
+    arch = os.environ.get("ANIMA_TRAIN_ARCH")
+    if arch:
+        engine = "musubi_tuner" if arch == "krea2" else "sd_scripts"
+        targets = {name: value for name, value in targets.items() if value == engine}
 
-    def patch_loaded():
-        for name, engine in tuple(pending.items()):
-            module = sys.modules.get(name)
-            cls = getattr(module, "NetworkTrainer", None)
-            if cls is not None and callable(getattr(cls, "train", None)):
-                _patch_trainer(module, engine)
-                del pending[name]
+    def patch(name, module):
+        if not callable(getattr(getattr(module, "NetworkTrainer", None), "train", None)):
+            return False
+        try:
+            _patch_trainer(module, targets[name])
+        except Exception as exc:
+            _warn(exc)
 
-    @functools.wraps(original_import)
-    def import_with_metrics(*args, **kwargs):
-        imported = original_import(*args, **kwargs)
-        if pending:
-            try:
-                patch_loaded()
-            except Exception as exc:
-                _warn(exc)
-        return imported
-
-    builtins.__import__ = import_with_metrics
-    setattr(builtins, _IMPORT_FLAG, True)
-    patch_loaded()
+    watch_imports(_IMPORT_FLAG, targets, patch)

@@ -157,6 +157,6 @@
   --sidebar-shell-bg: #e2e5eb;
   --sidebar-tab-border: #adb5c1;
   --sidebar-tab-radius: 6px;
-  --sidebar-hover-bg: rgba(255, 255, 255, 0.44);
-  --sidebar-pressed-bg: rgba(255, 255, 255, 0.64);
+  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 72%, var(--sidebar-shell-bg));
+  --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 92%, var(--sidebar-shell-bg));
 }

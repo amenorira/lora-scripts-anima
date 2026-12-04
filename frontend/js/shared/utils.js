@@ -8,6 +8,62 @@
 // 训练类型 → 字段分组映射（config.js 与 training-core.js 共用）
 window.TRAIN_GROUP_MAP = { 'sdxl-lora': 'sdxl', 'anima-lora': 'anima', 'krea2-lora': 'krea2', 'moss-image-lora': 'moss_image' };
 
+window.formatMessage = (template, params, missing) => template.replace(/\{(\w+)\}/g, (match, key) =>
+  Object.hasOwn(params, key) && params[key] != null ? String(params[key]) : missing ?? match);
+
+window.workspaceLogLine = line => {
+  if (typeof line !== 'string') return line;
+  const prefix = line.match(/^\[([^\]]+)\]\s*/);
+  return {time: prefix?.[1] || '--:--:--', level: 'info', message: prefix ? line.slice(prefix[0].length) : line};
+};
+
+window.workspaceLogEntries = (lines, parse) => {
+  const occurrences = new Map();
+  return lines.map(raw => {
+    const occurrence = occurrences.get(raw) || 0;
+    occurrences.set(raw, occurrence + 1);
+    return {...parse(raw), key: JSON.stringify([raw, occurrence])};
+  });
+};
+
+// First placement must settle before enabling the tab transition.
+window.syncTabIndicator = (bar, active, indicator, previous, first = !bar.classList.contains('indicator-ready')) => {
+  const l = active.offsetLeft, w = active.offsetWidth;
+  if (!first && previous?.l === l && previous.w === w) return previous;
+  if (first) bar.classList.add('no-anim');
+  indicator.style.width = w + 'px';
+  indicator.style.transform = 'translateX(' + l + 'px)';
+  if (first) {
+    void indicator.offsetWidth;
+    bar.classList.remove('no-anim');
+    bar.classList.add('indicator-ready');
+  }
+  return {l, w};
+};
+
+window.AnimaMenu = {
+  fit(menu, state) {
+    const rect = menu.getBoundingClientRect();
+    state.x = Math.max(4, Math.min(state.x, window.innerWidth - rect.width - 4));
+    state.y = Math.max(4, Math.min(state.y, window.innerHeight - rect.height - 4));
+  },
+  buttons(menu, selector = 'button') {
+    return Array.from(menu.querySelectorAll(selector)).filter(button => !button.disabled && !button.hidden
+      && button.getAttribute?.('aria-disabled') !== 'true' && (!button.getClientRects || button.getClientRects().length));
+  },
+  navigate(event, selector, focusOptions) {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = this.buttons(event.currentTarget, selector);
+    if (!buttons.length) return;
+    const index = buttons.indexOf(document.activeElement), down = event.key === 'ArrowDown';
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : index < 0 ? (down ? 0 : buttons.length - 1)
+      : (index + (down ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next].focus(focusOptions);
+  },
+};
+
 window.mountWorkspaceTemplate = (() => {
   const pending = new WeakMap();
   return (host, url, errorText, childrenOnly = false) => {
@@ -28,10 +84,47 @@ window.mountWorkspaceTemplate = (() => {
   };
 })();
 
+window.escHtml = function escHtml(s) {
+  if (s == null) return '';
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+};
+
+window.formatBytes = function formatBytes(bytes) {
+  if (bytes === null || bytes === undefined || bytes === '') return '—';
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return Math.round(n) + ' B';
+};
+
 window.utilsMixin = {
-  // Canonical HTML escape (text content & "-delimited attributes).
+  // Canonical HTML escape for text and quoted attributes.
   // Handles null/undefined/0 correctly.
-  esc(s) { if (s == null) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); },
+  esc(s) { return window.escHtml(s); },
+
+  formatBytes(bytes) { return window.formatBytes(bytes); },
+
+  renderToolResourceBar(elementId, onUpdate) {
+    if (!window.resourceBar || !elementId) return;
+    const translate = (key, fallback) => this.t('monitor.' + key, fallback) || fallback || key;
+    window.resourceBar.render(elementId, {
+      gpu: this.gpuInfo,
+      sys: this.sysInfo,
+      t: translate,
+      locale: this.locale,
+      localeRevision: this.localeRevision,
+      selectedGpuIndex: this.selectedGpuIndex,
+      onSelect: index => {
+        this.selectedGpuIndex = index;
+        if (typeof onUpdate === 'function') onUpdate();
+        else this.renderToolResourceBar(elementId);
+      },
+    });
+  },
 
   _refreshIconHtml() {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 8a7 7 0 0 1 11.5-1.8L20 12M4 12l2.9 5.8A7 7 0 0 0 18.4 16"/></svg>';
@@ -54,8 +147,13 @@ window.utilsMixin = {
     return window.animaUrl(path);
   },
 
-  copyToClipboard(text) {
-    return window.copyToClipboard(text);
+  async copyWithToast(text, copied = 'common.copied', failed = 'common.failed') {
+    try {
+      await window.copyToClipboard(text);
+    } catch {
+      return this.toast(this.t(failed), 'error');
+    }
+    this.toast(this.t(copied));
   },
 
   nativePickerUrl(type) {
@@ -70,7 +168,16 @@ window.utilsMixin = {
     return this.animaUrl('/api/pick_file?' + params);
   },
 
-  _notifyNativePickerFailure(body) {
+  async pickNativePath(type, isCurrent, apply) {
+    let body;
+    try {
+      body = await (await fetch(this.nativePickerUrl(type))).json();
+    } catch {
+      if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error');
+      return;
+    }
+    if (!isCurrent()) return;
+    if (body?.status === 'success' && body.data?.path) return apply(body.data.path);
     const msg = String(body?.message || '');
     if (msg.indexOf('unavailable') !== -1) {
       this.toast(this.t('common.localPickerNA'), 'error');
@@ -92,15 +199,14 @@ window.utilsMixin = {
     const prefixes = Array.isArray(opts.prefixes) && opts.prefixes.length ? opts.prefixes : ['errors'];
     const body = payload && typeof payload === 'object' ? payload : {};
     const data = body.data && typeof body.data === 'object' ? body.data : {};
-    const code = body.error_code || data.errorCode || body.errorCode;
+    const code = body.error_code || data.errorCode || data.error_code || body.errorCode;
     if (code) {
-      const params = body.error_params || data.errorParams || {};
+      const params = body.error_params || body.errorParams || data.errorParams || data.error_params || {};
       for (const prefix of prefixes) {
         const key = `${prefix}.${code}`;
         const translated = this.t(key);
         if (typeof translated === 'string' && translated && translated !== key) {
-          return String(translated).replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
-            Object.hasOwn(params, name) && params[name] != null ? String(params[name]) : match);
+          return window.formatMessage(translated, params);
         }
       }
     }

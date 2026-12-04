@@ -169,13 +169,17 @@ def sync_optional_packages(*, core_changed: bool) -> list[str]:
     return warnings
 
 
+def baseline_triton_spec() -> str:
+    return ">=3.7.1,<3.8" if sys.platform == "win32" else "==3.7.1"
+
+
 def sync_triton() -> None:
     """Try to install the optional Triton baseline, including in older venvs."""
     if sys.platform not in ("win32", "linux"):
         return
     expected_triton = "triton-windows" if sys.platform == "win32" else "triton"
     triton_version = package_version(expected_triton)
-    triton_spec = ">=3.7.1,<3.8" if sys.platform == "win32" else "==3.7.1"
+    triton_spec = baseline_triton_spec()
     from packaging.specifiers import SpecifierSet
 
     if not triton_version or triton_version not in SpecifierSet(triton_spec):

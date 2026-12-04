@@ -34,7 +34,7 @@ from backend.constants import LOGS_DIR, get_root_path, normalize_root_path, with
 from backend.startup_output import show_environment, show_ready, show_step
 
 # Windows 注册表常把 .js 映射成 text/plain，导致浏览器拒执行模块脚本
-mimetypes.add_type(ext=".js", type="application/javascript")
+mimetypes.add_type(ext=".js", type="text/javascript")
 mimetypes.add_type(ext=".css", type="text/css")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"

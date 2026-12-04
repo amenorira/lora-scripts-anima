@@ -1,10 +1,12 @@
+import asyncio
+import json
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
@@ -15,6 +17,28 @@ from backend.tasks import tm
 
 
 class TaggerResponseIdentityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_stop_before_worker_starts_and_expiry(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        req = tagger_routes.TaggerInterrogateRequest(path=directory.name)
+        Image.new("RGB", (2, 2)).save(Path(req.path) / "test.png")
+        model = Mock()
+        model.name = req.interrogator_model
+        with (patch.dict(tagger_routes.available_interrogators, {model.name: model}),
+              patch.object(tagger_routes.realtime_tasks, "register", new_callable=AsyncMock) as register):
+            workers = []
+            with patch.object(asyncio, "create_task", workers.append):
+                result = await tagger_routes.run_interrogate(req)
+            task_id = result.data["task_id"]
+            self.assertTrue(workspace.has_active_tagger_task())
+            await tagger_routes.stop_interrogate(task_id)
+            await workers.pop()
+        self.assertEqual(register.call_args.args[2]()["status"], "cancelled")
+        model.interrogate.assert_not_called()
+        self.assertFalse(workspace.has_active_tagger_task())
+        register.call_args.kwargs["on_expire"]()
+        self.assertNotIn(task_id, tagger_routes._legacy_batches)
+
     async def test_status_and_retry_return_the_server_instance(self):
         with (patch.object(tagger_routes, "task_snapshot", return_value={"status": "done"}),
               patch.object(tagger_routes, "retry_failed_task", return_value="new-task"),
@@ -66,6 +90,38 @@ class TaggerResponseIdentityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TaggerWorkspaceTests(unittest.TestCase):
+    def test_legacy_output_conflicts_and_raw_scores(self):
+        with tempfile.TemporaryDirectory() as root:
+            source, dest = Path(root) / "in", Path(root) / "out"
+            (source / "sub").mkdir(parents=True)
+            self._image(source / "sub" / "sample.png")
+            req = tagger_routes.TaggerInterrogateRequest(
+                path=str(source), batch_input_recursive=True, batch_output_dir=str(dest),
+                batch_output_save_json=True, batch_remove_duplicated_tag=True, threshold=0.5)
+            model = Mock()
+            model.name = req.interrogator_model
+            raw = {"general": [["new_tag", 0.9], ["old", 0.8], ["low", 0.1]]}
+            model.interrogate.return_value = raw
+            output = dest / "sub" / "sample.txt"
+            with patch.dict(tagger_routes.available_interrogators, {model.name: model}):
+                for action, expected in (("copy", "new tag, old"), ("ignore", "old, keep"),
+                                         ("prepend", "new tag, old, keep"), ("append", "old, keep, new tag")):
+                    if output.exists():
+                        output.write_text("old, keep", encoding="utf-8")
+                    req.batch_output_action_on_conflict = action
+                    batch = tagger_routes.LegacyBatch()
+                    batch.run(req)
+                    self.assertEqual(batch.snapshot()["status"], "done")
+                    self.assertEqual(output.read_text(encoding="utf-8"), expected)
+                    self.assertEqual(json.loads(output.with_suffix(".json").read_text()), raw)
+                self.assertEqual(model.interrogate.call_count, 3)
+                self.assertEqual(model.unload.call_count, 4)
+                req.path = str(source / "missing")
+                batch = tagger_routes.LegacyBatch()
+                with patch("backend.tagger.interrogator.log.exception"):
+                    batch.run(req)
+                self.assertEqual(batch.snapshot()["status"], "error")
+
     def _image(self, path: Path, color=(120, 80, 160)) -> None:
         Image.new("RGB", (48, 32), color).save(path)
 

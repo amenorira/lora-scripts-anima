@@ -97,6 +97,17 @@ window.trainingNetworkPanel = {
     return { showIf, showIfAny };
   },
 
+  _lycorisExclusionPreview() {
+    const f = this.form;
+    const profile = f.model_train_type || 'anima-lora';
+    if (profile !== 'anima-lora' || f.network_module !== 'lycoris.kohya' ||
+        f.lycoris_preset !== 'attn-mlp' || f.lycoris_anima_sd_default !== true) return '';
+    const field = window.getVisibleSections(profile).flatMap(section => section.fields || [])
+      .find(item => item.key === 'lycoris_anima_sd_default');
+    const patterns = f.lycoris_anima_train_adaln === true ? field?.excludeNamesWithAdaln : field?.excludeNames;
+    return patterns?.length ? 'exclude_name = [' + patterns.map(p => JSON.stringify(p)).join(', ') + ']' : '';
+  },
+
   // LyCORIS preset files are root-level TOML documents (the kohya adapter
   // passes the selected preset name/path separately from network_args). Keep
   // this preview faithful to that schema while making the generated CLI
@@ -121,13 +132,8 @@ window.trainingNetworkPanel = {
     }
     const preset = String(f.lycoris_preset || 'full');
     if (preset !== 'full') lines.push(`preset = "${preset}"`);
-    if (f.lycoris_preset === 'attn-mlp' && f.lycoris_anima_sd_default === true) {
-      // TOML 单引号字面量字符串不处理转义，反斜杠才会按原样进入正则模式；
-      // 双引号基本字符串里的 \. 是非法 TOML 转义，加载预设文件会直接报错。
-      lines.push(f.lycoris_anima_train_adaln === true
-        ? "exclude_name = ['^x_embedder\\.', '^t_embedder\\.', '^final_layer\\.']"
-        : "exclude_name = ['^x_embedder\\.', '^t_embedder\\.', '^final_layer\\.', '^blocks\\.[0-9]+\\.adaln_modulation_.*']");
-    }
+    const exclusion = this._lycorisExclusionPreview();
+    if (exclusion) lines.push(exclusion);
     const fields = [
       ['conv_dim', f.conv_dim], ['conv_alpha', f.conv_alpha],
       ['factor', f.lokr_factor], ['dropout', f.dropout],

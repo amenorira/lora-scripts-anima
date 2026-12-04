@@ -264,22 +264,8 @@ window.environmentRenderMixin = {
       });
       bar.querySelectorAll('.env-tab').forEach(btn => this._envTabIndicatorRO.observe(btn));
     }
-    const l = active.offsetLeft, w = active.offsetWidth;
     const g = this._envTabIndicatorGeom;
-    if (g && g.l === l && g.w === w) return;
-    if (!g) {
-      bar.classList.add('no-anim');
-      indicator.style.width = w + 'px';
-      indicator.style.transform = 'translateX(' + l + 'px)';
-      void indicator.offsetWidth;
-      bar.classList.remove('no-anim');
-      bar.classList.add('indicator-ready');
-      this._envTabIndicatorGeom = { l, w };
-      return;
-    }
-    indicator.style.width = w + 'px';
-    indicator.style.transform = 'translateX(' + l + 'px)';
-    this._envTabIndicatorGeom = { l, w };
+    this._envTabIndicatorGeom = window.syncTabIndicator(bar, active, indicator, g, !g);
   },
 
   _updateEnvSectionTitles(el, T) {

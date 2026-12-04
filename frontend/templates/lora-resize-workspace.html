@@ -1,0 +1,610 @@
+<div class="lora-resize-workspace tool-workspace">
+  <header class="tool-header page-heading-row" x-workspace-part="header"
+          x-data="{toolTitle: () => loraResizeT('title'), toolResourceId: 'loraResizeResbar'}"></header>
+
+  <nav class="monitor-tabs tool-tabs" x-workspace-part="tabs" role="tablist" :aria-label="loraResizeT('title')"
+       x-data="toolWorkspaceTabs(() => loraResizeTab, () => [
+         {key:'settings', id:'lrz-tab-settings', panel:'lrz-panel-settings', icon:'settings', label:loraResizeT('tabSettings'), select:() => { loraResizeTab = 'settings'; }},
+         {key:'analysis', id:'lrz-tab-analysis', panel:'lrz-panel-analysis', icon:'chart', label:loraResizeT('tabAnalysis'), select:() => { loraResizeTab = 'analysis'; }},
+         {key:'layers', id:'lrz-tab-layers', panel:'lrz-panel-layers', icon:'list', label:loraResizeT('tabLayers'), count:loraResizeAnalysis ? loraResizeAnalysis.total_layers : null, select:() => { loraResizeTab = 'layers'; }}
+       ])" @keydown="moveToolTab($event)"></nav>
+
+  <!-- Shared local templates mounted via x-workspace-part -->
+  <template id="tool-part-lrz-core-params">
+    <div class="lrz-inline-param">
+      <span x-text="loraResizeT('field_dynamic_method')"></span>
+      <div class="anima-select lrz-method-select"
+           x-data="animaSelect(() => loraResizeMethodSelectConfig(), loraResizeSettings.dynamic_method)"
+           x-effect="value = loraResizeSettings.dynamic_method"
+           @click.outside="close()"
+           @anima-select-change="loraResizeSetField('dynamic_method', $event.detail.value, {commit: true})">
+        <button type="button" class="anima-select-trigger" :class="{focused: open}" :disabled="loraResizeRunning || loraResizeBusy" :aria-label="loraResizeT('field_dynamic_method')" @click="toggle($event)">
+          <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+          <svg class="anima-select-chevron" :class="{open: open}" aria-hidden="true"><use href="#ti-chevron"></use></svg>
+        </button>
+        <template x-if="open" x-workspace-part="select-menu"></template>
+      </div>
+    </div>
+
+    <div class="lrz-inline-param">
+      <span class="lrz-rank-label" x-text="loraResizeRankTitle()"></span>
+      <div class="stepper lrz-mini-stepper">
+        <button type="button" :aria-label="loraResizeRankTitle() + ' −'" :disabled="loraResizeRunning || loraResizeBusy" @click="loraResizeSetField('new_rank', Math.max(1, (Number(loraResizeSettings.new_rank) || 1) - 1), {commit: true})">−</button>
+        <input type="number" min="1" max="256" step="1" :aria-label="loraResizeRankTitle()" :disabled="loraResizeRunning || loraResizeBusy"
+               :value="loraResizeSettings.new_rank"
+               @input="loraResizeSetField('new_rank', $event.target.value)"
+               @blur="loraResizeCommitField('new_rank')">
+        <button type="button" :aria-label="loraResizeRankTitle() + ' +'" :disabled="loraResizeRunning || loraResizeBusy" @click="loraResizeSetField('new_rank', Math.min(256, (Number(loraResizeSettings.new_rank) || 1) + 1), {commit: true})">+</button>
+      </div>
+    </div>
+
+    <!-- Permanent slot disabled in fixed mode so adjacent controls never jump horizontally -->
+    <div class="lrz-inline-param" :class="{'is-disabled': loraResizeSettings.dynamic_method === 'fixed'}">
+      <span x-text="loraResizeT('field_dynamic_param')"></span>
+      <div class="stepper lrz-mini-stepper">
+        <button type="button" :aria-label="loraResizeT('field_dynamic_param') + ' −'" :disabled="loraResizeRunning || loraResizeBusy || loraResizeSettings.dynamic_method === 'fixed'" @click="loraResizeStepDynamicParam(-1)">−</button>
+        <input type="number" :aria-label="loraResizeT('field_dynamic_param')" :min="loraResizeParamConstraints().min" :max="loraResizeParamConstraints().max" :step="loraResizeParamConstraints().step"
+               :disabled="loraResizeRunning || loraResizeBusy || loraResizeSettings.dynamic_method === 'fixed'"
+               :value="loraResizeSettings.dynamic_param"
+               @input="loraResizeSetField('dynamic_param', $event.target.value)"
+               @blur="loraResizeCommitField('dynamic_param')">
+        <button type="button" :aria-label="loraResizeT('field_dynamic_param') + ' +'" :disabled="loraResizeRunning || loraResizeBusy || loraResizeSettings.dynamic_method === 'fixed'" @click="loraResizeStepDynamicParam(1)">+</button>
+      </div>
+    </div>
+  </template>
+
+  <template id="tool-part-lrz-presets-row">
+    <template x-for="preset in loraResizePresetItems()" :key="preset.key">
+      <button type="button" class="btn btn-ghost btn-sm lrz-preset-btn"
+              :class="{active: loraResizeIsPresetActive(preset.key)}"
+              :disabled="loraResizeRunning || loraResizeBusy"
+              @click="loraResizeApplyPreset(preset.key)">
+        <span x-text="preset.label"></span>
+        <small x-show="loraResizeAnalysis" x-text="preset.preview"></small>
+      </button>
+    </template>
+  </template>
+
+  <div class="tool-notice" x-show="trainingActive" role="status">
+    <span x-text="loraResizeT('trainingActiveNotice')"></span>
+    <button type="button" class="btn btn-secondary btn-sm" x-show="loraResizeSettings.device !== 'cpu'" @click="loraResizeSetField('device', 'cpu')" x-text="loraResizeT('switchToCpu')"></button>
+  </div>
+
+  <!-- Tab 1: Settings (Native .tool-batch-layout: clean form left + sticky action rail right) -->
+  <div x-show="loraResizeTab === 'settings'" role="tabpanel" id="lrz-panel-settings" aria-labelledby="lrz-tab-settings" class="tool-batch-layout">
+    <div class="tool-form-column">
+      <fieldset class="tool-field-form" :disabled="loraResizeRunning || loraResizeBusy"
+                @keydown="loraResizeHandleFormKeydown($event)"
+                @focusout="loraResizeHandleFormFocusout($event)">
+        <!-- Slot templates injected into #loraResizeControls by loraResizeRenderControls() -->
+        <template id="lrzSourceMetaTpl">
+          <div class="lrz-source-meta-wrap" x-show="loraResizeInspect" x-cloak>
+            <div class="lrz-meta-strip">
+              <template x-for="item in loraResizeSourceMetaItems()" :key="item.k">
+                <span class="lrz-meta-chip" :class="{'is-warn': item.warn}">
+                  <small x-text="item.k"></small>
+                  <b x-text="item.v"></b>
+                </span>
+              </template>
+            </div>
+            <p class="lrz-source-note is-danger" x-show="loraResizeInspect?.total_layers === 0" role="alert" x-text="t('errors.loraResizeUnsupportedOnly')"></p>
+            <p class="lrz-source-note is-warn" x-show="loraResizeInspect?.unsupported_layers?.count > 0" role="status"
+               x-text="loraResizeT('unsupportedWarn').replace('{count}', loraResizeInspect?.unsupported_layers?.count || 0).replace('{types}', (loraResizeInspect?.unsupported_layers?.types || []).join(', '))"></p>
+          </div>
+        </template>
+
+        <div id="loraResizeControls"></div>
+      </fieldset>
+    </div>
+
+    <!-- Right Sticky Action Panel (native .tool-action-panel) -->
+    <aside class="tool-action-panel">
+      <h2 x-text="loraResizeT('summaryTitle')"></h2>
+      <div class="tool-action-source" :class="{ready: !!loraResizeInspect}">
+        <svg aria-hidden="true"><use href="#ti-folder"></use></svg>
+        <div>
+          <strong :title="loraResizeInspect ? loraResizeInspect.filename : ''" x-text="loraResizeInspect ? loraResizeInspect.filename : loraResizeT('noModelSelected')"></strong>
+          <span x-loop-marquee.bounce :title="loraResizeSettings.model || loraResizeT('noModelHint')"><span x-text="loraResizeSettings.model || loraResizeT('noModelHint')"></span></span>
+        </div>
+      </div>
+
+      <template x-if="loraResizeSimulation">
+        <div class="lrz-sim-block">
+          <div class="tool-source-summary">
+            <span>
+              <strong x-text="formatBytes(loraResizeSimulation.estimatedSizeBytes)"></strong>
+              <small x-text="(loraResizeSimulation.sizeReductionPercent >= 0 ? '-' : '+') + Math.abs(loraResizeSimulation.sizeReductionPercent).toFixed(1) + '%'"></small>
+            </span>
+            <span>
+              <strong x-text="loraResizeSimulation.newAvgRank.toFixed(1)"></strong>
+              <small x-text="loraResizeT('rankShort') + ' ' + loraResizeSimulation.newMinRank + '–' + loraResizeSimulation.newMaxRank"></small>
+            </span>
+            <span>
+              <strong x-text="loraResizeFormatPct(loraResizeSimulation.avgFroRetained, 1)"></strong>
+              <small class="lrz-summary-sub">
+                <em x-text="loraResizeT('avgFroShort')"></em>
+                <em x-text="loraResizeT('minShort') + ' ' + loraResizeFormatPct(loraResizeSimulation.minFroRetained, 1)"></em>
+              </small>
+            </span>
+          </div>
+          <!-- Fixed-height slot prevents vertical button shift when switching presets -->
+          <p class="lrz-sim-meta" aria-live="polite">
+            <span x-show="loraResizeSimulation.cappedCount > 0" x-text="loraResizeT('cappedLayersNote').replace('{n}', loraResizeSimulation.cappedCount)"></span>
+            <span x-show="loraResizeSimulation.zeroFallbackCount > 0" x-text="loraResizeT('zeroLayersNote').replace('{n}', loraResizeSimulation.zeroFallbackCount)"></span>
+          </p>
+        </div>
+      </template>
+
+      <template x-if="!loraResizeSimulation && loraResizeInspect">
+        <div class="tool-source-summary">
+          <span>
+            <strong x-text="formatBytes(loraResizeInspect.file_size_bytes)"></strong>
+            <small x-text="loraResizeFormatDtype(loraResizeInspect.source_dtype || loraResizeInspect.primary_dtype) || loraResizeT('sourceSize')"></small>
+          </span>
+          <span>
+            <strong x-text="loraResizeInspect.total_layers"></strong>
+            <small x-text="loraResizeT('totalLayers')"></small>
+          </span>
+          <span>
+            <strong x-text="loraResizeInspect.ranks.min === loraResizeInspect.ranks.max ? loraResizeInspect.ranks.max : (loraResizeInspect.ranks.min + '–' + loraResizeInspect.ranks.max)"></strong>
+            <small x-text="loraResizeT('sourceRank')"></small>
+          </span>
+        </div>
+      </template>
+
+      <div class="tool-log-error" x-show="loraResizeInspectError" x-cloak role="alert" x-text="loraResizeInspectError"></div>
+      <p class="field-hint field-hint-warn" x-show="loraResizeIsSameAsSource()" x-cloak x-text="loraResizeT('overwriteSourceBlocked')"></p>
+
+      <button type="button" class="btn tool-action" :class="loraResizeAnalysis ? 'btn-secondary' : 'btn-primary'"
+              x-show="!loraResizeRunning" :disabled="loraResizeBusy || !loraResizeSettings.model || loraResizeInspect?.total_layers === 0"
+              @click="loraResizeAnalyze()">
+        <span x-text="loraResizeAnalysis ? loraResizeT('reanalyzeSvd') : loraResizeT('analyzeSvd')"></span>
+      </button>
+
+      <button type="button" class="btn btn-secondary tool-action"
+              x-show="loraResizeAnalysis && !loraResizeRunning" x-cloak
+              @click="loraResizeTab = 'analysis'" x-text="loraResizeT('openAnalysis')"></button>
+
+      <button type="button" class="btn btn-start tool-action"
+              x-show="!loraResizeRunning" :disabled="loraResizeBusy || !loraResizeSettings.model || loraResizeIsSameAsSource() || loraResizeInspect?.total_layers === 0"
+              @click="loraResizeExecute(false)">
+        <svg aria-hidden="true"><use href="#ti-play"></use></svg>
+        <span x-text="loraResizeT('executeSave')"></span>
+      </button>
+
+      <button type="button" class="btn btn-stop tool-action"
+              x-show="loraResizeRunning" @click="loraResizeCancel()">
+        <svg aria-hidden="true"><use href="#ti-stop"></use></svg>
+        <span x-text="loraResizeT('cancelTask')"></span>
+      </button>
+
+      <div class="tool-task-status" x-show="loraResizeTask" x-cloak>
+        <div class="tool-task-title">
+          <i :class="loraResizeStatusClass()"></i>
+          <strong x-text="loraResizePhaseLabel()"></strong>
+          <span x-text="(loraResizeTask?.progress?.current || 0) + ' / ' + (loraResizeTask?.progress?.total || 0)"></span>
+        </div>
+        <div class="tool-progress-track" role="progressbar" :aria-label="loraResizePhaseLabel()" :aria-valuenow="Math.round(loraResizeProgress)" aria-valuemin="0" aria-valuemax="100">
+          <i :style="{width: loraResizeProgress + '%'}"></i>
+        </div>
+        <div class="tool-task-file" :title="loraResizeTask?.result?.save_to || loraResizeTask?.progress?.current_layer" x-text="loraResizeTask?.result?.save_to || loraResizeTask?.progress?.current_layer || ''"></div>
+
+        <template x-if="loraResizeTask?.task_type === 'execute' && loraResizeTask?.status === 'done' && loraResizeTask?.result">
+          <div class="lrz-result-summary">
+            <dl>
+              <div>
+                <dt x-text="loraResizeT('savedSize')"></dt>
+                <dd class="success" x-text="formatBytes(loraResizeTask.result.output_size_bytes) + ' (' + (loraResizeTask.result.size_reduction_percent >= 0 ? '-' : '+') + Math.abs(loraResizeTask.result.size_reduction_percent || 0).toFixed(1) + '%)'"></dd>
+              </div>
+              <div>
+                <dt x-text="loraResizeT('rankShort')"></dt>
+                <dd x-text="(loraResizeTask.result.min_new_rank === loraResizeTask.result.max_new_rank ? 'r' + loraResizeTask.result.max_new_rank : 'r' + loraResizeTask.result.min_new_rank + '–' + loraResizeTask.result.max_new_rank) + ' (' + Number(loraResizeTask.result.avg_new_rank || 0).toFixed(1) + ')'"></dd>
+              </div>
+              <div>
+                <dt x-text="loraResizeT('avgFro')"></dt>
+                <dd x-text="loraResizeFormatPct(loraResizeTask.result.avg_fro_retained, 1) + ' (' + loraResizeT('minShort') + ' ' + loraResizeFormatPct(loraResizeTask.result.min_fro_retained, 1) + ')'"></dd>
+              </div>
+              <div>
+                <dt x-text="loraResizeT('elapsedTime')"></dt>
+                <dd x-text="Number(loraResizeTask.result.elapsed_sec || 0).toFixed(2) + 's'"></dd>
+              </div>
+            </dl>
+            <div class="lrz-result-hash" x-show="loraResizeTask.result.metadata?.sshs_model_hash">
+              <span x-text="loraResizeT('modelHash')"></span>
+              <code :title="loraResizeTask.result.metadata?.sshs_model_hash" x-text="String(loraResizeTask.result.metadata?.sshs_model_hash || '').slice(0, 12)"></code>
+              <button type="button" class="btn btn-ghost btn-sm" @click="loraResizeCopyText(loraResizeTask.result.metadata?.sshs_model_hash)" x-text="t('common.copy')"></button>
+            </div>
+            <div class="lrz-result-actions">
+              <button type="button" class="btn btn-secondary btn-sm" x-show="loraResizeCanReveal()" @click="loraResizeRevealOutput()" x-text="loraResizeT('revealOutput')"></button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="loraResizeDownloadOutput()" x-text="t('common.download')"></button>
+              <button type="button" class="btn btn-ghost btn-sm" @click="loraResizeCopyOutputPath()" x-text="loraResizeT('copyOutputPath')"></button>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <section class="tool-task-log" x-workspace-part="task-log"
+               x-show="loraResizeRunning || loraResizeLogs.length || loraResizeTask?.error || loraResizeTask?.error_code"
+               :class="{expanded: loraResizeLogsOpen}"
+               x-data="toolTaskLog(() => loraResizeWorkspaceLog(), () => loraResizeLogsOpen = !loraResizeLogsOpen, () => loraResizeCopyLogs(), () => loraResizeClearTask())"></section>
+    </aside>
+  </div>
+
+  <!-- Tab 2: Analysis & Preview (100% full-width adaptive layout, zero DOM-thrash) -->
+  <section x-show="loraResizeTab === 'analysis'" role="tabpanel" id="lrz-panel-analysis" aria-labelledby="lrz-tab-analysis" class="lrz-analysis-panel" x-cloak>
+    <div class="dashboard-empty" x-show="!loraResizeAnalysis" role="status">
+      <p x-text="loraResizeT('analysisEmpty')"></p>
+      <button type="button" class="btn btn-primary btn-sm"
+              :disabled="loraResizeBusy || loraResizeRunning || !loraResizeSettings.model || loraResizeInspect?.total_layers === 0"
+              @click="loraResizeAnalyze()" x-text="loraResizeT('analyzeSvd')"></button>
+    </div>
+
+    <template x-if="loraResizeTab === 'analysis' && loraResizeAnalysis && loraResizeSimulation">
+      <div class="lrz-analysis-shell">
+        <div class="lrz-analysis-scroll">
+          <!-- Sticky header inside scrollport ensures 0px right-edge alignment with .lrz-viz-stack -->
+          <div class="lrz-analysis-sticky-head">
+            <!-- Linked top control bar: fixed-slot presets & params prevent any horizontal jitter -->
+            <div class="lrz-analysis-toolbar">
+              <div class="lrz-toolbar-row">
+                <div class="lrz-presets-row" role="group" :aria-label="loraResizeT('presetsLabel')" x-workspace-part="lrz-presets-row"></div>
+
+                <div class="lrz-toolbar-actions">
+                  <span class="lrz-toolbar-status" x-show="loraResizeRunning" x-text="loraResizePhaseLabel() + ' ' + Math.round(loraResizeProgress) + '%'"></span>
+                  <span class="lrz-toolbar-status is-done" x-show="!loraResizeRunning && loraResizeTask?.task_type === 'execute' && loraResizeTask?.status === 'done' && loraResizeTask?.result"
+                        x-text="loraResizeT('status_done') + ' · ' + formatBytes(loraResizeTask?.result?.output_size_bytes)"></span>
+                  <button type="button" class="btn btn-start btn-sm" x-show="!loraResizeRunning"
+                          :disabled="loraResizeBusy || !loraResizeSettings.model || loraResizeIsSameAsSource() || loraResizeInspect?.total_layers === 0"
+                          :title="loraResizeIsSameAsSource() ? loraResizeT('overwriteSourceBlocked') : ''"
+                          @click="loraResizeExecute(false)">
+                    <svg aria-hidden="true"><use href="#ti-play"></use></svg>
+                    <span x-text="loraResizeT('executeSave')"></span>
+                  </button>
+                  <button type="button" class="btn btn-stop btn-sm" x-show="loraResizeRunning" @click="loraResizeCancel()">
+                    <svg aria-hidden="true"><use href="#ti-stop"></use></svg>
+                    <span x-text="loraResizeT('cancelTask')"></span>
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="loraResizeTab = 'layers'" x-text="loraResizeT('openLayerDiagnostics')"></button>
+                </div>
+              </div>
+
+              <div class="lrz-toolbar-row lrz-toolbar-params">
+                <div class="lrz-core-params" x-workspace-part="lrz-core-params"></div>
+
+                <div class="lrz-inline-param">
+                  <span x-text="loraResizeT('field_save_precision')"></span>
+                  <div class="anima-select lrz-precision-select"
+                       x-data="animaSelect(() => loraResizePrecisionSelectConfig(), loraResizeSettings.save_precision)"
+                       x-effect="value = loraResizeSettings.save_precision"
+                       @click.outside="close()"
+                       @anima-select-change="loraResizeSetField('save_precision', $event.detail.value, {commit: true})">
+                    <button type="button" class="anima-select-trigger" :class="{focused: open}" :disabled="loraResizeRunning || loraResizeBusy" :aria-label="loraResizeT('field_save_precision')" @click="toggle($event)">
+                      <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                      <svg class="anima-select-chevron" :class="{open: open}" aria-hidden="true"><use href="#ti-chevron"></use></svg>
+                    </button>
+                    <template x-if="open" x-workspace-part="select-menu"></template>
+                  </div>
+                </div>
+
+                <div class="lrz-target-solver">
+                  <label for="lrzTargetSizeInput" x-text="loraResizeT('targetSizeLabel')"></label>
+                  <input id="lrzTargetSizeInput" type="number" min="1" step="1" class="lrz-target-input"
+                         :disabled="loraResizeRunning || loraResizeBusy"
+                         x-model="loraResizeTargetSizeInput"
+                         placeholder="50"
+                         @keydown.enter.prevent="loraResizeApplyTargetSize()">
+                  <div class="m-segmented" role="group" :aria-label="loraResizeT('targetSizeUnit')">
+                    <button type="button" class="m-segmented-btn" :class="{active: loraResizeTargetSizeUnit === 'mb'}" :aria-pressed="String(loraResizeTargetSizeUnit === 'mb')" :disabled="loraResizeRunning || loraResizeBusy" @click="loraResizeTargetSizeUnit = 'mb'">MB</button>
+                    <button type="button" class="m-segmented-btn" :class="{active: loraResizeTargetSizeUnit === 'pct'}" :aria-pressed="String(loraResizeTargetSizeUnit === 'pct')" :disabled="loraResizeRunning || loraResizeBusy" @click="loraResizeTargetSizeUnit = 'pct'">%</button>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" :disabled="loraResizeRunning || loraResizeBusy || !loraResizeTargetSizeInput" @click="loraResizeApplyTargetSize()" x-text="loraResizeT('targetSizeApply')"></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="tool-notice lrz-inline-notice" x-show="loraResizeAnalysisStale" x-cloak role="status">
+              <span x-text="loraResizeT('analysisStaleNotice')"></span>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="loraResizeBusy || loraResizeRunning"
+                      @click="loraResizeAnalyze()" x-text="loraResizeT('reanalyzeSvd')"></button>
+            </div>
+          </div>
+
+          <div class="lrz-viz-stack">
+            <!-- Merged flat summary strip: Verdict left + Size breakdown right (no redundant card nesting) -->
+            <div class="lrz-summary-strip" x-show="loraResizeVerdict" :data-tone="loraResizeVerdict?.tone">
+              <div class="lrz-verdict-text">
+                <div class="lrz-verdict-title-line">
+                  <i class="lrz-verdict-dot" aria-hidden="true"></i>
+                  <strong x-text="loraResizeVerdict?.title"></strong>
+                  <button type="button" class="btn btn-ghost btn-sm lrz-bf16-tip-btn"
+                          x-show="loraResizeVerdict?.showPrecisionTip"
+                          :disabled="loraResizeRunning" @click="loraResizeSetField('save_precision', 'bf16')"
+                          x-text="loraResizeT('switchToBf16Tip')"></button>
+                </div>
+                <p class="lrz-verdict-summary" x-text="loraResizeVerdict?.detail"></p>
+              </div>
+
+              <div class="lrz-size-compare-inline" x-show="loraResizeSizeSegments">
+                <div class="lrz-size-bar" role="img" :aria-label="loraResizeT('sizeBreakdownLabel')">
+                  <i class="lrz-size-seg is-retained" :style="'width:' + (loraResizeSizeSegments?.retainedPct || 0) + '%'"></i>
+                  <i class="lrz-size-seg is-precision" x-show="(loraResizeSizeSegments?.precSavedPct || 0) > 0.2" :style="'width:' + (loraResizeSizeSegments?.precSavedPct || 0) + '%'"></i>
+                  <i class="lrz-size-seg is-rank" x-show="(loraResizeSizeSegments?.rankSavedPct || 0) > 0.2" :style="'width:' + (loraResizeSizeSegments?.rankSavedPct || 0) + '%'"></i>
+                </div>
+                <div class="lrz-size-legend">
+                  <span><i class="lrz-swatch-accent"></i><span x-text="loraResizeT('sizeRetained') + ' ' + formatBytes(loraResizeSizeSegments?.retainedBytes)"></span></span>
+                  <span x-show="(loraResizeSizeSegments?.precSavedBytes || 0) > 1024"><i class="lrz-swatch-ok"></i><span x-text="loraResizeT('sizeSavedPrecision') + ' ' + formatBytes(loraResizeSizeSegments?.precSavedBytes)"></span></span>
+                  <span x-show="(loraResizeSizeSegments?.rankSavedBytes || 0) > 1024"><i class="lrz-swatch-old"></i><span x-text="loraResizeT('sizeSavedRank') + ' ' + formatBytes(loraResizeSizeSegments?.rankSavedBytes)"></span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Middle Row: 2-column side-by-side on wide (>=1260px), stacked full-width on narrow -->
+            <div class="lrz-mid-grid">
+              <!-- Chart A: Threshold / Rank Trade-off Curve (cached mount: zero DOM rebuild on preset click/drag) -->
+              <div class="lrz-chart-block">
+                <div class="lrz-chart-head">
+                  <div>
+                    <h3 x-text="loraResizeT('tradeoffTitle')"></h3>
+                    <p x-text="loraResizeT('tradeoffHint')"></p>
+                  </div>
+                </div>
+                <div class="lrz-chart-interactive lrz-tradeoff-interactive" tabindex="0"
+                     x-data="previewChart((data, progress) => loraResizeTradeoffSample(data, progress), el => loraResizeResetChartReadout(el, true))"
+                     x-effect="setChartData(loraResizeTradeoffSweep, 0); loraResizeSyncTradeoffReadout($el, loraResizeTradeoffMarker)"
+                     @pointerdown="loraResizeTradeoffPointerDown($event)"
+                     @pointermove="loraResizeTradeoffPointerMove($event); moveChart($event)"
+                     @pointerup="loraResizeTradeoffPointerUp()"
+                     @pointercancel="loraResizeTradeoffPointerUp()"
+                     @lostpointercapture="loraResizeTradeoffPointerUp()"
+                     @pointerleave="leaveChart(); loraResizeResetChartReadout($el, true)"
+                     @blur="leaveChart(); loraResizeResetChartReadout($el, true)"
+                     @keydown="keyChart($event); loraResizeTradeoffKeydown($event)">
+                  <div x-effect="if (loraResizeMountHtml($el, loraResizeTradeoffHtml())) $nextTick(() => loraResizeSyncTradeoffReadout($el.parentElement, loraResizeTradeoffMarker))"></div>
+                </div>
+              </div>
+
+              <!-- Module Group Breakdown Panel (live updates as user drags Chart A) -->
+              <div class="lrz-chart-block lrz-module-panel" x-show="loraResizeSimulation.moduleGroups?.length">
+                <div class="lrz-chart-head">
+                  <div>
+                    <h3 x-text="loraResizeT('moduleBreakdownTitle')"></h3>
+                    <p x-text="loraResizeT('moduleRowHint')"></p>
+                  </div>
+                </div>
+                <div class="lrz-module-table-wrap">
+                  <table class="lrz-layer-table lrz-module-table">
+                    <thead>
+                      <tr>
+                        <th x-text="loraResizeT('colGroup')"></th>
+                        <th class="num" x-text="loraResizeT('colLayersCount')"></th>
+                        <th class="num" x-text="loraResizeT('colRankChange')"></th>
+                        <th class="num" x-text="loraResizeT('avgFro')"></th>
+                        <th class="num" x-text="loraResizeT('minFro')"></th>
+                        <th class="num" x-text="loraResizeT('colSizeChange')"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="mg in loraResizeSimulation.moduleGroups" :key="mg.group">
+                        <tr tabindex="0"
+                            @click="loraResizeJumpToModule(mg.group)"
+                            @keydown.enter.prevent="loraResizeJumpToModule(mg.group)"
+                            @keydown.space.prevent="loraResizeJumpToModule(mg.group)">
+                          <td class="layer-group" :title="loraResizeGroupLabel(mg.group)" x-text="loraResizeGroupLabel(mg.group)"></td>
+                          <td class="num" x-text="mg.count"></td>
+                          <td class="num" x-text="mg.avgOldRank.toFixed(1) + ' → ' + mg.avgNewRank.toFixed(1)"></td>
+                          <td class="num" x-text="loraResizeFormatPct(mg.avgFro, 1)"></td>
+                          <td class="num" :class="{'tone-ok': mg.minFro !== null && mg.minFro >= 0.95, 'tone-warn': mg.minFro !== null && mg.minFro >= 0.85 && mg.minFro < 0.95, 'tone-danger': mg.minFro !== null && mg.minFro < 0.85}" x-text="loraResizeFormatPct(mg.minFro, 1)"></td>
+                          <td class="num" x-text="formatBytes(mg.oldBytes) + ' → ' + formatBytes(mg.newBytes)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bottom Row: Full-width Chart B (Per-Layer Distribution Panorama) -->
+            <div class="lrz-chart-block">
+              <div class="lrz-chart-head">
+                <div>
+                  <h3 x-text="loraResizeT('distributionTitle')"></h3>
+                  <p x-text="loraResizeT(loraResizeDistView === 'fro' ? 'distributionFroHint' : 'distributionHint')"></p>
+                </div>
+                <div class="lrz-chart-tools">
+                  <div class="m-segmented" role="group" :aria-label="loraResizeT('distViewMode')">
+                    <button type="button" class="m-segmented-btn" :class="{active: loraResizeDistView === 'rank'}" :aria-pressed="String(loraResizeDistView === 'rank')" @click="loraResizeDistView = 'rank'" x-text="loraResizeT('distViewRank')"></button>
+                    <button type="button" class="m-segmented-btn" :class="{active: loraResizeDistView === 'fro'}" :aria-pressed="String(loraResizeDistView === 'fro')" @click="loraResizeDistView = 'fro'" x-text="loraResizeT('distViewFro')"></button>
+                  </div>
+                  <div class="anima-select lrz-compact-select"
+                       x-data="animaSelect(() => loraResizeDistSortConfig(), loraResizeDistSort)"
+                       x-effect="value = loraResizeDistSort"
+                       @click.outside="close()"
+                       @anima-select-change="loraResizeDistSort = $event.detail.value">
+                    <button type="button" class="anima-select-trigger" :class="{focused: open}" :aria-label="loraResizeT('sortLabel')" @click="toggle($event)">
+                      <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                      <svg class="anima-select-chevron" :class="{open: open}" aria-hidden="true"><use href="#ti-chevron"></use></svg>
+                    </button>
+                    <template x-if="open" x-workspace-part="select-menu"></template>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lrz-dist-readout" role="status">
+                <template x-if="loraResizeDistHover">
+                  <div class="lrz-dist-readout-row">
+                    <strong x-text="loraResizeDistHover.shortName" :title="loraResizeDistHover.name"></strong>
+                    <span x-text="loraResizeGroupLabel(loraResizeDistHover.moduleGroup, true)"></span>
+                    <span x-text="'r' + loraResizeDistHover.oldRank + ' → r' + loraResizeDistHover.newRank"></span>
+                    <span x-text="loraResizeT('colFro') + ' ' + loraResizeFormatPct(loraResizeDistHover.froRetained, 2)"></span>
+                  </div>
+                </template>
+                <template x-if="!loraResizeDistHover">
+                  <span class="lrz-dist-placeholder" x-text="loraResizeT('distHoverHint')"></span>
+                </template>
+              </div>
+
+              <div class="lrz-dist-host"
+                   @mousemove="loraResizeDistMouseMove($event)"
+                   @mouseleave="loraResizeDistHover = null"
+                   @click="loraResizeDistClick($event)"
+                   x-effect="loraResizeMountHtml($el, loraResizeDistributionHtml())"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+
+  <!-- Tab 3: Per-Layer Diagnostics (Lazy-mounted when active) -->
+  <section x-show="loraResizeTab === 'layers'" role="tabpanel" id="lrz-panel-layers" aria-labelledby="lrz-tab-layers" class="lrz-layers-panel" x-cloak>
+    <div class="dashboard-empty" x-show="!loraResizeAnalysis" role="status">
+      <p x-text="loraResizeT('analysisEmpty')"></p>
+      <button type="button" class="btn btn-primary btn-sm" :disabled="loraResizeBusy || loraResizeRunning || !loraResizeSettings.model || loraResizeInspect?.total_layers === 0" @click="loraResizeAnalyze()" x-text="loraResizeT('analyzeSvd')"></button>
+    </div>
+
+    <template x-if="loraResizeTab === 'layers' && loraResizeAnalysis && loraResizeSimulation">
+      <div class="lrz-layers-shell">
+        <div class="lrz-layers-param-bar">
+          <div class="lrz-core-params" x-workspace-part="lrz-core-params"></div>
+          <div class="lrz-inline-param-stat">
+            <span x-text="formatBytes(loraResizeSimulation.estimatedSizeBytes)"></span>
+            <span x-text="loraResizeT('avgFro') + ' ' + loraResizeFormatPct(loraResizeSimulation.avgFroRetained, 1)"></span>
+          </div>
+        </div>
+
+        <div class="tool-single-layout lrz-layers-layout" :style="'--tool-split-left:' + loraResizeSplitWidth + '%'">
+          <div class="tool-single-main lrz-layers-main">
+            <div class="lrz-table-toolbar">
+              <div class="m-output-search lrz-layer-search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="search" x-model="loraResizeLayerSearch" :placeholder="loraResizeT('searchLayersPlaceholder')" :aria-label="loraResizeT('searchLayersPlaceholder')">
+              </div>
+              <div class="anima-select lrz-compact-select"
+                   x-data="animaSelect(() => loraResizeGroupFilterConfig(), loraResizeLayerGroup)"
+                   x-effect="value = loraResizeLayerGroup"
+                   @click.outside="close()"
+                   @anima-select-change="loraResizeLayerGroup = $event.detail.value">
+                <button type="button" class="anima-select-trigger" :class="{focused: open}" :aria-label="loraResizeT('groupFilter')" @click="toggle($event)">
+                  <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                  <svg class="anima-select-chevron" :class="{open: open}" aria-hidden="true"><use href="#ti-chevron"></use></svg>
+                </button>
+                <template x-if="open" x-workspace-part="select-menu"></template>
+              </div>
+              <span class="lrz-table-count" x-text="loraResizeFilteredLayers.length + ' / ' + loraResizeSimulation.totalLayers"></span>
+            </div>
+
+            <div class="lrz-table-wrap">
+              <table class="lrz-layer-table">
+                <thead>
+                  <tr>
+                    <th :aria-sort="loraResizeAriaSort('name')"><button type="button" class="lrz-sort-btn" @click="loraResizeToggleLayerSort('name')"><span x-text="loraResizeT('colLayer')"></span><em x-text="loraResizeSortArrow('name')"></em></button></th>
+                    <th :aria-sort="loraResizeAriaSort('group')"><button type="button" class="lrz-sort-btn" @click="loraResizeToggleLayerSort('group')"><span x-text="loraResizeT('colGroup')"></span><em x-text="loraResizeSortArrow('group')"></em></button></th>
+                    <th class="num" :aria-sort="loraResizeAriaSort('newRank')"><button type="button" class="lrz-sort-btn" @click="loraResizeToggleLayerSort('newRank')"><span x-text="loraResizeT('colRankChange')"></span><em x-text="loraResizeSortArrow('newRank')"></em></button></th>
+                    <th class="num" :aria-sort="loraResizeAriaSort('fro')"><button type="button" class="lrz-sort-btn" @click="loraResizeToggleLayerSort('fro')"><span x-text="loraResizeT('colFro')"></span><em x-text="loraResizeSortArrow('fro')"></em></button></th>
+                    <th class="num" :aria-sort="loraResizeAriaSort('bytes')"><button type="button" class="lrz-sort-btn" @click="loraResizeToggleLayerSort('bytes')"><span x-text="loraResizeT('colSize')"></span><em x-text="loraResizeSortArrow('bytes')"></em></button></th>
+                    <th class="status" x-text="loraResizeT('colStatus')"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="layer in loraResizeFilteredLayers" :key="layer.name">
+                    <tr tabindex="0"
+                        :class="{selected: loraResizeSelectedLayer?.name === layer.name}"
+                        @click="loraResizeSelectedLayerName = layer.name; loraResizeSpectrumPicked = null"
+                        @keydown.enter.prevent="loraResizeSelectedLayerName = layer.name; loraResizeSpectrumPicked = null"
+                        @keydown.space.prevent="loraResizeSelectedLayerName = layer.name; loraResizeSpectrumPicked = null">
+                      <td class="layer-name" :title="layer.name" x-text="layer.shortName"></td>
+                      <td class="layer-group" x-text="loraResizeGroupLabel(layer.moduleGroup, true)"></td>
+                      <td class="num">
+                        <div class="lrz-rank-cell">
+                          <span x-text="layer.oldRank + ' → ' + layer.newRank"></span>
+                          <i class="lrz-rank-bar"><b :style="'width:' + Math.min(100, Math.round((layer.newRank / Math.max(1, layer.oldRank)) * 100)) + '%'"></b></i>
+                        </div>
+                      </td>
+                      <td class="num" :class="{'tone-ok': layer.froRetained !== null && layer.froRetained >= 0.95, 'tone-warn': layer.froRetained !== null && layer.froRetained >= 0.85 && layer.froRetained < 0.95, 'tone-danger': layer.froRetained !== null && layer.froRetained < 0.85}" x-text="loraResizeFormatPct(layer.froRetained, 1)"></td>
+                      <td class="num" x-text="formatBytes(layer.newBytes)"></td>
+                      <td class="status">
+                        <span class="m-badge m-badge-danger" x-show="layer.zeroFallback" x-text="loraResizeT('statusZero')"></span>
+                        <span class="m-badge lrz-badge-warn" x-show="!layer.zeroFallback && layer.capped" x-text="loraResizeT('statusCapped')"></span>
+                        <span class="m-badge m-badge-danger" x-show="!layer.zeroFallback && !layer.capped && layer.froRetained !== null && layer.froRetained < 0.85" x-text="loraResizeT('statusLowFro')"></span>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="tool-divider" x-data="toolSplitDivider(() => loraResizeSplitWidth, v => loraResizeSetSplitWidth(v))"
+               :class="{dragging}" role="separator" aria-orientation="vertical"
+               aria-valuemin="30" aria-valuemax="70" :aria-valuenow="splitWidth" :aria-label="loraResizeT('resizePanels')" tabindex="0"
+               @pointerdown.prevent="startSplit($event)"
+               @pointermove="moveSplit($event)"
+               @pointerup="stopSplit()"
+               @pointercancel="stopSplit()"
+               @lostpointercapture="stopSplit()"
+               @keydown="keySplit($event)"></div>
+
+          <aside class="tool-single-sidebar">
+            <template x-if="loraResizeSelectedLayer">
+              <div class="lrz-spectrum-content">
+                <div class="lrz-layer-detail-head">
+                  <div class="lrz-layer-title-row">
+                    <h2 :title="loraResizeSelectedLayer.name" x-text="loraResizeSelectedLayer.shortName"></h2>
+                    <button type="button" class="btn btn-ghost btn-sm" @click="loraResizeCopyText(loraResizeSelectedLayer.name)" x-text="t('common.copy')"></button>
+                  </div>
+                  <div class="lrz-layer-meta">
+                    <span x-text="loraResizeGroupLabel(loraResizeSelectedLayer.moduleGroup)"></span>
+                    <span x-text="loraResizeSelectedLayer.kind === 'conv2d' ? ('Conv2d ' + loraResizeSelectedLayer.inDim + '×' + loraResizeSelectedLayer.outDim + ' k=' + loraResizeSelectedLayer.kernelSize) : ('Linear ' + loraResizeSelectedLayer.inDim + '×' + loraResizeSelectedLayer.outDim)"></span>
+                    <span x-text="loraResizeT('alphaChange').replace('{old}', loraResizeSelectedLayer.oldAlpha.toFixed(2)).replace('{new}', loraResizeSelectedLayer.newAlpha.toFixed(2))"></span>
+                    <span x-text="formatBytes(loraResizeSelectedLayer.oldBytes) + ' → ' + formatBytes(loraResizeSelectedLayer.newBytes)"></span>
+                  </div>
+                </div>
+
+                <div class="tool-source-summary">
+                  <span>
+                    <strong x-text="loraResizeSelectedLayer.oldRank + ' → ' + loraResizeSelectedLayer.newRank"></strong>
+                    <small x-text="loraResizeT('rankChange')"></small>
+                  </span>
+                  <span>
+                    <strong x-text="loraResizeFormatPct(loraResizeSelectedLayer.froRetained, 2)"></strong>
+                    <small x-text="loraResizeT('colFro')"></small>
+                  </span>
+                  <span>
+                    <strong x-text="loraResizeFormatPct(loraResizeSelectedLayer.sumRetained, 2)"></strong>
+                    <small x-text="loraResizeT('sumRetained')"></small>
+                  </span>
+                </div>
+
+                <div class="lrz-spectrum-head">
+                  <h3 x-text="loraResizeT('spectrumTitle')"></h3>
+                  <div class="m-segmented" role="group" :aria-label="loraResizeT('scaleMode')">
+                    <button type="button" class="m-segmented-btn" :class="{active: !loraResizeSpectrumLog}" :aria-pressed="String(!loraResizeSpectrumLog)" @click="loraResizeSpectrumLog = false" x-text="loraResizeT('scaleLinear')"></button>
+                    <button type="button" class="m-segmented-btn" :class="{active: loraResizeSpectrumLog}" :aria-pressed="String(loraResizeSpectrumLog)" @click="loraResizeSpectrumLog = true" x-text="loraResizeT('scaleLog')"></button>
+                  </div>
+                </div>
+
+                <div class="lrz-chart-interactive" tabindex="0"
+                     x-data="previewChart((data, progress) => loraResizeSpectrumSample(data, progress), el => loraResizeResetChartReadout(el))"
+                     x-effect="setChartData(loraResizeSpectrumData, 0)"
+                     @pointermove="moveChart($event)"
+                     @pointerleave="leaveChart(); loraResizeResetChartReadout($el)"
+                     @blur="leaveChart(); loraResizeResetChartReadout($el)"
+                     @keydown="keyChart($event)"
+                     @click="loraResizeSpectrumClick($event)">
+                  <div x-effect="loraResizeMountHtml($el, loraResizeSpectrumHtml())"></div>
+                </div>
+
+                <div class="lrz-spectrum-pick-bar" x-show="loraResizeSpectrumPicked" x-cloak>
+                  <span x-text="loraResizeT('spectrumPickedHint').replace('{rank}', loraResizeSpectrumPicked?.index || 1).replace('{fro}', loraResizeFormatPct(loraResizeSpectrumPicked?.fro, 2))"></span>
+                  <button type="button" class="btn btn-secondary btn-sm" @click="loraResizeApplySpectrumPicked()" x-text="loraResizeT('spectrumApplyFro')"></button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="loraResizeSpectrumPicked = null" x-text="t('common.close')"></button>
+                </div>
+                <p class="lrz-spectrum-tip" x-show="!loraResizeSpectrumPicked" x-text="loraResizeT(loraResizeSettings.dynamic_method === 'fixed' ? 'spectrumClickFixedHint' : 'spectrumClickDynamicHint')"></p>
+              </div>
+            </template>
+          </aside>
+        </div>
+      </div>
+    </template>
+  </section>
+</div>

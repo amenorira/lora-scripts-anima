@@ -14,7 +14,7 @@ def flatten_to_white(image: Image.Image) -> Image.Image:
     """任意模式 → 白底 RGB。RGBA/LA 的 alpha 通道作掩码贴到白底上。"""
     if image.mode == "RGB":
         return image
-    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
         rgba = image.convert("RGBA")
         try:
             canvas = Image.new("RGB", rgba.size, (255, 255, 255))

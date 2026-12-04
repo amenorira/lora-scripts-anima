@@ -22,9 +22,7 @@ from backend.training.config.musubi_krea2 import (
 )
 from backend.training.execution.preparation import training_error as _training_error
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
-from backend.training.config.training_config import (
-    TRAINING_CONFIG_NAME, build_training_config, write_training_config,
-)
+from backend.training.config.training_config import build_training_config
 
 
 def _krea2_error(errors: list[str], error_code: str = "krea2PreflightFailed"):
@@ -50,35 +48,15 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
         code = "krea2CacheRequired" if not preflight["cache"]["ready"] else "krea2PreflightFailed"
         return _krea2_error(preflight["errors"], code)
 
-    output_name = config.get("output_name", "krea2_lora")
-    safe_name = run_files.safe_output_name(str(output_name))
-    run_dir_name = f"{safe_name}_{timestamp}_{reserved_task.task_id[:12]}"
     is_resume = bool(str(config.get("resume") or "").strip())
-    requested_output_dir = str(snapshot_form.get("output_dir") or config.get("output_dir") or "./output").strip()
-    output_dir_root = _constants.OUTPUT_DIR
-    try:
-        output_base_path = await _settled_to_thread(resolve_training_path, requested_output_dir)
-    except (OSError, ValueError) as exc:
-        return _training_error(
-            message=f"Invalid output path / 输出路径无效: {exc}",
-            code="invalidOutputPath", params={"path": requested_output_dir}, details=str(exc),
-        )
-
-    internal_run_dir = (output_dir_root / run_dir_name).resolve()
-    artifact_run_dir = output_base_path / run_dir_name
-    try:
-        await _settled_to_thread(
-            run_files.prepare_run_directories, artifact_run_dir, internal_run_dir,
-            owned=reserved_task.owned_run_paths,
-        )
-    except OSError as exc:
-        return _training_error(
-            message=f"Output directory is unavailable or not writable / 输出目录不可用或无法写入: {exc}",
-            data={"outputPath": str(artifact_run_dir)}, code="outputDirectoryUnavailable",
-            params={"path": str(artifact_run_dir)}, details=str(exc),
-        )
-
-    config["output_dir"] = str(artifact_run_dir)
+    paths, error = await reserved_task.resolve_run_paths(config, snapshot_form, timestamp, "krea2_lora")
+    if error is not None:
+        return error
+    error = await paths.create(reserved_task.owned_run_paths)
+    if error is not None:
+        return error
+    internal_run_dir = paths.internal
+    config["output_dir"] = str(paths.artifacts)
     config["logging_dir"] = str(internal_run_dir / "log")
     dataset_config = build_krea2_dataset_config(config, preflight["dataset_groups"])
     dataset_config_file = internal_run_dir / "dataset.toml"
@@ -88,7 +66,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
     train_config = build_krea2_train_config(
         config,
         dataset_config_file,
-        artifact_run_dir,
+        paths.artifacts,
         internal_run_dir / "log",
         sample_prompts_file,
     )
@@ -102,11 +80,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
         )
         network_env["LYCORIS_KERNEL_BACKEND"] = kernel
 
-    autosave_dir = _constants.AUTOSAVE_DIR
-    autosave_dir.mkdir(parents=True, exist_ok=True)
-    run_files.cleanup_autosave(str(autosave_dir), keep=50)
-    toml_file = autosave_dir / f"{timestamp}_{reserved_task.task_id[:12]}-krea2.toml"
-    reserved_task.owned_autosave = toml_file
+    toml_file = reserved_task.reserve_autosave(timestamp, "-krea2")
     train_toml = toml_writer.dumps(train_config)
     dataset_toml = toml_writer.dumps(dataset_config)
     training_document = build_training_config(
@@ -114,10 +88,8 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
         profile_id=KREA2_PROFILE_ID,
     )
 
-    def _write_configs():
-        toml_file.write_text(train_toml, encoding="utf-8")
-        (internal_run_dir / "config.toml").write_text(train_toml, encoding="utf-8")
-        write_training_config(internal_run_dir / TRAINING_CONFIG_NAME, training_document)
+    def _write_run_files():
+        paths.write_configs(toml_file, train_toml, training_document)
         dataset_config_file.write_text(dataset_toml, encoding="utf-8")
         if network_preset is not None:
             (internal_run_dir / KREA2_PRESET_FILENAME).write_text(toml_writer.dumps(network_preset), encoding="utf-8")
@@ -127,10 +99,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
             prompts = prompts.replace("\r\n", "\n").replace("\r", "\n").rstrip()
             sample_prompts_file.write_text(prompts + "\n", encoding="utf-8")
 
-    def _write_run_files():
-        _write_configs()
-        run_files.write_run_info(str(internal_run_dir), config, KREA2_PROFILE_ID, timestamp, is_resume)
-        write_output_dir_reference(str(internal_run_dir), str(artifact_run_dir))
+        paths.write_metadata(config, KREA2_PROFILE_ID, timestamp, is_resume)
 
     await _settled_to_thread(_write_run_files)
 
@@ -140,8 +109,8 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
         gpu_ids,
         2,
         run_dir=str(internal_run_dir),
-        artifact_dir=str(artifact_run_dir),
-        output_base_dir=requested_output_dir,
+        artifact_dir=str(paths.artifacts),
+        output_base_dir=paths.requested,
         preview_enabled=sample_prompts_file is not None,
         engine_id="musubi_tuner",
         extra_env={**training_metrics_environment(config), **network_env},
@@ -251,6 +220,8 @@ async def prepare_cache(config: dict, reserved_task):
         engine_id="musubi_tuner",
         config_argument=None,
         use_accelerate=False,
+        # Cache workers inherit the log lock but never sample or write TensorBoard events.
+        extra_env={"ANIMA_SAMPLE_METADATA": "0", "ANIMA_TENSORBOARD_DIR": "", "ANIMA_PREVIEW_LORAS_CONFIG": ""},
         run_metadata={
             "profile_id": KREA2_PROFILE_ID,
             "operation": "krea2_cache",

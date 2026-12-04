@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 from typing import Any
 
-_IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".webp", ".avif"}
+from backend.utils.image_formats import training_image_suffixes
 
 
 class Krea2ResolutionError(ValueError):
@@ -55,12 +54,7 @@ def image_files(
     excluded = resolve_training_path(raw_cache) if raw_cache else None
     if excluded is not None and root.resolve().is_relative_to(excluded):
         return []
-    extensions = set(_IMAGE_EXTENSIONS)
-    if any(importlib.util.find_spec(name) is not None for name in ("jxlpy", "pillow_jxl")):
-        extensions.add(".jxl")
-    norm_exts = tuple(dict.fromkeys(
-        os.path.normcase(ext) for ext in (extensions | {ext.upper() for ext in extensions})
-    ))
+    norm_exts = training_image_suffixes(builtin_avif=True)
     norm_caption_ext = os.path.normcase(caption_extension)
     paths: list[Path] = []
     stack = [root]

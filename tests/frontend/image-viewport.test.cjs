@@ -30,6 +30,18 @@ test('sidebar wheel zoom anchors the pointer and dragging releases capture when 
   view.destroy(); assert.equal(captures.size, 0); assert.equal(view.panning, false);
 });
 
+test('tagger permits free panning and a source change releases capture and restores fit', () => {
+  const {event, captures} = fixture();
+  const view = window.AnimaImageViewport.create(undefined, {freePan: true});
+  view.setScale(1.15, event);
+  view.startPan(event);
+  view.movePan({...event, clientX: 2350});
+  assert.equal(view.x, 1985);
+  view.reset(false);
+  assert.equal(captures.size, 0);
+  assert.deepEqual(view.view(), {scale: 1, x: 0, y: 0});
+});
+
 test('sidebar reset interpolates scale and pan together instead of jumping to fit', () => withAnimationFrames(({tick, frames}) => {
   const {view} = fixture(); view.apply({scale: 3, x: 120, y: -80});
   view.reset();

@@ -18,17 +18,9 @@ window.taggerMixin = {
   taggerCategoryState: {},
   taggerFilmstripCollapsed: false,
   taggerLogsOpen: false,
-  taggerPreviewScale: 1,
-  taggerPreviewX: 0,
-  taggerPreviewY: 0,
-  taggerPreviewPanning: false,
-  taggerPreviewPointerId: null,
-  taggerPreviewPanStartX: 0,
-  taggerPreviewPanStartY: 0,
+  taggerViewport: window.AnimaImageViewport.create(undefined, { freePan: true }),
   taggerDragOver: false,
   taggerSingleLeftWidth: 55,
-  taggerSingleResizing: false,
-  _taggerResizePointer: null,
   taggerSettings: {
     preset: 'balanced',
     conflict: 'ignore',
@@ -148,7 +140,7 @@ window.taggerMixin = {
     this.stopCaptionWorkspace?.();
     this.tagDictionaryCleanup();
     this.realtimeUnsubscribe('hardware');
-    this.stopTaggerSingleResize();
+    this.taggerViewport.stopPan();
     // Source states retain their upload URLs until replaced or cleared.
     clearTimeout(this._taggerSourceScanTimer);
     this._taggerSourceScanVersion = Number(this._taggerSourceScanVersion || 0) + 1;
@@ -485,85 +477,10 @@ window.taggerMixin = {
     return window.animaUrl(url);
   },
 
-  taggerPreviewTransform() {
-    return `transform: translate3d(${this.taggerPreviewX}px, ${this.taggerPreviewY}px, 0) scale(${this.taggerPreviewScale})`;
-  },
-
-  resetTaggerPreview() {
-    this.taggerPreviewScale = 1;
-    this.taggerPreviewX = 0;
-    this.taggerPreviewY = 0;
-    this.taggerPreviewPanning = false;
-    this.taggerPreviewPointerId = null;
-  },
-
   zoomTaggerPreview(event) {
     if (!this.taggerSource) return;
-    const current = Number(this.taggerPreviewScale) || 1;
     const factor = event.deltaY < 0 ? 1.15 : (1 / 1.15);
-    const next = Math.min(8, Math.max(1, Number((current * factor).toFixed(3))));
-    if (next === current) return;
-    if (next === 1) {
-      this.resetTaggerPreview();
-      return;
-    }
-    const rect = event.currentTarget.getBoundingClientRect();
-    const cursorX = event.clientX - (rect.left + rect.width / 2);
-    const cursorY = event.clientY - (rect.top + rect.height / 2);
-    const ratio = next / current;
-    this.taggerPreviewX = cursorX - ratio * (cursorX - this.taggerPreviewX);
-    this.taggerPreviewY = cursorY - ratio * (cursorY - this.taggerPreviewY);
-    this.taggerPreviewScale = next;
-  },
-
-  startTaggerPreviewPan(event) {
-    if (event.button !== 0 || this.taggerPreviewScale <= 1) return;
-    this.taggerPreviewPanning = true;
-    this.taggerPreviewPointerId = event.pointerId;
-    this.taggerPreviewPanStartX = event.clientX - this.taggerPreviewX;
-    this.taggerPreviewPanStartY = event.clientY - this.taggerPreviewY;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  },
-
-  moveTaggerPreviewPan(event) {
-    if (!this.taggerPreviewPanning || event.pointerId !== this.taggerPreviewPointerId) return;
-    this.taggerPreviewX = event.clientX - this.taggerPreviewPanStartX;
-    this.taggerPreviewY = event.clientY - this.taggerPreviewPanStartY;
-  },
-
-  stopTaggerPreviewPan(event) {
-    if (!this.taggerPreviewPanning || (event && event.pointerId !== this.taggerPreviewPointerId)) return;
-    event?.currentTarget?.releasePointerCapture?.(this.taggerPreviewPointerId);
-    this.taggerPreviewPanning = false;
-    this.taggerPreviewPointerId = null;
-  },
-
-  startTaggerSingleResize(event) {
-    if (event.button !== 0 || this.taggerSingleResizing) return;
-    const divider = event.currentTarget;
-    divider.focus();
-    divider.setPointerCapture(event.pointerId);
-    this._taggerResizePointer = event.pointerId;
-    this.taggerSingleResizing = true;
-    document.body.classList.add('tool-divider-dragging');
-  },
-
-  resizeTaggerSingleLayout(event) {
-    if (!this.taggerSingleResizing || event.pointerId !== this._taggerResizePointer) return;
-    const {left, width} = event.currentTarget.closest('.tool-single-layout').getBoundingClientRect();
-    if (width) this.setTaggerSingleWidth(Math.round((event.clientX - left) / width * 1000) / 10);
-  },
-
-  setTaggerSingleWidth(percent) {
-    this.taggerSingleLeftWidth = Math.min(70, Math.max(30, percent));
-  },
-
-  stopTaggerSingleResize(event) {
-    if (event && event.pointerId !== this._taggerResizePointer) return;
-    this._taggerResizePointer = null;
-    this.taggerSingleResizing = false;
-    document.body.classList.remove('tool-divider-dragging');
+    this.taggerViewport.setScale(Number((this.taggerViewport.scale * factor).toFixed(3)), event);
   },
 
   selectTaggerItem(item) {
@@ -706,19 +623,13 @@ window.taggerMixin = {
     if (!category) return;
     const text = category.visibleTags.map(tag => this.formatTaggerOutputName(tag[0])).join(', ');
     if (!text) return;
-    try {
-      await window.copyToClipboard(text);
-      this.toast(this.t('tagger.copied'));
-    } catch (_) { this.toast(this.t('common.failed'), 'error'); }
+    return this.copyWithToast(text, 'tagger.copied');
   },
 
 
   async copyTaggerResult() {
     if (!this.taggerResultText) return;
-    try {
-      await window.copyToClipboard(this.taggerResultText);
-      this.toast(this.t('tagger.copied'));
-    } catch (_) { this.toast(this.t('common.failed'), 'error'); }
+    return this.copyWithToast(this.taggerResultText, 'tagger.copied');
   },
 
   openTaggerDatasetInEditor() {

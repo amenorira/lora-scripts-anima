@@ -90,55 +90,6 @@ function _teInputText(raw) {
   return (raw || '').replace(/\r\n|\r/g, '\n');
 }
 
-function _teGetSuggestCoords(inputEl) {
-  var rect = inputEl.getBoundingClientRect();
-  var viewportWidth = window.innerWidth || document.documentElement.clientWidth;
-  var viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-  var margin = 8;
-  var gap = 4;
-  // 词典条目是"名称 + 中文 + 别名"的多行块，比纯标签列表高，宽度也要给够
-  var width = Math.min(Math.max(rect.width, 240), Math.max(0, viewportWidth - margin * 2));
-  var maxLeft = Math.max(margin, viewportWidth - width - margin);
-  var left = Math.min(Math.max(rect.left, margin), maxLeft);
-  var above = Math.max(0, rect.top - gap - margin);
-  var below = Math.max(0, viewportHeight - rect.bottom - gap - margin);
-  var openAbove = above >= below;
-  return {
-    left: Math.round(left) + 'px',
-    top: openAbove ? 'auto' : Math.round(rect.bottom + gap) + 'px',
-    bottom: openAbove ? Math.round(viewportHeight - rect.top + gap) + 'px' : 'auto',
-    width: Math.round(width) + 'px',
-    maxHeight: Math.floor(Math.min(300, openAbove ? above : below)) + 'px'
-  };
-}
-
-function _teGetCurrentToken(val, pos) {
-  if (!val) return '';
-  var before = val.substring(0, pos);
-  var after = val.substring(pos);
-  var startIdx = before.lastIndexOf(',');
-  startIdx = startIdx === -1 ? 0 : startIdx + 1;
-  var endIdx = after.indexOf(',');
-  var tokenEnd = endIdx === -1 ? val.length : pos + endIdx;
-  return val.substring(startIdx, tokenEnd).trim();
-}
-
-function _teReplaceToken(val, pos, suggestion) {
-  var before = val.substring(0, pos);
-  var after = val.substring(pos);
-  var startIdx = before.lastIndexOf(',');
-  startIdx = startIdx === -1 ? 0 : startIdx + 1;
-  var endIdx = after.indexOf(',');
-  var tokenEnd = endIdx === -1 ? val.length : pos + endIdx;
-
-  var prefix = val.substring(0, startIdx);
-  var suffix = val.substring(tokenEnd);
-  var inserted = prefix + (prefix.trim() ? ' ' : '') + suggestion;
-  return suffix
-    ? { text: inserted + suffix, caretPos: inserted.length }
-    : { text: inserted + ', ', caretPos: inserted.length + 2 };
-}
-
 window.tagEditorMixin = {
   // ===== Core State =====
   tagEditorDir: '',
@@ -673,13 +624,13 @@ window.tagEditorMixin = {
         this.tagEditorLightboxNav(1);
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        this.tagEditorSetLightboxScale(this.tagEditorLightboxScale * 1.18);
+        this.tagEditorViewport.zoomBy(1.18);
       } else if (e.key === '-') {
         e.preventDefault();
-        this.tagEditorSetLightboxScale(this.tagEditorLightboxScale / 1.18);
+        this.tagEditorViewport.zoomBy(1 / 1.18);
       } else if (e.key === '0') {
         e.preventDefault();
-        this.tagEditorResetLightbox();
+        this.tagEditorViewport.reset(false);
       }
       return;
     }

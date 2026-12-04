@@ -1,10 +1,13 @@
 import asyncio
+from pathlib import Path
+import tempfile
 import unittest
 
 import toml
 
 from backend.server.models import TrainingTomlParseRequest
 from backend.server.routes.training import parse_training_toml
+from backend.training.execution.supervisor import _read_run_meta
 
 
 class TrainingTomlParseTests(unittest.TestCase):
@@ -24,6 +27,22 @@ class TrainingTomlParseTests(unittest.TestCase):
             "yaml-v1": dump_training_config({**document, "schema_version": 1, "form": form}),
             "yaml-v2": dump_training_config({**document, "schema_version": 2, "parameters": {"preview": preview}}),
         }
+
+    def test_run_summary_and_import_preserve_quoted_paths_and_comments(self):
+        content = "\ufeffoutput_name = \"demo#1\" # comment\npretrained_model_name_or_path = 'C:\\models\\a#b.safetensors'\nmax_train_steps = 1_000\n"
+        result = self._parse(content)
+        self.assertEqual(result.status, "success", result.message)
+        self.assertEqual(result.data["data"]["output_name"], "demo#1")
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            config.write_text(content, encoding="utf-8")
+            meta = _read_run_meta(config.parent, "anima_train.py")
+            self.assertEqual((meta["output_name"], meta["model"], meta["total_steps"]),
+                             ("demo#1", "a#b.safetensors", "1000"))
+            config.write_text("dit = 'models/krea#1.safetensors'", encoding="utf-8")
+            self.assertEqual(_read_run_meta(config.parent, "krea2.py")["model"], "krea#1.safetensors")
+            config.write_text('output_name = "unfinished', encoding="utf-8")
+            self.assertEqual(_read_run_meta(config.parent, "anima_train.py")["output_name"], "")
 
     def test_preview_fields_share_normalization_across_native_and_yaml_imports(self):
         cases = [

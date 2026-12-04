@@ -1509,18 +1509,20 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .hist-artifact { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; word-break: break-all; }
 .hist-artifact.is-offline { color: color-mix(in srgb, var(--danger) 72%, var(--text-secondary)); }
 .history-artifact-offline { border-color: color-mix(in srgb, var(--danger) 24%, var(--border-default)); }
-.hist-actions { display: flex; gap: 6px; margin: auto -18px -18px; padding: 12px; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-surface-raised) 42%, transparent); cursor: default; }
-.hist-action { min-height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font: 550 12px var(--font-sans); cursor: pointer; transition: color var(--duration-fast), border-color var(--duration-fast), background-color var(--duration-fast); }
-.hist-action:hover { color: var(--text-primary); background: var(--hover-overlay); }
+.hist-actions { display: flex; gap: 4px; margin: auto -18px -18px; padding: 10px 12px; flex-wrap: nowrap; align-items: center; border-top: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-surface-raised) 42%, transparent); cursor: default; }
+.hist-action { min-height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font: 550 12px var(--font-sans); white-space: nowrap; flex-shrink: 0; cursor: pointer; transition: color var(--duration-fast), border-color var(--duration-fast), background-color var(--duration-fast); }
+.hist-action:not(:disabled):hover { color: var(--text-primary); background: var(--hover-overlay); }
 .hist-action-primary { color: color-mix(in srgb, var(--accent) 78%, var(--text-primary)); border-color: color-mix(in srgb, var(--accent) 24%, var(--border-default)); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hist-action-primary:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-default)); background: var(--accent-soft); }
+.hist-action-primary:not(:disabled):hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-default)); background: var(--accent-soft); }
 .hist-action-secondary { color: var(--text-secondary); }
-.hist-icon-actions { display: inline-flex; flex: 0 0 auto; gap: 10px; margin-left: auto; }
+.hist-action-reuse { flex: 0 1 auto; min-width: 52px; }
+.hist-action-label { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; --loop-marquee-gutter-left: 5px; --loop-marquee-gutter-right: 5px; }
+.hist-icon-actions { display: inline-flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
 .hist-action-icon { width: 32px; padding: 0; color: var(--text-secondary); border-color: var(--border-default); }
 .hist-action-icon svg { display: block; }
 .hist-action:disabled { opacity: 0.38; cursor: not-allowed; }
-.hist-action:disabled:hover { color: var(--text-tertiary); border-color: var(--border-default); background: transparent; }
-.hist-delete:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 34%, var(--border-default)); background: var(--danger-soft); }
+.hist-action:disabled .loop-marquee-track { animation: none !important; }
+.hist-delete:not(:disabled):hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 34%, var(--border-default)); background: var(--danger-soft); }
 .hist-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ── 配置快照弹窗内容 ── */
@@ -1549,8 +1551,7 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .snapshot-state { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-secondary); }
 .snapshot-state p { margin: 0; text-align: center; line-height: 1.6; }
 .snapshot-state-error p { color: var(--danger); }
-.snapshot-spinner { width: 24px; height: 24px; border: 2px solid var(--border-input); border-top-color: var(--accent); border-radius: 50%; animation: snapshot-spin .8s linear infinite; }
-@keyframes snapshot-spin { to { transform: rotate(360deg); } }
+.snapshot-spinner { width: 24px; height: 24px; border: 2px solid var(--border-input); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .snapshot-spinner { animation: none; } }
 .snapshot-overview { margin-bottom: 20px; }
 .snapshot-sources, .snapshot-params { display: grid; margin: 0; }

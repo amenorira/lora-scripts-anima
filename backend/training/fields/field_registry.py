@@ -165,6 +165,8 @@ ADALN_INCLUDE_MODULES = (
     "networks.lokr",
 )
 ADALN_INCLUDE_PATTERN = r".*(adaln_modulation_cross_attn|adaln_modulation_mlp|adaln_modulation_self_attn).*"
+LYCORIS_ANIMA_BASE_EXCLUDES = (r"^x_embedder\.", r"^t_embedder\.", r"^final_layer\.")
+LYCORIS_ANIMA_DEFAULT_EXCLUDES = (*LYCORIS_ANIMA_BASE_EXCLUDES, r".*_modulation.*")
 
 
 def loraplus_applies(network_module: str | None, lycoris_algo: str | None = None) -> bool:
@@ -937,6 +939,11 @@ def _to_camel(field: dict) -> dict:
             result["argKey"] = arg_name
             result["optimizerDefaults"] = OPTIMIZER_ARGUMENT_DEFAULTS.get(field["key"], {})
     key = field.get("key")
+    if key == "train_adaln":
+        result["includePattern"] = ADALN_INCLUDE_PATTERN
+    if key == "lycoris_anima_sd_default":
+        result["excludeNames"] = list(LYCORIS_ANIMA_DEFAULT_EXCLUDES)
+        result["excludeNamesWithAdaln"] = list(LYCORIS_ANIMA_BASE_EXCLUDES)
     if key in LORAPLUS_RATIO_KEYS:
         result["networkArg"] = key
         result["networkModules"] = [*LORAPLUS_NETWORK_MODULES, "lycoris.kohya"]

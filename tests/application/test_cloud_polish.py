@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend import launch_utils
+from backend import constants, launch_utils
 from backend.monitor import hardware
 from backend.monitor.monitor import TaskMonitor
 from backend.server.routes import environment as env_routes
@@ -61,11 +61,12 @@ class SystemCloudRoutesTests(unittest.TestCase):
 
     def _patch_roots(self):
         stack = ExitStack()
-        stack.enter_context(patch.object(system_routes, "REPO_ROOT", self.repo))
-        stack.enter_context(patch.object(system_routes, "TRAIN_DIR", self.train))
-        stack.enter_context(patch.object(system_routes, "SD_MODELS_DIR", self.models))
-        stack.enter_context(patch.object(system_routes, "CONFIG_DIR", self.config))
-        stack.enter_context(patch.object(system_routes, "OUTPUT_DIR", self.output))
+        for mod in (system_routes, constants):
+            stack.enter_context(patch.object(mod, "REPO_ROOT", self.repo))
+            stack.enter_context(patch.object(mod, "TRAIN_DIR", self.train))
+            stack.enter_context(patch.object(mod, "SD_MODELS_DIR", self.models))
+            stack.enter_context(patch.object(mod, "CONFIG_DIR", self.config))
+            stack.enter_context(patch.object(mod, "OUTPUT_DIR", self.output))
         return stack
 
     def test_get_files_state_dir_lists_only_resumable_states(self):
@@ -447,7 +448,7 @@ class LaunchUtilsAndCloudPolishTests(unittest.TestCase):
 
             with patch("backend.log.console", non_tty_console), \
                  patch.object(tagger_download, "_snapshot_path", return_value=dest), \
-                 patch.object(tagger_download, "make_progress_bar") as mk_tag_bar, \
+                 patch("backend.utils.hf_download.make_progress_bar") as mk_tag_bar, \
                  patch.object(tagger_download, "download_hf_file", side_effect=fake_hf_dl):
                 result = tagger_download.tagger_hub_download("org/repo", "model.onnx")
             self.assertEqual(result, dest)

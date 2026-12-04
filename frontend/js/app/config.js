@@ -71,6 +71,7 @@ window.ROUTE_CONFIG = {
   'ai-captioning': { titleKey: 'moss.pageTitle' },
   'tagEditor': { titleKey: 'tagEditor.title' },
   'regularization': { titleKey: 'regularization.title' },
+  'lora-resize': { titleKey: 'loraResize.title' },
   'environment': { titleKey: 'environment.title' },
   'settings': { titleKey: 'settings.title' },
   'docs': { titleKey: 'docs.title' },

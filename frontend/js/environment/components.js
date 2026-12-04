@@ -35,7 +35,7 @@ window.environmentComponentsMixin = {
   async xfInstall() { this.xfBusy = true; this.xfError = null; this.xfInstallLog = ''; this.xfInstallElapsed = 0; this._envForceOpen('xf'); this.startProgress(); this.renderEnvironment();
     try { const r = await fetch(window.animaUrl('/api/xformers/install'),{method:'POST'}); const result = await r.json();
       if (result.success && result.job_id) { this.xfInstallJobId = result.job_id; this._setEnvironmentRealtimeTask('xf', result.job_id); }
-      else { this.xfBusy = false; this.xfError = result.error||this.t('environment.installFailed'); this.finishProgress(); this.renderEnvironment(); }
+      else { this.xfBusy = false; this.xfError = this.localizeApiError(result, 'environment.installFailed'); this.finishProgress(); this.renderEnvironment(); }
     } catch (e) { this.xfBusy = false; this.xfError = String(e); this.finishProgress(); this.renderEnvironment(); }
   },
 
@@ -52,7 +52,7 @@ window.environmentComponentsMixin = {
       const r = await fetch(window.animaUrl('/api/triton/install'), { method: 'POST' });
       const result = await r.json();
       if (result.success && result.job_id) { this.tritonInstallJobId = result.job_id; this._setEnvironmentRealtimeTask('triton', result.job_id); }
-      else { this.tritonBusy = false; this.tritonError = result.error || result.message || this.t('environment.installFailed'); this.toast(this.tritonError, 'error'); this.finishProgress(); this.renderEnvironment(); }
+      else { this.tritonBusy = false; this.tritonError = this.localizeApiError(result, 'environment.installFailed'); this.toast(this.tritonError, 'error'); this.finishProgress(); this.renderEnvironment(); }
     } catch (e) { this.tritonBusy = false; this.tritonError = String(e); this.toast(this.tritonError, 'error'); this.finishProgress(); this.renderEnvironment(); }
   },
 

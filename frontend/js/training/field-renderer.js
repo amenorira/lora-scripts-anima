@@ -661,7 +661,7 @@ window.trainingFieldRenderer = {
 
   // esc() 定义在 utils.js（跨模块共享，monitor/environment 渲染层同样依赖）。
   // Canonical HTML escape for '-delimited attributes (also escapes single quotes).
-  escapeAttr(s) { if (s == null) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); },
+  escapeAttr(s) { return window.escHtml(s); },
   // JS string escape for embedding values into @click="func('...')" etc.
   escapeJsString(s) { if (s == null) return ''; return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'); },
   escJson(obj) { try { return btoa(new TextEncoder().encode(JSON.stringify(obj)).reduce((s,b)=>s+String.fromCharCode(b),'')); } catch (e) { console.error('escJson failed:', e); return btoa('{"options":[]}'); } },

@@ -321,6 +321,9 @@ document.addEventListener('alpine:init', () => {
           this._pendingRoute = '';
           this.routeTransitioning = false;
           this.finishProgress();
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('anima:route-cancel'));
+          }
         }
         return;
       }
@@ -380,6 +383,11 @@ document.addEventListener('alpine:init', () => {
       // A timer also keeps routing reliable
       // in background tabs, where requestAnimationFrame may be paused.
       // 保持旧页可见，仅留一帧绘制点击反馈，再提交重量级挂载。
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        const isHistoryDetail = route === 'monitor-dashboard'
+          && !!new URLSearchParams((window.location.hash.split('?')[1] || '')).get('run');
+        window.dispatchEvent(new CustomEvent('anima:route-schedule', { detail: { route, isHistoryDetail } }));
+      }
       const mountDelay = 16;
       setTimeout(() => {
         if (transitionSeq !== this._routeTransitionSeq) return;
@@ -457,6 +465,9 @@ document.addEventListener('alpine:init', () => {
       } else if (route === 'regularization') {
         if (this._regLoaded) this.regRenderControls();
         this.renderRegularizationResourceBar();
+      } else if (route === 'lora-resize') {
+        if (this._loraResizeLoaded) this.loraResizeRenderControls?.();
+        this.renderLoraResizeResourceBar?.();
       }
     },
 
@@ -485,6 +496,7 @@ document.addEventListener('alpine:init', () => {
       // Stop rendering a tagger task when leaving; the backend task continues.
       if (!['tagger', 'ai-captioning'].includes(r)) this.stopTaggerWorkspace();
       if (r !== 'regularization') this.stopRegularizationWorkspace();
+      if (r !== 'lora-resize') this.stopLoraResizeWorkspace?.();
       if (r === 'home') {
         void this.loadHomeChangelog();
       } else if (r && r.startsWith('train-')) {
@@ -494,6 +506,8 @@ document.addEventListener('alpine:init', () => {
         this.buildTaggerForm();
       } else if (r === 'regularization') {
         this.buildRegularizationForm();
+      } else if (r === 'lora-resize') {
+        this.buildLoraResizeForm?.();
       } else if (r === 'tagEditor') {
         this.tagEditorLoad();
         progressManagedByRoute = true;
@@ -660,18 +674,18 @@ document.addEventListener('alpine:init', () => {
       } else if (elapsed < 3600) {
         const m = Math.floor(elapsed / 60);
         const s = elapsed % 60;
-        this.backendDisconnectedDuration = this.t('common.disconnectedMinutes').replace('{n}', m).replace('{s}', s);
+        this.backendDisconnectedDuration = this.t('common.disconnectedMinutes', null, {n: m, s});
       } else {
         const h = Math.floor(elapsed / 3600);
         const m = Math.floor((elapsed % 3600) / 60);
-        this.backendDisconnectedDuration = this.t('common.disconnectedHours').replace('{n}', h).replace('{s}', m);
+        this.backendDisconnectedDuration = this.t('common.disconnectedHours', null, {n: h, s: m});
       }
     },
 
-    t(key, fallback) {
+    t(key, fallback, params) {
       void this.locale;
       void this.localeRevision;
-      return window.t ? window.t(key, fallback) : (fallback||key);
+      return window.t ? window.t(key, fallback, params) : (fallback||key);
     },
 
     // Home hero "Release" badge: use the real version from /api/version
@@ -786,7 +800,7 @@ document.addEventListener('alpine:init', () => {
     trainingPromptTriggers: window.trainingPromptTriggersMixin,
     trainingConfigIo: window.trainingConfigIoMixin, tagger: window.taggerMixin,
     captionOptions: window.captionOptionsMixin, captionWorkspace: window.captionWorkspaceMixin,
-    regularization: window.regularizationMixin, tagEditor: window.tagEditorMixin,
+    regularization: window.regularizationMixin, loraResize: window.loraResizeMixin, tagEditor: window.tagEditorMixin,
     tagDictionary: window.tagDictionaryMixin,
   });
 

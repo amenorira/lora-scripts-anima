@@ -1,8 +1,8 @@
 /* Shared pointer and keyboard inspection for charts rebuilt with x-html. */
 document.addEventListener('alpine:init', () => {
-  Alpine.data('previewChart', sample => {
+  Alpine.data('previewChart', (sample, onHide = null) => {
     const charts = new WeakMap();
-    let content, data, steps;
+    let root, content, data, steps;
     let progress = 0;
     let frame = null;
     let queuedMarkup, clientX, clientY;
@@ -26,6 +26,7 @@ document.addEventListener('alpine:init', () => {
       if (!chart || chart.line.style.display === 'none') return;
       chart.line.style.display = 'none';
       chart.readout?.classList.remove('is-visible');
+      if (typeof onHide === 'function') onHide(root);
     };
 
     const cancelFrame = () => {
@@ -67,7 +68,7 @@ document.addEventListener('alpine:init', () => {
     };
 
     return {
-      init() { content = this.$el.firstElementChild; },
+      init() { root = this.$el; content = this.$el.firstElementChild; },
       destroy() { cancelFrame(); },
       setChartData(value, totalSteps) {
         this.leaveChart();

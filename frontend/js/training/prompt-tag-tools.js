@@ -144,7 +144,7 @@ window.trainingPromptTagToolsMixin = {
     const item = this.promptWorkbenchActive;
     if (!item || this.promptWorkbenchStructured) return;
     let text = this.promptWorkbenchTagInput;
-    if (suggestion) text = _teReplaceToken(text, this._promptWorkbenchTagInputEl?.selectionStart ?? text.length, suggestion.insert).text;
+    if (suggestion) text = window.TagSuggestions.replace(text, this._promptWorkbenchTagInputEl?.selectionStart ?? text.length, suggestion.insert).text;
     const seen = new Set(this.promptWorkbenchPromptTags.map(tag => window.TagDictionary.normalizeKey(tag)));
     const added = promptWorkbenchParseTags(text).filter(tag => {
       const key = window.TagDictionary.normalizeKey(tag);
@@ -191,7 +191,7 @@ window.trainingPromptTagToolsMixin = {
   suggestPromptWorkbenchTags(input) {
     this.closePromptWorkbenchTagSuggestions();
     if (!this.promptWorkbenchActive || this.promptWorkbenchStructured || !input) return;
-    const query = _teGetCurrentToken(input.value, input.selectionStart ?? input.value.length);
+    const query = window.TagSuggestions.token(input.value, input.selectionStart ?? input.value.length);
     if (!query) return;
     this._promptWorkbenchTagQuery = query;
     this._promptWorkbenchTagInputEl = input;
@@ -215,7 +215,7 @@ window.trainingPromptTagToolsMixin = {
       // Dictionary completions default to Anima syntax; other profiles do not add its artist prefix.
       const dictionary = this.promptWorkbenchProfile === 'anima-lora' ? results : results.map(result => result.category === 1
         ? {...result, animaTag:result.animaTag.replace(/^@+/, '')} : result);
-      const items = _teSuggestMerge(locals, dictionary, limit + selected.size + 1, tag => this.tagDictionaryMetaFor?.(tag))
+      const items = window.TagSuggestions.merge(locals, dictionary, limit + selected.size + 1, tag => this.tagDictionaryMetaFor?.(tag))
         .filter(item => !selected.has(window.TagDictionary.normalizeKey(item.insert)));
       this.promptWorkbenchTagSuggestMore = items.length > limit;
       this.promptWorkbenchTagSuggestions = items.slice(0, limit);
@@ -239,7 +239,7 @@ window.trainingPromptTagToolsMixin = {
   positionPromptWorkbenchTagSuggestions(event) {
     if (event?.target?.closest?.('.pw-tag-suggest')) return;
     const input = this._promptWorkbenchTagInputEl;
-    this.promptWorkbenchTagSuggestCoords = input?.isConnected && this.promptWorkbenchTagSuggestions.length ? _teGetSuggestCoords(input) : null;
+    this.promptWorkbenchTagSuggestCoords = input?.isConnected && this.promptWorkbenchTagSuggestions.length ? window.TagSuggestions.coords(input) : null;
   },
   promptWorkbenchTagKey(event) {
     if (event.isComposing || event.keyCode === 229) return;

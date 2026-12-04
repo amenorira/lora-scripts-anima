@@ -4,7 +4,7 @@ const {loadFrontend,composeMixins,response,deferred} = require('./helpers.cjs');
 
 async function setup(text='custom two, c, b, a, custom one',data={tags:[{tag:'a',count:9},{tag:'b',count:9},{tag:'c',count:1}],subsets:[{id:'s',tags:[{tag:'c',count:7},{tag:'b',count:2}]}]}) {
   const values=new Map(),timers=new Map();let timerId=0;
-  const context=loadFrontend(['tag-dictionary/lib','tag-dictionary/index','tag-editor/index','training/prompt-workbench','training/prompt-tag-tools'],{
+  const context=loadFrontend(['tag-dictionary/lib','tag-dictionary/index','training/prompt-workbench','training/prompt-tag-tools'],{
     window:{innerWidth:1000,innerHeight:800},document:{getElementById:()=>null,querySelector:()=>null},AbortController,
     fetch:async()=>response(data),localStorage:{getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)},
     setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id),cancelAnimationFrame(){},

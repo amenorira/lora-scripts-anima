@@ -390,7 +390,7 @@ window.tagEditorFilters = {
     var modeEpoch = this._teModeEpoch;
     // B6: 给"加入全部"加二次确认（DeleteTag 已有），避免误点难撤销
     this._teConfirmTagBatch(
-      this.t('tagEditor.ctxAddAllConfirm').replace('{tag}', tag).replace('{n}', this.tagEditorDatasetCount || this.tagEditorImages.length),
+      window.formatMessage(this.t('tagEditor.ctxAddAllConfirm'), {tag, n: this.tagEditorDatasetCount || this.tagEditorImages.length}),
       async function() {
         var affected = 0;
         var images;
@@ -438,7 +438,7 @@ window.tagEditorFilters = {
         if (affected > 0) {
           self.tagDictionarySyncChips();
           self._tePushHistory({ type: 'tagDelete', desc: '− ' + tag + ' · ' + self.t('tagEditor.historyStepImages').replace('{n}', affected), affected: affected });
-          self.toast(self.t('tagEditor.tagDeleted').replace('{tag}', tag).replace('{n}', affected));
+          self.toast(window.formatMessage(self.t('tagEditor.tagDeleted'), {tag, n: affected}));
         }
       });
   },

@@ -119,6 +119,9 @@ html[data-app-boot="loading"] .sidebar-section-text,
 html[data-app-boot="loading"] .backend-status {
   opacity: 0;
 }
+html[data-app-boot="loading"] .sidebar-active-tab {
+  transition: none !important;
+}
 html[data-app-boot="ready"] .main-area,
 html[data-app-boot="ready"] .right-panel {
   transition: opacity 120ms var(--ease-out);
@@ -142,6 +145,7 @@ html[data-app-boot="ready"] .right-panel {
   --sidebar-tab-border: var(--border-default);
   --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 45%, var(--sidebar-shell-bg));
   --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 65%, var(--sidebar-shell-bg));
+  --sidebar-hover-text: color-mix(in srgb, var(--text-sidebar-active) 55%, var(--text-sidebar));
   position: relative;
   width: var(--sidebar-w);
   min-width: var(--sidebar-w);
@@ -246,6 +250,7 @@ html[data-app-boot="ready"] .right-panel {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout style;
   padding: 4px 0 8px;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -299,6 +304,7 @@ html[data-app-boot="ready"] .right-panel {
 
 .sidebar-section-label {
   position: relative;
+  z-index: 2;
   padding: 13px 16px 8px 19px;
   font-size: 11px;
   font-weight: 500;
@@ -349,7 +355,7 @@ html[data-app-boot="ready"] .right-panel {
 .sidebar-hover-pill {
   position: absolute;
   left: 8px;
-  right: 1px;
+  right: 0;
   top: 0;
   height: var(--sidebar-item-h);
   border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
@@ -373,8 +379,8 @@ html[data-app-boot="ready"] .right-panel {
   background: var(--sidebar-pressed-bg);
 }
 
-/* Connected tab layer sits above hover so curved shoulders cleanly mask adjacent hover corners. */
-.sidebar-active-pill {
+/* Shared connected active tab: glides vertically between items along the seam. */
+.sidebar-active-tab {
   position: absolute;
   left: 8px;
   right: 0;
@@ -383,20 +389,19 @@ html[data-app-boot="ready"] .right-panel {
   background: var(--bg-root);
   border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
   pointer-events: none;
-  z-index: 2;
+  z-index: 1;
   opacity: 0;
   will-change: transform, opacity;
 }
-.sidebar-active-pill.visible { opacity: 1; }
-.sidebar-active-pill.fade-only {
-  transition: opacity 90ms var(--ease-out);
+.sidebar-active-tab.visible { opacity: 1; }
+.sidebar-active-tab.appear {
+  transition: opacity 110ms var(--ease-out);
 }
-.sidebar-active-pill.animate {
-  transition: transform 165ms var(--ease-out),
-              height 165ms var(--ease-out),
-              opacity 90ms var(--ease-out);
+.sidebar-active-tab.glide {
+  transition: transform 200ms var(--ease-out),
+              opacity 110ms var(--ease-out);
 }
-.sidebar-active-pill::before {
+.sidebar-active-tab::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -433,7 +438,7 @@ html[data-app-boot="ready"] .right-panel {
   display: flex;
   align-items: center;
   position: relative;
-  z-index: 3;
+  z-index: 2;
   height: var(--sidebar-item-h);
   padding: 0 12px 0 0;
   margin: 0 0 0 8px;
@@ -453,10 +458,12 @@ html[data-app-boot="ready"] .right-panel {
 }
 .sidebar-item-inner {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   align-items: center;
+  gap: 10px;
   width: 100%;
+  min-width: 0;
   transition: transform 55ms var(--ease-out),
               opacity 55ms var(--ease-out);
 }
@@ -466,15 +473,18 @@ html[data-app-boot="ready"] .right-panel {
   transition-duration: 40ms;
 }
 .sidebar-item:hover {
-  color: var(--text-sidebar-active);
   text-decoration: none;
 }
-.sidebar-item:hover .nav-icon { opacity: 1; }
+.sidebar-item:not(.active):hover {
+  color: var(--sidebar-hover-text);
+}
+.sidebar-item:not(.active):hover .nav-icon { opacity: 0.88; }
 .sidebar-item:focus-visible {
   outline-offset: -3px;
 }
 
 .sidebar-item.active {
+  z-index: 3;
   color: var(--text-sidebar-active);
   font-weight: 500;
 }
@@ -499,15 +509,22 @@ html[data-app-boot="ready"] .right-panel {
 
 /* ── Sidebar item text (fade in place on collapse) ──────── */
 .sidebar-item-label {
-  margin-left: 10px;
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+  --loop-marquee-gutter-left: 6px;
+  --loop-marquee-gutter-right: 6px;
   opacity: 1;
   transition: opacity 95ms var(--ease-out) 40ms;
 }
 .sidebar.collapsed .sidebar-item-label {
   opacity: 0;
   transition: opacity 55ms var(--ease-out);
+}
+.sidebar.collapsed .sidebar-item-label .loop-marquee-track {
+  animation: none !important;
 }
 
 /* ── Sidebar bottom ─────────────────────────────────────── */
@@ -1088,48 +1105,42 @@ input[type="checkbox"]:focus-visible {
 }
 
 /* ── Menu button (square, 24×24) ─────────────────────────── */
+/* 默认弱化，行 hover、按钮 hover 或菜单展开时凸显。 */
 .btn-menu {
   width: 24px; height: 24px; padding: 0;
-  border: 1px solid var(--border-default);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-tertiary);
+  opacity: 0.35;
   cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   position: relative;
   flex-shrink: 0;
 }
-.btn-menu:hover {
-  background: var(--bg-surface-raised);
-  color: var(--text-primary);
-  border-color: var(--text-sidebar-muted);
-}
-.btn-menu svg { width: 14px; height: 14px; }
-
-/* 训练表单内：点点菜单默认弱化，行 hover 或弹窗可见时凸显；
-   右侧留白使其与 hover 高亮背景分离，不再贴边。 */
-#trainFormContent .field-menu-wrap {
-  margin-left: 6px;
-  margin-right: -2px;
-}
-#trainFormContent .btn-menu {
-  opacity: 0.35;
-  border-color: transparent;
-  background: transparent;
-}
-#trainFormContent .field:hover .btn-menu,
-#trainFormContent .field-menu-wrap:hover .btn-menu,
-#trainFormContent .btn-menu[aria-expanded="true"] {
+:where(.field:not(.field-readonly), .subset-timestep-row, .tool-section-title, .field-menu-wrap):hover .btn-menu:not(:disabled),
+.btn-menu[aria-expanded="true"] {
   opacity: 1;
   border-color: var(--border-default);
 }
+.btn-menu:not(:disabled):hover { color: var(--text-primary); }
+.btn-menu[aria-expanded="true"] { color: var(--accent); }
+.btn-menu:disabled { cursor: not-allowed; }
+.field-readonly .field-menu-wrap:hover .btn-menu { opacity: 0.3; border-color: transparent; }
 /* 键盘聚焦时也可见（可访问性） */
-#trainFormContent .btn-menu:focus-visible {
+.btn-menu:focus-visible {
   opacity: 1;
   border-color: var(--accent);
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
+}
+button.btn-menu svg { width: 14px; height: 14px; stroke-width: 2; }
+
+/* 训练表单内：右侧留白使其与 hover 高亮背景分离，不再贴边。 */
+#trainFormContent .field-menu-wrap {
+  margin-left: 6px;
+  margin-right: -2px;
 }
 
 /* ── Field action menus (explicit open state, stable hit target) ── */
@@ -1172,10 +1183,10 @@ input[type="checkbox"]:focus-visible {
   background: var(--hover-overlay);
 }
 .field-menu-popup button:focus-visible { outline-offset: -2px; }
-.btn-menu[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .field-menu-popup button svg {
   width: 14px; height: 14px; flex-shrink: 0;
   color: var(--text-tertiary);
+  stroke-width: 2;
 }
 
 /* ── Input wrapper with embedded file buttons ────────────── */
@@ -1461,9 +1472,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   border: 2px solid var(--border-default);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: anima-spin 0.7s linear infinite;
+  animation: spin 0.7s linear infinite;
 }
-@keyframes anima-spin { to { transform: rotate(360deg); } }
 
 
 
@@ -1622,9 +1632,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   height: 100%;
 }
 #trainFormContent .step-estimate-refresh svg.spinning {
-  animation: step-estimate-spin 0.8s linear infinite;
+  animation: spin 0.8s linear infinite;
 }
-@keyframes step-estimate-spin { to { transform: rotate(360deg); } }
 #trainFormContent .step-estimate-formula {
   display: grid;
   gap: 6px;
@@ -1922,6 +1931,8 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  --loop-marquee-gutter-left: 6px;
+  --loop-marquee-gutter-right: 6px;
 }
 .train-section-menu-state {
   flex-shrink: 0;

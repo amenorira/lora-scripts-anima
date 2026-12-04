@@ -1,15 +1,17 @@
 """Atomic writes, FUSE-aware fsync, and readers that can coexist with replacement on Windows."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import errno
 import io
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 if os.name == "nt":
@@ -173,6 +175,21 @@ def read_bytes(path: Path) -> bytes:
         return handle.read()
 
 
+def read_log_tail(path: Path, max_bytes: int) -> bytes:
+    """Return a bounded tail, dropping a leading fragment unless it is the only line."""
+    with open_read(path) as handle:
+        size = handle.seek(0, os.SEEK_END)
+        # One byte of lookbehind preserves a line starting exactly at the cutoff.
+        start = max(0, size - max_bytes - 1)
+        handle.seek(start)
+        raw = handle.read(size - start)
+    if size <= max_bytes:
+        return raw
+    # A final newline alone doesn't give us another line to display.
+    newline = raw.find(b"\n", 0, -1)
+    return raw[newline + 1:] if newline >= 0 else raw[1:]
+
+
 def read_text(path: Path, *, encoding: str = "utf-8", errors: str = "strict") -> str:
     with open_read(path) as handle:
         with io.TextIOWrapper(handle, encoding=encoding, errors=errors) as text:
@@ -183,26 +200,109 @@ def atomic_replace(
     source: Path, target: Path, *, cancel_event: threading.Event | None = None,
 ) -> None:
     """Publish atomically, retaining bounded retries for incompatible readers/FS."""
-    for attempt in range(5):
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("cancelled")
-        legacy = _windows is None
-        try:
-            if _windows is not None:
-                if _windows.try_atomic_replace(source, target):
-                    return
-                legacy = True  # Older Windows or a filesystem without rename-ex.
-            os.replace(source, target)
+    atomic_publish_file(source, target, overwrite=True, cancel_event=cancel_event)
+
+
+def _try_linux_rename_noreplace(source: Path, target: Path) -> bool:
+    """Use Linux renameat2(RENAME_NOREPLACE) for atomic no-overwrite rename when supported."""
+    if sys.platform != "linux":
+        return False
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = libc.renameat2
+    except (OSError, AttributeError):
+        return False
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    renameat2.restype = ctypes.c_int
+    if renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        raise FileExistsError(err, os.strerror(err), str(target))
+    if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV):
+        return False
+    raise OSError(err, os.strerror(err), str(source), None, str(target))
+
+
+def _publish_posix_no_overwrite(
+    source: Path, target: Path, *, cancel_event: threading.Event | None = None,
+) -> None:
+    try:
+        os.link(source, target)
+    except OSError as exc:
+        if isinstance(exc, FileExistsError) or exc.errno not in (
+            errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EXDEV, errno.EACCES,
+        ):
+            raise
+        if _try_linux_rename_noreplace(source, target):
             return
-        except PermissionError as exc:
-            retry_codes = {5, 32, 33} if legacy else {32, 33}
-            if getattr(exc, "winerror", None) not in retry_codes or attempt == 4:
-                raise
-            delay = .02 * (2 ** attempt)
-            if cancel_event is None:
-                time.sleep(delay)
-            elif cancel_event.wait(delay):
-                raise InterruptedError("cancelled") from exc
+        # Compatibility fallback for filesystems lacking both os.link and renameat2(RENAME_NOREPLACE)
+        # (e.g. exFAT/FAT32/some FUSE or SMB mounts): preserves no-overwrite semantics via O_EXCL ("xb")
+        # and cleans up on error/cancel, though readers can observe in-progress bytes during the copy.
+        created = False
+        try:
+            with source.open("rb") as in_f:
+                with target.open("xb") as out_f:
+                    created = True
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("cancelled")
+                        chunk = in_f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                    out_f.flush()
+        except BaseException:
+            if created:
+                target.unlink(missing_ok=True)
+            raise
+    try:
+        source.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def atomic_publish_file(
+    source: Path,
+    target: Path,
+    *,
+    overwrite: bool,
+    cancel_event: threading.Event | None = None,
+    attempt_lock: threading.Lock | None = None,
+    on_published: Callable[[Path], None] | None = None,
+) -> None:
+    """Atomically publish ``source`` to ``target``; releases ``attempt_lock`` during retry waits."""
+    lock_ctx = attempt_lock if attempt_lock is not None else nullcontext()
+    for attempt in range(5):
+        with lock_ctx:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("cancelled")
+            legacy = False
+            try:
+                if overwrite:
+                    if _windows is None or not _windows.try_atomic_replace(source, target):
+                        legacy = True
+                        os.replace(source, target)
+                elif os.name == "nt":
+                    legacy = True
+                    os.rename(source, target)
+                else:
+                    _publish_posix_no_overwrite(source, target, cancel_event=cancel_event)
+            except PermissionError as exc:
+                retry_codes = {5, 32, 33} if legacy else {32, 33}
+                if getattr(exc, "winerror", None) not in retry_codes or attempt == 4:
+                    raise
+            else:
+                if on_published is not None:
+                    on_published(target)
+                return
+        delay = 0.02 * (2 ** attempt)
+        if cancel_event is None:
+            time.sleep(delay)
+        elif cancel_event.wait(delay):
+            raise InterruptedError("cancelled")
 
 
 def atomic_write_bytes(
@@ -216,6 +316,7 @@ def atomic_write_bytes(
     check_cancelled()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
+    # Only clean up files we created. A colliding file belongs to another writer.
     handle = temporary.open("xb")
     try:
         with handle:
@@ -232,25 +333,8 @@ def atomic_write_bytes(
 def atomic_write_text(
     path: Path, text: str, *, cancel_event: threading.Event | None = None, errors: str = "strict",
 ) -> None:
-    def check_cancelled() -> None:
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("cancelled")
-
-    check_cancelled()
-    temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
-    # Open outside the cleanup block: if creation fails, we do not own the path.
-    # In particular, never retry PermissionError or remove a colliding file.
-    handle = temporary.open("x", encoding="utf-8", errors=errors, newline="\n")
-    try:
-        with handle:
-            check_cancelled()
-            handle.write(text)
-            handle.flush()
-            _maybe_fsync(handle.fileno(), path)
-        check_cancelled()
-        atomic_replace(temporary, path, cancel_event=cancel_event)
-    finally:
-        temporary.unlink(missing_ok=True)
+    """Write UTF-8 without Windows newline translation."""
+    atomic_write_bytes(path, text.encode("utf-8", errors=errors), cancel_event=cancel_event)
 
 
 def atomic_write_json(
@@ -262,6 +346,5 @@ def atomic_write_json(
     cancel_event: threading.Event | None = None,
 ) -> None:
     """Atomically write UTF-8 JSON, creating parent directories if needed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, indent=indent, ensure_ascii=ensure_ascii)
     atomic_write_text(path, text, cancel_event=cancel_event)

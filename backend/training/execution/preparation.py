@@ -3,12 +3,18 @@
 The HTTP boundary supplies the task manager and launcher; this module returns
 plain results and does not depend on FastAPI or route modules.
 """
+from dataclasses import dataclass
 from pathlib import Path
 
+from backend import constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
+from backend.monitor.run_registry import write_output_dir_reference
 from backend.training.cache.krea2_cache import mark_cache_manifest, prepare_cache_manifest
 from backend.training.config.krea2_network import KREA2_PRESET_FILENAME
+from backend.training.config.storage_paths import resolve_training_path
+from backend.training.config.training_config import TRAINING_CONFIG_NAME, write_training_config
+from backend.training.execution import run_files
 
 
 def training_error(message: str, data: dict | None = None, *, code: str | None = None,
@@ -25,6 +31,32 @@ def training_error(message: str, data: dict | None = None, *, code: str | None =
     return {"status": "error", "message": message, "data": data}
 
 
+@dataclass(frozen=True)
+class RunPaths:
+    requested: str
+    internal: Path
+    artifacts: Path
+
+    async def create(self, owned: list[Path]) -> dict | None:
+        try:
+            await _settled_to_thread(run_files.prepare_run_directories, self.artifacts, self.internal, owned=owned)
+        except OSError as exc:
+            return training_error(
+                f"Output directory is unavailable or not writable / 输出目录不可用或无法写入: {exc}",
+                data={"outputPath": str(self.artifacts)}, code="outputDirectoryUnavailable",
+                params={"path": str(self.artifacts)}, details=str(exc),
+            )
+
+    def write_configs(self, autosave: Path, toml: str, document: dict):
+        autosave.write_text(toml, encoding="utf-8")
+        (self.internal / "config.toml").write_text(toml, encoding="utf-8")
+        write_training_config(self.internal / TRAINING_CONFIG_NAME, document)
+
+    def write_metadata(self, config, profile_id, timestamp, is_resume):
+        run_files.write_run_info(str(self.internal), config, profile_id, timestamp, is_resume)
+        write_output_dir_reference(str(self.internal), str(self.artifacts))
+
+
 class TrainingPreparation:
     """Owns generated files until the launcher accepts the reserved task."""
 
@@ -36,6 +68,25 @@ class TrainingPreparation:
         self.owned_autosave: Path | None = None
         self.owned_cache_manifest: dict | None = None
         self.launched = False
+
+    async def resolve_run_paths(self, config, form, timestamp, default_name):
+        """Resolve before preflight, but claim directories only after validating inputs."""
+        name = run_files.safe_output_name(str(config.get("output_name", default_name)))
+        folder = f"{name}_{timestamp}_{self.task_id[:12]}"
+        requested = str(form.get("output_dir") or config.get("output_dir") or "./output").strip()
+        try:
+            base = await _settled_to_thread(resolve_training_path, requested)
+        except (OSError, ValueError) as exc:
+            return None, training_error(f"Invalid output path / 输出路径无效: {exc}",
+                                        code="invalidOutputPath", params={"path": requested}, details=str(exc))
+        return RunPaths(requested, (constants.OUTPUT_DIR / folder).resolve(), base / folder), None
+
+    def reserve_autosave(self, timestamp, suffix="") -> Path:
+        directory = constants.AUTOSAVE_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        run_files.cleanup_autosave(str(directory), keep=50)
+        self.owned_autosave = directory / f"{timestamp}_{self.task_id[:12]}{suffix}.toml"
+        return self.owned_autosave
 
     async def prepare_cache_manifest(self, config: dict) -> None:
         def write_manifest():

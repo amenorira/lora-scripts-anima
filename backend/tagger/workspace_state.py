@@ -9,10 +9,7 @@ import threading
 import time
 from typing import Any
 
-
-_IMAGE_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif",
-}
+from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS as _IMAGE_EXTENSIONS
 
 _SOURCE_TTL = 3600
 

@@ -60,12 +60,12 @@
   gap: 4px 12px;
   margin-bottom: 12px;
   padding: 7px 10px;
-  border: 1px solid var(--border-subtle);
-  border-left: 2px solid var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--border-default));
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background: color-mix(in srgb, var(--warning) 7%, var(--bg-surface));
   color: var(--text-primary);
   font-size: 12px;
+  line-height: 1.45;
 }
 .tool-batch-layout, .tool-single-layout {
   display: grid;
@@ -178,7 +178,6 @@
 .field-row.is-stacked:has(> :is(.field-menu-wrap, .caption-field-actions):not(:empty)) > .field-info { padding-inline-end: 28px; }
 .field-row.is-stacked > :is(.field-menu-wrap, .caption-field-actions) { position: absolute; inset: 0 0 auto auto; }
 .tool-form-section .field-menu-wrap { flex: none; }
-.tool-form-section .btn-menu:not(:hover):not(:focus-visible):not([aria-expanded="true"]) { border-color: transparent; background: transparent; }
 :is(.tool-form-column, .tool-field-form) .anima-select-trigger { min-height: var(--control-h-form); }
 .tool-action-panel .tool-action { width: 100%; min-height: var(--control-height); white-space: normal; }
 .tool-action-panel .field-hint { margin-block: 0; overflow-wrap: anywhere; }

@@ -28,6 +28,23 @@ def moss_config(**overrides):
 
 
 class MossImageLaunchTests(unittest.IsolatedAsyncioTestCase):
+    def test_premerge_checks_missing_and_quantized_later_shards(self):
+        import numpy as np
+        from safetensors.numpy import save_file
+        from backend.training.config.moss_image import validate_model_files
+
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "dit-00001-of-00002.safetensors"
+            last = first.with_name("dit-00002-of-00002.safetensors")
+            other = first.with_name("other.safetensors")
+            for path in (first, other):
+                save_file({"layer.weight": np.zeros(1)}, path)
+            config = dict(pretrained_model_name_or_path=str(first), text_encoder=str(other), vae=str(other))
+            self.assertIn(last.name, validate_model_files(config)[0])
+            save_file({"layer.comfy_quant": np.zeros(1)}, last)
+            self.assertEqual(validate_model_files(config), [])
+            self.assertIn("ConvRot INT8", validate_model_files(dict(config, base_weights=["lora"]))[0])
+
     async def test_cached_launch_keeps_external_prompts_after_source_changes(self):
         import tomllib
         from backend import constants

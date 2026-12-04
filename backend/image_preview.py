@@ -14,10 +14,9 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from backend.constants import CACHE_DIR, with_root_path
+from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS
 
-IMAGE_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif", ".jxl",
-}
+IMAGE_EXTENSIONS = SOURCE_IMAGE_EXTENSIONS + (".jxl",)
 IMAGE_PREVIEW_CACHE_DIR = CACHE_DIR / "image-previews"
 PREVIEW_RENDER_VERSION = "webp-v2"
 _CACHE_MAX_FILES = 14000

@@ -31,6 +31,14 @@ function runtime(saved = 'en-US') {
 }
 
 
+test('translation parameters are literal, repeatable and never written into the locale cache', async () => {
+  const h = runtime();
+  h.respond('en-US', '{tag} {n} {tag} {missing}'); await h.i18n.ready;
+  assert.equal(h.context.window.t('common.label', null, {tag: '$&{n}', n: 0}), '$&{n} 0 $&{n} {missing}');
+  assert.equal(h.i18n.t('common.label'), '{tag} {n} {tag} {missing}');
+  assert.equal(h.i18n.t('missing', 'Count {n}', {n: 2}), 'Count 2');
+});
+
 test('out-of-order language responses cannot overwrite a later choice', async () => {
   const h = runtime(); h.respond('en-US'); await h.i18n.ready;
   const older = h.i18n.setLocale('zh-CN');

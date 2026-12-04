@@ -1,23 +1,20 @@
 """Download, install and verify compatible FlashAttention 2 wheels."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
 from urllib.parse import unquote, urlsplit
 
 from packaging.tags import sys_tags
 from packaging.utils import parse_wheel_filename
 from packaging.version import Version
 
-from backend.utils.hf_download import download_url_with_fallback
 from tools.ensure_runtime import package_version
-from tools.network_mirror import invalidate_hf_cache, wheel_download_urls
+from tools.wheel_download import fetch_wheel, verified_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "cache" / "flash_attn"
@@ -91,62 +88,16 @@ def verify_installation() -> dict:
     return result
 
 
-def validate_download(path: Path, wheel: dict) -> None:
-    if path.stat().st_size != wheel["size"]:
-        raise RuntimeError("Incomplete wheel download / 轮子下载不完整")
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != wheel["sha256"]:
-        raise RuntimeError("Wheel checksum mismatch / 轮子校验值不一致")
-
-
 def download_wheel(wheel: dict, emit) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     dest = CACHE / wheel["name"]
     dest.with_suffix(".whl.part").unlink(missing_ok=True)
     if dest.exists():
-        try:
-            validate_download(dest, wheel)
-        except RuntimeError:
-            dest.unlink()
-        else:
+        if verified_wheel(dest, wheel):
             emit(stage="downloaded", message="Using verified cached wheel / 使用已校验的缓存轮子")
             return dest
-
-    progress: dict = {}
-    lock = threading.Lock()
-
-    def _on_log(message: str) -> None:
-        with lock:
-            phase = progress.get("phase")
-        if "next source" in message:
-            emit(stage="retrying", message=message)
-        elif phase == "connecting":
-            emit(stage="connecting", message=message)
-        else:
-            emit(message=message)
-
-    def _on_progress(_line: str) -> None:
-        with lock:
-            downloaded = int(progress.get("downloaded") or 0)
-            total = int(progress.get("total") or wheel["size"])
-            speed_mb = float(progress.get("speed") or 0.0)
-        emit(stage="downloading", downloaded=downloaded, total=total, speed=speed_mb * 1048576.0)
-
-    download_url_with_fallback(
-        wheel_download_urls(wheel),
-        dest,
-        progress=progress,
-        lock=lock,
-        on_log=_on_log,
-        on_progress=_on_progress,
-        label=wheel["name"],
-        expected_size=wheel["size"],
-        expected_sha256=wheel["sha256"],
-        on_source_fail=lambda _url, _err: invalidate_hf_cache(),
-    )
-    emit(stage="downloaded", downloaded=wheel["size"], total=wheel["size"])
-    return dest
+        dest.unlink()
+    return fetch_wheel(wheel, dest, emit, detailed_progress=True)
 
 
 def _pip(wheel: Path, emit) -> None:

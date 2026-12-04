@@ -255,6 +255,7 @@ window.realtimeMixin = {
         if (event && event.code === 1008) this._realtimeReconnectDelay = 500;
       }
       this._setRealtimeState('degraded');
+      this.loraResizeSyncTimer?.();
       this._ensureRealtimeHealthProbe();
       this._wakeTrainingStatePoll();
       this._scheduleRealtimeReconnect();
@@ -412,6 +413,7 @@ window.realtimeMixin = {
     this._realtimeHealthFailures = 0;
     this._realtimeLastMessageAt = Date.now();
     this._setRealtimeState('online');
+    this.loraResizeSyncTimer?.();
     this._startRealtimePing();
     this._sendRealtimeSubscriptions();
     if (this.currentRoute === 'monitor-dashboard') {
@@ -538,6 +540,7 @@ window.realtimeMixin = {
     }
     this.applyRealtimeTaggerSnapshot(snapshot);
     this.applyRealtimeRegularizationSnapshot(snapshot);
+    this.applyRealtimeLoraResizeSnapshot?.(snapshot);
     this.applyRealtimeEnvironmentSnapshot(snapshot);
   },
 
@@ -545,6 +548,7 @@ window.realtimeMixin = {
     this.handleRealtimeMonitorEvent(event);
     this.handleRealtimeTaggerEvent(event);
     this.handleRealtimeRegularizationEvent(event);
+    this.handleRealtimeLoraResizeEvent?.(event);
     this.handleRealtimeEnvironmentEvent(event);
   },
 
@@ -557,6 +561,7 @@ window.realtimeMixin = {
     hadLiveTask = this.resetRealtimeTaggerState() || hadLiveTask;
     hadLiveTask = this.resetRealtimeEnvironmentState() || hadLiveTask;
     this.resetRealtimeRegularizationState();
+    hadLiveTask = Boolean(this.resetRealtimeLoraResizeState?.()) || hadLiveTask;
     this.realtimeTaskStateUnknown = hadLiveTask;
     this.toast(
       hadLiveTask
@@ -619,6 +624,7 @@ window.realtimeMixin = {
     if (this.realtimeState === state || (this.realtimeState === 'offline' && state !== 'online')) return;
     const wasOffline = this.realtimeState === 'offline';
     this.realtimeState = state;
+    this.loraResizeSyncTimer?.();
     if (this.currentRoute === 'monitor-dashboard') this.scheduleRender();
     if (state === 'online') {
       this.backendConnected = true;

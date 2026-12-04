@@ -10,8 +10,9 @@ from backend.tasks import tm
 
 
 class InstallJobs:
-    def __init__(self, name: str):
+    def __init__(self, name: str, *, log_lines: int = 80):
         self.name = name
+        self.log_lines = log_lines
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
 
@@ -19,49 +20,55 @@ class InstallJobs:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
-                return {"done": True, "success": False, "error": "Task expired / 任务已过期"}
+                return {"done": True, "success": False, "status": "error", "error": "Task expired / 任务已过期",
+                        "error_code": "environmentJobNotFound"}
             return {"done": job["done"], "success": job.get("success"),
+                    "returncode": job.get("returncode"),
                     "status": ("finished" if job.get("success") else "error") if job["done"] else "running",
                     "progress": dict(job["progress"]), "lines": "\n".join(job["log"]),
                     "elapsed": time.time() - job["start"], "error": job.get("error")}
 
-    async def start(self, installer: Callable[..., None], **options) -> dict:
+    async def start(self, installer: Callable[..., int | None], *, message: str = "", **options) -> dict:
         job_id = uuid4().hex[:12]
         owner = self.name + ":" + job_id
         if not tm.claim_external(owner):
-            return {"success": False, "message": "Finish the active training or GPU task first / 请先结束正在运行的训练或 GPU 任务", "error_code": "environmentGpuTaskBusy"}
+            return {"success": False, "message": "Finish the active training or GPU task first / 请先结束正在运行的训练或 GPU 任务",
+                    "error_code": "environmentGpuTaskBusy"}
+        job = {"start": time.time(), "done": False, "progress": {}, "log": deque(maxlen=self.log_lines)}
         with self._lock:
-            for expired in [key for key, job in self._jobs.items() if job["done"] and time.time() - job["start"] > 600]:
-                del self._jobs[expired]
-            self._jobs[job_id] = {"start": time.time(), "done": False, "progress": {}, "log": deque(maxlen=80)}
+            self._jobs[job_id] = job
+
+        def remove():
+            with self._lock:
+                self._jobs.pop(job_id, None)
 
         def emit(**event):
             with self._lock:
-                job = self._jobs[job_id]
                 job["progress"].update({key: value for key, value in event.items() if key != "message"})
                 if event.get("message"):
                     job["log"].append(str(event["message"]))
 
         def work():
+            code, error = -1, None
             try:
-                installer(emit, **options)
-                with self._lock:
-                    self._jobs[job_id]["success"] = True
+                code = installer(emit, **options)
             except Exception as exc:
-                emit(stage="error", message=str(exc))
-                with self._lock:
-                    self._jobs[job_id].update(success=False, error=str(exc))
+                error = str(exc)
+                emit(stage="error", message=error)
             finally:
                 tm.release_external(owner)
                 with self._lock:
-                    self._jobs[job_id]["done"] = True
+                    job.update(done=True, success=code in (None, 0), returncode=code, error=error)
 
         try:
-            await realtime_tasks.register(job_id, self.name + "-install", lambda: self.snapshot(job_id))
+            await realtime_tasks.register(job_id, self.name + "-install", lambda: self.snapshot(job_id), on_expire=remove)
             threading.Thread(target=work, daemon=True).start()
         except BaseException:
             tm.release_external(owner)
-            with self._lock:
-                self._jobs.pop(job_id, None)
+            realtime_tasks.unregister(job_id)
+            remove()
             raise
-        return {"success": True, "job_id": job_id}
+        result = {"success": True, "job_id": job_id}
+        if message:
+            result["message"] = message
+        return result

@@ -1,6 +1,8 @@
 """Invalid resume offsets, stall fallback, and SHA-256 verification tests."""
 import hashlib
+import io
 import tempfile
+import threading
 import unittest
 from collections import deque
 from pathlib import Path
@@ -19,6 +21,22 @@ def reply(data=b"abcdef", status=200, headers=None):
 
 
 class HFDownloadTests(unittest.TestCase):
+    def test_next_file_resets_rich_total_and_completion(self):
+        from rich.console import Console
+        console = Console(file=io.StringIO(), force_terminal=True)
+        bar = hf.make_progress_bar(console=console)
+        progress = dict(filename="a", total=100, downloaded=50)
+        with (patch("backend.log.console", console), patch.object(hf, "make_progress_bar", return_value=bar),
+              hf.download_progress(progress, threading.Lock()) as update):
+            update("")
+            progress.update(downloaded=100)
+            update("")
+            self.assertTrue(bar.tasks[0].finished)
+            progress.update(filename="b", total=0, downloaded=2)
+            update("")
+            task, = bar.tasks
+            self.assertEqual((task.description, task.total, task.completed, task.finished), ("b", None, 2, False))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

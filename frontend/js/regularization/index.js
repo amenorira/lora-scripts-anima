@@ -259,15 +259,10 @@ window.regularizationMixin = {
     if (this._regTopic) this.realtimeUnsubscribe(this._regTopic);
     this._regTopic = null;
     // Other route builders subscribe after this route has released hardware.
-    if (!['tagger', 'ai-captioning'].includes(this.currentRoute) && !this.currentRoute.startsWith('monitor-')) this.realtimeUnsubscribe('hardware');
+    if (!['tagger', 'ai-captioning', 'lora-resize'].includes(this.currentRoute) && !this.currentRoute.startsWith('monitor-')) this.realtimeUnsubscribe('hardware');
   },
   renderRegularizationResourceBar() {
-    if (!window.resourceBar) return;
-    window.resourceBar.render('regularizationResbar', {
-      gpu: this.gpuInfo, sys: this.sysInfo, t: (key, fallback) => this.t('monitor.' + key, fallback),
-      locale: this.locale, localeRevision: this.localeRevision, selectedGpuIndex: this.selectedGpuIndex,
-      onSelect: index => { this.selectedGpuIndex = index; this.renderRegularizationResourceBar(); },
-    });
+    this.renderToolResourceBar?.('regularizationResbar', () => this.renderRegularizationResourceBar());
   },
   regChanged(key) {
     // Every edit invalidates the executable token, but only dataset-dependent
@@ -454,17 +449,13 @@ window.regularizationMixin = {
   regStatusClass() { return this.regTask?.failed && !this.regRunning ? 'error' : {finished:'done',failed:'error',terminated:'cancelled'}[this.regTask?.status] || this.regTask?.status || 'idle'; },
   regVisibleLogs() {
     if (!this.regTaskMatchesPlan) return [];
-    const lines = this.taggerVisibleLogs.call({taggerTask:{logs:this.regLogs}, taggerLogsOpen:true});
-    const occurrences = new Map();
-    return lines.map((line, index) => {
-      const raw = this.regLogs[index];
-      const occurrence = occurrences.get(raw) || 0;
-      occurrences.set(raw, occurrence + 1);
+    return window.workspaceLogEntries(this.regLogs, raw => {
+      const line = window.workspaceLogLine(raw);
       const record = this._parseLogRecord(line.message);
       const message = record?.message || line.message;
       const level = record?.level || '';
       return {time: (record?.timestamp || line.time)?.match(/\d{2}:\d{2}:\d{2}/)?.[0] || '',
-        key: JSON.stringify([raw, occurrence]), message, level: /ERROR|CRITICAL/.test(level) || /Traceback|Error:/.test(message) ? 'error' : /WARN/.test(level) ? 'warning' : /Completed|已完成/.test(message) ? 'success' : line.level};
+        message, level: /ERROR|CRITICAL/.test(level) || /Traceback|Error:/.test(message) ? 'error' : /WARN/.test(level) ? 'warning' : /Completed|已完成/.test(message) ? 'success' : line.level};
     });
   },
   regWorkspaceLog() {
@@ -481,11 +472,8 @@ window.regularizationMixin = {
       entries: () => this.regVisibleLogs(),
     };
   },
-  async regCopyLogs() {
-    try {
-      await window.copyToClipboard(this.regLogs.join('\n'));
-      this.toast(this.t('common.copied'));
-    } catch (_) { this.toast(this.t('common.failed'), 'error'); }
+  regCopyLogs() {
+    return this.copyWithToast(this.regLogs.join('\n'));
   },
   async regGenerate() {
     if (this.regBusy || this.regRunning || this.trainingActive) return;
@@ -787,10 +775,7 @@ window.regularizationMixin = {
   },
   async regCopyOutputPath() {
     if (!this.regTask?.output_path) return;
-    try {
-      await window.copyToClipboard(this.regTask.output_path);
-      this.toast(this.t('common.copied'));
-    } catch (_) { this.toast(this.t('common.failed'), 'error'); }
+    return this.copyWithToast(this.regTask.output_path);
   },
   regCanNavigateImage(direction) {
     if (!this.regSelected) return false;

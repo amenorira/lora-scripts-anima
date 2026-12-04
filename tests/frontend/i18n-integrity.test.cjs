@@ -135,10 +135,12 @@ test('backend coded errors exist in all locale dictionaries', () => {
     'backend/server/routes/tagger.py',
     'backend/server/routes/environment.py',
     'backend/server/routes/moss_acceleration.py',
+    'backend/server/routes/lora_resize.py',
+    'backend/lora_resize/service.py',
     'backend/monitor/routes.py',
   ];
   const codes = new Set();
-  const ctorRe = /(?:ShapePreviewError|CropPreviewError|TaggerUserError|TaggerRuntimeError|TaggerNotFoundError|TaggerIndexError)\(\s*['"]([A-Za-z0-9_]+)['"]/g;
+  const ctorRe = /(?:ShapePreviewError|CropPreviewError|TaggerUserError|TaggerRuntimeError|TaggerNotFoundError|TaggerIndexError|LoraResizeError)\(\s*['"]([A-Za-z0-9_]+)['"]/g;
   const configRe = /(?:TrainingConfigError|PreviewConfigError)\([^)]*?\bcode\s*=\s*['"]([A-Za-z0-9_]+)['"]/g;
   const stepRe = /StepEstimateError\([^)]*?\bcode\s*=\s*['"]([A-Za-z0-9_]+)['"]/g;
   const dictRe = /['"]error_?[Cc]ode['"]\s*:\s*['"]([A-Za-z0-9_]+)['"]/g;

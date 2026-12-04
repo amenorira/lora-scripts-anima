@@ -5,6 +5,12 @@ const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, response, readRepo }
 const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =>
   [locale, JSON.parse(readRepo(`frontend/i18n/${locale}.json`))]));
 
+test('shared formatting escapes both attribute quotes and supports terabytes', () => {
+  const { window } = loadFrontend(['shared/utils'], { window: {} });
+  assert.equal(window.escHtml(`'a"&<>`), '&#39;a&quot;&amp;&lt;&gt;');
+  assert.equal(window.formatBytes(1.5 * 1024 ** 4), '1.50 TB');
+});
+
 function translator(locale = 'en-US') {
   return function t(key) {
     return key.split('.').reduce((value, part) => value?.[part], dictionaries[locale]) ?? key;
@@ -130,6 +136,39 @@ test('built-in picker supports mkdir in train-dir mode and refreshes list', asyn
   assert.equal(listCalls, 2);
   assert.equal(app._pickerCurrent, 'train/new_ds');
   assert.equal(toasts.at(-1).type, 'success');
+});
+
+test('dataset diagnostic copy falls back on HTTP and reports success and failure', async () => {
+  const toasts = [];
+  const textarea = { style: {}, setAttribute() {}, select() {}, remove() {} };
+  const document = { body: { appendChild() {} }, createElement: () => textarea, execCommand: cmd => cmd === 'copy' };
+  const { window } = loadFrontend(['shared/utils', 'monitor/dataset-diagnostics'], { window: {}, navigator: {}, document });
+  const app = composeMixins(window.utilsMixin, window.monitorDatasetDiagMixin, { t: key => key, toast: (...args) => toasts.push(args) });
+  await app.copyDatasetDiagText('标签');
+  assert.equal(textarea.value, '标签');
+  document.execCommand = () => false;
+  await app.copyDatasetDiagText('retry');
+  assert.deepEqual(toasts, [['common.copied'], ['common.failed', 'error']]);
+});
+
+test('caption picker reports HTTP 200 cancellation separately from unavailable desktop', async () => {
+  const toasts = [];
+  let reply = { status: 'fail', message: 'cancelled / 已取消' };
+  const { window } = loadFrontend(['shared/utils', 'tagger/ai-caption-options'], {
+    window: {}, fetch: async () => ({ ok: true, json: async () => reply }),
+  });
+  const app = composeMixins(window.utilsMixin, window.captionOptionsMixin, {
+    localPickerAvailable: true, nativePickerUrl: () => '/api/pick_file', t: key => key, toast: (...args) => toasts.push(args),
+  });
+  await app.pickCaptionPath('prompt_file');
+  reply = { status: 'fail', message: 'unavailable / 不可用' };
+  await app.pickCaptionPath('prompt_file');
+  assert.deepEqual(toasts, [['common.localPickerCancelled'], ['common.localPickerNA', 'error']]);
+  reply = { status: 'success', data: { path: 'late.txt' } };
+  const pending = app.pickCaptionPath('prompt_file');
+  app.captionOptions.prompt_file = 'edited.txt';
+  await pending;
+  assert.equal(app.captionOptions.prompt_file, 'edited.txt');
 });
 
 test('tagger, AI captioning, and tag editor wire built-in picker for folders and text files', async () => {

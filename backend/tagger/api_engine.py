@@ -20,6 +20,8 @@ from typing import Any
 import httpx
 from PIL import Image, ImageOps
 
+from backend.tagger.image_prep import flatten_to_white
+
 DEFAULT_TIMEOUT = 600.0
 MAX_RETRIES = 3
 MIN_CONCURRENCY = 1
@@ -212,21 +214,12 @@ def _error_text(response, key: str, limit: int = 300) -> str:
     return text[:limit]
 
 
-def _flatten_alpha(image: Image.Image) -> Image.Image:
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info)
-    if not has_alpha:
-        return image.convert("RGB")
-    rgba = image.convert("RGBA")
-    background = Image.new("RGB", rgba.size, (255, 255, 255))
-    background.paste(rgba, mask=rgba.getchannel("A"))
-    rgba.close()
-    return background
-
-
 def encode_image(image: Image.Image, max_edge: int, jpeg_quality: int | None = 90) -> str:
     """Honor image orientation, resize and encode the request copy."""
-    with ImageOps.exif_transpose(image) as oriented:
-        work = _flatten_alpha(oriented)
+    oriented = ImageOps.exif_transpose(image)
+    work = flatten_to_white(oriented)
+    if work is not oriented:
+        oriented.close()
     width, height = work.size
     longest = max(width, height)
     if max_edge > 0 and longest > max_edge:
@@ -239,8 +232,7 @@ def encode_image(image: Image.Image, max_edge: int, jpeg_quality: int | None = 9
         work.save(buffer, format="PNG")
     else:
         work.save(buffer, format="JPEG", quality=jpeg_quality)
-    if work is not image:
-        work.close()
+    work.close()
     return ("data:image/png;base64," if jpeg_quality is None else "data:image/jpeg;base64,") + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 

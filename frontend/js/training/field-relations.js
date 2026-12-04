@@ -526,7 +526,10 @@ window.trainingFieldRelations = {
       if (hadCache) this.toast(this.t('field.random_cropCacheDisabled'), 'warning');
     }
     if (typeof this.queueTomlPreviewChange === 'function') this.queueTomlPreviewChange(key);
-    if (key === 'train_data_dir') this._syncKrea2CacheDir();
+    if (key === 'train_data_dir') {
+      this._syncKrea2CacheDir();
+      if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
+    }
     if (key === 'dit') this.scheduleKreaDitFormatCheck();
     if (key === 'optimizer_type' || key === 'gradient_accumulation_steps' ||
         key === 'mixed_precision' || key === 'gpu_ids') {

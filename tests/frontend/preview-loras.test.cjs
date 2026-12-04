@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const { loadFrontend, composeMixins, deferred, response } = require('./helpers.cjs');
 
 function application(fetch = async () => response({ files: [] })) {
-  const { window } = loadFrontend(['training/preview-loras', 'training/file-picker'], {
+  const { window } = loadFrontend(['shared/utils', 'training/preview-loras', 'training/file-picker'], {
     window: {}, fetch, document: { getElementById: () => null, querySelector: () => null },
   });
-  return composeMixins(window.trainingPreviewLoras, window.trainingFilePicker, {
+  return composeMixins(window.utilsMixin, window.trainingPreviewLoras, window.trainingFilePicker, {
     form: { model_train_type: 'anima-lora', preview_loras: [] }, currentRoute: 'train-basic',
     setField(key, value) { this.form[key] = value; }, $nextTick: callback => callback(),
     nativePickerUrl: () => '/native', t: key => key, toast() {},

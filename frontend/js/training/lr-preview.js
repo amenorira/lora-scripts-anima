@@ -358,9 +358,7 @@ window.trainingLrPreviewMixin = {
 
   _buildLrChartHtml(data) {
     if (!data || data.unavailable) return '';
-    const esc = value => String(value == null ? '' : value)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const esc = window.escHtml;
     const t = key => {
       const translated = typeof this.t === 'function' ? this.t(key) : '';
       return esc(translated || key);

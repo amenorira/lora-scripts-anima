@@ -250,10 +250,11 @@ def pip_install(package: str, version: Optional[str] = None,
 
 # ── 特定依赖的装机/修复逻辑 ───────────────────────────────
 
-def _torch_cuda_version() -> Optional[str]:
+def torch_cuda_version(version: Optional[str] = None) -> Optional[str]:
     """Read standard wheel tags without loading torch; probe custom builds only."""
     try:
-        version = importlib_metadata.version("torch")
+        if version is None:
+            version = importlib_metadata.version("torch")
         match = re.search(r"\+cu(\d+)", version)
         if match:
             digits = match.group(1)
@@ -275,7 +276,7 @@ def setup_windows_bitsandbytes() -> None:
     if sys.platform != "win32":
         return
 
-    cuda = _torch_cuda_version()
+    cuda = torch_cuda_version()
     expected_dll = f"libbitsandbytes_cuda{cuda.replace('.', '')}.dll" if cuda else None
 
     bnb_dir = Path(sysconfig.get_paths()["purelib"]) / "bitsandbytes"
@@ -303,7 +304,7 @@ def _resolve_ort_version_for_torch() -> Optional[str]:
     torch 未装好（首次启动还在装）或读不到 CUDA 后缀时返回 None，
     由调用方走不约束版本的路径。
     """
-    cuda = _torch_cuda_version()
+    cuda = torch_cuda_version()
     return _ORT_VERSION_BY_CUDA_MAJOR.get(cuda.split(".")[0]) if cuda else None
 
 

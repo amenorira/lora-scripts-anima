@@ -16,15 +16,13 @@ from backend.log import log
 from backend.server.models import APIResponseFail, APIResponseSuccess, TaggerInterrogateRequest
 from backend.tagger.interrogator import (
     available_interrogators,
-    cancel_tagger_task,
-    get_tagger_task_snapshot,
+    LegacyBatch,
     gpu_inference_lock,
-    on_interrogate,
 )
 from backend.tagger import captioning, api_engine
 from backend.tagger.errors import TaggerUserError, error_data
 from backend.tagger import workspace
-from backend.tagger.registry import DEFAULT_MODEL_ID, MODEL_SPEC_BY_ID, model_payload
+from backend.tagger.registry import model_payload
 from backend.tagger.workspace import (
     cancel_task as cancel_workspace_task,
     create_task as create_workspace_task,
@@ -38,6 +36,7 @@ from backend.tagger.workspace import (
 )
 
 router = APIRouter()
+_legacy_batches: dict[str, LegacyBatch] = {}
 
 
 @router.get("/tagger/api/caption-template")
@@ -68,67 +67,32 @@ async def run_interrogate(req: TaggerInterrogateRequest):
         workspace.claim_direct_tagger(owner)
     except RuntimeError as exc:
         return APIResponseFail(message=str(exc), data=error_data(exc))
-    interrogator = available_interrogators.get(
-        req.interrogator_model,
-        available_interrogators[DEFAULT_MODEL_ID],
-    )
-    spec = MODEL_SPEC_BY_ID[interrogator.name]
-    explicit_threshold = {"threshold", "character_threshold"} & req.model_fields_set
-    category_thresholds = {} if explicit_threshold else dict(spec.threshold_presets.get("macro", {}))
-    category_thresholds.update(req.category_thresholds or {})
-    batch_options = {
-        "batch_input_recursive": req.batch_input_recursive,
-        "batch_output_dir": req.batch_output_dir,
-        "batch_output_filename_format": "[name].[output_extension]",
-        "batch_output_action_on_conflict": req.batch_output_action_on_conflict,
-        "batch_remove_duplicated_tag": req.batch_remove_duplicated_tag,
-        "batch_output_save_json": req.batch_output_save_json,
-    }
-    postprocess_options = {
-        "threshold": req.threshold,
-        "character_threshold": req.character_threshold,
-        "category_thresholds": category_thresholds,
-        "add_rating_tag": req.add_rating_tag,
-        "add_model_tag": req.add_model_tag,
-        "additional_tags": req.additional_tags,
-        "exclude_tags": req.exclude_tags,
-        "sort_by_alphabetical_order": req.sort_by_alphabetical_order,
-        "add_confident_as_weight": req.add_confident_as_weight,
-        "replace_underscore": req.replace_underscore,
-        "replace_underscore_excludes": req.replace_underscore_excludes,
-        "escape_tag": req.escape_tag,
-        "unload_model_after_running": True,
-    }
+    batch = LegacyBatch()
+    _legacy_batches[task_id] = batch
+
     async def _run_claimed():
         try:
-            await settled_to_thread(
-                on_interrogate,
-                task_id=task_id,
-                batch_input_glob=req.path,
-                interrogator=interrogator,
-                **batch_options,
-                **postprocess_options,
-            )
+            await settled_to_thread(batch.run, req)
         finally:
             workspace.release_direct_tagger(owner)
 
     try:
+        await realtime_tasks.register(task_id, "tagger", batch.snapshot,
+                                      on_expire=lambda: _legacy_batches.pop(task_id, None))
         asyncio.create_task(_run_claimed())
-    except Exception:
+    except BaseException:
+        realtime_tasks.unregister(task_id)
+        _legacy_batches.pop(task_id, None)
         workspace.release_direct_tagger(owner)
         raise
-    await realtime_tasks.register(
-        task_id,
-        "tagger",
-        lambda task_id=task_id: get_tagger_task_snapshot(task_id),
-    )
     return APIResponseSuccess(data={"task_id": task_id})
 
 
 @router.post("/interrogate/stop")
 async def stop_interrogate(task_id: str):
     """Cancel a running tagger task."""
-    if cancel_tagger_task(task_id):
+    if batch := _legacy_batches.get(task_id):
+        batch.cancel()
         return APIResponseSuccess(data={"message": "Task cancelled / 任务已取消"})
     return APIResponseFail(
         message="Task not found / 任务不存在",

@@ -623,6 +623,8 @@ window.monitorCoreMixin = {
       this.renderTaggerResourceBar();
     } else if (this.currentRoute === 'regularization') {
       this.renderRegularizationResourceBar();
+    } else if (this.currentRoute === 'lora-resize') {
+      this.renderLoraResizeResourceBar?.();
     }
   },
 

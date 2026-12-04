@@ -75,7 +75,7 @@ test('workspace cleanup and server restart keep an in-flight retry as the startu
   const app=composeMixins(window.taggerMixin,{
     taggerTaskId:'failed-A',_taggerTasks:{'failed-A':{failed:1,status:'done'}},
     stopCaptionWorkspace(){},tagDictionaryCleanup(){},realtimeUnsubscribe(){},
-    stopTaggerSingleResize(){},toast(){},t:key=>key,
+    toast(){},t:key=>key,
   });
   const retry=app.retryFailedTagger();
   app.stopTaggerWorkspace(); app.resetRealtimeTaggerState();

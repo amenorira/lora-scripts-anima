@@ -671,29 +671,15 @@ window.tagEditorSession = {
     var isSwitch = mode === 'switch';
     var request = this._tePickerRequest = Number(this._tePickerRequest || 0) + 1;
     var isCurrent = () => request === this._tePickerRequest && this.currentRoute === route;
-    var url = typeof this.nativePickerUrl === 'function'
-      ? this.nativePickerUrl('folder')
-      : window.animaUrl('/api/pick_file?picker_type=folder');
-    try {
-      var response = await fetch(url);
-      var body = await response.json();
-      if (!isCurrent()) return;
-      if (body.status === 'success' && body.data && body.data.path) {
-        if (isSwitch) {
-          this.tagEditorPendingDir = body.data.path;
-          this.tagEditorConfirmSwitch();
-        } else {
-          this.tagEditorDir = body.data.path;
-          void this.tagEditorLoad(body.data.path);
-        }
-      } else if (typeof this._notifyNativePickerFailure === 'function') {
-        this._notifyNativePickerFailure(body);
+    return this.pickNativePath('folder', isCurrent, path => {
+      if (isSwitch) {
+        this.tagEditorPendingDir = path;
+        this.tagEditorConfirmSwitch();
       } else {
-        this.toast(String(body?.message || '') || this.t('common.localPickerNA'), 'error');
+        this.tagEditorDir = path;
+        void this.tagEditorLoad(path);
       }
-    } catch (_) {
-      if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error');
-    }
+    });
   },
 
   tagEditorBrowseFolder(mode = 'empty') {

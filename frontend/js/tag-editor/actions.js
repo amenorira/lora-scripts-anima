@@ -103,13 +103,6 @@ window.tagEditorActions = {
     };
   },
 
-  _teFitContextMenu(menu, state) {
-    if (!menu?.getBoundingClientRect) return;
-    var rect = menu.getBoundingClientRect();
-    state.x = Math.max(4, Math.min(state.x, window.innerWidth - rect.width - 4));
-    state.y = Math.max(4, Math.min(state.y, window.innerHeight - rect.height - 4));
-  },
-
   async _teFocusMenu(stateKey, triggerKey, id, event) {
     this[triggerKey] = event.target?.closest?.('[tabindex], button') || event.currentTarget?.querySelector?.('button, [tabindex]') || event.currentTarget;
     var state = this[stateKey], epoch = this._teLoadEpoch;
@@ -120,15 +113,11 @@ window.tagEditorActions = {
     if (!isCurrent()) return;
     var menu = document.getElementById(id);
     if (!menu) return;
-    this._teFitContextMenu(menu, state);
+    window.AnimaMenu.fit(menu, state);
     state.positioned = true;
     // The position and visibility bindings apply together before moving focus.
     await Promise.resolve();
-    if (isCurrent()) (this._teVisibleMenuButtons(menu)[0] || menu).focus({ preventScroll: true });
-  },
-
-  _teVisibleMenuButtons(menu) {
-    return Array.from(menu?.querySelectorAll('button') || []).filter(button => !button.disabled && button.getClientRects().length);
+    if (isCurrent()) (window.AnimaMenu.buttons(menu)[0] || menu).focus({ preventScroll: true });
   },
 
   tagEditorClosePanelMenu(restoreFocus = true) {
@@ -241,15 +230,7 @@ window.tagEditorActions = {
       if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus();
       return;
     }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    var buttons = this._teVisibleMenuButtons(event.currentTarget);
-    if (!buttons.length) return;
-    var index = buttons.indexOf(document.activeElement);
-    event.preventDefault();
-    var next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : index < 0 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
-      : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-    buttons[next].focus();
+    window.AnimaMenu.navigate(event);
   },
 
   tagEditorAddTagToSelected() {
@@ -737,7 +718,7 @@ window.tagEditorActions = {
       self.tagDictionarySyncChips();
       self._tePushHistory({ type: 'rename', desc: oldTag + ' → ' + newTag, affected: targets.length });
       self.tagDictionaryLookupTags?.([newTag]);
-      self.toast(self.t('tagEditor.inlineReplaceDone').replace('{old}', oldTag).replace('{new}', newTag).replace('{n}', targets.length));
+      self.toast(window.formatMessage(self.t('tagEditor.inlineReplaceDone'), {old: oldTag, new: newTag, n: targets.length}));
     }, { actionLabel: this.t('bulkAction.replace') });
   },
 
@@ -758,9 +739,7 @@ window.tagEditorActions = {
     if (count === 0) { this.toast(this.t('tagEditor.batchNoChanges'), 'warning'); return; }
     var totalCount = this.tagEditorDatasetCount || this.tagEditorImages.length;
     var actionLabel = this.t('bulkAction.' + action) || action;
-    var msg = this.t('tagEditor.confirmBatchDesc')
-      .replace('{count}', count).replace('{operation}', actionLabel)
-      .replace('{total}', totalCount);
+    var msg = window.formatMessage(this.t('tagEditor.confirmBatchDesc'), {count, operation: actionLabel, total: totalCount});
     // 预览与提交共享同一份结果，确认期间标注变化则拒绝过期操作。
     var changes = targets.map(function(img) {
       return { img: img, before: img.tags, after: transform(img.tags) };

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from backend.training.config.checkpoint_files import has_comfy_quant, numbered_shards, tensor_names
 from backend.training.config.optimizer_contracts import BASE_LEARNING_RATE
 
 PROFILE_ID = "moss-image-lora"
@@ -166,15 +167,8 @@ def _validate_quantized_options(
 
 
 def _checkpoint_is_quantized(paths: list[Path]) -> bool:
-    # Read tensor names only: no tensor payloads, GPU allocation or trainer imports.
-    # Inspect every shard; quantization markers need not occur in the first one.
-    from safetensors import safe_open
-
-    for path in paths:
-        with safe_open(str(path), framework="numpy") as checkpoint:
-            if any(key.endswith(".comfy_quant") for key in checkpoint.keys()):
-                return True
-    return False
+    # Quantization markers need not occur in the first shard.
+    return any(has_comfy_quant(tensor_names(path)) for path in paths)
 
 
 def validate_captions(config: dict[str, Any]) -> list[str]:
@@ -222,24 +216,21 @@ def validate_model_files(config: dict[str, Any]) -> list[str]:
             if int(first) != 1 or not 1 <= count <= 100:
                 errors.append(f"{key}: select the first model shard / 请选择模型第一分片")
                 continue
-            missing = [f"{stem}-{index:05d}-of-{count:05d}.safetensors" for index in range(1, count + 1)
-                       if not path.with_name(f"{stem}-{index:05d}-of-{count:05d}.safetensors").is_file()]
+            model_paths[key] = list(numbered_shards(path, stem + "-", count))
+            missing = [part.name for part in model_paths[key] if not part.is_file()]
             if missing:
                 errors.append(f"{key}: missing model shards / 缺少模型分片: {', '.join(missing)}")
-            model_paths[key] = [path.with_name(f"{stem}-{index:05d}-of-{count:05d}.safetensors")
-                                for index in range(1, count + 1)]
         else:
             model_paths[key] = [path]
     tokenizer = str(config.get("tokenizer_cache_dir") or "").strip()
     if tokenizer and not resolve_training_path(tokenizer).is_dir():
         errors.append("tokenizer_cache_dir: directory not found / 分词器目录不存在")
-    premerge = _has_base_weights(config)
-    if not errors and premerge:
+    if not errors and _has_base_weights(config):
         try:
             errors.extend(_validate_quantized_options(
                 config,
                 dit_quantized=_checkpoint_is_quantized(model_paths["pretrained_model_name_or_path"]),
-                text_encoder_quantized=premerge and _checkpoint_is_quantized(model_paths["text_encoder"]),
+                text_encoder_quantized=_checkpoint_is_quantized(model_paths["text_encoder"]),
             ))
         except Exception as exc:
             errors.append(f"Cannot inspect checkpoint quantization / 无法检查权重量化信息: {exc}")

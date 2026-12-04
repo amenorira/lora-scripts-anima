@@ -17,6 +17,22 @@ class HistoryTests(CrossDriveSandbox):
         run_registry.write_run_record(run, artifact_dir=self.external, **kwargs)
         return run
 
+    def test_reveal_uses_the_same_local_windows_policy_for_both_tools(self):
+        from starlette.requests import Request
+        from backend.utils import reveal
+        from backend.server.routes import lora_resize
+
+        scope = {"type": "http", "server": ("192.168.1.2", 8000), "headers": []}
+        with patch.object(reveal, "os") as platform:
+            platform.name = "nt"
+            for route in (routes, lora_resize):
+                for host in ("::1", "::ffff:127.0.0.1", "::ffff:192.168.1.2"):
+                    local = {**scope, "client": (host, 5000)}
+                    self.assertTrue(route._can_reveal_output(Request(local)))
+                    for header in (b"forwarded", b"x-forwarded-for"):
+                        self.assertFalse(route._can_reveal_output(Request({**local, "headers": [(header, b"proxy")]})))
+                self.assertFalse(route._can_reveal_output(Request({**scope, "client": ("192.168.1.3", 5000)})))
+
     def test_reveal_selects_the_registered_output_entry(self):
         from starlette.requests import Request
 

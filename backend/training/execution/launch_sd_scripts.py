@@ -3,22 +3,18 @@ import json
 from pathlib import Path
 from secrets import randbits
 
-from backend import constants as _constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
-from backend.monitor.run_registry import write_output_dir_reference
 from backend.training.config import toml_writer
 from backend.training.config.storage_paths import normalize_training_path, resolve_training_path
-from backend.training.execution import run_files, sd_scripts_preflight
+from backend.training.execution import sd_scripts_preflight
 from backend.training.config.metrics_config import training_metrics_environment
 from backend.training.preview.config import CONFIG_NAME, ENV_KEY, prepare_config as prepare_preview_config
 from backend.training.preview.prompt_file import read_prompt_entries, require_scheduled_prompt
 from backend.training.execution.preparation import training_error as _training_error
 from backend.training.datasets.sd_dataset_config import build_sd_scripts_dataset_config
 from backend.training.cache.rebuild import clear_cache_files, prepare_cache_choice, sd_scripts_cache_files
-from backend.training.config.training_config import (
-    TRAINING_CONFIG_NAME, build_training_config, write_training_config,
-)
+from backend.training.config.training_config import build_training_config
 
 
 def get_sample_prompts(config: dict, *, require_scheduled: bool = False):
@@ -110,25 +106,11 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
     except (ValueError, RuntimeError) as exc:
         return _training_error(message=str(exc), code="previewConfigInvalid", details=str(exc))
 
-    # ── Per-run folder: internal control data + user-selected artifacts ──
-    output_name = config.get("output_name", "my_lora")
-    safe_name = run_files.safe_output_name(str(output_name))
-    run_dir_name = f"{safe_name}_{timestamp}_{reserved_task.task_id[:12]}"
     is_resume = bool(config.get("resume", "").strip())
-
-    # 用户设置的路径仅决定模型/断点/sample 的位置；日志、配置、TB 均保存在内部 run_dir。
-    requested_output_dir = str(settings.ui_config.get("output_dir") or config.get("output_dir") or "./output").strip()
-    output_dir_root = _constants.OUTPUT_DIR
-    try:
-        output_base_path = await _settled_to_thread(resolve_training_path, requested_output_dir)
-    except (OSError, ValueError) as exc:
-        return _training_error(
-            message=f"Invalid output path / 输出路径无效: {exc}",
-            code="invalidOutputPath", params={"path": requested_output_dir}, details=str(exc),
-        )
-    internal_run_dir = (output_dir_root / run_dir_name).resolve()
-    artifact_run_dir = output_base_path / run_dir_name
-    # ──────────────────────────────────────────────────────────
+    paths, error = await reserved_task.resolve_run_paths(config, settings.ui_config, timestamp, "my_lora")
+    if error is not None:
+        return error
+    internal_run_dir = paths.internal
 
     suggest_cpu_threads, error = await sd_scripts_preflight.check_input_files(config, model_train_type)
     if error is not None:
@@ -163,25 +145,10 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
     except (OSError, ValueError, TypeError) as exc:
         return _training_error(message=str(exc), code="previewConfigInvalid", details=str(exc))
 
-    try:
-        # 优先检查用户产物目录；磁盘 I/O 放入线程，避免离线盘阻塞 API。
-        await _settled_to_thread(
-            run_files.prepare_run_directories,
-            artifact_run_dir,
-            internal_run_dir,
-            owned=reserved_task.owned_run_paths,
-        )
-    except OSError as exc:
-        log.warning("Output directory unavailable / 输出目录不可用: %s", exc)
-        return _training_error(
-            message=f"Output directory is unavailable or not writable / 输出目录不可用或无法写入: {exc}",
-            data={
-                "outputPath": str(artifact_run_dir),
-            },
-            code="outputDirectoryUnavailable", params={"path": str(artifact_run_dir)}, details=str(exc),
-        )
-
-    config["output_dir"] = str(artifact_run_dir)
+    error = await paths.create(reserved_task.owned_run_paths)
+    if error is not None:
+        return error
+    config["output_dir"] = str(paths.artifacts)
     config["run_control"] = True
     config["logging_dir"] = str(internal_run_dir / "log")
 
@@ -193,13 +160,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
           and (config.get("cache_text_encoder_outputs") or config.get("cache_text_encoder_outputs_to_disk"))):
         config["sample_prompts"] = str(write_manual_preview_cache(internal_run_dir / "log" / ".run-control", settings.ui_config))
 
-    # ── A: autosave — 保留最近 50 个，清理旧文件 ────────────
-    autosave_dir = _constants.AUTOSAVE_DIR
-    autosave_dir.mkdir(parents=True, exist_ok=True)
-    run_files.cleanup_autosave(str(autosave_dir), keep=50)
-
-    toml_file = str(autosave_dir / f"{timestamp}_{reserved_task.task_id[:12]}.toml")
-    reserved_task.owned_autosave = Path(toml_file)
+    toml_file = reserved_task.reserve_autosave(timestamp)
     toml_content = toml_writer.dumps(config)
     training_document = build_training_config(
         form_snapshot,
@@ -219,20 +180,14 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
         if sample_prompts_arg:
             prompts_path.write_text(sample_prompts_arg, encoding="utf-8")
             log.info(f"Sample prompts written / 采样 prompt 已写入: {prompts_path}")
-        with open(toml_file, "w", encoding="utf-8") as f:
-            f.write(toml_content)
-        run_config_file = str(internal_run_dir / "config.toml")
-        with open(run_config_file, "w", encoding="utf-8") as f:
-            f.write(toml_content)
-        write_training_config(internal_run_dir / TRAINING_CONFIG_NAME, training_document)
+        paths.write_configs(toml_file, toml_content, training_document)
         if preview_config is not None:
             (internal_run_dir / CONFIG_NAME).write_text(
                 json.dumps(preview_config, ensure_ascii=False, indent=2), encoding="utf-8")
         if dataset_config_file is not None:
             dataset_config_file.write_text(dataset_toml, encoding="utf-8")
 
-        run_files.write_run_info(str(internal_run_dir), config, model_train_type, timestamp, is_resume)
-        write_output_dir_reference(str(internal_run_dir), str(artifact_run_dir))
+        paths.write_metadata(config, model_train_type, timestamp, is_resume)
 
     await _settled_to_thread(_write_run_files)
     # ──────────────────────────────────────────────────────────
@@ -243,14 +198,14 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
 
     extra_args = ["--dataset_config", str(dataset_config_file)] if dataset_config_file is not None else None
     result = reserved_task.launch(
-        toml_file,
+        str(toml_file),
         profile.trainer_file,
         gpu_ids,
         suggest_cpu_threads,
         extra_args=extra_args,
         run_dir=str(internal_run_dir),
-        artifact_dir=str(artifact_run_dir),
-        output_base_dir=requested_output_dir,
+        artifact_dir=str(paths.artifacts),
+        output_base_dir=paths.requested,
         preview_enabled=bool(settings.ui_config.get("enable_preview", False)),
         engine_id=profile.engine_id,
         run_metadata={

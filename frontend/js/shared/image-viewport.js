@@ -82,6 +82,7 @@
   }
 
   function create(state = {scale: 1, x: 0, y: 0}, options = {}) {
+    const bound = (view, stage) => options.freePan || !stage ? view : constrain(view, [stage]);
     const resolveStage = (inst, event) => (
       options?.getStage?.(event)
       || inst.$refs?.viewport
@@ -99,9 +100,10 @@
       return inst.scale * (event.deltaY < 0 ? 1.18 : 1 / 1.18);
     };
     return {
-      get scale() { return state.scale; }, set scale(value) { state.scale = value; },
-      get x() { return state.x; }, set x(value) { state.x = value; },
-      get y() { return state.y; }, set y(value) { state.y = value; },
+      _viewState: state,
+      get scale() { return this._viewState.scale; }, set scale(value) { this._viewState.scale = value; },
+      get x() { return this._viewState.x; }, set x(value) { this._viewState.x = value; },
+      get y() { return this._viewState.y; }, set y(value) { this._viewState.y = value; },
       panning: false, animating: false, _pan: null, _panWrite: null, _cancelReset: null,
       view() { return {scale: this.scale, x: this.x, y: this.y}; },
       apply(view) {
@@ -117,12 +119,15 @@
         this.cancelReset(); this.stopPan();
         const stage = (stageOrEvent && typeof stageOrEvent.querySelector === 'function')
           ? stageOrEvent : resolveStage(this, stageOrEvent);
-        this.apply(constrain(this.view(), stage ? [stage] : []));
+        this.apply(bound(this.view(), stage));
       },
       reset(smooth = true) {
         this.cancelReset(); this.stopPan();
         const target = {scale: 1, x: 0, y: 0};
         if (!smooth) { this.apply(target); return; }
+        this.animateTo(target);
+      },
+      animateTo(target) {
         this.animating = true;
         const cancel = animate(this.view(), target, view => this.apply(view), () => {
           this.animating = false; this._cancelReset = null; options?.onChange?.(this);
@@ -135,7 +140,7 @@
         this.$dispatch?.('image-view-interact');
         const stage = resolveStage(this, event);
         const anchor = (event && stage) ? pointerAnchor(event, stage) : null;
-        this.apply(constrain(zoom(this.view(), nextScale, anchor), stage ? [stage] : []));
+        this.apply(bound(zoom(this.view(), nextScale, anchor), stage));
       },
       zoomBy(factor, event = null) {
         this.setScale(this.scale * (Number(factor) || 1), event);
@@ -149,13 +154,7 @@
         this.$dispatch?.('image-view-interact');
         const stage = resolveStage(this, event);
         const anchor = (event && stage) ? pointerAnchor(event, stage) : null;
-        const from = this.view();
-        const target = constrain(zoom(from, targetScale, anchor), stage ? [stage] : []);
-        this.animating = true;
-        const cancel = animate(from, target, view => this.apply(view), () => {
-          this.animating = false; this._cancelReset = null; options?.onChange?.(this);
-        });
-        if (cancel) { this._cancelReset = cancel; options?.onChange?.(this); }
+        this.animateTo(bound(zoom(this.view(), targetScale, anchor), stage));
       },
       zoom(event) {
         if (!event.deltaY || Math.abs(event.deltaX || 0) > Math.abs(event.deltaY)) return;
@@ -172,7 +171,7 @@
         this._pan = {stage, id: event.pointerId, x: event.clientX - this.x, y: event.clientY - this.y};
         const pan = this._pan;
         this._panWrite = frameWriter(point => {
-          this.apply(constrain({scale: this.scale, x: point.x - pan.x, y: point.y - pan.y}, [pan.stage]));
+          this.apply(bound({scale: this.scale, x: point.x - pan.x, y: point.y - pan.y}, pan.stage));
           pan.x = point.x - this.x; pan.y = point.y - this.y;
         });
         this.panning = true;
