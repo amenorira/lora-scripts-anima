@@ -130,9 +130,7 @@ window.trainingPromptTriggersMixin = {
     if (this.promptWorkbenchTriggerMenu !== menu) return;
     const node = document.getElementById('promptWorkbenchTriggerMenu');
     if (!node) return;
-    const rect = node.getBoundingClientRect();
-    menu.x = Math.max(4, Math.min(menu.x, window.innerWidth - rect.width - 4));
-    menu.y = Math.max(4, Math.min(menu.y, window.innerHeight - rect.height - 4));
+    window.AnimaMenu.fit(node, menu);
     menu.positioned = true;
     await this.$nextTick();
     if (this.promptWorkbenchTriggerMenu === menu) node.querySelector('button')?.focus({preventScroll:true});
@@ -153,10 +151,7 @@ window.trainingPromptTriggersMixin = {
   promptWorkbenchTriggerMenuKey(event) {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(event.key)) return;
     if (event.key === 'Tab') { this.closePromptWorkbenchTriggerMenu(false); return; }
-    event.preventDefault(); event.stopPropagation();
-    const buttons = [...event.currentTarget.querySelectorAll('button')].filter(node => node.getClientRects().length);
-    const index = buttons.indexOf(document.activeElement);
-    buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    event.stopPropagation();
+    window.AnimaMenu.navigate(event);
   },
 };

@@ -1010,7 +1010,7 @@ test('early 1D beeswarm, 3-stage dot choreography, MAX_SCATTER_EFFECTS cap, and 
     app._renderDatasetDiagHeroSvg(camWrap, camStage, camSvg, { animate: true, durationMs: 200 });
     const axisPositions = [];
     const textBounds = (node, offsetX, size) => {
-      const width = app._ddEstimateScatterLabelWidth(node.textContent, size);
+      const width = app._estimateChartLabelWidth(node.textContent, size);
       const anchor = offsetX + Number(node.getAttribute('x'));
       const left = node.getAttribute('text-anchor') === 'end' ? anchor - width : anchor;
       return [left, left + width];
@@ -2975,7 +2975,7 @@ test('narrow scatter and early charts flip +20% threshold label left or dodge to
     assert.ok(attEl, `Expected attention zone label in ${mode}`);
     assert.equal(highEl.getAttribute('text-anchor'), 'end', `Expected ${mode} +20% label to flip left`);
     const attText = `${app.tMonitor(mode === 'early' ? 'ddEarlyRight' : 'ddQuadTopRight')} · 2`;
-    const attLeft = Number(attEl.getAttribute('x')) - app._ddEstimateScatterLabelWidth(attText, 10.5);
+    const attLeft = Number(attEl.getAttribute('x')) - app._estimateChartLabelWidth(attText, 10.5);
     assert.ok(Number(highEl.getAttribute('x')) <= attLeft, `Expected ${mode} +20% label to stay left of attention label`);
   }
 

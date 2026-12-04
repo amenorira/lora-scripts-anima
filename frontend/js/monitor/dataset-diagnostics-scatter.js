@@ -3172,19 +3172,9 @@
       return next;
     },
 
-    _ddEstimateScatterLabelWidth(text, fontSize = 10.5) {
-      let units = 0;
-      for (const ch of String(text || '')) {
-        if (/[\u3000-\u9fff\uff00-\uffef]/.test(ch)) units += 1.08;
-        else if (ch === ' ') units += 0.48;
-        else units += 0.65;
-      }
-      return units * fontSize;
-    },
-
     _ddResolveScatterHighLabel(padL, padT, plotW, plotH, xHigh, highText, attVisible, attText, convLabelY = null, topObstacles = [], obstacleOffsetX = 0) {
-      const highW = this._ddEstimateScatterLabelWidth(highText, 10);
-      const attW = attVisible ? this._ddEstimateScatterLabelWidth(attText, 10.5) : 0;
+      const highW = this._estimateChartLabelWidth(highText, 10);
+      const attW = attVisible ? this._estimateChartLabelWidth(attText, 10.5) : 0;
       const attLeft = padL + plotW - 6 - attW;
       const hitsObstacle = (left, right) => {
         if (attVisible && right + 8 > attLeft) return true;
@@ -3246,7 +3236,7 @@
             ]
           : [];
         const topObstacles = xDirItems.length
-          ? [{ left: padL + 2, right: padL + 2 + this._ddEstimateScatterLabelWidth(xDirItems[0].text, 10.5) }]
+          ? [{ left: padL + 2, right: padL + 2 + this._estimateChartLabelWidth(xDirItems[0].text, 10.5) }]
           : [];
         const attVisible = attW > 54;
         const attText = `${t('ddEarlyRight')}${attCount ? ' · ' + attCount : ''}`;
@@ -3298,11 +3288,11 @@
       if (!hasZoom && plotH > 140) {
         const slopeUpText = t('ddQuadAxisSlopeUp');
         const slopeDownText = t('ddQuadAxisSlopeDown');
-        const slopeUpW = this._ddEstimateScatterLabelWidth(slopeUpText, 10.5);
-        const slopeDownW = this._ddEstimateScatterLabelWidth(slopeDownText, 10.5);
+        const slopeUpW = this._estimateChartLabelWidth(slopeUpText, 10.5);
+        const slopeDownW = this._estimateChartLabelWidth(slopeDownText, 10.5);
         const maxYDirW = Math.max(slopeUpW, slopeDownW);
-        const attW = attVisible ? this._ddEstimateScatterLabelWidth(attText, 10.5) : 0;
-        const lrnW = lrnVisible ? this._ddEstimateScatterLabelWidth(lrnText, 10.5) : 0;
+        const attW = attVisible ? this._estimateChartLabelWidth(attText, 10.5) : 0;
+        const lrnW = lrnVisible ? this._estimateChartLabelWidth(lrnText, 10.5) : 0;
         const axisX = layout?.axisX ?? padL;
         const rightTopLimit = attVisible ? (padL + plotW - 6 - attW - 8) : (padL + plotW - 4);
         const rightBotLimit = lrnVisible ? (padL + plotW - 6 - lrnW - 8) : (padL + plotW - 4);

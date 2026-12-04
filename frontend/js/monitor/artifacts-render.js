@@ -2054,7 +2054,7 @@ window.monitorArtifactsRenderMixin = {
     };
     window.AnimaUI?.registerPopup(menu, () => this.closePreviewTimelineMenu(false));
     await (typeof this.$nextTick === 'function' ? this.$nextTick() : Promise.resolve());
-    if (current()) (this._previewTimelineMenuButtons(menu)[0] || menu).focus({preventScroll: true});
+    if (current()) (window.AnimaMenu.buttons(menu, 'button,a')[0] || menu).focus({preventScroll: true});
   },
 
   _positionPreviewTimelineMenu(menu, dialog, state) {
@@ -2070,11 +2070,6 @@ window.monitorArtifactsRenderMixin = {
     const rect = menu.getBoundingClientRect();
     state.x = (Math.max(left, Math.min(state.point.x, right - rect.width)) - origin.left) / sx;
     state.y = (Math.max(top, Math.min(state.point.y, bottom - rect.height)) - origin.top) / sy;
-  },
-
-  _previewTimelineMenuButtons(menu) {
-    return Array.from(menu?.querySelectorAll('button,a') || []).filter(button => !button.disabled && button.getAttribute?.('aria-disabled') !== 'true' && !button.hidden
-      && (!button.getClientRects || button.getClientRects().length));
   },
 
   closePreviewTimelineMenu(restoreFocus = false) {
@@ -2105,14 +2100,8 @@ window.monitorArtifactsRenderMixin = {
       event.preventDefault(); event.stopPropagation(); this.closePreviewTimelineMenu(true); return;
     }
     if (event.key === 'Tab') { this.closePreviewTimelineMenu(true); return; }
-    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) { event.stopPropagation(); return; }
-    event.preventDefault(); event.stopPropagation();
-    const buttons = this._previewTimelineMenuButtons(event.currentTarget);
-    if (!buttons.length) return;
-    const index = buttons.indexOf(document.activeElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
-    buttons[next].focus({preventScroll: true});
+    event.stopPropagation();
+    window.AnimaMenu.navigate(event, 'button,a', {preventScroll: true});
   },
 
   previewTimelineMenuAction(action, event) {
@@ -3474,7 +3463,7 @@ window.monitorArtifactsRenderMixin = {
     });
     html += '</div>';
     html += '<button type="button" id="outputSelectVisible" class="btn btn-sm btn-secondary"' + (this.outputFilesLoading || !canUseFiles || !visibleCount ? ' disabled' : '') + ' @click="selectAllOutputFiles()" :disabled="outputFilesLoading || ' + (!canUseFiles || !visibleCount) + '">' + this.esc(t('selectVisible')) + '</button>';
-    if (d.artifact_dir) html += '<button type="button" class="btn btn-sm btn-secondary" @click="copyToClipboard(currentArtifactData().artifact_dir).then(() => toast(t(\'common.copied\'))).catch(() => toast(t(\'common.failed\'), \'error\'))">' + this.esc(t('copyOutputPath')) + '</button>';
+    if (d.artifact_dir) html += '<button type="button" class="btn btn-sm btn-secondary" @click="copyWithToast(currentArtifactData().artifact_dir)">' + this.esc(t('copyOutputPath')) + '</button>';
     html += '</div></div>';
     html += this._artifactLocationHtml(t, d);
 

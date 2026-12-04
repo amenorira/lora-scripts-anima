@@ -254,9 +254,7 @@ window.trainingTimestepPreview = {
   // Render the training modal chart via x-html.
   _buildTimestepChartHtml(data) {
     if (!data) return '';
-    const esc = value => String(value == null ? '' : value)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const esc = window.escHtml;
     const t = (key, fallback) => {
       const translated = typeof this.t === 'function' ? this.t(key) : '';
       return esc(translated || fallback);

@@ -33,26 +33,8 @@ window.trainingFilePicker = {
       && this.form === form && this.currentRoute === route
       && this.form.model_train_type === profile
       && (target ? target.isCurrent() : this.form[key] === value);
-    let type = 'folder';
-    if (role==='file-model'||role==='file-model-saved') type='model-file';
-    try {
-      const r = await fetch(this.nativePickerUrl(type));
-      const d = await r.json();
-      if (!isCurrent()) return;
-      if (d.status==='success'&&d.data&&d.data.path) {
-        if (target) target.setValue(d.data.path);
-        else this.setField(key, d.data.path);
-      } else {
-        // 非 success：后端用 message 区分"unavailable"(tkinter 不可用) 与 "cancelled"(用户取消)。
-        // 给出反馈，避免点击后毫无响应被误认为"不生效"。
-        const msg = String(d.message || '');
-        if (msg.indexOf('unavailable') !== -1) {
-          this.toast(this.t('common.localPickerNA'), 'error');
-        } else {
-          this.toast(this.t('common.localPickerCancelled'));
-        }
-      }
-    } catch(e) { if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error'); }
+    const type = ['file-model', 'file-model-saved', 'file-lora'].includes(role) ? 'model-file' : 'folder';
+    return this.pickNativePath(type, isCurrent, path => target ? target.setValue(path) : this.setField(key, path));
   },
 
   async builtinFilePicker(key, role, target = null) {
@@ -61,9 +43,10 @@ window.trainingFilePicker = {
     if (key === 'reg_data_dir' && role === 'file-folder') pickType = 'reg-dir';
     if (key === 'resume' && role === 'file-folder') pickType = 'state-dir';
     if (role === 'state-dir' || role === 'file-state') pickType = 'state-dir';
+    if (role === 'file-output-dir') pickType = 'output-dir';
     if (role === 'text-file' || role === 'file-text') pickType = 'text-file';
     if (role==='file-model') pickType='model-file';
-    if (role==='file-model-saved') pickType='model-saved-file';
+    if (role==='file-model-saved' || role==='file-lora') pickType='model-saved-file';
     const requestSeq = ++this._pickerRequestSeq;
     this._pickerRole = role;
     this.showFilePickerModal(key, [], pickType, target);
@@ -130,11 +113,12 @@ window.trainingFilePicker = {
     'train-dir': './train',
     'reg-dir': './train/regularization',
     'state-dir': './output',
+    'output-dir': './output',
     'text-file': './config · ./train',
   },
 
   _pickerIsDirKind(kind = this._pickerKind) {
-    return ['train-dir', 'reg-dir', 'state-dir'].includes(kind);
+    return ['train-dir', 'reg-dir', 'state-dir', 'output-dir'].includes(kind);
   },
 
   showFilePickerModal(key, files, pickType, target = null) {

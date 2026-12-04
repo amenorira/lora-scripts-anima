@@ -757,22 +757,7 @@ window.monitorRenderMixin = {
       });
       bar.querySelectorAll('.monitor-tab').forEach(btn => this._tabIndicatorRO.observe(btn));
     }
-    const l = active.offsetLeft, w = active.offsetWidth;
-    if (!bar.classList.contains('indicator-ready')) {
-      bar.classList.add('no-anim');
-      indicator.style.width = w + 'px';
-      indicator.style.transform = 'translateX(' + l + 'px)';
-      void indicator.offsetWidth; // 强制 reflow，确保无动画落位先生效
-      bar.classList.remove('no-anim');
-      bar.classList.add('indicator-ready');
-      this._tabIndicatorGeom = { l, w };
-      return;
-    }
-    const g = this._tabIndicatorGeom;
-    if (g && g.l === l && g.w === w) return; // 几何未变，避免重复写入打断进行中的过渡
-    indicator.style.width = w + 'px';
-    indicator.style.transform = 'translateX(' + l + 'px)';
-    this._tabIndicatorGeom = { l, w };
+    this._tabIndicatorGeom = window.syncTabIndicator(bar, active, indicator, this._tabIndicatorGeom);
   },
 
 

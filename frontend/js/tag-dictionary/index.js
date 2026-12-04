@@ -38,7 +38,40 @@ var TD_CATEGORY_KEYS = {
 
 /* ===== 补全条目：让"数据集内已有标签"和"词典结果"共用同一个下拉 ===== */
 
-function _teSuggestItem(insert, label, sub, category, count, alias) {
+window.TagSuggestions = {
+  coords(input) {
+    const rect = input.getBoundingClientRect(), margin = 8, gap = 4;
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+    const width = Math.min(Math.max(rect.width, 240), Math.max(0, viewportWidth - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
+    const above = Math.max(0, rect.top - gap - margin);
+    const below = Math.max(0, viewportHeight - rect.bottom - gap - margin);
+    return {
+      left: Math.round(left) + 'px',
+      top: above >= below ? 'auto' : Math.round(rect.bottom + gap) + 'px',
+      bottom: above >= below ? Math.round(viewportHeight - rect.top + gap) + 'px' : 'auto',
+      width: Math.round(width) + 'px',
+      maxHeight: Math.floor(Math.min(300, Math.max(above, below))) + 'px',
+    };
+  },
+  range(value, pos) {
+    const end = value.indexOf(',', pos);
+    return [value.slice(0, pos).lastIndexOf(',') + 1, end < 0 ? value.length : end];
+  },
+  token(value, pos) {
+    return value.slice(...this.range(value, pos)).trim();
+  },
+  replace(value, pos, suggestion) {
+    const [start, end] = this.range(value, pos);
+    const prefix = value.slice(0, start), suffix = value.slice(end);
+    const inserted = prefix + (prefix.trim() ? ' ' : '') + suggestion + (suffix ? '' : ', ');
+    return {text: inserted + suffix, caretPos: inserted.length};
+  },
+  merge: mergeTagSuggestions,
+};
+
+function tagSuggestionItem(insert, label, sub, category, count, alias) {
   return {
     insert: insert || '',
     label: label || insert || '',
@@ -54,7 +87,7 @@ function _teSuggestItem(insert, label, sub, category, count, alias) {
    两边同名时只留一条：本地写法保留（不悄悄改写数据集的写法），用词典信息把
    翻译和分类补上。本地用的是 Danbooru 下划线写法时，词典的 Anima 写法仍然保留
    一条——用户可能正想把它换成 Anima 格式。 */
-function _teSuggestMerge(localTags, dictResults, limit, lookupLocal) {
+function mergeTagSuggestions(localTags, dictResults, limit, lookupLocal) {
   var max = limit || TD_SUGGEST_LIMIT;
   var out = [];
   var seen = Object.create(null);
@@ -78,15 +111,15 @@ function _teSuggestMerge(localTags, dictResults, limit, lookupLocal) {
     seen[key] = 1;
     result = (lookupLocal && lookupLocal(localTags[i])) || byName[key];
     out.push(result
-      ? _teSuggestItem(localTags[i], localTags[i], result.translation, result.category, result.postCount, '')
-      : _teSuggestItem(localTags[i]));
+      ? tagSuggestionItem(localTags[i], localTags[i], result.translation, result.category, result.postCount, '')
+      : tagSuggestionItem(localTags[i]));
   }
   for (i = 0; i < (dictResults || []).length && out.length < max; i++) {
     result = dictResults[i];
     key = result.animaTag.toLowerCase();
     if (seen[key]) continue;
     seen[key] = 1;
-    out.push(_teSuggestItem(result.animaTag, result.animaTag, result.translation,
+    out.push(tagSuggestionItem(result.animaTag, result.animaTag, result.translation,
       result.category, result.postCount, result.alias));
   }
   return out;

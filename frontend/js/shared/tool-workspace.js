@@ -26,15 +26,7 @@ document.addEventListener('alpine:init', () => {
       const indicator = bar.querySelector('.ui-tab-indicator');
       const active = bar.querySelector('[aria-selected="true"]');
       if (!indicator || !active?.offsetWidth) return;
-      const first = !bar.classList.contains('indicator-ready');
-      if (first) bar.classList.add('no-anim');
-      indicator.style.width = active.offsetWidth + 'px';
-      indicator.style.transform = 'translateX(' + active.offsetLeft + 'px)';
-      if (first) {
-        void indicator.offsetWidth;
-        bar.classList.remove('no-anim');
-        bar.classList.add('indicator-ready');
-      }
+      window.syncTabIndicator(bar, active, indicator);
     },
     moveToolTab(event) {
       const buttons = Array.from(event.currentTarget.querySelectorAll('button[role="tab"]:enabled'));
@@ -54,13 +46,14 @@ document.addEventListener('alpine:init', () => {
     },
   }));
 
-  Alpine.data('toolTaskLog', (view, toggle, copy = null) => {
+  Alpine.data('toolTaskLog', (view, toggle, copy = null, clear = null) => {
     let lastTask;
     let follow = true;
     return {
       get taskLog() { return view(); },
       toggleTaskLog: () => toggle(),
       copyTaskLog: copy,
+      clearTaskLog: clear,
       updateLogFollow(element) {
         follow = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
       },
@@ -71,6 +64,51 @@ document.addEventListener('alpine:init', () => {
           if (follow && element.clientHeight) element.scrollTop = element.scrollHeight;
         });
       },
+    };
+  });
+
+  Alpine.data('toolSplitDivider', (getWidth, setWidth, options = {}) => {
+    const min = Number.isFinite(options.min) ? options.min : 30;
+    const max = Number.isFinite(options.max) ? options.max : 70;
+    const step = Number.isFinite(options.step) ? options.step : 2;
+    const precision = options.precision ?? 0;
+    let pointer = null;
+    const apply = pct => {
+      const clamped = Math.max(min, Math.min(max, Number(pct.toFixed(precision))));
+      setWidth(clamped);
+    };
+    return {
+      dragging: false,
+      get splitWidth() { return getWidth(); },
+      startSplit(event) {
+        if (event.button !== 0 || this.dragging) return;
+        const layout = event.currentTarget.closest('.tool-single-layout');
+        if (!layout) return;
+        this.dragging = true;
+        pointer = { id: event.pointerId, rect: layout.getBoundingClientRect() };
+        document.body.classList.add('tool-divider-dragging');
+        event.currentTarget.focus?.();
+        try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch (_) {}
+      },
+      moveSplit(event) {
+        if (!this.dragging || !pointer || event.pointerId !== pointer.id) return;
+        const { left, width } = pointer.rect;
+        if (width > 0) apply(((event.clientX - left) / width) * 100);
+      },
+      stopSplit() {
+        if (!this.dragging) return;
+        this.dragging = false;
+        pointer = null;
+        document.body.classList.remove('tool-divider-dragging');
+      },
+      keySplit(event) {
+        const cur = Number(getWidth()) || 50;
+        if (event.key === 'ArrowLeft') { event.preventDefault(); apply(cur - step); }
+        else if (event.key === 'ArrowRight') { event.preventDefault(); apply(cur + step); }
+        else if (event.key === 'Home') { event.preventDefault(); apply(min); }
+        else if (event.key === 'End') { event.preventDefault(); apply(max); }
+      },
+      destroy() { this.stopSplit(); },
     };
   });
 });

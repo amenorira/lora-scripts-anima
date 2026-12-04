@@ -1,5 +1,12 @@
 /* 训练集诊断格式化、顶栏/总览卡片与分组对比渲染；由 dataset-diagnostics-render.js 聚合。 */
 (() => {
+  function signedPercent(value) {
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+    let pct = Number(value) * 100;
+    if (Math.abs(pct) < 0.05) pct = 0;
+    return (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
+  }
+
   window.datasetDiagnosticsFormatMixin = {
     _ddResidualColor(residual, options = {}) {
       const isGraphic = options?.kind === 'graphic';
@@ -50,19 +57,8 @@
       return 'color-mix(in srgb, var(--text-primary) 82%, var(--text-secondary))';
     },
 
-    _ddFormatResidual(value) {
-      if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
-      let pct = Number(value) * 100;
-      if (Math.abs(pct) < 0.05) pct = 0;
-      return (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
-    },
-
-    _ddFormatSlope(value) {
-      if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
-      let pct = Number(value) * 100;
-      if (Math.abs(pct) < 0.05) pct = 0;
-      return (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
-    },
+    _ddFormatResidual: signedPercent,
+    _ddFormatSlope: signedPercent,
 
     _ddFormatLoss(value) {
       if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
@@ -87,9 +83,7 @@
 
     _ddFormatTrendExact(value) {
       if (value == null || !Number.isFinite(Number(value))) return '';
-      let pct = Number(value) * 100;
-      if (Math.abs(pct) < 0.05) pct = 0;
-      return (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
+      return signedPercent(Number(value));
     },
 
     _ddTrendToneClass(value) {

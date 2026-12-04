@@ -236,7 +236,7 @@ window.captionOptionsMixin = {
     if (match) {
       try {
         const body = JSON.parse(match[2]), detail = body.error?.message || body.message || body.error;
-        if (typeof detail === 'string' && detail.trim()) return this.t('caption.serviceError').replace('{status}',match[1]).replace('{message}',() => detail);
+        if (typeof detail === 'string' && detail.trim()) return window.formatMessage(this.t('caption.serviceError'), {status: match[1], message: detail});
       } catch (_) {}
     }
     const separator = text.indexOf(' / ');
@@ -351,7 +351,8 @@ window.captionOptionsMixin = {
       const plan = data.plan;
       const signature = JSON.stringify([token,options,plan]);
       if (!dryRun && plan && (plan.overwrite_captions || plan.overwrite_json || plan.overwrite_references) && signature !== approval) {
-        const message = this.t(this.captionOffline() ? 'caption.exportOverwriteConfirm' : 'caption.overwriteConfirm').replace('{captions}',plan.overwrite_captions).replace('{json}',plan.overwrite_json).replace('{references}',plan.overwrite_references);
+        const message = window.formatMessage(this.t(this.captionOffline() ? 'caption.exportOverwriteConfirm' : 'caption.overwriteConfirm'),
+          {captions: plan.overwrite_captions, json: plan.overwrite_json, references: plan.overwrite_references});
         this.openConfirm({
           title: this.t('caption.confirmOverwriteFiles'), message, tone: 'danger',
           actionLabel: this.t('caption.continueOverwrite'),
@@ -384,9 +385,11 @@ window.captionOptionsMixin = {
     if (!this.localPickerAvailable && typeof this.browseCaptionPath === 'function') {
       return this.browseCaptionPath(key);
     }
-    try {
-      const body = await (await fetch(this.nativePickerUrl('text-file'))).json();
-      if (body.status === 'success' && body.data?.path) { this.captionOptions[key] = body.data.path; this.saveCaptionOptions(); }
-    } catch (_) { this.toast(this.t('common.localPickerNA')); }
+    const route = this.currentRoute, version = this._taggerFormVersion, value = this.captionOptions[key];
+    const isCurrent = () => this.currentRoute === route && this._taggerFormVersion === version && this.captionOptions[key] === value;
+    return this.pickNativePath('text-file', isCurrent, path => {
+      this.captionOptions[key] = path;
+      this.saveCaptionOptions();
+    });
   },
 };

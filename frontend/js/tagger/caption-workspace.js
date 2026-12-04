@@ -636,11 +636,7 @@ window.captionCandidateViewer = read => ({
       }
     });
   },
-  async captionViewerCopy() {
-    try {
-      const text = this.captionViewerText();
-      await window.copyToClipboard(text);
-      this.toast(this.t('tagger.copied'));
-    } catch (_) { this.toast(this.t('common.failed'),'error'); }
+  captionViewerCopy() {
+    return this.copyWithToast(this.captionViewerText(), 'tagger.copied');
   },
 });

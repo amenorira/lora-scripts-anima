@@ -1725,10 +1725,7 @@ window.monitorSummaryMixin = {
     root.querySelector('[data-param-empty]').hidden = matches > 0;
   },
 
-  async copyMonitorParamValue(value) {
-    try {
-      await window.copyToClipboard(value);
-      this.toast(this.t('common.copied'));
-    } catch { this.toast(this.t('common.requestFailed'), 'error'); }
+  copyMonitorParamValue(value) {
+    return this.copyWithToast(value, 'common.copied', 'common.requestFailed');
   },
 };

@@ -35,19 +35,17 @@ const FRONTEND_DEPENDENCIES = {
   'environment/core': ['environment/loading', 'environment/models', 'environment/components', 'environment/tasks'],
   'monitor/core': ['monitor/logs', 'monitor/metrics', 'monitor/history', 'monitor/outputs', 'monitor/previews', 'monitor/dataset-diagnostics'],
   'monitor/render': [
-    'shared/utils', 'monitor/logs', 'monitor/metrics', 'monitor/summary', 'monitor/diagnostics',
+    'monitor/logs', 'monitor/metrics', 'monitor/summary', 'monitor/diagnostics',
     'monitor/resource-bar', 'monitor/sample-layout', 'monitor/artifacts-render', 'monitor/history-render',
     'monitor/dataset-diagnostics-format', 'monitor/dataset-diagnostics-scatter',
     'monitor/dataset-diagnostics-timestep', 'monitor/dataset-diagnostics-modal', 'monitor/dataset-diagnostics-render',
   ],
   'monitor/artifacts-render': ['monitor/sample-layout'],
-  'monitor/resource-bar': ['shared/utils'],
-  'tagger/index': ['shared/utils', 'tagger/tasks', 'tagger/sources', ],
-  'regularization/index': ['shared/utils'],
+  'tagger/index': ['tagger/tasks', 'tagger/sources'],
   'tag-editor/index': ['tag-editor/session', 'tag-editor/edits', 'tag-editor/persistence', 'tag-editor/view', 'tag-editor/actions', 'tag-editor/filters'],
   'environment/render': ['environment/dictionary-render', 'environment/components-render', 'environment/models-render', ],
 };
-const frontendScripts = files => ['shared/net', 'shared/mixin-compose', 'shared/image-viewport', ...[].concat(files).flatMap(file => [
+const frontendScripts = files => ['shared/net', 'shared/mixin-compose', 'shared/utils', 'shared/image-viewport', ...[].concat(files).flatMap(file => [
   ...(FRONTEND_DEPENDENCIES[file.replace(/\.js$/, '')] || []), file,
 ])];
 

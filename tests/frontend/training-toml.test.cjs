@@ -20,6 +20,27 @@ function preview(profile, module, overrides = {}) {
 }
 
 
+test('AdaLN preview merges the registry rule with custom patterns once', () => {
+  const { context, args } = preview('anima-lora', 'networks.lora_anima', {
+    train_adaln: true, network_args_custom: "include_patterns=['custom']",
+  });
+  const field = context.window.getVisibleSections('anima-lora').flatMap(s => s.fields).find(f => f.key === 'train_adaln');
+  assert.deepEqual(args.filter(a => a.startsWith('include_patterns=')), ["include_patterns=['custom', '" + field.includePattern + "']"]);
+});
+
+test('LyCORIS previews share registry exclusions without changing network_args', () => {
+  for (const adaln of [false, true]) {
+    const { app, text, args } = preview('anima-lora', 'lycoris.kohya', {
+      lycoris_preset: 'attn-mlp', lycoris_anima_sd_default: true, lycoris_anima_train_adaln: adaln,
+    });
+    const line = app.lycorisConfigPreview().split('\n').find(s => s.startsWith('exclude_name = '));
+    assert.ok(line && text.includes('# ' + line));
+    const patterns = JSON.parse(line.split(' = ')[1]);
+    assert.deepEqual(patterns, ['^x_embedder\\.', '^t_embedder\\.', '^final_layer\\.', ...(adaln ? [] : ['.*_modulation.*'])]);
+    assert.equal(args.some(item => item.startsWith('exclude_name=')), false);
+  }
+});
+
 test('all profiles submit raw form fields through the common launch boundary', async () => {
   for (const profile of ['anima-lora', 'sdxl-lora', 'krea2-lora']) {
     const { app, context } = preview(profile, 'networks.lora_anima', { weight_decay: 0.04 });

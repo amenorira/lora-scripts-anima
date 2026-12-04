@@ -9,15 +9,14 @@
 .env-load-spinner {
   width: 15px; height: 15px; flex: 0 0 15px;
   border: 2px solid var(--border-default); border-top-color: var(--accent);
-  border-radius: 50%; animation: env-spin 0.7s linear infinite;
+  border-radius: 50%; animation: spin 0.7s linear infinite;
 }
-@keyframes env-spin { to { transform: rotate(360deg); } }
 .env-install-spinner {
   width: 18px; height: 18px; flex-shrink: 0;
   border: 2px solid var(--border-default);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: env-spin 0.7s linear infinite;
+  animation: spin 0.7s linear infinite;
 }
 
 /* ── 布局骨架 ─────────────────────────────────────────── */

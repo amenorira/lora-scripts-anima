@@ -2220,9 +2220,7 @@
     copyDatasetDiagText(text) {
       const value = String(text || '');
       if (!value) return;
-      globalThis.navigator?.clipboard?.writeText(value)
-        .then(() => this.toast?.(this.t('common.copied')))
-        .catch(() => this.toast?.(this.t('common.failed'), 'error'));
+      return this.copyWithToast(value);
     },
 
     openDatasetDiagInTagEditor() {

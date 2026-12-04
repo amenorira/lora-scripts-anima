@@ -9,14 +9,13 @@ window.taggerSourcesMixin = {
       || !['folder', 'single', 'api-folder', 'api-single'].includes(mode) || mode === this.taggerSourceMode) return;
     this._taggerSourceScanVersion = Number(this._taggerSourceScanVersion || 0) + 1;
     clearTimeout(this._taggerSourceScanTimer);
-    this.stopTaggerSingleResize();
     this._taggerModeStates[this.taggerSourceMode] = this._captureTaggerModeState();
     this.taggerSourceMode = mode;
     if (this.currentRoute !== 'ai-captioning') localStorage.setItem('anima-tagger-mode', mode);
     const stored = this._taggerModeStates[mode];
     this._taggerModeStates[mode] = null;
     this._restoreTaggerModeState(stored);
-    this.resetTaggerPreview();
+    this.taggerViewport.reset(false);
   },
 
   _captureTaggerModeState() {
@@ -52,12 +51,11 @@ window.taggerSourcesMixin = {
 
   clearTaggerSource() {
     if (this.taggerRunning || this.taggerStarting || this.taggerScanning || this.captionPreviewBusy) return;
-    this.stopTaggerSingleResize();
     this._clearTaggerTask();
     this._taggerModeStates[this.taggerSourceMode] = null;
     this._releaseTaggerPreview();
     this._restoreTaggerModeState(null);
-    this.resetTaggerPreview();
+    this.taggerViewport.reset(false);
     this.captionSourceChanged?.(this.taggerSourceMode);
   },
 
@@ -106,18 +104,10 @@ window.taggerSourcesMixin = {
       && mode === this.taggerSourceMode && route === this.currentRoute && path === this.taggerSourcePath
       && formVersion === this._taggerFormVersion && scanVersion === this._taggerSourceScanVersion
       && !this.taggerRunning && !this.taggerStarting && !this.captionPreviewBusy;
-    try {
-      const picker = mode.endsWith('single') ? 'image-file' : 'folder';
-      const response = await fetch(this.nativePickerUrl(picker));
-      const body = await response.json();
-      if (!isCurrent()) return;
-      if (body.status === 'success' && body.data && body.data.path) {
-        this.taggerSourcePath = body.data.path;
-        await this.scanTaggerSource();
-      } else {
-        this._notifyNativePickerFailure(body);
-      }
-    } catch (_) { if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error'); }
+    return this.pickNativePath(mode.endsWith('single') ? 'image-file' : 'folder', isCurrent, selected => {
+      this.taggerSourcePath = selected;
+      return this.scanTaggerSource();
+    });
   },
 
   browseTaggerFolder() {
@@ -274,7 +264,7 @@ window.taggerSourcesMixin = {
     this.taggerResultCategories = {};
     this.taggerCategoryState = {};
     this._taggerLoadedResultKey = '';
-    this.resetTaggerPreview();
+    this.taggerViewport.reset(false);
     this.saveTaggerSettings();
     this.captionSourceChanged?.(this.taggerSourceMode);
   },

@@ -35,7 +35,7 @@ window.monitorDiagnosticsMixin = {
     };
   },
 
-  _estimateHeroLabelWidth(text, fontSize = 10.5) {
+  _estimateChartLabelWidth(text, fontSize = 10.5) {
     let units = 0;
     for (const ch of String(text || '')) {
       if (/[\u3000-\u9fff\uff00-\uffef]/.test(ch)) units += 1.08;
@@ -1273,8 +1273,8 @@ window.monitorDiagnosticsMixin = {
     const prevMeanText = t('chartPrevMean');
     const deltaText = showWindowMeans ? this._formatDiagnosticPercent(diagnostic.changePct, true) : '';
     const prevStartX = isFull ? padL : dataStartX;
-    const prevLabelCrowded = showWindowMeans && (splitX - prevStartX) < (this._estimateHeroLabelWidth(prevMeanText, 9.5) + 8);
-    const recLabelCrowded = showWindowMeans && (padL + plotW - splitX) < (this._estimateHeroLabelWidth(deltaText, 9.5) + 8);
+    const prevLabelCrowded = showWindowMeans && (splitX - prevStartX) < (this._estimateChartLabelWidth(prevMeanText, 9.5) + 8);
+    const recLabelCrowded = showWindowMeans && (padL + plotW - splitX) < (this._estimateChartLabelWidth(deltaText, 9.5) + 8);
     let yPrev = 0;
     let yRec = 0;
     let diffBandD = '';
@@ -1310,9 +1310,9 @@ window.monitorDiagnosticsMixin = {
     // 最低点下方必然没有曲线经过，有空间时优先放下方完全避开折线谷壁，并避让右侧 LR 上下极值刻度。
     let bestTextY = bestPt.y <= padT + plotH - 15 ? bestPt.y + 14 : bestPt.y - 11;
     if (lrD) {
-      const bestCalloutW = this._estimateHeroLabelWidth(bestValText + ' ' + bestStepText, 10.5);
+      const bestCalloutW = this._estimateChartLabelWidth(bestValText + ' ' + bestStepText, 10.5);
       const calloutRightX = bestAnchor === 'end' ? bestTextX : (bestAnchor === 'start' ? bestTextX + bestCalloutW : bestTextX + bestCalloutW / 2);
-      const lrZoneLeftX = padL + plotW - 4 - Math.max(this._estimateHeroLabelWidth(lrMaxText, 10.5), this._estimateHeroLabelWidth(lrMinText, 10.5)) - 6;
+      const lrZoneLeftX = padL + plotW - 4 - Math.max(this._estimateChartLabelWidth(lrMaxText, 10.5), this._estimateChartLabelWidth(lrMinText, 10.5)) - 6;
       if (calloutRightX > lrZoneLeftX) {
         if (lrMinText && bestTextY >= padT + plotH - 19) bestTextY = Math.min(bestPt.y - 11, padT + plotH - 19);
         if (lrMaxText && bestTextY <= padT + 24) bestTextY = Math.max(bestPt.y + 14, padT + 24);
@@ -1338,9 +1338,9 @@ window.monitorDiagnosticsMixin = {
       ? t('sampleStep').replace('{n}', Math.round(boundary))
       : '';
     const endStepText = t('sampleStep').replace('{n}', Math.round(maxStep));
-    const startLabelW = this._estimateHeroLabelWidth(startStepText, 10.5);
-    const midLabelW = this._estimateHeroLabelWidth(splitStepText, 10.5);
-    const endLabelW = this._estimateHeroLabelWidth(endStepText, 10.5);
+    const startLabelW = this._estimateChartLabelWidth(startStepText, 10.5);
+    const midLabelW = this._estimateChartLabelWidth(splitStepText, 10.5);
+    const endLabelW = this._estimateChartLabelWidth(endStepText, 10.5);
     const axisStartCrowded = !isFull && (padL + plotW - axisStartX) < (startLabelW + endLabelW + 10);
     const axisMidCrowded = showWindowMeans && ((splitX - axisStartX) < (startLabelW + midLabelW / 2 + 10) || (padL + plotW - splitX) < (midLabelW / 2 + endLabelW + 10));
 

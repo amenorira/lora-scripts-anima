@@ -14,13 +14,9 @@ window.tagEditorView = {
   tagEditorLightboxLoading: false,
   tagEditorLightboxSrc: '',
   _teLightboxRequest: 0,
-  tagEditorLightboxScale: 1,
-  tagEditorLightboxX: 0,
-  tagEditorLightboxY: 0,
-  tagEditorLightboxPanning: false,
-  tagEditorLightboxPointerId: null,
-  tagEditorLightboxPanStartX: 0,
-  tagEditorLightboxPanStartY: 0,
+  tagEditorViewport: window.AnimaImageViewport.create(undefined, {
+    getStage: () => document.getElementById('teLightbox')?.querySelector('.te-lightbox-stage'),
+  }),
   _teLightboxPreviousSelection: null,
   tagEditorSuggestions: [],
   _teSuggestCoords: null,
@@ -251,7 +247,7 @@ window.tagEditorView = {
     this.tagEditorLightboxImage = img;
     this.tagEditorLightboxSrc = img.thumbnail || img.preview || '';
     this.tagEditorLightboxLoading = true;
-    this.tagEditorResetLightbox();
+    this.tagEditorViewport.reset(false);
     var self = this;
     var epoch = this._teLoadEpoch;
     var request = ++this._teLightboxRequest;
@@ -272,76 +268,13 @@ window.tagEditorView = {
     this.tagEditorLightboxOpen = false;
     this.tagEditorLightboxLoading = false;
     this.tagEditorLightboxImage = null;
-    this.tagEditorStopLightboxPan();
-    this.tagEditorResetLightbox();
+    this.tagEditorViewport.reset(false);
     if (Array.isArray(this._teLightboxPreviousSelection)) {
       this.tagEditorSelected = this._teLightboxPreviousSelection;
       this._teLightboxPreviousSelection = null;
       this._updateEditorPanel();
     }
     document.body.classList.remove('te-lightbox-open');
-  },
-
-  tagEditorLightboxTransform() {
-    return 'translate3d(' + this.tagEditorLightboxX + 'px,' + this.tagEditorLightboxY + 'px,0) scale(' + this.tagEditorLightboxScale + ')';
-  },
-
-  tagEditorResetLightbox() {
-    this.tagEditorLightboxScale = 1;
-    this.tagEditorLightboxX = 0;
-    this.tagEditorLightboxY = 0;
-  },
-
-  tagEditorConstrainLightbox(fallback) {
-    if (!this.tagEditorLightboxOpen && !fallback) return;
-    var dialog = typeof document !== 'undefined' ? document.getElementById('teLightbox') : null;
-    var stage = dialog?.querySelector?.('.te-lightbox-stage') || fallback;
-    var view = window.AnimaImageViewport.constrain({ scale: this.tagEditorLightboxScale,
-      x: this.tagEditorLightboxX, y: this.tagEditorLightboxY }, stage ? [stage] : []);
-    this.tagEditorLightboxX = view.x;
-    this.tagEditorLightboxY = view.y;
-  },
-
-  tagEditorSetLightboxScale(next, event) {
-    var stage = event && (event.currentTarget.closest('.te-lightbox-stage') || event.currentTarget);
-    var anchor = stage ? window.AnimaImageViewport.pointerAnchor(event, stage) : null;
-    var view = window.AnimaImageViewport.zoom({ scale: this.tagEditorLightboxScale,
-      x: this.tagEditorLightboxX, y: this.tagEditorLightboxY }, next, anchor);
-    this.tagEditorLightboxScale = view.scale;
-    this.tagEditorLightboxX = view.x;
-    this.tagEditorLightboxY = view.y;
-    this.tagEditorConstrainLightbox(stage);
-  },
-
-  tagEditorZoomLightbox(event) {
-    var factor = event.deltaY < 0 ? 1.18 : (1 / 1.18);
-    this.tagEditorSetLightboxScale(this.tagEditorLightboxScale * factor, event);
-  },
-
-  tagEditorStartLightboxPan(event) {
-    if (event.button !== 0 || this.tagEditorLightboxScale <= 1) return;
-    this.tagEditorLightboxPanning = true;
-    this.tagEditorLightboxPointerId = event.pointerId;
-    this.tagEditorLightboxPanStartX = event.clientX - this.tagEditorLightboxX;
-    this.tagEditorLightboxPanStartY = event.clientY - this.tagEditorLightboxY;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  },
-
-  tagEditorMoveLightboxPan(event) {
-    if (!this.tagEditorLightboxPanning || event.pointerId !== this.tagEditorLightboxPointerId) return;
-    this.tagEditorLightboxX = event.clientX - this.tagEditorLightboxPanStartX;
-    this.tagEditorLightboxY = event.clientY - this.tagEditorLightboxPanStartY;
-    this.tagEditorConstrainLightbox(event.currentTarget);
-    this.tagEditorLightboxPanStartX = event.clientX - this.tagEditorLightboxX;
-    this.tagEditorLightboxPanStartY = event.clientY - this.tagEditorLightboxY;
-  },
-
-  tagEditorStopLightboxPan(event) {
-    if (event && this.tagEditorLightboxPointerId !== null) {
-      event.currentTarget.releasePointerCapture?.(this.tagEditorLightboxPointerId);
-    }
-    this.tagEditorLightboxPanning = false;
-    this.tagEditorLightboxPointerId = null;
   },
 
   async tagEditorLightboxNav(dir) {
@@ -373,7 +306,7 @@ window.tagEditorView = {
   },
 
   _teMergeSuggestions(local, dictionary, limit) {
-    return _teSuggestMerge(local, dictionary, limit, tag => this.tagDictionaryMetaFor(tag));
+    return window.TagSuggestions.merge(local, dictionary, limit, tag => this.tagDictionaryMetaFor(tag));
   },
 
   tagEditorGetSuggestions(field, inputEl) {
@@ -382,7 +315,7 @@ window.tagEditorView = {
     var key = TE_SUGGEST_FIELDS[field];
     if (!key || !inputEl) return;
     var val = inputEl.value;
-    var token = field === 'old' || field === 'new' ? val.trim() : _teGetCurrentToken(val, inputEl.selectionStart);
+    var token = field === 'old' || field === 'new' ? val.trim() : window.TagSuggestions.token(val, inputEl.selectionStart);
     if (!token) return;
     this._teSuggestField = field;
     this._teSuggestInputEl = inputEl;
@@ -418,7 +351,7 @@ window.tagEditorView = {
     this.tagEditorSuggestHasMore = items.length > limit;
     this.tagEditorSuggestions = items.slice(0, limit);
     if (active) this.tagEditorSuggestIdx = this.tagEditorSuggestions.findIndex(function(item) { return item.insert === active.insert; });
-    this._teSuggestCoords = items.length && this._teSuggestInputEl ? _teGetSuggestCoords(this._teSuggestInputEl) : null;
+    this._teSuggestCoords = items.length && this._teSuggestInputEl ? window.TagSuggestions.coords(this._teSuggestInputEl) : null;
   },
 
   async tagEditorMoreSuggestions() {
@@ -433,7 +366,7 @@ window.tagEditorView = {
     this.$nextTick(function() {
       var el = self._teSuggestInputEl;
       if (self._teSuggestCoords && el && el.isConnected) {
-        self._teSuggestCoords = _teGetSuggestCoords(el);
+        self._teSuggestCoords = window.TagSuggestions.coords(el);
       }
     });
   },
@@ -482,7 +415,7 @@ window.tagEditorView = {
     if (!key) return;
     var val = this[key] || '';
     var pos = el ? el.selectionStart : val.length;
-    var result = field === 'old' || field === 'new' ? { text: insert, caretPos: insert.length } : _teReplaceToken(val, pos, insert);
+    var result = field === 'old' || field === 'new' ? { text: insert, caretPos: insert.length } : window.TagSuggestions.replace(val, pos, insert);
     this[key] = result.text;
     this._teCloseSuggestions();
     if (el) {

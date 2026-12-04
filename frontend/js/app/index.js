@@ -660,18 +660,18 @@ document.addEventListener('alpine:init', () => {
       } else if (elapsed < 3600) {
         const m = Math.floor(elapsed / 60);
         const s = elapsed % 60;
-        this.backendDisconnectedDuration = this.t('common.disconnectedMinutes').replace('{n}', m).replace('{s}', s);
+        this.backendDisconnectedDuration = this.t('common.disconnectedMinutes', null, {n: m, s});
       } else {
         const h = Math.floor(elapsed / 3600);
         const m = Math.floor((elapsed % 3600) / 60);
-        this.backendDisconnectedDuration = this.t('common.disconnectedHours').replace('{n}', h).replace('{s}', m);
+        this.backendDisconnectedDuration = this.t('common.disconnectedHours', null, {n: h, s: m});
       }
     },
 
-    t(key, fallback) {
+    t(key, fallback, params) {
       void this.locale;
       void this.localeRevision;
-      return window.t ? window.t(key, fallback) : (fallback||key);
+      return window.t ? window.t(key, fallback, params) : (fallback||key);
     },
 
     // Home hero "Release" badge: use the real version from /api/version

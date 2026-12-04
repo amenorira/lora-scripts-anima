@@ -832,11 +832,7 @@ window.monitorHistoryRenderMixin = {
   },
 
   copyConfigContent() {
-    if (this._currentSnapshot && this._currentSnapshot.content) {
-      window.copyToClipboard(this._currentSnapshot.content)
-        .then(() => this.toast(this.t('common.copied')))
-        .catch(() => this.toast(this.t('common.requestFailed'), 'error'));
-    }
+    if (this._currentSnapshot?.content) return this.copyMonitorParamValue(this._currentSnapshot.content);
   },
 
   async reuseConfig(runDir, snapshot = null, resumeState = '', resumeStep = null) {

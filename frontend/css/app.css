@@ -1468,9 +1468,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   border: 2px solid var(--border-default);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: anima-spin 0.7s linear infinite;
+  animation: spin 0.7s linear infinite;
 }
-@keyframes anima-spin { to { transform: rotate(360deg); } }
 
 
 
@@ -1629,9 +1628,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   height: 100%;
 }
 #trainFormContent .step-estimate-refresh svg.spinning {
-  animation: step-estimate-spin 0.8s linear infinite;
+  animation: spin 0.8s linear infinite;
 }
-@keyframes step-estimate-spin { to { transform: rotate(360deg); } }
 #trainFormContent .step-estimate-formula {
   display: grid;
   gap: 6px;

@@ -113,9 +113,8 @@ window.trainingTomlMixin = {
     // AdaLN 调制层开关（Anima）→ include_patterns，与 adapter.py 2.6 节一致：
     // 用户在 network_args_custom 手写的同 key 项必须并集合成单条，
     // 否则 sd-scripts 端 net_kwargs 同 key 后者覆盖前者，会静默丢一边。
-    const ADALN_INCLUDE_PATTERN = '.*(adaln_modulation_cross_attn|adaln_modulation_mlp|adaln_modulation_self_attn).*';
     const adalnField = fieldByKey.get('train_adaln');
-    if (this.form.train_adaln === true && adalnField && this._fieldShowIfMet(adalnField)) {
+    if (this.form.train_adaln === true && adalnField?.includePattern && this._fieldShowIfMet(adalnField)) {
       const idx = netArgsArr.findIndex(item => String(item).split('=', 1)[0].trim() === 'include_patterns');
       let patterns = [];
       if (idx >= 0) {
@@ -123,7 +122,7 @@ window.trainingTomlMixin = {
         const quoted = [...raw.matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g)].map(m => (m[1] !== undefined ? m[1] : m[2]));
         patterns = quoted.length > 0 ? quoted : (raw ? [raw] : []);
       }
-      if (!patterns.includes(ADALN_INCLUDE_PATTERN)) patterns.push(ADALN_INCLUDE_PATTERN);
+      if (!patterns.includes(adalnField.includePattern)) patterns.push(adalnField.includePattern);
       const literal = '[' + patterns.map(p => `'${String(p).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`).join(', ') + ']';
       netArgsArr.push(`include_patterns=${literal}`);
     }
@@ -150,11 +149,8 @@ window.trainingTomlMixin = {
     }
     // 排除规则不进 network_args（上游只在预设文件里读 exclude_name，运行时由后端
     // 生成匿名预设文件注入），在 network_args 下方以注释形式展示，便于查看。
-    if (isKohya && this.form.lycoris_preset === 'attn-mlp' && this.form.lycoris_anima_sd_default === true) {
-      pushLine('network', this.form.lycoris_anima_train_adaln === true
-        ? "# exclude_name = ['^x_embedder\\.', '^t_embedder\\.', '^final_layer\\.']"
-        : "# exclude_name = ['^x_embedder\\.', '^t_embedder\\.', '^final_layer\\.', '^blocks\\.[0-9]+\\.adaln_modulation_.*']");
-    }
+    const exclusion = isKohya && this._lycorisExclusionPreview();
+    if (exclusion) pushLine('network', '# ' + exclusion);
 
     // ── Build optimizer_args（插在 optimizer 分组末尾）──────────
     const optArgsArr = this._buildOptimizerArgs(this.form);
@@ -498,9 +494,7 @@ window.trainingTomlMixin = {
   },
 
   copyToml() {
-    window.copyToClipboard(this.tomlRaw)
-      .then(() => this.toast(this.t('common.copied')))
-      .catch(() => this.toast(this.t('common.failed'), 'error'));
+    return this.copyWithToast(this.tomlRaw);
   },
 
   // Guided fields become native scheduler args in the portable preview.

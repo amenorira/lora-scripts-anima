@@ -1549,8 +1549,7 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .snapshot-state { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-secondary); }
 .snapshot-state p { margin: 0; text-align: center; line-height: 1.6; }
 .snapshot-state-error p { color: var(--danger); }
-.snapshot-spinner { width: 24px; height: 24px; border: 2px solid var(--border-input); border-top-color: var(--accent); border-radius: 50%; animation: snapshot-spin .8s linear infinite; }
-@keyframes snapshot-spin { to { transform: rotate(360deg); } }
+.snapshot-spinner { width: 24px; height: 24px; border: 2px solid var(--border-input); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .snapshot-spinner { animation: none; } }
 .snapshot-overview { margin-bottom: 20px; }
 .snapshot-sources, .snapshot-params { display: grid; margin: 0; }

@@ -366,10 +366,7 @@ window.taggerTasksMixin = {
 
   taggerVisibleLogs() {
     const logs = Array.isArray(this.taggerTask?.logs) ? this.taggerTask.logs : [];
-    return logs.slice(this.taggerLogsOpen ? 0 : -32).map(line => typeof line === 'string' ? {
-      time: line.match(/^\[([^\]]+)\]\s*/)?.[1] || '--:--:--', level: 'info',
-      message: line.replace(/^\[[^\]]+\]\s*/, ''),
-    } : line);
+    return logs.slice(this.taggerLogsOpen ? 0 : -32).map(window.workspaceLogLine);
   },
 
   taggerWorkspaceLog() {
@@ -390,10 +387,9 @@ window.taggerTasksMixin = {
   },
 
   taggerLogMessage(line) {
-    if (this.taggerTask?.engine === 'api' && ['done','cancelled'].includes(line.event)) {
-      return this.t('caption.taskSummary').replace(/\{(\w+)\}/g,(_,key) => line[key] ?? '');
-    }
-    return line.message ?? this.t('tagger.log.' + line.event, line.event)
-      .replace(/\{(\w+)\}/g, (_, key) => line[key] ?? '');
+    const summary = this.taggerTask?.engine === 'api' && ['done','cancelled'].includes(line.event);
+    if (!summary && line.message != null) return line.message;
+    const template = summary ? this.t('caption.taskSummary') : this.t('tagger.log.' + line.event, line.event);
+    return window.formatMessage(template, line, '');
   },
 };

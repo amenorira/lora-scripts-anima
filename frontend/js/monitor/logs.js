@@ -1,12 +1,8 @@
 /* Normalized log records, pagination and rendering. Loaded before monitor core/render. */
 window.monitorLogCoreMixin = {
   // ── Log helpers ────────────────────────────────────────
-  async copyLogs() {
-    const lines = this.logFullLines || [];
-    try {
-      await window.copyToClipboard(lines.join('\n'));
-      this.toast(this.t('common.copied'));
-    } catch (_) { this.toast(this.t('common.failed'), 'error'); }
+  copyLogs() {
+    return this.copyWithToast((this.logFullLines || []).join('\n'));
   },
   _logPageSize() { return (window.UI_CONSTANTS && window.UI_CONSTANTS.LOG && window.UI_CONSTANTS.LOG.FULL_PAGE_SIZE) || 1000; },
 
