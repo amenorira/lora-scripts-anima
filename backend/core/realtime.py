@@ -374,6 +374,10 @@ class RealtimeTaskRegistry:
             tracked.last_status = status
             tracked.last_signature = signature
 
+    def unregister(self, *task_ids: str) -> None:
+        for task_id in task_ids:
+            self._tasks.pop(task_id, None)
+
     async def snapshot(self) -> list[dict[str, Any]]:
         tasks = list(self._tasks.values())
 

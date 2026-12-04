@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from ipaddress import ip_address
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
@@ -19,6 +18,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from backend.monitor.run_control import ControlRequest, saved_training_state
+from backend.utils.reveal import can_reveal_output as _can_reveal_output, reveal_in_explorer
 
 from backend.monitor.training import (
     read_tensorboard_loss,
@@ -515,17 +515,6 @@ async def monitor_preview_metadata(
     return JSONResponse({"status": "success", "data": data}, headers=headers)
 
 
-def _can_reveal_output(request: Request | None) -> bool:
-    if os.name != "nt" or request is None or not request.client:
-        return False
-    try:
-        peer = ip_address(request.client.host)
-        server = request.scope.get("server")
-        return peer.is_loopback or bool(server and peer == ip_address(server[0]))
-    except ValueError:
-        return False
-
-
 @router.get("/monitor/outputs")
 async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), request: Request = None):
     """获取训练运行的输出文件列表。
@@ -757,8 +746,7 @@ def reveal_output(request: Request, run_dir: str, path: str):
     if not (target.is_file() or target.is_dir()):
         return {"status": "error", "error_code": "monitorFileNotFound"}
     try:
-        explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
-        os.startfile(str(explorer), arguments=f'/select,"{target}"')
+        reveal_in_explorer(target)
     except OSError:
         return {"status": "error", "error_code": "monitorRevealFailed"}
     return {"status": "success"}
