@@ -908,7 +908,7 @@
 		"selectFilesFirst": "Please select files first",
 		"viewDetails": "Details",
 		"viewConfig": "Config",
-		"reuseConfig": "Copy to new training",
+		"reuseConfig": "Copy config",
 		"configSnapshot": "Config Snapshot",
 		"configLoaded": "Configuration applied without resuming the saved training state",
 		"configLoadError": "Error loading config",
