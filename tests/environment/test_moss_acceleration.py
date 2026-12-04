@@ -91,7 +91,7 @@ class EnvironmentErrorCodeRouteTests(unittest.TestCase):
     def test_environment_route_snapshots_and_download_validation_include_error_codes(self):
         from backend.server.routes import environment as env_route
 
-        missing_install = env_route._install_job_snapshot("missing-job-id")
+        missing_install = env_route._triton_jobs.snapshot("missing-job-id")
         self.assertEqual(missing_install["error_code"], "environmentJobNotFound")
 
         missing_dl = env_route._download_job_snapshot("missing-dl-id")

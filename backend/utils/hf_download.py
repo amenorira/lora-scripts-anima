@@ -24,11 +24,13 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 from urllib.parse import urlsplit
@@ -639,6 +641,43 @@ def cleanup_temp(dest: Path) -> None:
 
 
 # ── rich Progress 进度条（朴素 ASCII 风格，统一构造）──────────
+@contextmanager
+def download_progress(progress: dict, lock: threading.Lock, filename: str = "?"):
+    """Mirror the shared byte counters on a terminal. Rich calculates transfer speed."""
+    from backend.log import console
+
+    if not console or not console.is_terminal:
+        yield lambda _line: None
+        return
+
+    bar = make_progress_bar(console=console)
+    task_id = None
+    current_file = None
+
+    def update(_line):
+        nonlocal task_id, current_file
+        with lock:
+            name = progress.get("filename") or filename
+            key = (progress.get("file_index"), name)
+            total = progress.get("total") or None
+            completed = progress.get("downloaded") or 0
+        if key != current_file:
+            if task_id is not None:
+                bar.remove_task(task_id)
+            task_id = bar.add_task(name, total=total, completed=completed)
+            current_file = key
+        else:
+            bar.update(task_id, total=total, completed=completed)
+
+    bar.start()
+    try:
+        yield update
+    finally:
+        with suppress(OSError):
+            bar.stop()
+            print(file=sys.stderr, flush=True)
+
+
 def make_progress_bar(console=None):
     """返回配好朴素 ASCII 列的 rich Progress 实例。
 

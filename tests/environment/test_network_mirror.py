@@ -1,4 +1,5 @@
 """Tests for automatic network endpoint detection and mirror fallback."""
+from contextlib import nullcontext
 import json
 import os
 import tempfile
@@ -197,26 +198,20 @@ class NetworkMirrorTests(unittest.TestCase):
             ({}, None, ["--pypi-url", manual], [None] * 3),
             ({"PIP_NO_INDEX": "1"}, None, ["--no-index"], [None] * 3),
         ):
-            with self.subTest(env=env, flags=flags), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(env=env, flags=flags):
                 attempts = []
 
                 def fake_pip(cmd, *, env, **kwargs):
                     attempts.append(env.get("PIP_INDEX_URL"))
-                    return Mock(returncode=0 if len(attempts) == 3 else 1)
+                    return nullcontext(Mock(stdout=[], returncode=0 if len(attempts) == 3 else 1))
 
                 with patch.dict(os.environ, env, clear=True), \
-                     patch.object(route, "runtime_cache_dir", return_value=tmp), \
-                     patch.object(route.threading, "Thread", side_effect=lambda target, daemon: Mock(start=target)), \
                      patch.object(route.time, "sleep"), patch.object(route.subprocess, "Popen", side_effect=fake_pip), \
                      patch.object(nm, "select_pip_index", return_value=selected) as select:
-                    job = route._start_install_job(["pip", "install", *flags, "example"])
-                    try:
-                        self.assertEqual(attempts, expected)
-                        self.assertEqual(route._install_jobs[job]["returncode"], 0)
-                        if flags:
-                            select.assert_not_called()
-                    finally:
-                        route._remove_install_job(job)
+                    self.assertEqual(route._pip_install(Mock(), ["pip", "install", *flags, "example"]), 0)
+                    self.assertEqual(attempts, expected)
+                    if flags:
+                        select.assert_not_called()
 
     def test_probe_url_rejects_html_and_wrong_prefix_accepts_json_byte(self):
         class FakeResp:

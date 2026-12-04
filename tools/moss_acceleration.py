@@ -11,14 +11,12 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 from uuid import uuid4
 
 from packaging.specifiers import SpecifierSet
 
-from backend.utils.hf_download import download_url_with_fallback
 from tools.ensure_runtime import package_version
-from tools.network_mirror import invalidate_hf_cache, wheel_download_urls
+from tools.wheel_download import fetch_wheel, verified_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,48 +131,14 @@ def set_enabled(enabled: bool) -> dict:
     return current_status()
 
 
-def _verified_file(path: Path, entry: dict) -> bool:
-    if not path.is_file() or path.stat().st_size != entry["size"]:
-        return False
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest() == entry["sha256"]
-
-
 def download_wheel(entry: dict, emit) -> Path:
     directory = CACHE / "wheels"
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / entry["name"]
-    if _verified_file(destination, entry):
+    if verified_wheel(destination, entry):
         return destination
-    legacy_part = directory / (entry["name"] + ".part")
-    if legacy_part.exists():
-        legacy_part.unlink(missing_ok=True)
-
-    urls = wheel_download_urls(entry)
-    progress: dict = {}
-    lock = threading.Lock()
-    emit(stage="downloading", message=entry["name"])
-
-    def _on_progress(_line: str) -> None:
-        with lock:
-            downloaded = int(progress.get("downloaded") or 0)
-            total = int(progress.get("total") or entry["size"])
-        emit(stage="downloading", downloaded=downloaded, total=total)
-
-    download_url_with_fallback(
-        urls,
-        destination,
-        progress=progress,
-        lock=lock,
-        on_log=lambda message: emit(message=message),
-        on_progress=_on_progress,
-        label=entry["name"],
-        expected_size=entry["size"],
-        expected_sha256=entry["sha256"],
-        on_source_fail=lambda _url, _err: invalidate_hf_cache(),
-    )
-    emit(stage="downloading", downloaded=entry["size"], total=entry["size"])
-    return destination
+    (directory / (entry["name"] + ".part")).unlink(missing_ok=True)
+    return fetch_wheel(entry, destination, emit, detailed_progress=False)
 
 
 def _run(command: list[str], env: dict, *, timeout: int) -> subprocess.CompletedProcess:
