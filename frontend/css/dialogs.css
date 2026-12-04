@@ -1012,7 +1012,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .subset-timestep-stepper { width: 150px; }
 .subset-timestep-stepper input { min-width: 0; font-variant-numeric: tabular-nums; }
 .subset-timestep-menu { justify-self: end; }
-.subset-timestep-menu .btn-menu { opacity: .7; }
 
 /* ── 数据集子集重复次数（= 目录名数字前缀） ──────────────── */
 /* 字号沿用选择器行那一档（名称 13 / 数字 12 / 次要 11），不另起一套更小的。 */

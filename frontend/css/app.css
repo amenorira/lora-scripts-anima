@@ -1095,48 +1095,42 @@ input[type="checkbox"]:focus-visible {
 }
 
 /* ── Menu button (square, 24×24) ─────────────────────────── */
+/* 默认弱化，行 hover、按钮 hover 或菜单展开时凸显。 */
 .btn-menu {
   width: 24px; height: 24px; padding: 0;
-  border: 1px solid var(--border-default);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-tertiary);
+  opacity: 0.35;
   cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   position: relative;
   flex-shrink: 0;
 }
-.btn-menu:hover {
-  background: var(--bg-surface-raised);
-  color: var(--text-primary);
-  border-color: var(--text-sidebar-muted);
-}
-.btn-menu svg { width: 14px; height: 14px; }
-
-/* 训练表单内：点点菜单默认弱化，行 hover 或弹窗可见时凸显；
-   右侧留白使其与 hover 高亮背景分离，不再贴边。 */
-#trainFormContent .field-menu-wrap {
-  margin-left: 6px;
-  margin-right: -2px;
-}
-#trainFormContent .btn-menu {
-  opacity: 0.35;
-  border-color: transparent;
-  background: transparent;
-}
-#trainFormContent .field:hover .btn-menu,
-#trainFormContent .field-menu-wrap:hover .btn-menu,
-#trainFormContent .btn-menu[aria-expanded="true"] {
+:where(.field:not(.field-readonly), .subset-timestep-row, .tool-section-title, .field-menu-wrap):hover .btn-menu:not(:disabled),
+.btn-menu[aria-expanded="true"] {
   opacity: 1;
   border-color: var(--border-default);
 }
+.btn-menu:not(:disabled):hover { color: var(--text-primary); }
+.btn-menu[aria-expanded="true"] { color: var(--accent); }
+.btn-menu:disabled { cursor: not-allowed; }
+.field-readonly .field-menu-wrap:hover .btn-menu { opacity: 0.3; border-color: transparent; }
 /* 键盘聚焦时也可见（可访问性） */
-#trainFormContent .btn-menu:focus-visible {
+.btn-menu:focus-visible {
   opacity: 1;
   border-color: var(--accent);
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
+}
+button.btn-menu svg { width: 14px; height: 14px; stroke-width: 2; }
+
+/* 训练表单内：右侧留白使其与 hover 高亮背景分离，不再贴边。 */
+#trainFormContent .field-menu-wrap {
+  margin-left: 6px;
+  margin-right: -2px;
 }
 
 /* ── Field action menus (explicit open state, stable hit target) ── */
@@ -1179,10 +1173,10 @@ input[type="checkbox"]:focus-visible {
   background: var(--hover-overlay);
 }
 .field-menu-popup button:focus-visible { outline-offset: -2px; }
-.btn-menu[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .field-menu-popup button svg {
   width: 14px; height: 14px; flex-shrink: 0;
   color: var(--text-tertiary);
+  stroke-width: 2;
 }
 
 /* ── Input wrapper with embedded file buttons ────────────── */
