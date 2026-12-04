@@ -1,12 +1,13 @@
 """Validate and adapt sd-scripts inputs before generating run files."""
-import os
 from dataclasses import dataclass
 
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.execution.preparation import training_error as _training_error
-from backend.training.datasets.sd_dataset_config import SUBSET_TIMESTEP_OFFSETS_KEY, normalize_subset_timestep_offsets
+from backend.training.datasets.sd_dataset_config import (
+    SUBSET_TIMESTEP_OFFSETS_KEY, normalize_subset_timestep_offsets, parse_dreambooth_folder,
+)
 from backend.training.datasets.step_estimator import StepEstimateError, estimate_training_steps
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
 from backend.utils import train_utils
@@ -101,8 +102,8 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
 
 
 async def check_input_files(config, model_train_type) -> tuple[int | None, dict | None]:
-    dataset_ok = train_utils.validate_data_dir(config["train_data_dir"])
-    if not dataset_ok:
+    image_count = await _settled_to_thread(train_utils.training_image_count, config["train_data_dir"])
+    if image_count is None:
         return None, _training_error(message="Dataset path does not exist or has no images / 数据集路径不存在或无图片",
                                      code="datasetUnavailable", params={"path": str(config["train_data_dir"])})
 
@@ -117,20 +118,12 @@ async def check_input_files(config, model_train_type) -> tuple[int | None, dict 
                 message=f"Regularization data dir does not exist / 正则化数据目录不存在: {resolved_reg_dir}",
                 code="regDataDirNotFound", params={"path": str(resolved_reg_dir)},
             )
-        reg_subdirs = [
-            name
-            for name in os.listdir(resolved_reg_dir)
-            if (resolved_reg_dir / name).is_dir() and name.split("_")[0].isdigit()
-        ]
-        if not reg_subdirs:
+        if not any(parse_dreambooth_folder(p.name) and p.is_dir() for p in resolved_reg_dir.iterdir()):
             return None, _training_error(
                 message=f"No valid subfolder (e.g. 10_face) found in regularization data dir / 正则化数据目录中未找到有效子文件夹（如 10_face）: {resolved_reg_dir}",
                 code="regDataDirNoSubfolders", params={"path": str(resolved_reg_dir)},
             )
 
-    image_count = await _settled_to_thread(
-        train_utils.count_images, config["train_data_dir"], True, 201
-    )
     suggest_cpu_threads = 8 if image_count > 200 else 2
 
     validated, message = await _settled_to_thread(

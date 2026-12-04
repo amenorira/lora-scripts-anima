@@ -17,7 +17,10 @@ from backend.training.config.optimizer_contracts import (
     LORARITE_OPTIMIZER_TYPE,
     MARS_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
+    OPTIMIZER_ARGUMENT_DEFAULTS,
     OPTIMIZER_LEARNING_RATES,
+    PROJECT_BETAS_OVERRIDES,
+    PROJECT_WEIGHT_DECAY_OVERRIDES,
     PRODIGY_OPTIMIZERS,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
@@ -379,97 +382,50 @@ def _learning_rate_rules(profile: str) -> list[dict[str, Any]]:
     return rules
 
 
+def _sd_argument_rules(key: str, selectors: tuple[str, ...]) -> list[dict[str, Any]]:
+    # 项目推荐值优先。界面独立指定选择器和顺序，避免引入 Krea 专用别名。
+    defaults = OPTIMIZER_ARGUMENT_DEFAULTS[key]
+    if key == "betas":
+        defaults = defaults | PROJECT_BETAS_OVERRIDES
+    elif key == "weight_decay":
+        defaults = defaults | PROJECT_WEIGHT_DECAY_OVERRIDES
+    rules = []
+    for selector in selectors:
+        value = defaults[selector]
+        if key == "betas":
+            value = ", ".join(map(str, value))
+        elif key == "eps":
+            value = str(value).replace("e-0", "e-")
+        else:
+            value = float(value)
+        rules.append({"watch": "optimizer_type", "when": selector, "set": value, "set_if_default": True})
+    return rules
+
+
+_ADAMW_SELECTORS = ("AdamW", "AdamW8bit", "PagedAdamW8bit")
+_LION_SELECTORS = ("Lion", "Lion8bit", "PagedLion8bit")
+_SCHEDULEFREE_SELECTORS = (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, RADAM_SCHEDULEFREE_OPTIMIZER_TYPE)
+_PRODIGY_SELECTORS = (PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE)
+_AUTOMAGIC_SELECTORS = (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE)
+
 SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
     "learning_rate": _learning_rate_rules(SD_SCRIPTS_PROFILE),
-    "betas": [
-        {
-            "watch": "optimizer_type",
-            "when": selector,
-            "set": value,
-            "set_if_default": True,
-        }
-        for selector, value in (
-            ("AdamW", "0.9, 0.999"),
-            ("AdamW8bit", "0.9, 0.999"),
-            ("PagedAdamW8bit", "0.9, 0.999"),
-            ("Lion", "0.9, 0.99"),
-            ("Lion8bit", "0.9, 0.99"),
-            ("PagedLion8bit", "0.9, 0.99"),
-            (CAME_OPTIMIZER_TYPE, "0.9, 0.999, 0.9999"),
-            (STABLE_ADAMW_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (ADOPT_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (EMOSENS_OPTIMIZER_TYPE, "0.9, 0.995"),
-            (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (PRODIGY_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (PRODIGYPLUS_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (ADAN_OPTIMIZER_TYPE, "0.98, 0.92, 0.99"),
-            (MARS_OPTIMIZER_TYPE, "0.95, 0.99"),
-            (LORARITE_OPTIMIZER_TYPE, "0.9, 0.99"),
-            (SOAP_OPTIMIZER_TYPE, "0.95, 0.95"),
-        )
-    ],
-    "eps": [
-        {
-            "watch": "optimizer_type",
-            "when": selector,
-            "set": value,
-            "set_if_default": True,
-        }
-        for selector, value in (
-            ("AdamW", "1e-8"),
-            ("AdamW8bit", "1e-8"),
-            ("PagedAdamW8bit", "1e-8"),
-            (STABLE_ADAMW_OPTIMIZER_TYPE, "1e-8"),
-            (ADOPT_OPTIMIZER_TYPE, "1e-6"),
-            (EMOSENS_OPTIMIZER_TYPE, "1e-8"),
-            (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
-            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "1e-8"),
-            (PRODIGY_OPTIMIZER_TYPE, "1e-8"),
-            (PRODIGYPLUS_OPTIMIZER_TYPE, "1e-8"),
-            (AUTOMAGIC_OPTIMIZER_TYPE, "1e-30"),
-            (AUTOMAGIC4_OPTIMIZER_TYPE, "1e-30"),
-            (MUON_OPTIMIZER_TYPE, "1e-7"),
-            (ADAN_OPTIMIZER_TYPE, "1e-8"),
-            (MARS_OPTIMIZER_TYPE, "1e-8"),
-            (LORARITE_OPTIMIZER_TYPE, "1e-6"),
-            (SOAP_OPTIMIZER_TYPE, "1e-8"),
-        )
-    ],
-    "weight_decay": [
-        {
-            "watch": "optimizer_type",
-            "when": selector,
-            "set": value,
-            "set_if_default": True,
-        }
-        for selector, value in (
-            ("AdamW", 0.01),
-            ("AdamW8bit", 0.01),
-            ("PagedAdamW8bit", 0.01),
-            ("Lion", 0.0),
-            ("Lion8bit", 0.0),
-            ("PagedLion8bit", 0.0),
-            (PRODIGY_OPTIMIZER_TYPE, 0.0),
-            (PRODIGYPLUS_OPTIMIZER_TYPE, 0.0),
-            (ADAFACTOR_OPTIMIZER_TYPE, 0.0),
-            (CAME_OPTIMIZER_TYPE, 0.0),
-            (STABLE_ADAMW_OPTIMIZER_TYPE, 0.0),
-            (ADOPT_OPTIMIZER_TYPE, 0.0),
-            (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
-            (RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, 0.0),
-            (AUTOMAGIC_OPTIMIZER_TYPE, 0.0),
-            (AUTOMAGIC4_OPTIMIZER_TYPE, 0.0),
-            (EMOSENS_OPTIMIZER_TYPE, 0.01),
-            (MUON_OPTIMIZER_TYPE, 0.0),
-            (ADAN_OPTIMIZER_TYPE, 0.01),
-            (MARS_OPTIMIZER_TYPE, 0.0),
-            (LORARITE_OPTIMIZER_TYPE, 0.0),
-            (LORA_MUON_OPTIMIZER_TYPE, 0.0),
-            # 库里默认 0.01，界面沿用项目的 0；差值由前端显式写出
-            (SOAP_OPTIMIZER_TYPE, 0.0),
-        )
-    ],
+    "betas": _sd_argument_rules("betas", (
+        *_ADAMW_SELECTORS, *_LION_SELECTORS, CAME_OPTIMIZER_TYPE, STABLE_ADAMW_OPTIMIZER_TYPE,
+        ADOPT_OPTIMIZER_TYPE, EMOSENS_OPTIMIZER_TYPE, *_SCHEDULEFREE_SELECTORS, *_PRODIGY_SELECTORS,
+        ADAN_OPTIMIZER_TYPE, MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
+    )),
+    "eps": _sd_argument_rules("eps", (
+        *_ADAMW_SELECTORS, STABLE_ADAMW_OPTIMIZER_TYPE, ADOPT_OPTIMIZER_TYPE, EMOSENS_OPTIMIZER_TYPE,
+        *_SCHEDULEFREE_SELECTORS, *_PRODIGY_SELECTORS, *_AUTOMAGIC_SELECTORS, MUON_OPTIMIZER_TYPE,
+        ADAN_OPTIMIZER_TYPE, MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
+    )),
+    "weight_decay": _sd_argument_rules("weight_decay", (
+        *_ADAMW_SELECTORS, *_LION_SELECTORS, *_PRODIGY_SELECTORS, ADAFACTOR_OPTIMIZER_TYPE,
+        CAME_OPTIMIZER_TYPE, STABLE_ADAMW_OPTIMIZER_TYPE, ADOPT_OPTIMIZER_TYPE, *_SCHEDULEFREE_SELECTORS,
+        *_AUTOMAGIC_SELECTORS, EMOSENS_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE, ADAN_OPTIMIZER_TYPE,
+        MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, LORA_MUON_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
+    )),
 }
 
 KREA2_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {

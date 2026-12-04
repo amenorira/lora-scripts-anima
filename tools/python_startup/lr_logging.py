@@ -6,11 +6,12 @@ unchanged and let the dashboard select their existing values.
 """
 from __future__ import annotations
 
-import builtins
 import math
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
+
+from tools.python_startup.import_hooks import watch_imports
 
 LrMatcher = Callable[[Any], bool]
 LrReader = Callable[[Any], Sequence[float]]
@@ -30,7 +31,6 @@ _REPORTERS: list[LearningRateReporter] = []
 _OPTIMIZER_PATCH_FLAG = "_lora_scripts_true_lr_logging"
 _NETWORK_PATCH_FLAG = "_lora_scripts_true_lr_logging"
 _IMPORT_HOOK_FLAG = "_lora_scripts_true_lr_import_hook"
-_PATCH_ERROR_REPORTED = False
 
 
 def register_learning_rate_reporter(
@@ -296,38 +296,19 @@ def _patch_network_trainer_module(module: Any) -> None:
     setattr(trainer_class, _NETWORK_PATCH_FLAG, True)
 
 
-def _patch_loaded_modules() -> None:
-    optimizer_module = sys.modules.get("library.optimizer")
-    if optimizer_module is not None:
-        _patch_optimizer_module(optimizer_module)
-    network_module = sys.modules.get("train_network")
-    if network_module is not None:
-        _patch_network_trainer_module(network_module)
-
-
 def install_import_hook() -> None:
     """Patch sd-scripts modules after their normal imports complete."""
+    patches = {"library.optimizer": _patch_optimizer_module, "train_network": _patch_network_trainer_module}
 
-    _patch_loaded_modules()
-    if getattr(builtins, _IMPORT_HOOK_FLAG, False):
-        return
-
-    original_import = builtins.__import__
-
-    def import_with_lr_logging(*args: Any, **kwargs: Any):
-        global _PATCH_ERROR_REPORTED
-        imported = original_import(*args, **kwargs)
+    def patch(name, module):
+        if name == "train_network" and not hasattr(module, "NetworkTrainer"):
+            return False
         try:
-            _patch_loaded_modules()
+            patches[name](module)
         except Exception as exc:  # pragma: no cover - defensive startup fallback
-            if not _PATCH_ERROR_REPORTED:
-                print(f"warning: failed to install true-LR logging / 真实学习率日志注入失败: {exc}", file=sys.stderr)
-                _PATCH_ERROR_REPORTED = True
-        return imported
+            print(f"warning: failed to install true-LR logging / 真实学习率日志注入失败: {exc}", file=sys.stderr)
 
-    import_with_lr_logging.__wrapped__ = original_import
-    builtins.__import__ = import_with_lr_logging
-    setattr(builtins, _IMPORT_HOOK_FLAG, True)
+    watch_imports(_IMPORT_HOOK_FLAG, patches, patch)
 
 
 register_learning_rate_reporter(

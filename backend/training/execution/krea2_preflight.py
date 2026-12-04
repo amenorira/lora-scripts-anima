@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.training.core_registry import MUSUBI_TUNER_DIR
 from backend.training.cache.krea2_cache import get_krea2_cache_status
+from backend.training.config.checkpoint_files import has_comfy_quant
 from backend.training.config.krea2_options import OPTIONAL_OPTIMIZER_PACKAGES, is_empty
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.krea2_dataset import dataset_groups
@@ -38,7 +39,7 @@ def inspect_krea2_checkpoint_format(path: Path) -> dict[str, str]:
     tensors = _read_krea2_checkpoint_tensors(resolved)
     int8_weights = any(name.endswith(".weight") and tensor.get("dtype") == "I8"
                        for name, tensor in tensors.items())
-    if int8_weights and any(name.endswith(".comfy_quant") for name in tensors):
+    if int8_weights and has_comfy_quant(tensors):
         kind = "convrot_int8"
     elif int8_weights:
         kind = "unknown"

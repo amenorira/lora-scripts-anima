@@ -1,7 +1,6 @@
 """Record sample PNG parameters and sidecars without changing sampling or RNG state."""
 from __future__ import annotations
 
-import builtins
 from contextvars import ContextVar
 import functools
 import inspect
@@ -13,6 +12,7 @@ from pathlib import Path
 import sys
 
 from backend.monitor.sample_metadata import SCHEMA_VERSION, parse_sample_filename, sample_item_record, write_prepared_sample_batch
+from tools.python_startup.import_hooks import watch_imports
 
 
 logger = logging.getLogger(__name__)
@@ -364,70 +364,47 @@ def _patch_save_and_loader(image_module, sampling_module=None):
 
 def install_import_hook():
     """Install only in explicitly enabled project training child processes."""
-    if getattr(builtins, _FLAG, False):
-        return
-    original_import = builtins.__import__
-    installing = False
-    patched = set()
-    targets = {"library.anima_train_utils": "anima", "library.moss_image_train_utils": "moss_image", "musubi_tuner.krea2_train_network": "krea2"}
+    from backend.training.preview.compat import MODULES
 
-    def patch_loaded():
-        nonlocal installing
-        if installing:
-            return
-        installing = True
+    targets = {name: arch for arch, name in MODULES.items()}
+    targets["musubi_tuner.krea2_train_network"] = "krea2"
+    arch = os.environ.get("ANIMA_TRAIN_ARCH")
+    if arch:
+        targets = {name: value for name, value in targets.items() if value == arch}
+
+    def patch(name, module):
+        architecture = targets[name]
+        # Install after preview LoRA so its wrapper still sees the vendor globals.
+        if architecture != "krea2" and os.environ.get("ANIMA_PREVIEW_LORAS_CONFIG"):
+            candidate = getattr(module, "sample_images", None)
+            if callable(candidate) and not getattr(candidate, "_anima_preview_loras", False):
+                return False
+        # Probe all interfaces before mutation. An incompatible target is attempted once.
         try:
-            for name, architecture in targets.items():
-                module = sys.modules.get(name)
-                if name in patched or module is None or getattr(getattr(module, "__spec__", None), "_initializing", False):
-                    continue
-                if architecture != "krea2":
-                    # Adapter wrappers need the vendor function's globals. Let
-                    # their hook install first, then wrap their public entry.
-                    candidate = getattr(module, "sample_images", None)
-                    if os.environ.get("ANIMA_PREVIEW_LORAS_CONFIG") and callable(candidate) and not getattr(candidate, "_anima_preview_loras", False):
-                        continue
-                # A ready but incompatible module is attempted only once. Build
-                # all wrappers before mutation, so failed probing cannot nest
-                # another public sampler wrapper on every subsequent import.
-                patched.add(name)
-                try:
-                    if architecture == "krea2":
-                        trainer = module.Krea2NetworkTrainer
-                        batch_wrapper = _wrap_batch(trainer.sample_images, architecture)
-                        image_wrapper = _wrap_image(trainer.sample_image_inference, architecture)
-                        inference_wrapper = _wrap_krea_inference(trainer.do_inference)
-                        image_module = sys.modules["PIL.Image"]
-                        if not callable(image_module.Image.save):
-                            raise TypeError("PIL save interface changed")
-                        trainer.sample_images = batch_wrapper
-                        trainer.sample_image_inference = image_wrapper
-                        trainer.do_inference = inference_wrapper
-                        _patch_save_and_loader(image_module)
-                    else:
-                        kernel = "do_sample" if architecture == "anima" else "generate_latents"
-                        batch_wrapper = _wrap_batch(module.sample_images, architecture)
-                        image_wrapper = _wrap_image(module._sample_image_inference, architecture)
-                        kernel_wrapper = _wrap_kernel(getattr(module, kernel), architecture)
-                        if not callable(module.Image.Image.save) or not callable(module.sampling.get_sample_prompts):
-                            raise TypeError("Sample save/loader interface changed")
-                        module.sample_images = batch_wrapper
-                        module._sample_image_inference = image_wrapper
-                        setattr(module, kernel, kernel_wrapper)
-                        _patch_save_and_loader(module.Image, module.sampling)
-                except Exception:
-                    logger.warning("Sample metadata hook is unavailable / 采样参数记录未能启用: %s", name, exc_info=True)
+            if architecture == "krea2":
+                trainer = module.Krea2NetworkTrainer
+                batch_wrapper = _wrap_batch(trainer.sample_images, architecture)
+                image_wrapper = _wrap_image(trainer.sample_image_inference, architecture)
+                inference_wrapper = _wrap_krea_inference(trainer.do_inference)
+                image_module = sys.modules["PIL.Image"]
+                if not callable(image_module.Image.save):
+                    raise TypeError("PIL save interface changed")
+                trainer.sample_images = batch_wrapper
+                trainer.sample_image_inference = image_wrapper
+                trainer.do_inference = inference_wrapper
+                _patch_save_and_loader(image_module)
+            else:
+                kernel = "do_sample" if architecture == "anima" else "generate_latents"
+                batch_wrapper = _wrap_batch(module.sample_images, architecture)
+                image_wrapper = _wrap_image(module._sample_image_inference, architecture)
+                kernel_wrapper = _wrap_kernel(getattr(module, kernel), architecture)
+                if not callable(module.Image.Image.save) or not callable(module.sampling.get_sample_prompts):
+                    raise TypeError("Sample save/loader interface changed")
+                module.sample_images = batch_wrapper
+                module._sample_image_inference = image_wrapper
+                setattr(module, kernel, kernel_wrapper)
+                _patch_save_and_loader(module.Image, module.sampling)
         except Exception:
-            logger.warning("Sample metadata hook is unavailable / 采样参数记录未能启用", exc_info=True)
-        finally:
-            installing = False
+            logger.warning("Sample metadata hook is unavailable / 采样参数记录未能启用: %s", name, exc_info=True)
 
-    @functools.wraps(original_import)
-    def import_with_metadata(*args, **kwargs):
-        result = original_import(*args, **kwargs)
-        patch_loaded()
-        return result
-
-    builtins.__import__ = import_with_metadata
-    setattr(builtins, _FLAG, True)
-    patch_loaded()
+    watch_imports(_FLAG, targets, patch)

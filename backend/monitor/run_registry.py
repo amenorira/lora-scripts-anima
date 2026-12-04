@@ -224,8 +224,7 @@ def _config_output_dir(run_dir: Path) -> str | None:
 
 @lru_cache(maxsize=32)
 def _read_config_revision(path: Path, mtime_ns: int, size: int) -> dict:
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
+    return tomllib.loads(path.read_text(encoding="utf-8-sig"))
 
 
 @lru_cache(maxsize=64)
@@ -245,7 +244,7 @@ def _read_config_file(path: Path) -> dict:
         return _read_config_revision(path, stat.st_mtime_ns, stat.st_size)
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         log.warning("Cannot read run configuration / 无法读取运行配置 %s: %s", path, exc)
         return {}
 

@@ -39,6 +39,18 @@ def normalize_subset_timestep_offsets(value: Any) -> dict[str, float]:
     return offsets
 
 
+def parse_dreambooth_folder(name: str, *, require_name: bool = False) -> tuple[int, str] | None:
+    """Match sd-scripts. The training folder UI and rename tool also require a label."""
+    prefix, _, label = name.partition("_")
+    if require_name and (not label or not prefix.isdecimal()):
+        return None
+    try:
+        repeats = int(prefix)
+    except ValueError:
+        return None
+    return (repeats, label) if repeats >= 1 else None
+
+
 def _dreambooth_subsets(base_dir: str | None, *, is_reg: bool) -> list[dict[str, Any]]:
     from backend.training.config.storage_paths import resolve_existing_dir
 
@@ -52,19 +64,16 @@ def _dreambooth_subsets(base_dir: str | None, *, is_reg: bool) -> list[dict[str,
     for subdir in root.iterdir():
         if not subdir.is_dir():
             continue
-        tokens = subdir.name.split("_")
-        try:
-            repeats = int(tokens[0])
-        except ValueError:
+        parsed = parse_dreambooth_folder(subdir.name)
+        if parsed is None:
             continue
-        if repeats < 1:
-            continue
+        repeats, label = parsed
         subsets.append(
             {
                 "image_dir": str(subdir),
                 "num_repeats": repeats,
                 "is_reg": is_reg,
-                "class_tokens": "_".join(tokens[1:]),
+                "class_tokens": label,
             }
         )
     return subsets

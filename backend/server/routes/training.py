@@ -5,10 +5,10 @@ import asyncio
 import json
 import os
 import shutil
+import tomllib
 from pathlib import Path
 
-import toml
-from fastapi import APIRouter, BackgroundTasks, Query, Request
+from fastapi import APIRouter, Query, Request
 
 from backend import constants as _constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
@@ -203,8 +203,8 @@ async def parse_training_toml(req: TrainingTomlParseRequest):
 
     content = req.content.lstrip("\ufeff")
     try:
-        parsed = toml.loads(content)
-    except toml.TomlDecodeError as toml_error:
+        parsed = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as toml_error:
         try:
             document = parse_training_config_text(content, allowed_kinds={"training", "preset"})
             form = extract_training_form(document)
@@ -474,29 +474,38 @@ async def create_toml_file(request: Request):
 
 
 @router.post("/run_script")
-async def run_vendor_script(request: Request, background_tasks: BackgroundTasks):
-    paras = await request.body()
-    j = json.loads(paras.decode("utf-8"))
-    script_name = j["script_name"]
+async def run_vendor_script(request: Request):
+    options = await request.json()
+    script_name = options.pop("script_name", None)
     if script_name not in available_scripts:
         return APIResponseFail(
             message=f"Unknown script / 未登记的脚本: {script_name}",
             data={"errorCode": "invalidConfig", "errorParams": {}},
         )
-    del j["script_name"]
-    result = []
-    for k, v in j.items():
-        result.append(f"--{k}")
-        if not isinstance(v, bool):
-            result.append(str(v))
-    script_path = Path(os.getcwd()) / "vendor" / "sd-scripts" / script_name
+    script_path = _constants.SD_SCRIPTS_DIR / script_name
     if not script_path.exists():
         return APIResponseFail(
             message=f"Script not found / 脚本不存在: {script_name}",
             data={"errorCode": "invalidConfig", "errorParams": {}},
         )
-    cmd_list = [launch_utils.python_bin, str(script_path)] + result
-    background_tasks.add_task(launch_utils.run, cmd_list)
+    cmd = [launch_utils.python_bin, str(script_path)]
+    for key, value in options.items():
+        if value is not False:
+            cmd.append(f"--{key}")
+            if value is not True:
+                cmd.append(str(value))
+
+    async def run_claimed():
+        try:
+            await _settled_to_thread(launch_utils.run, cmd)
+        except (OSError, RuntimeError):
+            log.exception("Vendor script failed / 工具脚本运行失败")
+        finally:
+            tm.release_external(script_name)
+
+    if not tm.claim_external(script_name):
+        return APIResponseFail(message="Another task is active / 已有任务正在运行", data={"errorCode": "taskActive"})
+    asyncio.create_task(run_claimed())
     return APIResponseSuccess()
 
 

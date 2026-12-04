@@ -553,8 +553,7 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                 cache_captured: dict = {}
 
                 def fake_cache_launcher(dataset_file, script, gpu_ids, cpu_threads, **kwargs):
-                    cache_captured["extra_args"] = kwargs["extra_args"]
-                    cache_captured["run_dir"] = Path(kwargs["run_dir"])
+                    cache_captured.update(kwargs)
                     return {"status": "success", "data": {"task_id": kwargs["reserved_task"].task_id}}
 
                 manager2 = TaskManager()
@@ -577,6 +576,9 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                         launch_krea2.prepare_cache({**form, "_cache_action": "keep"}, prep3)
                     )
                 self.assertEqual(cache_res["status"], "success", cache_res)
+                env = cache_captured["extra_env"]
+                self.assertEqual(env["ANIMA_SAMPLE_METADATA"], "0")
+                self.assertFalse(env["ANIMA_TENSORBOARD_DIR"] or env["ANIMA_PREVIEW_LORAS_CONFIG"])
                 extra_args = cache_captured["extra_args"]
                 self.assertEqual(
                     Path(extra_args[extra_args.index("--vae") + 1]),

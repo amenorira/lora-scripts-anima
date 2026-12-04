@@ -20,7 +20,9 @@ from backend.log import log
 from backend.tasks import Task
 from backend.constants import CACHE_DIR, REPO_ROOT
 from backend.monitor.snapshot import save_config_snapshot
-from backend.training.core_registry import engine_pythonpaths, get_engine
+from backend.monitor.run_registry import read_run_config
+from backend.training.core_registry import PROFILES, engine_pythonpaths, get_engine
+from backend.utils.file_io import read_log_tail
 
 
 _ATTN_CACHE: list[str] | None = None
@@ -121,6 +123,9 @@ def _build_train_env(
     env["ANIMA_RUN_DIR"] = run_dir or artifact_dir
     env["ANIMA_TRAIN_LOG_LOCK"] = str((locks_dir / f"{task_id}.lock").resolve())
     env["ANIMA_TASK_ID"] = task_id
+    env["ANIMA_TRAIN_ARCH"] = next(
+        (p.group for p in PROFILES.values() if Path(p.trainer_file).name == Path(trainer_file).name), ""
+    )
     env["ANIMA_SAMPLE_METADATA"] = "1"
     env["ANIMA_SAMPLE_SESSION"] = str(time.time_ns())
     env["ANIMA_TENSORBOARD_DIR"] = str((Path(run_dir or artifact_dir) / "log").resolve())
@@ -500,25 +505,9 @@ def _write_error_tail(log_file: Path, run_dir: Path, task_id_short: str) -> None
     try:
         if not log_file.exists():
             return
-        # 高效读取文件尾部（不加载整个文件到内存）
-        with open(log_file, "rb") as f:
-            f.seek(0, 2)  # SEEK_END
-            size = f.tell()
-            tail_bytes = max(0, size - 10_240)
-            f.seek(tail_bytes)
-            raw = f.read()
-            # 跳过首行碎片（可能从半行开始）
-            first_newline = raw.find(b"\n")
-            if first_newline >= 0 and tail_bytes > 0:
-                raw = raw[first_newline + 1:]
-            text = raw.decode("utf-8", errors="backslashreplace")
-        lines = text.split("\n")
-        tail = lines[-50:] if len(lines) > 50 else lines
+        text = read_log_tail(log_file, 10_240).decode("utf-8", errors="backslashreplace")
         error_path = run_dir / "error.log"
-        error_path.write_text(
-            "\n".join(tail),
-            encoding="utf-8",
-        )
+        error_path.write_text("\n".join(text.split("\n")[-50:]), encoding="utf-8", newline="")
         log.info(f"Error log written / 错误日志已写入: {error_path.name} (task={task_id_short})")
     except OSError as e:
         log.warning(f"Failed to write error.log / 写入失败: {e}")
@@ -532,7 +521,6 @@ def _read_run_meta(run_dir: Path, trainer_file: str) -> dict:
     返回 {"output_name", "model", "train_type", "epochs", "total_steps"}；
     读取失败时返回空字段，不抛异常。
     """
-    import re
     meta = {"output_name": "", "model": "", "train_type": "", "epochs": "", "total_steps": ""}
     # 训练类型从 trainer_file 推断
     if "moss_image" in trainer_file:
@@ -543,26 +531,14 @@ def _read_run_meta(run_dir: Path, trainer_file: str) -> dict:
         meta["train_type"] = "sdxl-lora"
     elif "krea2" in trainer_file:
         meta["train_type"] = "krea2-lora"
-    config_file = run_dir / "config.toml"
-    if not config_file.exists():
-        return meta
-    try:
-        text = config_file.read_text(encoding="utf-8")
-        for key in ("output_name", "pretrained_model_name_or_path", "dit",
-                    "max_train_epochs", "max_train_steps"):
-            m = re.search(rf'^{key}\s*=\s*["\']?(?P<v>[^"\'\n#]+)["\']?\s*$', text, re.MULTILINE)
-            if m:
-                v = m.group("v").strip().strip('"').strip("'")
-                if key == "output_name":
-                    meta["output_name"] = v
-                elif key in {"pretrained_model_name_or_path", "dit"}:
-                    meta["model"] = Path(v).name if v else ""
-                elif key == "max_train_epochs":
-                    meta["epochs"] = v
-                elif key == "max_train_steps":
-                    meta["total_steps"] = v
-    except OSError:
-        pass
+    config = read_run_config(run_dir)
+    model = config.get("dit") or config.get("pretrained_model_name_or_path")
+    if model:
+        meta["model"] = Path(str(model).replace("\\", "/")).name
+    for key, field in (("output_name", "output_name"), ("max_train_epochs", "epochs"),
+                       ("max_train_steps", "total_steps")):
+        if key in config:
+            meta[field] = str(config[key])
     return meta
 
 

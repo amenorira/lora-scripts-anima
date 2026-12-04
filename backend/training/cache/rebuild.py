@@ -11,6 +11,7 @@ from backend.async_utils import settled_to_thread
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
 from backend.training.execution.preparation import training_error
+from backend.utils.image_formats import BASE_IMAGE_EXTENSIONS
 
 
 SD_CACHE_SUFFIXES = {
@@ -18,7 +19,7 @@ SD_CACHE_SUFFIXES = {
     "sdxl-lora": ("_sdxl.npz", "_te_outputs.npz"),
     "moss-image-lora": ("_moss.npz", "_moss_te.npz"),
 }
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".jxl"}
+IMAGE_SUFFIXES = BASE_IMAGE_EXTENSIONS + (".avif", ".jxl")
 _LEGACY_LATENT_KEY_RE = re.compile(r"latents(_\d+x\d+)?\.npy")
 
 

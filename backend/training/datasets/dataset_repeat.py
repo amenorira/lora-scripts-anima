@@ -9,14 +9,12 @@ sd-scripts 在开训时才从目录名解析 repeats（vendor/sd-scripts/library
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-# 与 backend/utils/train_utils._DATASET_DIR_RE 保持一致：数字前缀 + 非空名称。
-_SUBSET_NAME_RE = re.compile(r"^(\d+)_(.+)$")
+from backend.training.datasets.sd_dataset_config import parse_dreambooth_folder
 
 # 上限只防手滑多按一个 0（如 5 → 50 可以，5 → 50000 拦下）；sd-scripts 本身无上限。
 REPEATS_MAX = 999
@@ -95,14 +93,14 @@ def _build_plan(root: Path, normalized: list[tuple[str, int]]) -> list[dict]:
                 code="subsetMissing",
                 params={"name": name},
             )
-        match = _SUBSET_NAME_RE.match(name)
-        if not match:
+        parsed = parse_dreambooth_folder(name, require_name=True)
+        if parsed is None:
             raise DatasetRepeatError(
                 f"Subset folder must be named '<repeats>_<name>' / 子集目录需命名为“重复次数_名称”: {name}",
                 code="invalidSubsetName",
                 params={"name": name},
             )
-        new_name = f"{repeats}_{match.group(2)}"
+        new_name = f"{repeats}_{parsed[1]}"
         if new_name != name:
             plan.append({"oldName": name, "newName": new_name, "repeats": repeats})
 

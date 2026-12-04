@@ -23,6 +23,8 @@ from backend.training.fields.field_registry import (
     ADALN_INCLUDE_PATTERN,
     FIELDS,
     LORAPLUS_RATIO_KEYS,
+    LYCORIS_ANIMA_BASE_EXCLUDES,
+    LYCORIS_ANIMA_DEFAULT_EXCLUDES,
     LYCORIS_COMMON_ARG_MAP,
     LYCORIS_KOHYA_ONLY_ARG_MAP,
     LYCORIS_KOHYA_SPECIFIC_ARG_MAP,
@@ -390,15 +392,9 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
             and str(source.get("lycoris_preset") or "") == "attn-mlp"
         ):
             scope_preset_name = "attn-mlp"
-            excludes = (
-                [r"^x_embedder\.", r"^t_embedder\.", r"^final_layer\.", r".*_modulation.*"]
-                if not add_adaln
-                else [r"^x_embedder\.", r"^t_embedder\.", r"^final_layer\."]
-            )
-            if excludes:
-                # 上游 kohya.create_network 只从预设文件读 exclude_name（kwargs 不认），
-                # 故用户手写与 scope 规则先并集合并，再随预设文件落盘（见尾部）。
-                network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
+            excludes = LYCORIS_ANIMA_BASE_EXCLUDES if add_adaln else LYCORIS_ANIMA_DEFAULT_EXCLUDES
+            # 上游只从预设文件读 exclude_name，先与用户手写规则合并，再随预设落盘。
+            network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
         excluded = set()
         if algo != "lokr":
             excluded.update({"lokr_factor", "unbalanced_factorization", "decompose_both", "full_matrix"})

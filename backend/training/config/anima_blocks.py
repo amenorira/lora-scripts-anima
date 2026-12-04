@@ -2,8 +2,9 @@
 import re
 from pathlib import Path
 
-from safetensors import SafetensorError, safe_open
+from safetensors import SafetensorError
 
+from backend.training.config.checkpoint_files import numbered_shards, tensor_names
 from backend.training.config.storage_paths import resolve_training_path
 
 
@@ -22,16 +23,11 @@ class AnimaCheckpointError(ValueError):
 def anima_block_count(checkpoint: str | Path) -> int:
     path = resolve_training_path(checkpoint)
     shard = re.fullmatch(r"(.*?)\d+-of-(\d+)\.safetensors", path.name)
-    paths = (path,)
-    if shard:
-        prefix, total = shard.groups()
-        count = int(total)
-        paths = (path.with_name(f"{prefix}{i:05d}-of-{count:05d}.safetensors") for i in range(1, count + 1))
+    paths = numbered_shards(path, shard[1], int(shard[2])) if shard else (path,)
     indices = set()
     for part in paths:
         try:
-            with safe_open(str(part), framework="numpy") as weights:
-                indices.update(int(match[1]) for key in weights.keys() if (match := _BLOCK_KEY.match(key)))
+            indices.update(int(match[1]) for key in tensor_names(part) if (match := _BLOCK_KEY.match(key)))
         except (OSError, SafetensorError) as exc:
             raise AnimaCheckpointError(
                 "shapePreviewAnimaCheckpointReadFailed",
