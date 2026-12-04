@@ -457,6 +457,9 @@ document.addEventListener('alpine:init', () => {
       } else if (route === 'regularization') {
         if (this._regLoaded) this.regRenderControls();
         this.renderRegularizationResourceBar();
+      } else if (route === 'lora-resize') {
+        if (this._loraResizeLoaded) this.loraResizeRenderControls?.();
+        this.renderLoraResizeResourceBar?.();
       }
     },
 
@@ -485,6 +488,7 @@ document.addEventListener('alpine:init', () => {
       // Stop rendering a tagger task when leaving; the backend task continues.
       if (!['tagger', 'ai-captioning'].includes(r)) this.stopTaggerWorkspace();
       if (r !== 'regularization') this.stopRegularizationWorkspace();
+      if (r !== 'lora-resize') this.stopLoraResizeWorkspace?.();
       if (r === 'home') {
         void this.loadHomeChangelog();
       } else if (r && r.startsWith('train-')) {
@@ -494,6 +498,8 @@ document.addEventListener('alpine:init', () => {
         this.buildTaggerForm();
       } else if (r === 'regularization') {
         this.buildRegularizationForm();
+      } else if (r === 'lora-resize') {
+        this.buildLoraResizeForm?.();
       } else if (r === 'tagEditor') {
         this.tagEditorLoad();
         progressManagedByRoute = true;
@@ -786,7 +792,7 @@ document.addEventListener('alpine:init', () => {
     trainingPromptTriggers: window.trainingPromptTriggersMixin,
     trainingConfigIo: window.trainingConfigIoMixin, tagger: window.taggerMixin,
     captionOptions: window.captionOptionsMixin, captionWorkspace: window.captionWorkspaceMixin,
-    regularization: window.regularizationMixin, tagEditor: window.tagEditorMixin,
+    regularization: window.regularizationMixin, loraResize: window.loraResizeMixin, tagEditor: window.tagEditorMixin,
     tagDictionary: window.tagDictionaryMixin,
   });
 

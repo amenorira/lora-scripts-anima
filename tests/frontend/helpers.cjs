@@ -42,6 +42,10 @@ const FRONTEND_DEPENDENCIES = {
   ],
   'monitor/artifacts-render': ['monitor/sample-layout'],
   'tagger/index': ['tagger/tasks', 'tagger/sources'],
+  'lora-resize/index': [
+    'lora-resize/math', 'lora-resize/charts', 'lora-resize/settings', 'lora-resize/form',
+    'lora-resize/model', 'lora-resize/tasks', 'lora-resize/simulation', 'lora-resize/interactions',
+  ],
   'tag-editor/index': ['tag-editor/session', 'tag-editor/edits', 'tag-editor/persistence', 'tag-editor/view', 'tag-editor/actions', 'tag-editor/filters'],
   'environment/render': ['environment/dictionary-render', 'environment/components-render', 'environment/models-render', ],
 };

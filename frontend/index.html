@@ -55,6 +55,7 @@
   <link rel="stylesheet" href="anima-ui/css/themes/comfy.css">
   <link rel="stylesheet" href="anima-ui/css/tool-workspace.css">
   <link rel="stylesheet" href="anima-ui/css/image-tools.css">
+  <link rel="stylesheet" href="anima-ui/css/lora-resize.css">
   <link rel="stylesheet" href="anima-ui/css/motion.css">
   <link rel="stylesheet" href="anima-ui/css/tag-dictionary.css">
   <script src="anima-ui/js/shared/net.js" defer></script>
@@ -137,6 +138,15 @@
   <script src="anima-ui/js/tagger/tasks.js" defer></script>
   <script src="anima-ui/js/tagger/index.js" defer></script>
   <script src="anima-ui/js/regularization/index.js" defer></script>
+  <script src="anima-ui/js/lora-resize/math.js" defer></script>
+  <script src="anima-ui/js/lora-resize/charts.js" defer></script>
+  <script src="anima-ui/js/lora-resize/settings.js" defer></script>
+  <script src="anima-ui/js/lora-resize/form.js" defer></script>
+  <script src="anima-ui/js/lora-resize/model.js" defer></script>
+  <script src="anima-ui/js/lora-resize/tasks.js" defer></script>
+  <script src="anima-ui/js/lora-resize/simulation.js" defer></script>
+  <script src="anima-ui/js/lora-resize/interactions.js" defer></script>
+  <script src="anima-ui/js/lora-resize/index.js" defer></script>
   <script src="anima-ui/js/tag-editor/session.js" defer></script>
   <script src="anima-ui/js/tag-editor/edits.js" defer></script>
   <script src="anima-ui/js/tag-editor/persistence.js" defer></script>
@@ -277,6 +287,13 @@
             <span class="sidebar-item-label" x-text="t('nav.regularization')">Regularization images</span>
           </span>
         </a>
+        <a class="sidebar-item" data-route="lora-resize" data-group="tools" :class="{ active: currentRoute === 'lora-resize' }"
+           @click="navigate('lora-resize')" href="javascript:void(0)" :aria-current="currentRoute === 'lora-resize' ? 'page' : null">
+          <span class="sidebar-item-inner">
+            <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg></span>
+            <span class="sidebar-item-label" x-text="t('nav.loraResize')">LoRA Resize</span>
+          </span>
+        </a>
 
         <!-- System -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.system')">System</span></div>
@@ -351,7 +368,7 @@
   <!-- ── Main Content ─────────────────────────────────────── -->
   <div class="main-area">
     <main class="main-content" id="mainContent" tabindex="-1"
-          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-home-shell': currentRoute === 'home', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization'].includes(currentRoute), 'route-page-shell': ['history', 'docs', 'environment', 'settings'].includes(currentRoute), 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
+          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-home-shell': currentRoute === 'home', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization', 'lora-resize'].includes(currentRoute), 'route-page-shell': ['history', 'docs', 'environment', 'settings'].includes(currentRoute), 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
               :aria-busy="routeTransitioning ? 'true' : 'false'">
 
       <!-- Route: Home -->
@@ -752,6 +769,13 @@
           <button type="button" class="btn btn-secondary btn-sm" x-show="regWorkspaceError" @click="buildRegularizationForm()" x-text="t('monitor.retryLoad')"></button>
         </div>
         <div id="regularizationWorkspaceHost" class="tool-workspace-host" x-show="!regWorkspaceLoading && !regWorkspaceError"></div>
+      </div>
+      <div x-show="currentRoute === 'lora-resize'" class="tool-route" x-cloak>
+        <div class="dashboard-empty" x-show="loraResizeWorkspaceLoading || loraResizeWorkspaceError" role="status">
+          <p x-text="loraResizeWorkspaceError || t('common.loading')"></p>
+          <button type="button" class="btn btn-secondary btn-sm" x-show="loraResizeWorkspaceError" @click="buildLoraResizeForm()" x-text="t('monitor.retryLoad')"></button>
+        </div>
+        <div id="loraResizeWorkspaceHost" class="tool-workspace-host" x-show="!loraResizeWorkspaceLoading && !loraResizeWorkspaceError"></div>
       </div>
 
       <!-- Route: Tag Editor -->
@@ -2644,6 +2668,7 @@
   <symbol id="ti-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
   <symbol id="ti-settings" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
   <symbol id="ti-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="ti-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></symbol>
 </svg>
 
 <template id="tool-part-header">
@@ -2668,6 +2693,7 @@
   <header class="tool-log-header">
     <div><strong x-text="taskLog.title"></strong><span class="tool-log-phase" :class="{running:taskLog.running}" x-text="taskLog.phase"></span></div>
     <div>
+      <button type="button" class="btn btn-ghost btn-sm" x-show="clearTaskLog && !taskLog.running && (taskLog.hasLogs || taskLog.error)" @click="clearTaskLog()" x-text="t('common.clear')"></button>
       <button type="button" class="btn btn-ghost btn-sm" x-show="copyTaskLog && taskLog.hasLogs" @click="copyTaskLog()" x-text="t('common.copy')"></button>
       <button type="button" class="btn btn-ghost btn-sm" x-show="taskLog.hasLogs" :aria-expanded="String(taskLog.open)" @click="toggleTaskLog()" x-text="t(taskLog.open ? 'common.collapse' : 'common.expand')"></button>
     </div>
