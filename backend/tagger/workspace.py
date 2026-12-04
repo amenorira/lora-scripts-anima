@@ -16,16 +16,11 @@ from PIL import Image, UnidentifiedImageError
 from backend.log import log
 from backend.tagger import captioning, api_engine
 from backend.tagger.errors import TaggerNotFoundError, TaggerRuntimeError, TaggerUserError
-from backend.tagger.interrogator import (
-    available_interrogators,
-    gpu_inference_lock,
-    has_active_legacy_tagger_task,
-    split_str,
-)
+from backend.tagger.interrogator import available_interrogators, split_str
 from backend.tagger.interrogators.base import Interrogator
 from backend.tagger.registry import MODEL_SPEC_BY_ID
 from backend.utils.file_io import atomic_write_text, read_text
-from backend.tasks import tm
+from backend.tasks import gpu_inference_lock, tm
 from backend.tagger.workspace_tasks import (
     _touch_task,
     _task_log,
@@ -61,10 +56,14 @@ from backend.tagger.workspace_state import (
 )
 
 
+def _busy_locked() -> bool:
+    return bool(_direct_tagger) or any(task["status"] in _ACTIVE_TASK_STATUSES for task in _tasks.values())
+
+
 def claim_direct_tagger(owner: str, *, remote=False, cancel_event=None) -> None:
     """One synchronous Tagger request, sharing the batch gate without a new task."""
     with _tasks_lock:
-        if _direct_tagger or any(task["status"] in _ACTIVE_TASK_STATUSES for task in _tasks.values()) or has_active_legacy_tagger_task():
+        if _busy_locked():
             raise TaggerRuntimeError("taggerAnotherTaskRunning", "Another Tagger task is running / 已有反推任务正在运行")
         claim = tm.claim_dataset_reader if remote else tm.claim_external
         if not claim(owner):
@@ -85,7 +84,7 @@ def preview_state() -> dict:
     with _tasks_lock:
         return {"active": bool(_direct_tagger.get("remote")), "request_id": _direct_tagger.get("owner", "") if _direct_tagger.get("remote") else "",
                 "phase": _direct_tagger.get("phase", "idle") if _direct_tagger.get("remote") else "idle",
-                "tagger_busy": bool(_direct_tagger) or any(task["status"] in _ACTIVE_TASK_STATUSES for task in _tasks.values()) or has_active_legacy_tagger_task()}
+                "tagger_busy": _busy_locked()}
 
 
 def cancel_preview(request_id: str) -> bool:
@@ -138,8 +137,7 @@ def training_active() -> bool:
 
 def has_active_tagger_task() -> bool:
     with _tasks_lock:
-        active = bool(_direct_tagger) or any(task.get("status") in _ACTIVE_TASK_STATUSES for task in _tasks.values())
-    return active or has_active_legacy_tagger_task()
+        return _busy_locked()
 
 
 def _load_local_model(model_id: str, options: dict) -> None:
@@ -221,7 +219,6 @@ def _write_caption(path: Path, tags: list[str], conflict: str, remove_duplicated
         if remove_duplicated:
             combined = list(OrderedDict.fromkeys(combined))
         generated = ", ".join(combined)
-    output.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(output, generated, cancel_event=cancel_event)
     return "success"
 
@@ -570,9 +567,7 @@ def create_task(payload: dict) -> str:
     if engine != "api":
         task.update(current_result=None, results={})
     with _tasks_lock:
-        if _direct_tagger or any(item.get("status") in _ACTIVE_TASK_STATUSES for item in _tasks.values()):
-            raise TaggerRuntimeError("taggerAnotherTaskRunning", "Another Tagger task is running / 已有反推任务正在运行")
-        if has_active_legacy_tagger_task():
+        if _busy_locked():
             raise TaggerRuntimeError("taggerAnotherTaskRunning", "Another Tagger task is running / 已有反推任务正在运行")
         if engine != "api" or write_captions:
             owner = f"tagger:{task_id}"

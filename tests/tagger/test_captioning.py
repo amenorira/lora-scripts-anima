@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import tempfile
 import threading
@@ -12,6 +14,14 @@ RESPONSE = {"caption": {"long": "Long description\nVisible text", "medium": "Med
 
 
 class CaptioningTests(unittest.TestCase):
+    def test_encode_preserves_input_and_flattens_transparency(self):
+        for color, expected in (((10, 20, 30), (10, 20, 30)), ((0, 0, 0, 0), (255, 255, 255))):
+            image = Image.new("RGBA" if len(color) == 4 else "RGB", (4, 2), color)
+            url = api_engine.encode_image(image, 2, jpeg_quality=None)
+            self.assertEqual(image.getpixel((0, 0)), color)
+            with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as result:
+                self.assertEqual((result.size, result.getpixel((0, 0))), ((2, 1), expected))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

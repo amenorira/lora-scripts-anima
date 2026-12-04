@@ -448,7 +448,7 @@ class LaunchUtilsAndCloudPolishTests(unittest.TestCase):
 
             with patch("backend.log.console", non_tty_console), \
                  patch.object(tagger_download, "_snapshot_path", return_value=dest), \
-                 patch.object(tagger_download, "make_progress_bar") as mk_tag_bar, \
+                 patch("backend.utils.hf_download.make_progress_bar") as mk_tag_bar, \
                  patch.object(tagger_download, "download_hf_file", side_effect=fake_hf_dl):
                 result = tagger_download.tagger_hub_download("org/repo", "model.onnx")
             self.assertEqual(result, dest)
