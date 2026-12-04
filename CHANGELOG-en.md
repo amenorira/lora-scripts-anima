@@ -4,6 +4,36 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1204.79549 - 2026-12-04
+
+This release introduces the **LoRA Resize workspace** with interactive SVD analysis and target-size solving, upgrades the **Dataset Repeats and Subset Timestep Offset panels** with one-click sample balancing and unapplied-change prompts, and polishes **sidebar transitions, navigation marquee scrolling**, and task reliability.
+
+### LoRA Resize Workspace
+
+Added a dedicated workspace for resizing, converting precision, and inspecting LoRA weights (`.safetensors`, `.pt`, `.pth`, `.ckpt`):
+
+- **Flexible strategies and presets:** Supports **Fixed Rank** (down-ranking or zero-padded up-ranking) alongside dynamic rank allocation via **Frobenius norm retention** (with Mild / Balanced / Compact presets), **Cumulative Singular Values**, and **Singular Value Ratio**, with independent `Conv2d` rank and export precision options (Keep / FP16 / BF16 / FP32).
+- **Interactive analysis and target-size solving:** Computes and caches layer-wise SVD spectra on GPU or CPU for real-time tuning without re-running decomposition:
+  - Enter a **target file size** to solve for the matching threshold automatically, with a breakdown of savings from precision conversion vs. rank reduction.
+  - Explore the **Threshold vs. File Size Tradeoff Curve**, **Per-Layer Rank / Fro Distribution**, **Module Breakdown**, and **Single-Layer Spectrum**—clicking chart bars previews or applies cutoffs directly.
+- **Safety and concurrency guards:** Blocks overwriting source files, adds one-click path copy, reveal-in-folder, and download actions, and prompts to switch to CPU when a training or GPU task is active.
+
+### Dataset Repeats & Subset Timestep Offset
+
+- **Smarter repeats management:**
+  - Added **Balance Samples** to calculate draft repeats from the largest subset, `Shift + Click` adjustments in steps of `5`, and `Enter` / `Esc` shortcuts to apply or discard changes.
+  - Shows per-subset image counts, sample counts, and estimated **step deltas** (including regularization repeat groups).
+  - Isolates drafts per dataset directory and warns before starting training if edited repeats have not been applied to folder names yet, offering **Apply & Start** or **Start Without Applying**.
+- **Consistent timestep offset controls:** Unified layout and keyboard interactions across both offset panels, added **Reset All** and `Shift + Click` (`0.1` step), and clarified direction hints and `±0.5` skew warnings.
+
+### UI Polish & Reliability
+
+- **Sidebar transitions and navigation scrolling:** Refined sidebar idle/hover/active contrast, seamless tab transitions, and sliding active-pill motion; added hover and keyboard-focus bounce-marquee scrolling for overflowing labels in the sidebar and training section navigation.
+- **Multilingual layout and styling fixes:** Fixed action button wrapping and disabled hover highlights on monitor history cards across locales (such as English), and unified form menu buttons and workspace notice styling.
+- **Consistent task and file handling:** Unified mutual exclusion and cancellation across training, tagging, environment installs, and LoRA resize tasks; cleared stale download progress when switching files; added output directory browsing to the file picker and fallback clipboard copy over non-HTTPS connections.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1202.53c98...v26.1204.79549)
+
 ## v26.1202.53c98 - 2026-12-02
 
 This release syncs the bundled `sd-scripts` training core and adds the **VRAM limit** option, enhances the **built-in TensorBoard with theme sync and state persistence**, and refines **sidebar motion, page transitions**, and several UI and preview details.
