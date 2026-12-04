@@ -19,13 +19,17 @@ window.datasetRepeatMixin = {
     };
   },
 
-  datasetRepeatLocked() {
-    return !!(this.trainingActive || this.isTraining || this.trainingStarting);
+  datasetRepeatLocked(allowWhileStarting = false) {
+    return !!(this.trainingActive || this.isTraining || (!allowWhileStarting && this.trainingStarting));
+  },
+
+  datasetRepeatStaleDir() {
+    return !!(this._stepEstimateTrainDataDir && this._stepEstimateTrainDataDir !== this._datasetRepeatCurrentDir());
   },
 
   // 应用/重算在途时目录名正在变，中途再发请求会找不到子集。
-  datasetRepeatReadOnly() {
-    return this.datasetRepeatLocked() || !!this.datasetRepeatApplying;
+  datasetRepeatReadOnly(allowWhileStarting = false) {
+    return this.datasetRepeatLocked(allowWhileStarting) || !!this.datasetRepeatApplying;
   },
 
   datasetRepeatFailureText() {
@@ -34,18 +38,53 @@ window.datasetRepeatMixin = {
   },
 
   datasetRepeatSubsets() {
+    // 切换目录且新目录尚未扫描完成时，不展示旧目录的子集列表。
+    if (this.datasetRepeatStaleDir()) return [];
     return ((this.stepEstimate && this.stepEstimate.subsets) || []).filter(subset => !subset.is_reg);
   },
 
+  _datasetRepeatCurrentDir() {
+    return String(this.form?.train_data_dir || '').trim();
+  },
+
+  _datasetRepeatActiveDrafts() {
+    if (this.datasetRepeatDraftDir != null && this.datasetRepeatDraftDir !== this._datasetRepeatCurrentDir()) {
+      return {};
+    }
+    return this.datasetRepeatDrafts || {};
+  },
+
   datasetRepeatInputValue(subset) {
-    return Object.prototype.hasOwnProperty.call(this.datasetRepeatDrafts || {}, subset.name)
-      ? this.datasetRepeatDrafts[subset.name]
+    const drafts = this._datasetRepeatActiveDrafts();
+    return Object.prototype.hasOwnProperty.call(drafts, subset.name)
+      ? drafts[subset.name]
       : String(Number(subset.repeats || 0));
   },
 
-  datasetRepeatPreviewLabel(subset) {
-    const nextName = this.datasetRepeatParse(subset).nextName;
-    return nextName ? `→ ${nextName}` : '';
+  datasetRepeatDisplayPrefix(subset) {
+    const name = String(subset?.name || '');
+    const separator = name.indexOf('_');
+    if (separator < 0) return '';
+    const parsed = this.datasetRepeatParse(subset);
+    return parsed.state === 'dirty' ? String(parsed.repeats) : name.slice(0, separator);
+  },
+
+  datasetRepeatDisplayRest(subset) {
+    const name = String(subset?.name || '');
+    const separator = name.indexOf('_');
+    return separator < 0 ? name : name.slice(separator);
+  },
+
+  datasetRepeatRowTitle(subset) {
+    const parsed = this.datasetRepeatParse(subset);
+    if (parsed.state === 'dirty') {
+      return this._datasetRepeatText('datasetRepeat.originalFolder', { name: subset.name });
+    }
+    return String(subset?.name || '');
+  },
+
+  datasetRepeatHasMultiple() {
+    return this.datasetRepeatSubsets().length > 1;
   },
 
   // 草稿生效后的采样数（图片数 × 生效 repeat），表格、合计、占比共用这一处算法。
@@ -61,13 +100,62 @@ window.datasetRepeatMixin = {
     return this.datasetRepeatSubsets().reduce((sum, subset) => sum + this.datasetRepeatSamples(subset), 0);
   },
 
-  datasetRepeatTotalLabel() {
+  datasetRepeatImagesLabel() {
     const subsets = this.datasetRepeatSubsets();
     if (!subsets.length) return '';
+    const count = subsets.reduce((sum, subset) => sum + Number(subset.image_count || 0), 0);
+    return this._datasetRepeatText('datasetRepeat.imagesCount', { count });
+  },
+
+  datasetRepeatSamplesLabel() {
+    const subsets = this.datasetRepeatSubsets();
+    if (!subsets.length) return '';
+    return this._datasetRepeatText('datasetRepeat.samplesCount', { count: this.datasetRepeatTotalSamples() });
+  },
+
+  // 与 backend/training/datasets/step_estimator.py::_registered_dataset_subsets 对齐：
+  // 首轮按完整重复组注册（可能超过目标值），不足时按单张图逐轮补齐至目标值。
+  _datasetRepeatRegSamples(regSubsets, targetSamples) {
+    if (!regSubsets.length || targetSamples <= 0) return 0;
+    let total = 0;
+    let registered = 0;
+    for (const subset of regSubsets) {
+      const images = Math.max(0, Number(subset.image_count || 0) + Number(subset.unused_images || 0));
+      const repeats = Math.max(1, Number(subset.repeats || 1));
+      if (!images) continue;
+      if (total >= targetSamples) break;
+      const take = Math.min(images, Math.ceil((targetSamples - total) / repeats));
+      total += take * repeats;
+      registered += take;
+    }
+    return registered > 0 ? Math.max(total, targetSamples) : 0;
+  },
+
+  datasetRepeatStepDelta() {
+    const est = this.stepEstimate;
+    const subsets = this.datasetRepeatSubsets();
+    if (!est || !subsets.length) return 0;
     const applied = subsets.reduce((sum, subset) => sum + Number(subset.sample_count || 0), 0);
     const preview = this.datasetRepeatTotalSamples();
-    return this._datasetRepeatText('datasetRepeat.total', {
-      samples: preview === applied ? String(applied) : `${applied} → ${preview}`,
+    if (applied === preview) return 0;
+    const batchSize = Math.max(1, Number(est.batch_size || 1));
+    // 开启分桶且 batch_size > 1 时，步数由每个桶独立向上取整求和决定，单凭总样本无法确定准确增减方向。
+    if (est.enable_bucket && batchSize > 1) return 0;
+    const regSubsets = (est.subsets || []).filter(subset => subset.is_reg);
+    const appliedTotal = applied + this._datasetRepeatRegSamples(regSubsets, applied);
+    const previewTotal = preview + this._datasetRepeatRegSamples(regSubsets, preview);
+    const gradAccum = Math.max(1, Number(est.gradient_accumulation_steps || 1));
+    const gpuProcs = Math.max(1, Number(est.gpu_processes || 1));
+    const epochs = Math.max(1, Number(est.epochs || 1));
+    const denom = batchSize * gradAccum * gpuProcs;
+    return (Math.ceil(previewTotal / denom) - Math.ceil(appliedTotal / denom)) * epochs;
+  },
+
+  datasetRepeatStepDeltaLabel() {
+    const delta = this.datasetRepeatStepDelta();
+    if (!delta) return '';
+    return this._datasetRepeatText('datasetRepeat.stepDelta', {
+      delta: `${delta > 0 ? '+' : ''}${delta}`,
     });
   },
 
@@ -92,15 +180,15 @@ window.datasetRepeatMixin = {
 
   // 只要存了草稿就算数（含非法草稿）：重置按钮据此启用，否则非法草稿只能靠重新输入清掉。
   datasetRepeatHasDraft() {
-    return Object.keys(this.datasetRepeatDrafts || {}).length > 0;
+    return Object.keys(this._datasetRepeatActiveDrafts()).length > 0;
   },
 
   datasetRepeatHasInvalidRow() {
     return this.datasetRepeatSubsets().some(subset => this.datasetRepeatParse(subset).state === 'invalid');
   },
 
-  datasetRepeatCanApply() {
-    return !this.datasetRepeatReadOnly()
+  datasetRepeatCanApply(allowWhileStarting = false) {
+    return !this.datasetRepeatReadOnly(allowWhileStarting)
       && !this.datasetRepeatHasInvalidRow()
       && this.datasetRepeatDirtyCount() > 0;
   },
@@ -118,28 +206,79 @@ window.datasetRepeatMixin = {
 
   datasetRepeatEmptyText() {
     if (!String(this.form.train_data_dir || '').trim()) return this.t('datasetRepeat.selectDir');
-    if (this.stepEstimateLoading) return this.t('datasetRepeat.loading');
+    if (this.stepEstimateLoading || this.datasetRepeatStaleDir()) return this.t('datasetRepeat.loading');
     if (this.stepEstimateError) return this.stepEstimateErrorText();
     return this.t('datasetRepeat.noSubsets');
   },
 
   // 草稿等于磁盘值就删掉，否则会留下一条清不掉的空草稿记录。
   setDatasetRepeatDraft(subset, rawValue) {
-    const next = { ...(this.datasetRepeatDrafts || {}) };
+    const next = { ...this._datasetRepeatActiveDrafts() };
     const raw = String(rawValue ?? '');
     if (raw.trim() === String(Number(subset.repeats || 0))) delete next[subset.name];
     else next[subset.name] = raw;
     this.datasetRepeatDrafts = next;
+    this.datasetRepeatDraftDir = Object.keys(next).length ? this._datasetRepeatCurrentDir() : null;
   },
 
-  stepDatasetRepeat(subset, delta) {
+  stepDatasetRepeat(subset, delta, event = null) {
+    const step = event?.shiftKey ? delta * 5 : delta;
     const parsed = this.datasetRepeatParse(subset);
     const current = parsed.state === 'invalid' ? Number(subset.repeats || 0) || 1 : parsed.repeats;
-    this.setDatasetRepeatDraft(subset, String(Math.min(999, Math.max(1, current + delta))));
+    this.setDatasetRepeatDraft(subset, String(Math.min(999, Math.max(1, current + step))));
+  },
+
+  handleDatasetRepeatKeydown(subset, event) {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.applyDatasetRepeatChanges();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.resetDatasetRepeatDrafts();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.stepDatasetRepeat(subset, 1, event);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.stepDatasetRepeat(subset, -1, event);
+    }
+  },
+
+  balanceDatasetRepeatDrafts() {
+    if (this.datasetRepeatReadOnly()) return;
+    const subsets = this.datasetRepeatSubsets();
+    if (subsets.length < 2) return;
+    const target = Math.max(...subsets.map(s => Math.max(1, Number(s.image_count || 0)) * Math.max(1, Number(s.repeats || 1))));
+    const next = {};
+    subsets.forEach(s => {
+      const images = Math.max(1, Number(s.image_count || 0));
+      const ideal = Math.min(999, Math.max(1, Math.round(target / images)));
+      if (ideal !== Number(s.repeats || 0)) next[s.name] = String(ideal);
+    });
+    this.datasetRepeatDrafts = next;
+    this.datasetRepeatDraftDir = Object.keys(next).length ? this._datasetRepeatCurrentDir() : null;
   },
 
   resetDatasetRepeatDrafts() {
     this.datasetRepeatDrafts = {};
+    this.datasetRepeatDraftDir = null;
+  },
+
+  datasetRepeatStatusState() {
+    if (this.datasetRepeatLocked()) return 'warn';
+    if (this.datasetRepeatHasInvalidRow()) return 'invalid';
+    if (this.datasetRepeatDirtyCount() > 0) return 'dirty';
+    return 'idle';
+  },
+
+  datasetRepeatStatusText() {
+    if (this.datasetRepeatLocked()) return this.t('datasetRepeat.locked');
+    if (this.datasetRepeatHasInvalidRow()) return this.t('datasetRepeat.invalidRow');
+    const dirty = this.datasetRepeatDirtyCount();
+    if (dirty > 0) return this._datasetRepeatText('datasetRepeat.pendingCount', { count: dirty });
+    if (this.datasetRepeatUndoVisible()) return this.datasetRepeatUndoLabel();
+    return this.t('datasetRepeat.hint');
   },
 
   datasetRepeatUndoVisible() {
@@ -311,7 +450,7 @@ window.datasetRepeatMixin = {
       const applied = (await this._postDatasetRepeatChanges(changes, dir)).applied || [];
       this._datasetRepeatMutationDir = null;
       if (applied.length) {
-        if (isCurrent() || this.datasetRepeatDrafts === drafts) this.datasetRepeatDrafts = {};
+        if (isCurrent() || this.datasetRepeatDrafts === drafts) this.resetDatasetRepeatDrafts();
         this._renameDatasetRepeatProfileOffsets(applied, dir);
       }
       await refreshEstimateIfNeeded(applied.length > 0);
@@ -325,7 +464,7 @@ window.datasetRepeatMixin = {
           : (data.recovery || []).flatMap(item => [item.oldName, item.currentName]);
         this._renameDatasetRepeatProfileOffsets(names.map(name => ({ oldName: name, newName: null })), dir);
         if (this.datasetRepeatLastApplied?.dir === dir) this.datasetRepeatLastApplied = null;
-        if (isCurrent() || this.datasetRepeatDrafts === drafts) this.datasetRepeatDrafts = {};
+        if (isCurrent() || this.datasetRepeatDrafts === drafts) this.resetDatasetRepeatDrafts();
         this.datasetRepeatFailure = { dir, message: error.message };
       }
       await refreshEstimateIfNeeded(unknown || ['renameFailed', 'rollbackFailed'].includes(data.errorCode));
@@ -336,13 +475,13 @@ window.datasetRepeatMixin = {
     }
   },
 
-  async applyDatasetRepeatChanges() {
-    if (!this.datasetRepeatCanApply()) return;
+  async applyDatasetRepeatChanges(options = {}) {
+    if (!this.datasetRepeatCanApply(Boolean(options?.allowWhileStarting))) return false;
     const changes = this.datasetRepeatPendingChanges();
     const dir = String(this.form.train_data_dir || '').trim();
     try {
       const applied = await this._runDatasetRepeatChanges(changes, dir);
-      if (!applied.length) return;
+      if (!applied.length) return false;
       this.datasetRepeatLastApplied = {
         dir,
         items: applied.map(item => ({ oldName: item.oldName, newName: item.newName })),
@@ -350,10 +489,58 @@ window.datasetRepeatMixin = {
       this.toast(this._datasetRepeatText('datasetRepeat.applied', {
         count: applied.length,
       }));
+      return true;
     } catch (error) {
       // 校验失败或完整回滚时保留草稿；部分回滚已在上层清除失效状态。
       this.toast(error.message, 'error');
+      return false;
     }
+  },
+
+  async confirmPendingDatasetRepeatBeforeStart() {
+    if (this.form.model_train_type === 'krea2-lora') return true;
+    if (!this.datasetRepeatHasDraft()) return true;
+    if (typeof this.openConfirm !== 'function') return true;
+
+    if (this.datasetRepeatHasInvalidRow()) {
+      const choice = await this.openConfirm({
+        title: this.t('datasetRepeat.unsavedTitle'),
+        message: this.t('datasetRepeat.unsavedInvalidMessage'),
+        actionLabel: this.t('datasetRepeat.startWithoutApply'),
+        secondaryLabel: this.t('datasetRepeat.editDrafts'),
+        onAfterClose: result => {
+          if (result === 'secondary' && typeof this.focusTrainingField === 'function') {
+            this.focusTrainingField('train_data_dir');
+          }
+        },
+      });
+      return choice === 'confirm';
+    }
+
+    const pendingRows = this.datasetRepeatSubsets()
+      .map(subset => ({ subset, parsed: this.datasetRepeatParse(subset) }))
+      .filter(entry => entry.parsed.state === 'dirty');
+    if (!pendingRows.length) return true;
+
+    const items = pendingRows.map(({ subset, parsed }) => this._datasetRepeatText('datasetRepeat.unsavedItemFormat', {
+      oldName: subset.name,
+      newName: parsed.nextName || String(parsed.repeats),
+    }));
+    let appliedOk = false;
+    const choice = await this.openConfirm({
+      title: this.t('datasetRepeat.unsavedTitle'),
+      message: this._datasetRepeatText('datasetRepeat.unsavedMessage', { count: pendingRows.length }),
+      fields: [{ label: this.t('datasetRepeat.unsavedListLabel'), items }],
+      actionLabel: this.t('datasetRepeat.applyAndStart'),
+      secondaryLabel: this.t('datasetRepeat.startWithoutApply'),
+      next: async result => {
+        if (result === 'confirm') {
+          appliedOk = await this.applyDatasetRepeatChanges({ allowWhileStarting: true });
+        }
+      },
+    });
+    if (choice === 'confirm') return appliedOk;
+    return choice === 'secondary';
   },
 
   async undoDatasetRepeatChanges() {
@@ -408,43 +595,47 @@ window.datasetRepeatMixin = {
     if (this.form.model_train_type === 'krea2-lora') return '';
     return `<div class="dataset-subset-panel" :class="{ 'is-locked': datasetRepeatLocked() }">
       <div class="dataset-subset-header">
-        <div>
-          <div class="dataset-subset-title">${this.trainingText('datasetRepeat.title')}</div>
-          <div class="field-hint">${this.trainingText('datasetRepeat.hint')}</div>
-          <div class="field-hint dataset-subset-locked" x-show="datasetRepeatLocked()">${this.trainingText('datasetRepeat.locked')}</div>
+        <div class="dataset-subset-title">${this.trainingText('datasetRepeat.title')}</div>
+        <div class="dataset-subset-summary" x-show="datasetRepeatSubsets().length">
+          <span x-text="datasetRepeatImagesLabel()"></span>
+          <span :class="datasetRepeatDirtyCount() ? 'dataset-subset-summary-accent' : 'dataset-subset-summary-val'" x-text="datasetRepeatSamplesLabel()"></span>
+          <span class="dataset-subset-summary-accent" x-show="datasetRepeatStepDelta() !== 0" x-text="datasetRepeatStepDeltaLabel()"></span>
         </div>
-        <span class="dataset-subset-total" x-show="datasetRepeatSubsets().length" x-text="datasetRepeatTotalLabel()"></span>
       </div>
-      <div class="field-hint dataset-subset-invalid" style="white-space: pre-wrap; overflow-wrap: anywhere" x-show="datasetRepeatFailureText()" x-text="datasetRepeatFailureText()"></div>
+      <div class="field-hint dataset-subset-invalid dataset-subset-failure" x-show="datasetRepeatFailureText()" x-text="datasetRepeatFailureText()"></div>
       <div class="dataset-subset-empty field-hint" x-show="!datasetRepeatShowList()" x-text="datasetRepeatEmptyText()"></div>
       <div class="dataset-subset-list" x-show="datasetRepeatShowList()">
-        <div class="dataset-subset-row dataset-subset-row--head">
+        <div class="dataset-subset-row dataset-subset-row--head" :class="{ 'dataset-subset-row--single': !datasetRepeatHasMultiple() }">
           <span>${this.trainingText('datasetRepeat.subset')}</span>
           <span>${this.trainingText('datasetRepeat.images')}</span>
           <span>${this.trainingText('datasetRepeat.repeats')}</span>
           <span>${this.trainingText('datasetRepeat.samples')}</span>
-          <span>${this.trainingText('datasetRepeat.share')}</span>
+          <span x-show="datasetRepeatHasMultiple()">${this.trainingText('datasetRepeat.share')}</span>
         </div>
         <template x-for="subset in datasetRepeatSubsets()" :key="subset.name">
-          <div class="dataset-subset-row" :class="{ 'is-dirty': datasetRepeatParse(subset).state === 'dirty', 'is-invalid': datasetRepeatParse(subset).state === 'invalid' }">
-            <span class="dataset-subset-name" :title="subset.name"><span class="dataset-subset-folder" x-loop-marquee.bounce><span x-text="subset.name"></span></span><span class="dataset-subset-preview" x-text="datasetRepeatPreviewLabel(subset)"></span></span>
+          <div class="dataset-subset-row" :class="{ 'dataset-subset-row--single': !datasetRepeatHasMultiple(), 'is-dirty': datasetRepeatParse(subset).state === 'dirty', 'is-invalid': datasetRepeatParse(subset).state === 'invalid' }">
+            <span class="dataset-subset-name" :title="datasetRepeatRowTitle(subset)"><span class="dataset-subset-folder" x-loop-marquee.bounce><span><span class="dataset-subset-num" x-text="datasetRepeatDisplayPrefix(subset)"></span><span x-text="datasetRepeatDisplayRest(subset)"></span></span></span></span>
             <span class="dataset-subset-meta" x-text="subset.image_count"></span>
-            <div class="stepper dataset-subset-stepper">
-              <button type="button" @click="stepDatasetRepeat(subset, -1)" :disabled="datasetRepeatReadOnly()">−</button>
-              <input type="text" inputmode="numeric" autocomplete="off" :value="datasetRepeatInputValue(subset)" @input="setDatasetRepeatDraft(subset, $event.target.value)" @keydown.enter.prevent="applyDatasetRepeatChanges()" :disabled="datasetRepeatReadOnly()">
-              <button type="button" @click="stepDatasetRepeat(subset, 1)" :disabled="datasetRepeatReadOnly()">+</button>
+            <div class="stepper dataset-subset-stepper" :title="t('datasetRepeat.stepHint')">
+              <button type="button" @click="stepDatasetRepeat(subset, -1, $event)" :disabled="datasetRepeatReadOnly()">−</button>
+              <input type="text" inputmode="numeric" autocomplete="off" :value="datasetRepeatInputValue(subset)" @focus="$event.target.select()" @input="setDatasetRepeatDraft(subset, $event.target.value)" @keydown="handleDatasetRepeatKeydown(subset, $event)" :disabled="datasetRepeatReadOnly()">
+              <button type="button" @click="stepDatasetRepeat(subset, 1, $event)" :disabled="datasetRepeatReadOnly()">+</button>
             </div>
-            <span class="dataset-subset-meta" x-text="datasetRepeatSampleText(subset)"></span>
-            <span class="dataset-subset-meta" x-text="datasetRepeatShare(subset)"></span>
+            <span class="dataset-subset-meta dataset-subset-samples" x-text="datasetRepeatSampleText(subset)"></span>
+            <span class="dataset-subset-meta" x-show="datasetRepeatHasMultiple()" x-text="datasetRepeatShare(subset)"></span>
           </div>
         </template>
       </div>
-      <div class="dataset-subset-footer" x-show="datasetRepeatShowList()">
-        <span class="field-hint dataset-subset-invalid" x-show="datasetRepeatHasInvalidRow()">${this.trainingText('datasetRepeat.invalidRow')}</span>
-        <span class="dataset-subset-applied" x-show="datasetRepeatUndoVisible()" x-text="datasetRepeatUndoLabel()"></span>
-        <button type="button" class="btn btn-ghost btn-sm" x-show="datasetRepeatUndoVisible()" @click="undoDatasetRepeatChanges()" :disabled="datasetRepeatReadOnly()">${this.trainingText('datasetRepeat.undo')}</button>
-        <button type="button" class="btn btn-ghost btn-sm" @click="resetDatasetRepeatDrafts()" :disabled="!datasetRepeatHasDraft()">${this.trainingText('datasetRepeat.reset')}</button>
-        <button type="button" class="btn btn-primary btn-sm" @click="applyDatasetRepeatChanges()" :disabled="!datasetRepeatCanApply()" x-text="datasetRepeatApplyLabel()"></button>
+      <div class="subset-panel-footer" x-show="datasetRepeatShowList()">
+        <div class="subset-panel-status" :class="{ 'is-dirty': datasetRepeatStatusState() === 'dirty', 'is-warn': datasetRepeatStatusState() === 'warn', 'is-invalid': datasetRepeatStatusState() === 'invalid' }">
+          <span x-text="datasetRepeatStatusText()"></span>
+          <button type="button" class="subset-panel-text-btn is-accent" x-show="datasetRepeatUndoVisible() && !datasetRepeatHasDraft() && !datasetRepeatLocked()" @click="undoDatasetRepeatChanges()" :disabled="datasetRepeatReadOnly()">${this.trainingText('datasetRepeat.undo')}</button>
+        </div>
+        <div class="subset-panel-actions">
+          <button type="button" class="subset-panel-text-btn" x-show="datasetRepeatHasMultiple()" @click="balanceDatasetRepeatDrafts()" :disabled="datasetRepeatReadOnly()" ${this.trainingI18nAttrs('datasetRepeat.balanceTitle')}>${this.trainingText('datasetRepeat.balance')}</button>
+          <button type="button" class="btn btn-ghost btn-sm" x-show="datasetRepeatHasDraft()" @click="resetDatasetRepeatDrafts()" :disabled="datasetRepeatReadOnly()" ${this.trainingI18nAttrs('datasetRepeat.resetTitle')}>${this.trainingText('datasetRepeat.reset')}</button>
+          <button type="button" class="btn btn-primary btn-sm dataset-subset-apply" @click="applyDatasetRepeatChanges()" :disabled="!datasetRepeatCanApply()" x-text="datasetRepeatApplyLabel()" ${this.trainingI18nAttrs('datasetRepeat.applyTitle')}></button>
+        </div>
       </div>
     </div>`;
   },

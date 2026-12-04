@@ -996,57 +996,181 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .legend-weight { background: var(--warning); }
 
 
-.subset-timestep-editor { margin: 2px 0 14px; padding: 12px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
-.subset-timestep-editor.is-disabled .subset-timestep-list { opacity: .48; }
-.subset-timestep-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.subset-timestep-header .field-hint { margin-top: 3px; }
-.subset-timestep-title { display: flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: 12.5px; font-weight: 600; }
-.subset-timestep-empty { padding: 8px 0 1px; }
-.subset-timestep-list { margin-top: 10px; border-top: 1px solid var(--border-default); }
-.subset-timestep-row { position: relative; display: grid; grid-template-columns: minmax(150px, 1fr) 120px 150px 30px 30px; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-bottom: 1px solid var(--border-subtle); }
-.subset-timestep-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11px; }
-/* 控件列的列头居中压在步进器上；左对齐会落到最左边的"−"按钮上方。 */
+/* ── 表单内嵌子集面板（采样偏移 / 数据集重复次数共享视觉骨架） ── */
+.subset-timestep-editor,
+.dataset-subset-panel {
+  margin: 2px 0 14px;
+  padding: 10px 12px;
+  background: var(--bg-sunken);
+  border: 1px solid color-mix(in srgb, var(--border-default) 72%, transparent);
+  border-radius: var(--radius-sm);
+}
+.subset-timestep-editor.is-disabled .subset-timestep-list,
+.dataset-subset-panel.is-locked .dataset-subset-list { opacity: .46; }
+
+.subset-timestep-header,
+.dataset-subset-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 28px;
+}
+.subset-timestep-title,
+.dataset-subset-title {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  color: var(--text-primary); font-size: 12.5px; font-weight: 600;
+}
+.subset-timestep-title .field-doc-link { margin-left: 0; }
+.subset-timestep-preview-btn { flex: none; }
+.subset-timestep-empty,
+.dataset-subset-empty { padding: 8px 0 2px; }
+
+.subset-timestep-list,
+.dataset-subset-list {
+  margin-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-default) 52%, transparent);
+  overflow-x: auto;
+}
+
+/* 保持与主表单一致的原生控件尺寸（34px），仅微调行内层次与变动着色。 */
+.subset-timestep-stepper,
+.dataset-subset-stepper {
+  justify-self: center;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.subset-timestep-stepper input,
+.dataset-subset-stepper input {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.subset-panel-footer {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 10px;
+  min-height: var(--control-h-sm); margin-top: 10px;
+}
+.subset-panel-status {
+  min-width: 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.4;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.subset-panel-status.is-dirty { color: var(--text-secondary); }
+.subset-panel-status.is-warn { color: var(--warning); }
+.subset-panel-status.is-invalid { color: var(--danger); }
+.subset-panel-actions {
+  display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto;
+}
+.subset-panel-text-btn {
+  flex: none; border: 0; padding: 4px 8px; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 12px; line-height: 1.4; cursor: pointer;
+  transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+.subset-panel-text-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-surface-raised); }
+.subset-panel-text-btn.is-accent { color: var(--accent); }
+.subset-panel-text-btn.is-accent:hover:not(:disabled) { background: var(--accent-soft); }
+.subset-panel-text-btn:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
+
+/* ── 子集采样偏移 ────────────────────────────────────────── */
+.subset-timestep-row {
+  position: relative; display: grid;
+  grid-template-columns: minmax(120px, 1fr) 84px 150px 64px;
+  align-items: center; gap: 14px;
+  min-height: 44px; padding: 0 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-default) 45%, transparent);
+  transition: background-color var(--duration-fast) ease;
+}
+.subset-timestep-row:not(.subset-timestep-row--head):hover {
+  background: color-mix(in srgb, var(--hover-overlay) 55%, transparent);
+}
+.subset-timestep-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11.5px; }
+.subset-timestep-row--head span:nth-child(2) { text-align: right; }
 .subset-timestep-row--head span:nth-child(3) { text-align: center; }
-.subset-timestep-name { overflow: hidden; color: var(--text-primary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.subset-timestep-meta { color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.subset-timestep-name {
+  overflow: hidden; color: var(--text-primary);
+  font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.subset-timestep-meta {
+  color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;
+}
 .subset-timestep-stepper { width: 150px; }
-.subset-timestep-stepper input { min-width: 0; font-variant-numeric: tabular-nums; }
-.subset-timestep-menu { justify-self: end; }
+.subset-timestep-row.is-active .subset-timestep-stepper:not(:focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-input));
+}
+.subset-timestep-row.is-active .subset-timestep-stepper input { color: var(--accent); }
+.subset-timestep-row.is-warn .subset-timestep-stepper:not(:focus-within) {
+  border-color: color-mix(in srgb, var(--warning) 65%, var(--border-input));
+}
+.subset-timestep-row.is-warn .subset-timestep-stepper input { color: var(--warning); }
+.subset-timestep-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+}
+.subset-timestep-actions .btn-icon {
+  opacity: 0.45;
+  border: 1px solid transparent;
+}
+.subset-timestep-row:hover .subset-timestep-actions .btn-icon:not(:disabled),
+.subset-timestep-actions .btn-icon:focus-visible:not(:disabled) { opacity: 1; }
+.subset-timestep-row.is-active .subset-timestep-actions .btn-icon:not(:disabled),
+.subset-timestep-row.is-warn .subset-timestep-actions .btn-icon:not(:disabled) { opacity: 0.8; color: var(--text-secondary); }
+.subset-timestep-actions .btn-icon:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--border-default) 55%, transparent); color: var(--text-primary);
+}
+.subset-timestep-actions .btn-icon:disabled { cursor: not-allowed; }
 
 /* ── 数据集子集重复次数（= 目录名数字前缀） ──────────────── */
-/* 字号沿用选择器行那一档（名称 13 / 数字 12 / 次要 11），不另起一套更小的。 */
-.dataset-subset-panel { margin: 2px 0 14px; padding: 12px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
-.dataset-subset-panel.is-locked .dataset-subset-list { opacity: .48; }
-.dataset-subset-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.dataset-subset-header .field-hint { margin-top: 3px; }
-.dataset-subset-title { color: var(--text-primary); font-size: 12.5px; font-weight: 600; }
-.dataset-subset-total { flex: none; color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.dataset-subset-locked { color: var(--warning); }
-.dataset-subset-empty { padding: 8px 0 1px; }
-.dataset-subset-list { margin-top: 10px; border-top: 1px solid var(--border-default); }
-/* 数值列等宽（84px）+ 统一 36px 间距：列宽随内容变化时，各列视觉空隙会参差；
-   等宽后每列几何完全一致，加上数值居中，表头自然正对数值且间距处处相同。
-   等宽固定列还能让各行天然对齐，不必依赖 subgrid。 */
-.dataset-subset-row { position: relative; display: grid; grid-template-columns: minmax(150px, 1fr) 84px 116px 84px 84px; align-items: center; gap: 36px; min-height: 44px; border-bottom: 1px solid var(--border-subtle); }
-/* 首列左内边距：行底色铺满整行，子集名不贴着高亮边缘（末列靠居中自带留白，无需内边距）。 */
-.dataset-subset-row > :first-child { padding-left: 12px; }
-.dataset-subset-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11px; }
-/* 数值列整体居中：表头与它下面的数值中心线重合。控件列（步进器）同理，左对齐会落到最左边的"−"上方。 */
-.dataset-subset-row--head span:nth-child(n + 2) { text-align: center; }
-.dataset-subset-name { display: flex; align-items: baseline; gap: 7px; min-width: 0; color: var(--text-primary); font-size: 13px; }
+.dataset-subset-summary {
+  display: flex; align-items: baseline; justify-content: flex-end; gap: 12px; flex-wrap: wrap;
+  color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.dataset-subset-summary-val { color: var(--text-secondary); }
+.dataset-subset-summary-accent { color: var(--accent); font-weight: 500; }
+.dataset-subset-row {
+  position: relative; display: grid;
+  grid-template-columns: minmax(120px, 1fr) 56px 116px 72px 60px;
+  align-items: center; gap: 16px;
+  min-height: 44px; padding: 0 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-default) 45%, transparent);
+  transition: background-color var(--duration-fast) ease;
+}
+.dataset-subset-row.dataset-subset-row--single {
+  grid-template-columns: minmax(120px, 1fr) 56px 116px 72px;
+}
+.dataset-subset-row:not(.dataset-subset-row--head):hover {
+  background: color-mix(in srgb, var(--hover-overlay) 55%, transparent);
+}
+.dataset-subset-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11.5px; }
+.dataset-subset-row--head span:nth-child(2),
+.dataset-subset-row--head span:nth-child(4),
+.dataset-subset-row--head span:nth-child(5) { text-align: right; }
+.dataset-subset-row--head span:nth-child(3) { text-align: center; }
+.dataset-subset-name {
+  display: flex; align-items: baseline; min-width: 0;
+  color: var(--text-primary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+}
 .dataset-subset-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dataset-subset-preview { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 11px; font-variant-numeric: tabular-nums; }
-.dataset-subset-preview:empty { display: none; }
-.dataset-subset-meta { color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
-.dataset-subset-stepper { width: 116px; justify-self: center; }
-.dataset-subset-stepper input { min-width: 0; font-variant-numeric: tabular-nums; }
-.dataset-subset-row.is-dirty { background: var(--accent-soft); }
-.dataset-subset-row.is-dirty .dataset-subset-meta { color: var(--accent); }
-.dataset-subset-row.is-invalid .dataset-subset-stepper { border-color: var(--danger); }
+.dataset-subset-meta {
+  color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;
+}
+.dataset-subset-stepper { width: 116px; }
+.dataset-subset-row.is-dirty .dataset-subset-num { color: var(--accent); }
+.dataset-subset-row.is-dirty .dataset-subset-stepper:not(:focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-input));
+}
+.dataset-subset-row.is-dirty .dataset-subset-stepper input { color: var(--accent); }
+.dataset-subset-row.is-dirty .dataset-subset-samples { color: var(--accent); font-weight: 500; }
+.dataset-subset-row.is-invalid .dataset-subset-stepper:not(:focus-within) { border-color: var(--danger); }
 .dataset-subset-invalid { color: var(--danger); }
-.dataset-subset-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.dataset-subset-footer .field-hint { margin: 0 auto 0 0; }
-.dataset-subset-applied { color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dataset-subset-failure { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 静默态应用按钮改为弱框灰字，避免在未修改时出现刺眼的蓝色禁用块。 */
+.dataset-subset-apply:disabled {
+  background: transparent;
+  border-color: var(--border-default);
+  color: var(--text-tertiary);
+  opacity: 0.55;
+}
+@container train-form (max-width: 560px) {
+  .dataset-subset-row { grid-template-columns: minmax(80px, 1fr) 44px 116px 58px 50px; gap: 10px; }
+  .dataset-subset-row.dataset-subset-row--single { grid-template-columns: minmax(80px, 1fr) 44px 116px 58px; gap: 10px; }
+  .subset-timestep-row { grid-template-columns: minmax(80px, 1fr) 70px 150px 60px; gap: 8px; }
+}
 /* ── Iframe full-height (TensorBoard / TagEditor) ────────── */
 .iframe-full {
   position: absolute; inset: 0;

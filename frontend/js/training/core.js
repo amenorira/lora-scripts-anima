@@ -30,6 +30,7 @@ window.trainingCoreMixin = {
   lrPreviewOpen: false,
   lrPreviewData: null,
   datasetRepeatDrafts: {},
+  datasetRepeatDraftDir: null,
   datasetRepeatApplying: false,
   datasetRepeatLastApplied: null,
   datasetRepeatFailure: null,

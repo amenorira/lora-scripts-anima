@@ -649,6 +649,9 @@ window.trainingTomlMixin = {
         this.toast(this.t('common.formErrors'), 'error');
         return;
       }
+      if (typeof this.confirmPendingDatasetRepeatBeforeStart === 'function'
+          && !await this.confirmPendingDatasetRepeatBeforeStart()) return;
+      if (!onStartPage()) return;
       this._cancelTrainingPreflight(true);
       let signature = JSON.stringify(this.form);
       const form = JSON.parse(signature);
