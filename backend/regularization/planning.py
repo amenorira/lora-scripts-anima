@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.constants import DEFAULT_ANIMA_DIT, resolve_project_path
 from backend.training.config.anima_blocks import validate_anima_block_limits
+from backend.utils.image_formats import BASE_IMAGE_EXTENSIONS
 from . import storage
 
 
@@ -177,7 +178,6 @@ def scan(settings: Settings, overrides=None):
             bucket = BucketManager(False, resolution, None, None, None)
             bucket.set_predefined_resos([resolution])
     sources = []
-    extensions = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
     from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
     subsets = _dreambooth_subsets(str(root), is_reg=False)
     # A training root uses the trainer's subset rules. A selected flat image
@@ -190,7 +190,7 @@ def scan(settings: Settings, overrides=None):
         scan_roots = [(root, repeats)] if repeats > 0 else []
     paths = [(path, repeats) for directory, repeats in scan_roots for path in directory.iterdir()]
     for path, repeats in sorted(paths, key=lambda pair: str(pair[0]).casefold()):
-        if path.suffix.lower() not in extensions:
+        if path.suffix.lower() not in BASE_IMAGE_EXTENSIONS:
             continue
         if path.stem.casefold().endswith(("_mask", "_alpha", "_depth")):
             continue

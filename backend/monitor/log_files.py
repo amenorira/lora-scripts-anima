@@ -9,6 +9,7 @@ from pathlib import Path
 from backend.constants import OUTPUT_DIR
 from backend.monitor.log_parser import clean_bytes
 from backend.monitor.log_index import LogIndex, get_log_index, indexed_slice
+from backend.utils.file_io import read_log_tail
 
 
 # ── 训练日志读取 ──────────────────────────────────────────
@@ -19,21 +20,7 @@ _LOG_TAIL_BYTES = 2 * 1024 * 1024  # 2 MiB
 def _tail_file(path: Path, max_bytes: int = _LOG_TAIL_BYTES) -> list[str]:
     """高效读取文件尾部内容（不加载整个文件到内存），并清理终端控制字符"""
     try:
-        size = path.stat().st_size
-        if size == 0:
-            return []
-        with open(path, "rb") as f:
-            if size <= max_bytes:
-                f.seek(0)
-                raw = f.read()
-            else:
-                f.seek(size - max_bytes)
-                # 丢弃第一行（可能是不完整的行）
-                raw = f.read()
-                first_newline = raw.find(b"\n")
-                if first_newline >= 0:
-                    raw = raw[first_newline + 1:]
-        content = clean_bytes(raw)
+        content = clean_bytes(read_log_tail(path, max_bytes))
         lines = content.split("\n")
         if lines and lines[-1] == "":
             lines.pop()

@@ -279,7 +279,6 @@ def patch_ui_state(
             raise ValueError("UI state payload too large / 界面配置文件体积超出限制")
 
         path = state_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
         if corrupt and path.exists():
             _backup_corrupt_file(path)
 

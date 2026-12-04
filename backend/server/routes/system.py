@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from backend import launch_utils
+from backend import constants as _constants, launch_utils
 from backend.constants import (
     CONFIG_DIR,
     OUTPUT_DIR,
@@ -30,6 +30,7 @@ from backend.server.models import APIResponse, APIResponseFail, APIResponseSucce
 from backend.tasks import tm
 from backend.utils.devices import printable_devices
 from backend.utils.file_io import existing_ancestor, is_link_or_junction
+from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS
 from backend.utils.tk_window import (
     is_available as tk_is_available,
     open_directory_selector,
@@ -112,18 +113,8 @@ async def get_fields(request: Request):
 
 
 def _to_picker_path(path) -> str:
-    """选择器返回路径：项目目录内的转为相对路径（正斜杠），目录外保持绝对路径。
-    刻意不 resolve()：避免把符号链接目录（如 models/ 指向别的盘）穿透成链接目标，
-    用户在界面上看到的目录结构是什么，写回输入框的就是什么。"""
-    abs_path = Path(path)
-    if not abs_path.is_absolute():
-        abs_path = REPO_ROOT / abs_path
-    try:
-        rel = abs_path.relative_to(REPO_ROOT).as_posix()
-    except ValueError:
-        return str(abs_path).replace("\\", "/")
-    # 与字段默认值（如 ./models/anima-base-v1.0.safetensors）保持同一书写风格
-    return f"./{rel}" if rel != "." else "."
+    """选择器返回路径：复用可逆逻辑路径转换，不穿透符号链接目录，不可逆时保留绝对路径。"""
+    return _constants.to_logical_path(path, preserve_symlinks=True)
 
 
 @router.get("/file_picker_available")
@@ -145,7 +136,7 @@ async def pick_file(
         pattern = {
             "model-file": "*.safetensors;*.ckpt;*.pt",
             "text-file": "*.txt;*.md",
-            "image-file": "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif",
+            "image-file": ";".join("*" + ext for ext in SOURCE_IMAGE_EXTENSIONS),
         }.get(picker_type)
         if pattern is None:
             return APIResponseFail(message=f"Invalid picker_type / 无效的选择器类型: {picker_type}")
@@ -166,7 +157,6 @@ async def pick_file(
     return APIResponseSuccess(data={"path": _to_picker_path(result)})
 
 
-_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"}
 _TEXT_FILE_EXTS = {".txt", ".md", ".json", ".toml", ".yaml", ".yml"}
 _STATE_SCAN_SKIP_DIRS = {"sample", "log", "logs"}
 
@@ -435,7 +425,7 @@ def _dataset_folder_stats(
                             ext_low = ext.lower()
                             if ext_low == ".txt":
                                 txt_stems.add(os.path.normcase(stem))
-                            elif ext_low in _IMAGE_EXTS:
+                            elif ext_low in SOURCE_IMAGE_EXTENSIONS:
                                 file_names.append(os.path.normcase(stem))
                         elif not entry.is_symlink() and entry.is_dir():
                             subdirs.append(Path(entry.path))
@@ -455,6 +445,54 @@ def _dataset_folder_stats(
     if truncated:
         result["truncated"] = True
     return result
+
+
+def _list_output_dirs(output_root: Path) -> list[dict]:
+    """List OUTPUT_DIR itself and its direct non-hidden subdirectories for output directory selection."""
+    if not output_root.exists() or not output_root.is_dir():
+        return []
+    try:
+        resolved_root = output_root.resolve()
+        root_mtime = output_root.stat().st_mtime
+    except OSError:
+        return []
+
+    results: list[dict] = [{
+        "path": _to_picker_path(output_root),
+        "name": output_root.name or "output",
+        "size": 0,
+        "size_bytes": 0,
+        "mtime": root_mtime,
+    }]
+
+    subdirs: list[dict] = []
+    try:
+        with os.scandir(output_root) as entries:
+            for entry in entries:
+                if entry.name.startswith((".", "__")):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    folder = Path(entry.path)
+                    if not folder.resolve().is_relative_to(resolved_root):
+                        continue
+                    mtime = entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                subdirs.append({
+                    "path": _to_picker_path(folder),
+                    "name": entry.name,
+                    "size": 0,
+                    "size_bytes": 0,
+                    "mtime": mtime,
+                })
+    except OSError:
+        return results
+
+    subdirs.sort(key=lambda item: (-item["mtime"], item["name"].lower()))
+    results.extend(subdirs)
+    return results
 
 
 @router.get("/get_files")
@@ -555,6 +593,10 @@ async def get_files(pick_type) -> APIResponse:
 
     if pick_type == "text-file":
         dirs = await asyncio.to_thread(_list_text_files, (CONFIG_DIR, TRAIN_DIR))
+        return APIResponseSuccess(data={"files": dirs})
+
+    if pick_type == "output-dir":
+        dirs = await asyncio.to_thread(_list_output_dirs, OUTPUT_DIR)
         return APIResponseSuccess(data={"files": dirs})
 
     if pick_type not in pick_preset:

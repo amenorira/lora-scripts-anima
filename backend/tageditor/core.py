@@ -14,7 +14,8 @@ from pathlib import Path
 
 from backend.training.config.storage_paths import resolve_training_path
 from backend.utils.file_io import atomic_write_text, open_read
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+from backend.utils.image_formats import EDITOR_IMAGE_EXTENSIONS as IMAGE_EXTENSIONS
+
 CAPTION_EXTENSIONS = (".txt", ".caption")
 _dataset_locks: dict[str, threading.RLock] = {}
 _dataset_locks_guard = threading.Lock()
@@ -70,15 +71,10 @@ def caption_revision(cap_path: Path) -> str:
     return read_caption_snapshot(cap_path)[1]
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, text)
-
-
 def restore_caption_state(cap_path: Path, existed: bool, text: str) -> None:
     """Restore a previously captured caption state for transaction rollback."""
     if existed:
-        _atomic_write_text(cap_path, text)
+        atomic_write_text(cap_path, text)
     else:
         cap_path.unlink(missing_ok=True)
 
@@ -111,7 +107,7 @@ def write_tags(cap_path: Path, tags: str, create_backup: bool = False) -> bool:
                     shutil.copy2(cap_path, bak_path)
                 except Exception:
                     pass
-        _atomic_write_text(cap_path, tags)
+        atomic_write_text(cap_path, tags)
         return True
     except Exception:
         return False

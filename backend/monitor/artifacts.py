@@ -14,23 +14,20 @@ from urllib.parse import quote
 
 from backend.constants import with_root_path
 from backend.image_preview import build_image_preview_url
+from backend.utils.image_formats import SAMPLE_IMAGE_EXTENSIONS as IMAGE_EXTENSIONS
 
 from backend.monitor.checkpoints import LORA_EXTENSIONS, parse_checkpoint
 from backend.monitor.run_registry import resolve_internal_run_dir, resolve_run_dir_path
 from backend.monitor.sample_loss import enrich_sample_loss
-from backend.monitor.sample_metadata import legacy_sample_metadata, read_sample_records, sample_manifest_version
+from backend.monitor.sample_metadata import (
+    legacy_sample_metadata, parse_sample_filename, read_sample_records, sample_manifest_version,
+)
 from backend.training.checkpoint_state import (
     SAVE_IN_PROGRESS, STATE_INVENTORY, has_fsdp_files, is_distributed_state_member, resumable_state,
 )
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
-
 # 隐藏 / 缓存目录名前缀与名称，扫描时一律跳过（避免 .ipynb_checkpoints、__pycache__ 等污染）
 _HIDDEN_PREFIXES = (".", "__")
-_TRAINING_SAMPLE_RE = re.compile(
-    r"(?:^|_)(?P<progress>e?\d{6})_(?P<prompt>\d{2,})_(?P<timestamp>\d{14})(?:_-?\d+)?(?:_\d{3})?$",
-    re.IGNORECASE,
-)
 
 
 def _is_hidden(name: str) -> bool:
@@ -64,19 +61,13 @@ def _iter_files(root: Path, *, recursive: bool = True, state_members: bool = Fal
 
 def _preview_sort_key(path: Path, stat) -> tuple[int, int, int, int, str]:
     """Return a stable generation-order key for trainer sample filenames."""
-    match = _TRAINING_SAMPLE_RE.search(path.stem)
-    if match:
-        progress_token = match.group("progress").lower()
-        progress_value = int(progress_token[1:] if progress_token.startswith("e") else progress_token)
-        return (
-            int(match.group("timestamp")),
-            progress_value,
-            int(match.group("prompt")),
-            stat.st_mtime_ns,
-            path.as_posix().lower(),
-        )
-    fallback_time = int(datetime.fromtimestamp(stat.st_mtime).strftime("%Y%m%d%H%M%S"))
-    return (fallback_time, -1, -1, stat.st_mtime_ns, path.as_posix().lower())
+    # Sorting ignores seed, so an ambiguous three-digit suffix can be treated as a frame.
+    sample = parse_sample_filename(path.name, frame_suffix=True)
+    if sample:
+        order = int(sample["timestamp"]), sample["stage_value"], sample["prompt_index"]
+    else:
+        order = int(datetime.fromtimestamp(stat.st_mtime).strftime("%Y%m%d%H%M%S")), -1, -1
+    return (*order, stat.st_mtime_ns, path.as_posix().lower())
 
 
 # ── 预览样本 ──────────────────────────────────────────────

@@ -330,3 +330,5 @@ class TaskManager:
 
 
 tm = TaskManager()
+# 轻量级 GPU 推理互斥锁，由打标、LoRA Resize 等共享，避免跨模块导入重型模型封装。
+gpu_inference_lock = threading.Lock()

@@ -136,4 +136,59 @@ def resolve_project_path(raw: str | Path, default_root: Path | None = None) -> P
     return (Path(default_root) / value).resolve()
 
 
+def to_logical_path(path: str | Path, *, preserve_symlinks: bool = False) -> str:
+    """将路径格式化为基于逻辑存储根目录或 REPO_ROOT 的前斜杠相对路径。
+
+    ``preserve_symlinks=True`` 时仅基于未 resolve 的路径做相对匹配，并在无法可逆
+    缩短时保留原始路径形态（用于本地文件选择器，避免穿透符号链接目录）。
+    """
+    abs_path = Path(path).expanduser()
+    if not abs_path.is_absolute():
+        abs_path = resolve_project_path(abs_path)
+    try:
+        resolved_abs = abs_path.resolve()
+    except OSError:
+        resolved_abs = abs_path
+
+    def _rel_to(base: Path) -> str | None:
+        try:
+            return abs_path.relative_to(base).as_posix()
+        except ValueError:
+            pass
+        if preserve_symlinks:
+            return None
+        try:
+            return resolved_abs.relative_to(base.resolve()).as_posix()
+        except (ValueError, OSError):
+            return None
+
+    def _roundtrips(candidate: str) -> bool:
+        try:
+            return resolve_project_path(candidate) == resolved_abs
+        except (ValueError, OSError):
+            return False
+
+    for root, label in (
+        (OUTPUT_DIR, "output"),
+        (SD_MODELS_DIR, "models"),
+        (TRAIN_DIR, "train"),
+        (CONFIG_DIR, "config"),
+        (LOGS_DIR, "logs"),
+        (CACHE_DIR, "cache"),
+    ):
+        rel = _rel_to(root)
+        if rel is not None:
+            candidate = f"./{label}" if rel == "." else f"./{label}/{rel}"
+            if _roundtrips(candidate):
+                return candidate
+
+    rel = _rel_to(REPO_ROOT)
+    if rel is not None:
+        candidate = f"./{rel}" if rel != "." else "."
+        if _roundtrips(candidate):
+            return candidate
+
+    return str(abs_path if preserve_symlinks else resolved_abs).replace("\\", "/")
+
+
 refresh_storage_paths()
