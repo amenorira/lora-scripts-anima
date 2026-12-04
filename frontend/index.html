@@ -195,124 +195,124 @@
         <div class="sidebar-scroll-thumb" id="sidebarScrollThumb"></div>
       </div>
 
-      <div class="sidebar-nav" id="sidebarNav">
+      <div class="sidebar-nav" id="sidebarNav" x-loop-marquee-delegate="{host: '.sidebar-item', target: '.sidebar-item-label', focusVisibleOnly: true}">
         <div class="sidebar-hover-pill" id="sidebarHoverPill" aria-hidden="true"></div>
 
         <!-- Monitor -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.monitor')">Monitor</span></div>
-        <a class="sidebar-item" data-route="monitor-dashboard" data-group="monitor" :class="{ active: currentRoute === 'monitor-dashboard' && !selectedRunDir }"
+        <a class="sidebar-item loop-marquee-host" data-route="monitor-dashboard" data-group="monitor" :class="{ active: currentRoute === 'monitor-dashboard' && !selectedRunDir }"
            @click="navigate('monitor-dashboard')" href="javascript:void(0)" :aria-current="currentRoute === 'monitor-dashboard' && !selectedRunDir ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.monitorDashboard')">Dashboard</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.monitorDashboard')">Dashboard</span></span>
           </span>
         </a>
 
-        <a class="sidebar-item" data-route="tensorboard" data-group="monitor" :class="{ active: currentRoute === 'tensorboard' }"
+        <a class="sidebar-item loop-marquee-host" data-route="tensorboard" data-group="monitor" :class="{ active: currentRoute === 'tensorboard' }"
            @click="navigate('tensorboard')" href="javascript:void(0)" :aria-current="currentRoute === 'tensorboard' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.tensorboard')">TensorBoard</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.tensorboard')">TensorBoard</span></span>
           </span>
         </a>
 
         <!-- Training -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.training')">Training</span></div>
-        <a class="sidebar-item" data-route="train-*" data-group="training" :class="{ active: currentRoute && currentRoute.startsWith('train-') }"
+        <a class="sidebar-item loop-marquee-host" data-route="train-*" data-group="training" :class="{ active: currentRoute && currentRoute.startsWith('train-') }"
            @click="navigate('train-basic')" href="javascript:void(0)" :aria-current="currentRoute && currentRoute.startsWith('train-') ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.loraTraining')">LoRA Training</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.loraTraining')">LoRA Training</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="history" data-group="training" :class="{ active: currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) }"
+        <a class="sidebar-item loop-marquee-host" data-route="history" data-group="training" :class="{ active: currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) }"
            @click="navigate('history')" href="javascript:void(0)" :aria-current="currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.history')">History</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.history')">History</span></span>
           </span>
         </a>
 
         <!-- Documentation -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.documentation')">Documentation</span></div>
-        <a class="sidebar-item" data-route="docs" data-group="docs" :class="{ active: currentRoute === 'docs' }"
+        <a class="sidebar-item loop-marquee-host" data-route="docs" data-group="docs" :class="{ active: currentRoute === 'docs' }"
            @click="navigate('docs')" href="javascript:void(0)" :aria-current="currentRoute === 'docs' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.parameterDocs')">Parameter Guide</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.parameterDocs')">Parameter Guide</span></span>
           </span>
         </a>
 
         <!-- Tools -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.tools')">Tools</span></div>
-        <a class="sidebar-item" data-route="tagger" data-group="tools" :class="{ active: currentRoute === 'tagger' }"
+        <a class="sidebar-item loop-marquee-host" data-route="tagger" data-group="tools" :class="{ active: currentRoute === 'tagger' }"
            @click="navigate('tagger')" href="javascript:void(0)" :aria-current="currentRoute === 'tagger' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.tagger')">Tagger</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.tagger')">Tagger</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="tagEditor" data-group="tools" :class="{ active: currentRoute === 'tagEditor' }"
+        <a class="sidebar-item loop-marquee-host" data-route="tagEditor" data-group="tools" :class="{ active: currentRoute === 'tagEditor' }"
            @click="navigate('tagEditor')" href="javascript:void(0)" :aria-current="currentRoute === 'tagEditor' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.tagEditor')">Tag Editor</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.tagEditor')">Tag Editor</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="ai-captioning" data-group="tools" :class="{ active: currentRoute === 'ai-captioning' }"
+        <a class="sidebar-item loop-marquee-host" data-route="ai-captioning" data-group="tools" :class="{ active: currentRoute === 'ai-captioning' }"
            @click="navigate('ai-captioning')" href="javascript:void(0)" :aria-current="currentRoute === 'ai-captioning' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m7 15 3-6 3 6M8 13h4M16 9v6M9 1v3M15 1v3M9 20v3M15 20v3"/></svg></span>
-            <span class="sidebar-item-label" x-text="t('nav.aiCaptioning')">AI Annotation</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.aiCaptioning')">AI Annotation</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="regularization" data-group="tools" :class="{ active: currentRoute === 'regularization' }"
+        <a class="sidebar-item loop-marquee-host" data-route="regularization" data-group="tools" :class="{ active: currentRoute === 'regularization' }"
            @click="navigate('regularization')" href="javascript:void(0)" :aria-current="currentRoute === 'regularization' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21M16 3v6M13 6h6"/></svg></span>
-            <span class="sidebar-item-label" x-text="t('nav.regularization')">Regularization images</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.regularization')">Regularization images</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="lora-resize" data-group="tools" :class="{ active: currentRoute === 'lora-resize' }"
+        <a class="sidebar-item loop-marquee-host" data-route="lora-resize" data-group="tools" :class="{ active: currentRoute === 'lora-resize' }"
            @click="navigate('lora-resize')" href="javascript:void(0)" :aria-current="currentRoute === 'lora-resize' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg></span>
-            <span class="sidebar-item-label" x-text="t('nav.loraResize')">LoRA Resize</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.loraResize')">LoRA Resize</span></span>
           </span>
         </a>
 
         <!-- System -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.system')">System</span></div>
-        <a class="sidebar-item" data-route="environment" data-group="system" :class="{ active: currentRoute === 'environment' }"
+        <a class="sidebar-item loop-marquee-host" data-route="environment" data-group="system" :class="{ active: currentRoute === 'environment' }"
            @click="navigate('environment')" href="javascript:void(0)" :aria-current="currentRoute === 'environment' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.environment')">Environment</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.environment')">Environment</span></span>
           </span>
         </a>
-        <a class="sidebar-item" data-route="settings" data-group="system" :class="{ active: currentRoute === 'settings' }"
+        <a class="sidebar-item loop-marquee-host" data-route="settings" data-group="system" :class="{ active: currentRoute === 'settings' }"
            @click="navigate('settings')" href="javascript:void(0)" :aria-current="currentRoute === 'settings' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </span>
-            <span class="sidebar-item-label" x-text="t('nav.uiSettings')">UI Settings</span>
+            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">UI Settings</span></span>
           </span>
         </a>
 
@@ -667,6 +667,7 @@
           </div>
           <div class="train-section-menu train-rail-menu" id="trainSectionMenu" x-show="sectionNavOpen" x-cloak role="menu"
                :aria-label="t('common.sectionNav')"
+               x-loop-marquee-delegate="{host: '.train-section-menu-item', target: '.train-section-menu-title', focusVisibleOnly: true}"
                x-transition:enter="train-section-menu--enter"
                x-transition:enter-start="train-section-menu--enter-start"
                x-transition:enter-end="train-section-menu--enter-end"
@@ -674,12 +675,12 @@
                x-transition:leave-start="train-section-menu--leave-start"
                x-transition:leave-end="train-section-menu--leave-end">
             <template x-for="(s, idx) in sectionNavList" :key="'menu-' + s.key">
-              <button type="button" class="train-section-menu-item"
+              <button type="button" class="train-section-menu-item loop-marquee-host"
                       :class="{ active: activeSection === s.key, collapsed: s.collapsed }"
                       :aria-current="activeSection === s.key ? 'true' : null"
                       @click="scrollToSection(s.key)" role="menuitem">
                 <span class="train-section-menu-num" x-text="String(idx + 1)"></span>
-                <span class="train-section-menu-title" x-text="s.title"></span>
+                <span class="train-section-menu-title"><span x-text="s.title"></span></span>
                 <span class="train-section-menu-state" x-show="s.collapsed" x-text="t('common.collapsed')"></span>
               </button>
             </template>

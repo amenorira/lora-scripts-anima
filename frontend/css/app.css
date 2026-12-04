@@ -460,7 +460,9 @@ html[data-app-boot="ready"] .right-panel {
   z-index: 2;
   display: flex;
   align-items: center;
+  gap: 10px;
   width: 100%;
+  min-width: 0;
   transition: transform 55ms var(--ease-out),
               opacity 55ms var(--ease-out);
 }
@@ -506,15 +508,22 @@ html[data-app-boot="ready"] .right-panel {
 
 /* ── Sidebar item text (fade in place on collapse) ──────── */
 .sidebar-item-label {
-  margin-left: 10px;
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+  --loop-marquee-gutter-left: 6px;
+  --loop-marquee-gutter-right: 6px;
   opacity: 1;
   transition: opacity 95ms var(--ease-out) 40ms;
 }
 .sidebar.collapsed .sidebar-item-label {
   opacity: 0;
   transition: opacity 55ms var(--ease-out);
+}
+.sidebar.collapsed .sidebar-item-label .loop-marquee-track {
+  animation: none !important;
 }
 
 /* ── Sidebar bottom ─────────────────────────────────────── */
@@ -1921,6 +1930,8 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  --loop-marquee-gutter-left: 6px;
+  --loop-marquee-gutter-right: 6px;
 }
 .train-section-menu-state {
   flex-shrink: 0;

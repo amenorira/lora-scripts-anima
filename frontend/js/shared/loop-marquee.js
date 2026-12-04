@@ -94,12 +94,17 @@
     return destroy;
   };
   window.bindDelegatedBounceMarquee = function(container, options) {
-    const {hostSelector, targetSelector} = options || {};
+    const {hostSelector, targetSelector, focusVisibleOnly = false} = options || {};
     if (!container || typeof container.addEventListener !== 'function' || !hostSelector || !targetSelector) {
       return {clear() {}, destroy() {}};
     }
     let active = null;
     let lastCheckedHost = null;
+    const isFocusKept = host => {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!activeEl || !host.contains?.(activeEl)) return false;
+      return !focusVisibleOnly || Boolean(activeEl.matches?.(':focus-visible') || host.matches?.(':focus-visible'));
+    };
     const clear = () => {
       lastCheckedHost = null;
       if (!active) return;
@@ -114,16 +119,19 @@
     const activate = (event, isPointerOver) => {
       const host = event?.target?.closest?.(hostSelector);
       if (!host || (typeof container.contains === 'function' && !container.contains(host))) return;
+      if (!isPointerOver && focusVisibleOnly && !(event?.target?.matches?.(':focus-visible') || host.matches?.(':focus-visible'))) return;
       if (active?.host === host) return;
       if (isPointerOver && host === lastCheckedHost && !active) return;
       if (host !== lastCheckedHost) lastCheckedHost = null;
       clear();
       if (typeof window.initLoopMarquee !== 'function') return;
-      lastCheckedHost = host;
       const target = host.querySelector?.(targetSelector);
       const source = target?.firstElementChild;
       if (!target || !source) return;
-      if (!(target.clientWidth > 0 && target.scrollWidth > target.clientWidth + 1)) return;
+      if (typeof getComputedStyle === 'function' && parseFloat(getComputedStyle(target).opacity) === 0) return;
+      if (!(target.clientWidth > 0)) return;
+      lastCheckedHost = host;
+      if (!(target.scrollWidth > target.clientWidth + 1)) return;
       let destroy = null;
       mutateDom(() => {
         destroy = window.initLoopMarquee(target, source, {bounce: true});
@@ -139,9 +147,8 @@
       if (!active || active.host !== host) return;
       if (isFocusLeave) {
         if (host.matches?.(':hover')) return;
-      } else {
-        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        if (activeEl && host.contains?.(activeEl)) return;
+      } else if (isFocusKept(host)) {
+        return;
       }
       clear();
     };
@@ -172,6 +179,7 @@
       const binding = window.bindDelegatedBounceMarquee(element, {
         hostSelector: cfg.host || cfg.hostSelector,
         targetSelector: cfg.target || cfg.targetSelector,
+        focusVisibleOnly: Boolean(cfg.focusVisibleOnly),
       });
       cleanup(binding.destroy);
     });

@@ -26,6 +26,7 @@ function fixture({defer = false, visibility = false, alpine = null} = {}) {
       matches(selector) {
         return selector.split(',').map(part => part.trim()).some(part => {
           if (part === ':hover') return !!this.hovered;
+          if (part === ':focus-visible') return !!this.focusVisible;
           if (part.startsWith('.')) return classes.has(part.slice(1));
           return false;
         });
@@ -427,4 +428,46 @@ test('loop-marquee.css scopes seamless host rules away from bounce and supports 
     /\.loop-marquee-host:is\(:hover,:focus-visible,:focus-within,\.is-selected,\[aria-selected="true"\]\)\s+\.loop-marquee\.is-bouncing\.is-overflowing\s+\.loop-marquee-track,[\s\S]*?animation:loop-marquee-bounce/,
     'bounce animation block must include generic .loop-marquee-host trigger',
   );
+});
+
+test('bindDelegatedBounceMarquee with focusVisibleOnly stops scrolling after click-focus pointerout', () => {
+  const h = fixture();
+  const container = h.node('sidebar-nav');
+  const row = makeDelegatedRow(h, {clientWidth: 100, scrollWidth: 160});
+  container.append(row.host);
+
+  const binding = h.bind(container, {
+    hostSelector: '.card-host',
+    targetSelector: '.card-label',
+    focusVisibleOnly: true,
+  });
+
+  // Pointer hover activates marquee
+  row.host.hovered = true;
+  container.dispatch('pointerover', {target: row.child});
+  assert.equal(row.label.classList.contains('loop-marquee'), true);
+
+  // Clicking the link focuses it without :focus-visible; moving pointer away must deactivate marquee
+  h.document.activeElement = row.host;
+  row.host.focusVisible = false;
+  row.host.hovered = false;
+  container.dispatch('pointerout', {target: row.child, relatedTarget: null});
+  assert.equal(row.label.classList.contains('loop-marquee'), false);
+
+  // Programmatic / click focusin without :focus-visible must not re-activate
+  container.dispatch('focusin', {target: row.host});
+  assert.equal(row.label.classList.contains('loop-marquee'), false);
+
+  // Keyboard focus (:focus-visible) activates and survives pointerout until focusout
+  row.host.focusVisible = true;
+  container.dispatch('focusin', {target: row.host});
+  assert.equal(row.label.classList.contains('loop-marquee'), true);
+  container.dispatch('pointerout', {target: row.host, relatedTarget: null});
+  assert.equal(row.label.classList.contains('loop-marquee'), true);
+
+  row.host.focusVisible = false;
+  h.document.activeElement = null;
+  container.dispatch('focusout', {target: row.host, relatedTarget: null});
+  assert.equal(row.label.classList.contains('loop-marquee'), false);
+  binding.destroy();
 });
