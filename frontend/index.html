@@ -197,6 +197,10 @@
 
       <div class="sidebar-nav" id="sidebarNav" x-loop-marquee-delegate="{host: '.sidebar-item', target: '.sidebar-item-label', focusVisibleOnly: true}">
         <div class="sidebar-hover-pill" id="sidebarHoverPill" aria-hidden="true"></div>
+        <div class="sidebar-active-tab" id="sidebarActiveTab" aria-hidden="true">
+          <span class="sidebar-tab-shoulder sidebar-tab-shoulder--top"></span>
+          <span class="sidebar-tab-shoulder sidebar-tab-shoulder--bottom"></span>
+        </div>
 
         <!-- Monitor -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.monitor')">Monitor</span></div>

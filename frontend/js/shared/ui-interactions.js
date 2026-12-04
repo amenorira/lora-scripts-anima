@@ -763,6 +763,7 @@
     const navWrap = document.getElementById('sidebarNavWrap');
     const nav = document.getElementById('sidebarNav');
     const hoverPill = document.getElementById('sidebarHoverPill');
+    const activeTab = document.getElementById('sidebarActiveTab');
     const scrollTrack = document.getElementById('sidebarScrollTrack');
     const scrollThumb = document.getElementById('sidebarScrollThumb');
     if (!sidebar || !navWrap || !nav || !hoverPill) return;
@@ -771,23 +772,60 @@
     const items = [...nav.querySelectorAll('.sidebar-item')];
     let hoveredItem = null;
     let hoverVisible = false;
+    let activeItem = null;
+    let activeVisible = false;
     let scrollHideTimer = null;
 
-    items.forEach(item => {
-      if (item.querySelector('.sidebar-tab-clip')) return;
-      const clip = document.createElement('span');
-      clip.className = 'sidebar-tab-clip';
-      clip.setAttribute('aria-hidden', 'true');
-      const body = document.createElement('span');
-      body.className = 'sidebar-tab-body';
-      const topShoulder = document.createElement('span');
-      topShoulder.className = 'sidebar-tab-shoulder sidebar-tab-shoulder--top';
-      const bottomShoulder = document.createElement('span');
-      bottomShoulder.className = 'sidebar-tab-shoulder sidebar-tab-shoulder--bottom';
-      body.append(topShoulder, bottomShoulder);
-      clip.appendChild(body);
-      item.insertBefore(clip, item.firstChild);
-    });
+    function findItemForRoute(route, isHistoryDetail) {
+      if (!route) return null;
+      if (route === 'monitor-dashboard' && isHistoryDetail) {
+        return items.find(el => el.dataset.route === 'history') || null;
+      }
+      if (route.startsWith('train-')) {
+        return nav.querySelector('.sidebar-item[data-route="train-*"]');
+      }
+      return items.find(el => el.dataset.route === route) || null;
+    }
+
+    function syncActiveTab(animate, targetOverride) {
+      if (!activeTab) return;
+      const nextActive = targetOverride !== undefined
+        ? targetOverride
+        : nav.querySelector('.sidebar-item.active');
+      if (!nextActive) {
+        activeItem = null;
+        if (activeVisible) {
+          activeTab.classList.remove('glide');
+          activeTab.classList.add('appear');
+          activeTab.classList.remove('visible');
+          activeVisible = false;
+        }
+        return;
+      }
+      if (activeVisible && animate && nextActive === activeItem) return;
+      const top = nextActive.offsetTop;
+      const changed = nextActive !== activeItem;
+      activeItem = nextActive;
+      if (!activeVisible) {
+        activeTab.classList.remove('glide', 'appear');
+        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
+        if (animate) {
+          void activeTab.offsetHeight;
+          activeTab.classList.add('appear', 'visible');
+        } else {
+          activeTab.classList.add('visible');
+        }
+        activeVisible = true;
+      } else if (animate && changed) {
+        activeTab.classList.remove('appear');
+        activeTab.classList.add('glide', 'visible');
+        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
+      } else {
+        activeTab.classList.remove('glide', 'appear');
+        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
+        activeTab.classList.add('visible');
+      }
+    }
 
     function hideHoverPill() {
       hoveredItem = null;
@@ -863,6 +901,17 @@
     window.addEventListener('pointerup', () => hoverPill.classList.remove('pressed'));
     window.addEventListener('pointercancel', () => hoverPill.classList.remove('pressed'));
     nav.addEventListener('scroll', () => updateScrollUI(true), { passive: true });
+    window.addEventListener('anima:route-schedule', e => {
+      const target = findItemForRoute(e.detail?.route, !!e.detail?.isHistoryDetail);
+      if (target && hoveredItem === target) {
+        hideHoverPill();
+      }
+      const isBooting = document.documentElement.getAttribute('data-app-boot') === 'loading';
+      syncActiveTab(!isBooting, target);
+    });
+    window.addEventListener('anima:route-cancel', () => {
+      syncActiveTab(true);
+    });
 
     const navObserver = new MutationObserver(records => {
       if (records.some(r => r.target.classList?.contains('sidebar-item'))) {
@@ -870,6 +919,8 @@
         if (active && hoveredItem === active) {
           hideHoverPill();
         }
+        const isBooting = document.documentElement.getAttribute('data-app-boot') === 'loading';
+        syncActiveTab(!isBooting);
       }
     });
     navObserver.observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
@@ -882,7 +933,8 @@
       const start = performance.now();
       const trackCollapse = now => {
         updateScrollUI(false);
-        if (now - start < 200) {
+        syncActiveTab(false);
+        if (now - start < 220) {
           collapseTrackRaf = requestAnimationFrame(trackCollapse);
         } else {
           collapseTrackRaf = null;
@@ -895,11 +947,13 @@
     if (typeof ResizeObserver === 'function') {
       const resizeObserver = new ResizeObserver(() => {
         updateScrollUI(false);
+        syncActiveTab(false);
       });
       resizeObserver.observe(nav);
     }
 
     updateScrollUI(false);
+    syncActiveTab(false);
   }
 
   document.addEventListener('alpine:initialized', initSidebarNav);

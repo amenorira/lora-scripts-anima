@@ -321,6 +321,9 @@ document.addEventListener('alpine:init', () => {
           this._pendingRoute = '';
           this.routeTransitioning = false;
           this.finishProgress();
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('anima:route-cancel'));
+          }
         }
         return;
       }
@@ -380,6 +383,11 @@ document.addEventListener('alpine:init', () => {
       // A timer also keeps routing reliable
       // in background tabs, where requestAnimationFrame may be paused.
       // 保持旧页可见，仅留一帧绘制点击反馈，再提交重量级挂载。
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        const isHistoryDetail = route === 'monitor-dashboard'
+          && !!new URLSearchParams((window.location.hash.split('?')[1] || '')).get('run');
+        window.dispatchEvent(new CustomEvent('anima:route-schedule', { detail: { route, isHistoryDetail } }));
+      }
       const mountDelay = 16;
       setTimeout(() => {
         if (transitionSeq !== this._routeTransitionSeq) return;
