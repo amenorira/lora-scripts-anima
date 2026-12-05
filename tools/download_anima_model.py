@@ -381,7 +381,7 @@ def main():
             return
 
     print(f"Target dir / 目标目录: {dest}")
-    print(f"Files / 文件: {[f for f,_ in files]}")
+    print(f"Files / 文件: {[local_name for _, local_name, _ in files]}")
     # 尊重 HF_ENDPOINT（如已 export HF_ENDPOINT=https://hf-mirror.com）
     print(f"HF_ENDPOINT / HF 端点 = {os.environ.get('HF_ENDPOINT', '(default)')}")
 
@@ -410,7 +410,7 @@ def main():
         sys.stdout.write("\r" + " " * 100 + "\r")
         sys.stdout.flush()
     print("\nResults / 结果:")
-    for (fname, _), p in zip(files, paths):
+    for (_, fname, _), p in zip(files, paths):
         print(f"  {fname:32s} -> {p if p != Path('.') else 'FAILED / 失败'}")
 
 

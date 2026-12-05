@@ -80,7 +80,8 @@ def open_file_selector(
             initialdir=initialdir, title=title,
             filetypes=filetypes
         )
-        last_dir = os.path.dirname(filename)
+        if filename:
+            last_dir = os.path.dirname(filename)
         return filename
     except (OSError, RuntimeError, TypeError):
         return ""
@@ -98,7 +99,8 @@ def open_directory_selector(initialdir, title="") -> str:
         if title:
             options["title"] = title
         directory = _filedialog.askdirectory(**options)
-        last_dir = directory
+        if directory:
+            last_dir = directory
         return directory
     except (OSError, RuntimeError, TypeError):
         return ""
