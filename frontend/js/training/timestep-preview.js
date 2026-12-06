@@ -6,6 +6,33 @@ window.trainingTimestepPreview = {
   timestepPreviewData: null,
   timestepPreviewScope: 'base',
   subsetTimestepOffsetDrafts: {},
+  _subsetTimestepDraftForm: null,
+  _subsetTimestepDraftDir: '',
+
+  _subsetTimestepEstimateStale() {
+    return !!this._stepEstimateTrainDataDir
+      && this._stepEstimateTrainDataDir !== String(this.form.train_data_dir || '').trim();
+  },
+
+  _activeSubsetTimestepOffsetDrafts() {
+    return this._subsetTimestepDraftForm === this.form
+      && this._subsetTimestepDraftDir === String(this.form.train_data_dir || '').trim()
+      ? this.subsetTimestepOffsetDrafts : {};
+  },
+
+  // Directory edits start with no offsets; directory undo restores its own snapshot.
+  // Whole-form imports and profile restores already carry their matching offsets.
+  _changeSubsetTimestepDataset(offsets = {}) {
+    this.subsetTimestepOffsetDrafts = {};
+    if ('subset_timestep_offsets' in this.form) {
+      this.form.subset_timestep_offsets = { ...(offsets || {}) };
+      this._setFieldSource('subset_timestep_offsets', Object.keys(this.form.subset_timestep_offsets).length ? 'user' : 'default');
+      this._persistProfileFieldSources();
+    }
+    this._refreshSubsetTimestepEditor();
+    if (this.timestepPreviewOpen) this.refreshTimestepPreview();
+  },
+
   timestepOffsetSupported() {
     return ['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)
       && (['sigmoid', 'shift', 'flux_shift', 'truncated_logit_normal'].includes(String(this.form.timestep_sampling || ''))
@@ -14,6 +41,7 @@ window.trainingTimestepPreview = {
 
   timestepOffsetSubsets(estimate = this.stepEstimate) {
     if (!['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)) return [];
+    if (this._subsetTimestepEstimateStale()) return [];
     return ((estimate && estimate.subsets) || []).filter(subset => !subset.is_reg);
   },
 
@@ -24,8 +52,9 @@ window.trainingTimestepPreview = {
   },
 
   subsetTimestepOffsetInputValue(name) {
-    if (Object.prototype.hasOwnProperty.call(this.subsetTimestepOffsetDrafts || {}, name)) {
-      return this.subsetTimestepOffsetDrafts[name];
+    const drafts = this._activeSubsetTimestepOffsetDrafts();
+    if (Object.prototype.hasOwnProperty.call(drafts, name)) {
+      return drafts[name];
     }
     const value = this.subsetTimestepOffsetValue(name);
     if (value === '') return '';
@@ -54,16 +83,18 @@ window.trainingTimestepPreview = {
   },
 
   setSubsetTimestepOffsetDraft(name, rawValue) {
-    if (this.datasetRepeatApplying) return;
+    if (this.datasetRepeatApplying || this._subsetTimestepEstimateStale()) return;
     const raw = String(rawValue ?? '');
-    this.subsetTimestepOffsetDrafts = { ...(this.subsetTimestepOffsetDrafts || {}), [name]: raw };
+    this.subsetTimestepOffsetDrafts = { ...this._activeSubsetTimestepOffsetDrafts(), [name]: raw };
+    this._subsetTimestepDraftForm = this.form;
+    this._subsetTimestepDraftDir = String(this.form.train_data_dir || '').trim();
     // Keep intermediate keyboard states such as "-", "." and "0." visible.
     if (/^[-+]?\d*\.?\d+$/.test(raw)) this.setSubsetTimestepOffset(name, raw);
   },
 
   commitSubsetTimestepOffsetDraft(name) {
-    if (this.datasetRepeatApplying) return;
-    const drafts = this.subsetTimestepOffsetDrafts || {};
+    if (this.datasetRepeatApplying || this._subsetTimestepEstimateStale()) return;
+    const drafts = this._activeSubsetTimestepOffsetDrafts();
     if (!Object.prototype.hasOwnProperty.call(drafts, name)) return;
     const raw = String(drafts[name] ?? '').trim();
     if (raw === '' || /^[-+]?\d*\.?\d+$/.test(raw)) {
@@ -76,6 +107,7 @@ window.trainingTimestepPreview = {
 
   _reconcileSubsetTimestepOffsets(estimate = this.stepEstimate) {
     if (!this.form || !['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)) return;
+    if (this._subsetTimestepEstimateStale()) return;
     const validNames = new Set(this.timestepOffsetSubsets(estimate).map(subset => subset.name));
     const current = this.form.subset_timestep_offsets;
     const clean = {};
@@ -89,7 +121,7 @@ window.trainingTimestepPreview = {
   },
 
   setSubsetTimestepOffset(name, rawValue) {
-    if (this.datasetRepeatApplying) return;
+    if (this.datasetRepeatApplying || this._subsetTimestepEstimateStale()) return;
     const previous = this.form.subset_timestep_offsets || {};
     const next = { ...(this.form.subset_timestep_offsets || {}) };
     if (rawValue === '' || rawValue === null || rawValue === undefined) {
@@ -173,6 +205,8 @@ window.trainingTimestepPreview = {
     const previous = this._takeTrainingUndo(
       state => String(this._subsetTimestepOffsetFromSnapshot(state, name)),
       replaceOffset,
+      state => state.model_train_type === this.form.model_train_type
+        && String(state.train_data_dir || '').trim() === String(this.form.train_data_dir || '').trim(),
     );
     if (!previous) return;
     this.form.subset_timestep_offsets = replaceOffset(this.form, previous.value).subset_timestep_offsets;

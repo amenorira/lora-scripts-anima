@@ -529,6 +529,7 @@ window.trainingFieldRelations = {
     if (key === 'train_data_dir') {
       this._syncKrea2CacheDir();
       if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
+      if (String(oldVal || '').trim() !== String(value || '').trim()) this._changeSubsetTimestepDataset();
     }
     if (key === 'dit') this.scheduleKreaDitFormatCheck();
     if (key === 'optimizer_type' || key === 'gradient_accumulation_steps' ||
