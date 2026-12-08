@@ -116,6 +116,12 @@ class TaggerWorkspaceTests(unittest.TestCase):
                     self.assertEqual(json.loads(output.with_suffix(".json").read_text()), raw)
                 self.assertEqual(model.interrogate.call_count, 3)
                 self.assertEqual(model.unload.call_count, 4)
+                model.interrogate.return_value = {"general": [["low", 0.1]]}
+                req.batch_output_action_on_conflict = "copy"
+                batch.run(req)
+                self.assertEqual(output.read_text(encoding="utf-8"), "old, keep, new tag")
+                self.assertIn("Skip (no tags)", batch.snapshot()["logs"][-1])
+                self.assertEqual(json.loads(output.with_suffix(".json").read_text()), model.interrogate.return_value)
                 req.path = str(source / "missing")
                 batch = tagger_routes.LegacyBatch()
                 with patch("backend.tagger.interrogator.log.exception"):
@@ -124,6 +130,23 @@ class TaggerWorkspaceTests(unittest.TestCase):
 
     def _image(self, path: Path, color=(120, 80, 160)) -> None:
         Image.new("RGB", (48, 32), color).save(path)
+
+    def test_empty_local_tags_skip_new_and_existing_captions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._image(root / "new.png")
+            self._image(root / "old.png")
+            original = b"hand edited\r\n"
+            (root / "old.txt").write_bytes(original)
+            source = workspace.scan_source(str(root), True)
+            with patch.object(workspace, "_load_local_model"), patch.object(workspace, "_local_tags", return_value=([], {})):
+                task_id = workspace.create_task(dict(source_token=source["source_token"], conflict="copy",
+                                                     model_id="wd-vit-large-tagger-v3", write_captions=True))
+                result = self._wait(task_id)
+            self.assertEqual((result["skipped"], result["written"], result["failed"]), (2, 0, 0))
+            self.assertEqual(sum(line["event"] == "empty_tags" for line in result["logs"]), 2)
+            self.assertFalse((root / "new.txt").exists())
+            self.assertEqual((root / "old.txt").read_bytes(), original)
 
     def _wait(self, task_id: str) -> dict:
         deadline = time.time() + 5

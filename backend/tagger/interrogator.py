@@ -104,7 +104,7 @@ def _output_path_for(image_path: Path, base_dir: str, out_root: str) -> Path:
     return root / f"{image_path.stem}.txt"
 
 
-def _write_caption(output: Path, caption: str, req: TaggerInterrogateRequest, raw_tags) -> None:
+def _write_caption(output: Path, caption: str, req: TaggerInterrogateRequest) -> None:
     conflict = req.batch_output_action_on_conflict
     if conflict != "copy" and output.is_file():
         existing = read_text(output, errors="ignore").strip()
@@ -114,8 +114,6 @@ def _write_caption(output: Path, caption: str, req: TaggerInterrogateRequest, ra
     if req.batch_remove_duplicated_tag:
         caption = ", ".join(dict.fromkeys(split_str(caption)))
     atomic_write_text(output, caption)
-    if req.batch_output_save_json:
-        atomic_write_json(output.with_suffix(".json"), raw_tags, indent=None, ensure_ascii=True)
 
 
 class LegacyBatch:
@@ -183,8 +181,13 @@ class LegacyBatch:
                     with Image.open(path) as image, gpu_inference_lock:
                         raw = model.interrogate(image)
                     tags = Interrogator.postprocess_tags(raw, *options)
-                    _write_caption(output, ", ".join(tags), req, raw)
-                    message = f"[{index}/{len(paths)}] {path.name}: {len(tags)} tags / {len(tags)} 个标签"
+                    if tags:
+                        _write_caption(output, ", ".join(tags), req)
+                        message = f"[{index}/{len(paths)}] {path.name}: {len(tags)} tags / {len(tags)} 个标签"
+                    else:
+                        message = f"Skip (no tags) / 未生成标签，已跳过标注写入: {path.name}"
+                    if req.batch_output_save_json:
+                        atomic_write_json(output.with_suffix(".json"), raw, indent=None, ensure_ascii=True)
             except UnidentifiedImageError:
                 message = f"Skip (unsupported) / 跳过（格式不支持）: {path.name}"
             except Exception as exc:

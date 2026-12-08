@@ -1,5 +1,6 @@
 """Validate and adapt sd-scripts inputs before generating run files."""
 from dataclasses import dataclass
+import os
 
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
@@ -8,7 +9,7 @@ from backend.training.execution.preparation import training_error as _training_e
 from backend.training.datasets.sd_dataset_config import (
     SUBSET_TIMESTEP_OFFSETS_KEY, normalize_subset_timestep_offsets, parse_dreambooth_folder,
 )
-from backend.training.datasets.step_estimator import StepEstimateError, estimate_training_steps
+from backend.training.datasets.step_estimator import StepEstimateError, _registered_dataset_subsets, estimate_training_steps
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
 from backend.utils import train_utils
 
@@ -19,6 +20,7 @@ class SdScriptsSettings:
     ui_config: dict
     adapter_id: str
     subset_timestep_offsets: dict
+    subsets: list[dict]
     warnings: list[str]
     lycoris_kernel_backend: str | None
     lycoris_kernel_warning: str
@@ -69,7 +71,8 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     if gpu_ids is not None:
         estimate_config["gpu_ids"] = gpu_ids
     try:
-        step_estimate = await _settled_to_thread(estimate_training_steps, estimate_config)
+        subsets = await _settled_to_thread(_registered_dataset_subsets, estimate_config)
+        step_estimate = await _settled_to_thread(estimate_training_steps, estimate_config, subsets=subsets)
     except StepEstimateError as exc:
         return None, _training_error(message=f"Training step calculation failed / 训练步数计算失败: {exc}",
                                      code="stepCalculationFailed", params={"estimateCode": exc.code, "estimateParams": exc.params}, details=str(exc))
@@ -96,22 +99,37 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
 
     return SdScriptsSettings(
         config=config, ui_config=_ui_config, adapter_id=adapter_id,
-        subset_timestep_offsets=subset_timestep_offsets, warnings=adapter_warnings,
+        subset_timestep_offsets=subset_timestep_offsets, subsets=subsets, warnings=adapter_warnings,
         lycoris_kernel_backend=lycoris_kernel_backend, lycoris_kernel_warning=lycoris_kernel_warning,
     ), None
 
 
-async def check_input_files(config, model_train_type) -> tuple[int | None, dict | None]:
-    image_count = await _settled_to_thread(train_utils.training_image_count, config["train_data_dir"])
-    if image_count is None:
+def _check_cache_conflicts(subsets: list[dict]) -> dict | None:
+    # sd-scripts 会按文件主名从旧缓存推断尺寸，原图尺寸不同也可能命中同一个缓存。
+    for subset in subsets:
+        seen = {}
+        for path in subset["image_paths"]:
+            stem = os.path.normcase(os.path.splitext(path)[0])
+            if stem in seen:
+                return _training_error(
+                    f"Images share a disk cache / 图片缓存名称冲突，请重命名: {seen[stem]}, {path}",
+                    code="imageCacheConflict", params={"first": seen[stem], "second": path},
+                )
+            seen[stem] = path
+    return None
+
+
+async def check_input_files(config, model_train_type, subsets=None) -> tuple[int | None, dict | None]:
+    if subsets is None:
+        subsets = await _settled_to_thread(_registered_dataset_subsets, config)
+    image_count = sum(s["image_count"] for s in subsets if not s["is_reg"])
+    if not image_count:
         return None, _training_error(message="Dataset path does not exist or has no images / 数据集路径不存在或无图片",
                                      code="datasetUnavailable", params={"path": str(config["train_data_dir"])})
 
-    # 正则化数据目录：填了但不存在时直接报错，避免 sd-scripts 静默忽略导致用户以为有正则数据。
-    # 目录存在但没有任何"数字_类名"子目录时同样报错——sd-scripts 只扫描子目录（子目录缺失时
-    # 生成空子集并仅打警告，训练照常跑但没有正则化）。
+    # 只在没有实际注册的正则图时检查目录，区分路径、命名和空子集问题。
     reg_data_dir = str(config.get("reg_data_dir") or "").strip()
-    if reg_data_dir:
+    if reg_data_dir and config.get("enable_reg_data", True) and not any(s["is_reg"] and s["image_count"] for s in subsets):
         resolved_reg_dir = resolve_training_path(reg_data_dir)
         if not resolved_reg_dir.is_dir():
             return None, _training_error(
@@ -123,6 +141,15 @@ async def check_input_files(config, model_train_type) -> tuple[int | None, dict 
                 message=f"No valid subfolder (e.g. 10_face) found in regularization data dir / 正则化数据目录中未找到有效子文件夹（如 10_face）: {resolved_reg_dir}",
                 code="regDataDirNoSubfolders", params={"path": str(resolved_reg_dir)},
             )
+        return None, _training_error(
+            f"No usable regularization images / 未注册到正则化图片，请检查子集图片及目录是否与训练集重复: {resolved_reg_dir}",
+            code="regDataDirNoImages", params={"path": str(resolved_reg_dir)},
+        )
+
+    if config.get("cache_latents_to_disk") or config.get("cache_text_encoder_outputs_to_disk"):
+        error = await _settled_to_thread(_check_cache_conflicts, subsets)
+        if error:
+            return None, error
 
     suggest_cpu_threads = 8 if image_count > 200 else 2
 

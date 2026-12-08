@@ -279,6 +279,9 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         source.pop("keep_tokens", None)
     if source.get("cache_latents_to_disk") is True:
         source["cache_latents"] = True
+    if source.get("enable_reg_data") is False:
+        source.pop("reg_data_dir", None)
+        source.pop("prior_loss_weight", None)
     adapted: dict[str, Any] = {}
     warnings: list[str] = []
 

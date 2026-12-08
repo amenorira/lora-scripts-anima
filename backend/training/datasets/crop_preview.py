@@ -16,7 +16,7 @@ from PIL import Image
 from backend.image_preview import _register_jpeg_xl_decoders, build_image_preview_url, open_preview_source
 from backend.training.datasets.step_estimator import (
     StepEstimateError, _registered_dataset_subsets, _parse_resolution,
-    _positive_int, _sd_bucket_manager, _sd_dataset_helpers,
+    _positive_int, _sd_bucket_manager,
 )
 
 _sessions: OrderedDict[str, tuple[float, dict[str, Path]]] = OrderedDict()
@@ -166,9 +166,8 @@ def inspect_crops(config: dict) -> dict:
         selector = _krea_selector_class()(resolution, enabled, bool(config.get("bucket_no_upscale", True)))
     else:
         resolution = _parse_resolution(resolution_value)
-        _, glob_images, _ = _sd_dataset_helpers()
         records = []
-        for subset in _registered_dataset_subsets(config, glob_images):
+        for subset in _registered_dataset_subsets(config):
             counts = subset.get("per_image_repeats")
             for index, path in enumerate(subset["image_paths"]):
                 repeats = subset["repeats"] if counts is None else counts[index]

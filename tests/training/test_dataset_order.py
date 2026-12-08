@@ -1,15 +1,84 @@
 """Regularization discovery and real sd-scripts batches must agree across launch paths."""
+import asyncio
 from dataclasses import asdict
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from backend.training.core_registry import get_profile
 from backend.training.datasets.sd_dataset_config import build_sd_scripts_dataset_config
 from backend.training.datasets import step_estimator
+from backend.training.execution.sd_scripts_preflight import check_input_files, prepare_settings
+from tests.helpers import valid_training_config
 
 
 class DreamBoothOrderTests(unittest.TestCase):
+    def test_single_scan_matches_trainer_order_and_extensions(self):
+        _, scan_images, _ = step_estimator._sd_dataset_helpers()
+        from library.dataset import glob_images
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "1_[sample]"
+            root.mkdir()
+            for name in ("z.png", "a.JPG", "b.JpG", "c.webp", "d.avif", "e.jxl", ".hidden.png", "a.txt"):
+                (root / name).touch()
+            (root / "nested").mkdir()
+            (root / "nested" / "image.png").touch()
+            self.assertEqual(scan_images(str(root)), glob_images(str(root)))
+
+    def test_preflight_rejects_same_stem_even_at_different_sizes_without_rescanning(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "1_subject"
+            folder.mkdir()
+            Image.new("RGB", (64, 64)).save(folder / "a.jpg")
+            Image.new("RGB", (128, 64)).save(folder / "a.png")
+            config = valid_training_config(train_data_dir=directory, cache_latents_to_disk=True)
+            manager, scan, get_size = step_estimator._sd_dataset_helpers()
+            counted = Mock(wraps=scan)
+            with patch.object(step_estimator, "_sd_dataset_helpers", return_value=(manager, counted, get_size)):
+                settings, error = asyncio.run(prepare_settings(config, [], get_profile("anima-lora")))
+                self.assertIsNone(error)
+                _, error = asyncio.run(check_input_files(settings.config, "anima-lora", settings.subsets))
+            self.assertEqual(counted.call_count, 1)
+            self.assertEqual(error["data"]["errorCode"], "imageCacheConflict")
+            self.assertEqual({Path(p).name for p in error["data"]["errorParams"].values()}, {"a.jpg", "a.png"})
+
+            config = dict(train_data_dir=directory, pretrained_model_name_or_path="org/model", cache_latents=True)
+            self.assertIsNone(asyncio.run(check_input_files(config, "sdxl-lora"))[1])
+            for flag in ("cache_latents_to_disk", "cache_text_encoder_outputs_to_disk"):
+                _, error = asyncio.run(check_input_files({**config, flag: True}, "sdxl-lora"))
+                self.assertEqual(error["data"]["errorCode"], "imageCacheConflict")
+
+    def test_preflight_requires_registered_regularization_images(self):
+        from PIL import Image
+        from backend.training import adapt_config
+
+        with tempfile.TemporaryDirectory() as directory:
+            train, reg = Path(directory) / "train", Path(directory) / "reg"
+            for root in (train, reg):
+                (root / "1_subject").mkdir(parents=True)
+            image = Image.new("RGB", (64, 64))
+            image.save(train / "1_subject" / "a.png")
+            config = dict(train_data_dir=str(train), pretrained_model_name_or_path="org/model",
+                          cache_latents_to_disk=True, enable_reg_data=True)
+
+            def check():
+                return asyncio.run(check_input_files(config, "sdxl-lora"))[1]
+
+            for path in (train, reg):
+                config["reg_data_dir"] = str(path)
+                self.assertEqual(check()["data"]["errorCode"], "regDataDirNoImages")
+            config["enable_reg_data"] = False
+            self.assertIsNone(check())
+            adapted, _ = adapt_config(dict(config, model_train_type="sdxl-lora"))
+            self.assertNotIn("reg_data_dir", adapted)
+            config["enable_reg_data"] = True
+            image.save(reg / "1_subject" / "a.png")
+            self.assertIsNone(check())
+
     def test_native_and_offset_launches_match_estimator_for_order_sensitive_regularization(self):
         step_estimator._sd_dataset_helpers()
         from PIL import Image

@@ -209,6 +209,8 @@ def _existing_caption(path: Path) -> str:
 
 def _write_caption(path: Path, tags: list[str], conflict: str, remove_duplicated: bool = True,
                    *, cancel_event: threading.Event | None = None) -> str:
+    if not tags:
+        return "skipped"
     output = path.with_suffix(".txt")
     existing = _existing_caption(output)
     if existing and conflict == "ignore":
@@ -424,7 +426,10 @@ def _run_task(task: dict, paths: list[Path], options: dict, conflict: str, write
                         bool(options.get("remove_duplicated", False)),
                         cancel_event=task["cancel_event"],
                     )
-                _record_task_item(task, index, {"status": outcome, "tag_count": len(tags), "result": result})
+                item = {"status": outcome, "tag_count": len(tags), "result": result}
+                if write_captions and not tags:
+                    item["event"] = "empty_tags"
+                _record_task_item(task, index, item)
             except InterruptedError:
                 if not task["cancel_event"].is_set():
                     raise

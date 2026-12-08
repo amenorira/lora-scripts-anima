@@ -112,7 +112,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
         return error
     internal_run_dir = paths.internal
 
-    suggest_cpu_threads, error = await sd_scripts_preflight.check_input_files(config, model_train_type)
+    suggest_cpu_threads, error = await sd_scripts_preflight.check_input_files(config, model_train_type, settings.subsets)
     if error is not None:
         return error
 

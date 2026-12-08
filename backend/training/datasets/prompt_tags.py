@@ -53,12 +53,11 @@ def inspect_prompt_tags(config: dict) -> dict:
 
         groups = [(path, images) for path, _, images in dataset_groups(config)]
     else:
-        from backend.training.datasets.step_estimator import _registered_dataset_subsets, _sd_dataset_helpers
+        from backend.training.datasets.step_estimator import _registered_dataset_subsets
 
-        _, glob_images, _ = _sd_dataset_helpers()
         payload = dict(config, train_data_dir=str(root), enable_reg_data=False, reg_data_dir="")
         groups = [(root / subset["name"], [Path(image) for image in subset["image_paths"]])
-                  for subset in _registered_dataset_subsets(payload, glob_images)]
+                  for subset in _registered_dataset_subsets(payload)]
     combined: Counter = Counter()
     combined_leading: Counter = Counter()
     subsets = []
