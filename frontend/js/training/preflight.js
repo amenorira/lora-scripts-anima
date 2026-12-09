@@ -330,131 +330,253 @@ window.trainingPreflight = {
     return this.outputPathSummaryText() || this.t('training.outputPathCheckFailed');
   },
 
-  stepEstimateTitle() {
+  _formatStepEstimateNumber(value) {
+    if (value === null || value === undefined || value === '') return '';
+    const num = Number(value);
+    if (!Number.isFinite(num)) return typeof value === 'number' ? '' : String(value);
+    return num.toLocaleString('en-US');
+  },
+
+  stepEstimateHeadingLabel() {
+    return this._stepEstimateText(this.stepEstimate ? 'stepEstimate.totalLabel' : 'stepEstimate.label');
+  },
+
+  stepEstimateTotalText() {
     if (!this.stepEstimate) return '';
-    return this._stepEstimateText('stepEstimate.total', undefined, {
-      steps: this.stepEstimate.total_steps,
+    return this._stepEstimateText('stepEstimate.stepsValue', undefined, {
+      steps: this._formatStepEstimateNumber(this.stepEstimate.total_steps),
     });
+  },
+
+  stepEstimateHasWarningError() {
+    return !!(this.stepEstimateError && this.stepEstimateError.key !== 'stepEstimate.selectDataset');
+  },
+
+  stepEstimateStepsPerEpochText() {
+    if (!this.stepEstimate) return '';
+    return this._stepEstimateText('stepEstimate.stepsValue', undefined, {
+      steps: this._formatStepEstimateNumber(this.stepEstimate.steps_per_epoch),
+    });
+  },
+
+  stepEstimateEpochsLabel() {
+    if (!this.stepEstimate) return '';
+    return this._stepEstimateText(
+      this.stepEstimate.duration_mode === 'steps' ? 'stepEstimate.metricApproxEpochs' : 'stepEstimate.metricEpochs'
+    );
+  },
+
+  stepEstimateEpochsText() {
+    if (!this.stepEstimate) return '';
+    return this._stepEstimateText('stepEstimate.epochsValue', undefined, {
+      epochs: this._formatStepEstimateNumber(this.stepEstimate.epochs),
+    });
+  },
+
+  stepEstimateTotalBatchText() {
+    const estimate = this.stepEstimate;
+    if (!estimate) return '';
+    const gpus = Number(estimate.gpu_processes) || 1;
+    const totalBatch = Number(estimate.batch_size) * Number(estimate.gradient_accumulation_steps) * gpus;
+    const formatted = this._formatStepEstimateNumber(totalBatch);
+    if (gpus > 1) {
+      return this._stepEstimateText('stepEstimate.totalBatchMultiGpu', undefined, {
+        totalBatch: formatted,
+        gpus: this._formatStepEstimateNumber(gpus),
+      });
+    }
+    return formatted;
+  },
+
+  stepEstimateTotalBatchHint() {
+    const estimate = this.stepEstimate;
+    if (!estimate) return '';
+    const gpus = Number(estimate.gpu_processes) || 1;
+    const totalBatch = Number(estimate.batch_size) * Number(estimate.gradient_accumulation_steps) * gpus;
+    return this._stepEstimateText(
+      gpus > 1 ? 'stepEstimate.totalBatchHintMultiGpu' : 'stepEstimate.totalBatchHint',
+      undefined,
+      {
+        batch: this._formatStepEstimateNumber(estimate.batch_size),
+        accumulation: this._formatStepEstimateNumber(estimate.gradient_accumulation_steps),
+        gpus: this._formatStepEstimateNumber(gpus),
+        totalBatch: this._formatStepEstimateNumber(totalBatch),
+      }
+    );
   },
 
   _formatSubsetTerms(subset) {
     const dist = subset.repeat_dist && subset.repeat_dist.length ? subset.repeat_dist : [[subset.repeats, subset.image_count]];
     return dist.map(([repeats, count]) => this._stepEstimateText(
       'stepEstimate.imageTerm', undefined,
-      { images: count, repeats }
+      {
+        images: this._formatStepEstimateNumber(count),
+        repeats: this._formatStepEstimateNumber(repeats),
+      }
     )).join(' + ');
   },
 
-  stepEstimateImageFormula() {
-    if (!this.stepEstimate) return '';
-    const train = (this.stepEstimate.subsets || []).filter(subset => !subset.is_reg);
+  stepEstimateRows() {
+    const estimate = this.stepEstimate;
+    if (!estimate) return [];
+    const fmt = value => this._formatStepEstimateNumber(value);
+    const rows = [];
+
+    const train = (estimate.subsets || []).filter(subset => !subset.is_reg);
     const trainImages = train.reduce((sum, subset) => sum + subset.image_count, 0);
     const trainSamples = train.reduce((sum, subset) => sum + subset.sample_count, 0);
-    const trainTerms = train.map(subset => this._formatSubsetTerms(subset)).join(' + ');
-    return this._stepEstimateText(
-      'stepEstimate.imageFormula', undefined,
-      { trainImages, trainTerms, trainSamples }
-    );
-  },
-
-  stepEstimateRegFormula() {
-    if (!this.stepEstimate) return '';
-    const reg = (this.stepEstimate.subsets || []).filter(subset => subset.is_reg);
-    if (!reg.length) return '';
-    const regImages = reg.reduce((sum, subset) => sum + subset.image_count, 0);
-    const regSamples = reg.reduce((sum, subset) => sum + subset.sample_count, 0);
-    const unused = reg.reduce((sum, subset) => sum + (subset.unused_images || 0), 0);
-    const regTerms = reg.map(subset => this._formatSubsetTerms(subset)).join(' + ');
-    const unusedNote = unused > 0
-      ? this._stepEstimateText('stepEstimate.regUnusedNote', undefined, { unused })
-      : '';
-    return this._stepEstimateText(
-      'stepEstimate.regFormula', undefined,
-      { regImages, regTerms, regSamples, unusedNote }
-    );
-  },
-
-  stepEstimateBatchFormula() {
-    const estimate = this.stepEstimate;
-    if (!estimate) return '';
-    // Krea estimates batches per source directory without assigning actual
-    // image buckets. Its result cannot be described by the sd-scripts formula.
-    if (estimate.engine_id === 'musubi_tuner') {
-      return this._stepEstimateText(
-        'stepEstimate.kreaBatchFormula', undefined,
-        {
-          samples: estimate.repeated_samples,
-          batch: estimate.batch_size,
-          batches: estimate.batches_per_epoch,
-        }
-      );
-    }
-    if (estimate.enable_bucket) {
-      return this._stepEstimateText(
-        'stepEstimate.bucketFormula', undefined,
-        {
-          samples: estimate.repeated_samples,
-          buckets: estimate.bucket_count,
-          batch: estimate.batch_size,
-          batches: estimate.batches_per_epoch,
-        }
-      );
-    }
-    return this._stepEstimateText(
-      'stepEstimate.batchFormula', undefined,
-      {
-        samples: estimate.repeated_samples,
-        batch: estimate.batch_size,
-        batches: estimate.batches_per_epoch,
-      }
-    );
-  },
-
-  stepEstimateEpochFormula() {
-    const estimate = this.stepEstimate;
-    if (!estimate) return '';
-    const key = estimate.gpu_processes > 1 ? 'stepEstimate.epochFormulaMultiGpu' : 'stepEstimate.epochFormula';
-    const fallback = estimate.gpu_processes > 1
-      ? 'Batch {batch} × accumulation {accumulation} × {gpus} GPUs = effective Batch {effectiveBatch}; per epoch: ⌈{batches} batches ÷ {gpus} GPUs ÷ accumulation {accumulation}⌉ = {steps} steps'
-      : 'Batch {batch} × accumulation {accumulation} = effective Batch {effectiveBatch}; per epoch: ⌈{batches} batches ÷ accumulation {accumulation}⌉ = {steps} steps';
-    return this._stepEstimateText(key, fallback, {
-      batch: estimate.batch_size,
-      batches: estimate.batches_per_epoch,
-      gpus: estimate.gpu_processes,
-      accumulation: estimate.gradient_accumulation_steps,
-      effectiveBatch: estimate.batch_size * estimate.gradient_accumulation_steps * estimate.gpu_processes,
-      steps: estimate.steps_per_epoch,
+    const singleUniform = train.length === 1 && (!train[0].repeat_dist || train[0].repeat_dist.length <= 1);
+    const singleRepeats = singleUniform
+      ? (train[0].repeat_dist && train[0].repeat_dist.length === 1 ? train[0].repeat_dist[0][0] : train[0].repeats)
+      : null;
+    const trainExpr = singleUniform
+      ? this._stepEstimateText('stepEstimate.imageExprSingle', undefined, {
+        trainImages: fmt(trainImages),
+        repeats: fmt(singleRepeats),
+      })
+      : this._stepEstimateText('stepEstimate.imageExprMulti', undefined, {
+        trainImages: fmt(trainImages),
+        trainTerms: train.map(subset => this._formatSubsetTerms(subset)).join(' + '),
+      });
+    rows.push({
+      key: 'train',
+      label: this._stepEstimateText('stepEstimate.rowTrainSamples'),
+      expr: trainExpr,
+      op: '=',
+      result: this._stepEstimateText('stepEstimate.samplesValue', undefined, { samples: fmt(trainSamples) }),
+      isTotal: false,
     });
-  },
 
-  stepEstimateTotalFormula() {
-    const estimate = this.stepEstimate;
-    if (!estimate) return '';
-    return this._stepEstimateText(
-      estimate.duration_mode === 'steps' ? 'stepEstimate.maxStepsFormula' : 'stepEstimate.totalFormula', undefined,
-      { steps: estimate.steps_per_epoch, epochs: estimate.epochs, total: estimate.total_steps }
+    const reg = (estimate.subsets || []).filter(subset => subset.is_reg);
+    if (reg.length) {
+      const regImages = reg.reduce((sum, subset) => sum + subset.image_count, 0);
+      const regSamples = reg.reduce((sum, subset) => sum + subset.sample_count, 0);
+      const unused = reg.reduce((sum, subset) => sum + (subset.unused_images || 0), 0);
+      const regTerms = reg.map(subset => this._formatSubsetTerms(subset)).join(' + ');
+      const unusedNote = unused > 0
+        ? this._stepEstimateText('stepEstimate.regUnusedNote', undefined, { unused: fmt(unused) })
+        : '';
+      rows.push({
+        key: 'reg',
+        label: this._stepEstimateText('stepEstimate.rowRegSamples'),
+        expr: this._stepEstimateText('stepEstimate.regExpr', undefined, {
+          regImages: fmt(regImages),
+          regTerms,
+          unusedNote,
+        }),
+        op: '=',
+        result: this._stepEstimateText('stepEstimate.samplesValue', undefined, { samples: fmt(regSamples) }),
+        isTotal: false,
+      });
+    }
+
+    const sampleSubject = this._stepEstimateText(
+      reg.length ? 'stepEstimate.sampleSubjectCombined' : 'stepEstimate.sampleSubject',
+      undefined,
+      { samples: fmt(estimate.repeated_samples) }
     );
+    const isMusubi = estimate.engine_id === 'musubi_tuner';
+    const batchExpr = isMusubi
+      ? this._stepEstimateText('stepEstimate.kreaBatchExpr', undefined, {
+        sampleSubject,
+        batch: fmt(estimate.batch_size),
+      })
+      : estimate.enable_bucket
+        ? this._stepEstimateText('stepEstimate.bucketExpr', undefined, {
+          sampleSubject,
+          buckets: fmt(estimate.bucket_count),
+          batch: fmt(estimate.batch_size),
+        })
+        : this._stepEstimateText('stepEstimate.batchExpr', undefined, {
+          sampleSubject,
+          batch: fmt(estimate.batch_size),
+        });
+    rows.push({
+      key: 'batches',
+      label: this._stepEstimateText('stepEstimate.rowBatchesPerEpoch'),
+      expr: batchExpr,
+      op: isMusubi ? '≈' : '=',
+      result: this._stepEstimateText('stepEstimate.batchesValue', undefined, { batches: fmt(estimate.batches_per_epoch) }),
+      isTotal: false,
+    });
+
+    const gpus = Number(estimate.gpu_processes) || 1;
+    rows.push({
+      key: 'epoch',
+      label: this._stepEstimateText('stepEstimate.rowStepsPerEpoch'),
+      expr: this._stepEstimateText(
+        gpus > 1 ? 'stepEstimate.epochExprMultiGpu' : 'stepEstimate.epochExpr',
+        undefined,
+        {
+          batches: fmt(estimate.batches_per_epoch),
+          gpus: fmt(gpus),
+          accumulation: fmt(estimate.gradient_accumulation_steps),
+        }
+      ),
+      op: '=',
+      result: this._stepEstimateText('stepEstimate.stepsValue', undefined, { steps: fmt(estimate.steps_per_epoch) }),
+      isTotal: false,
+    });
+
+    rows.push({
+      key: 'total',
+      label: this._stepEstimateText('stepEstimate.rowTotalSteps'),
+      expr: estimate.duration_mode === 'steps'
+        ? this._stepEstimateText('stepEstimate.maxStepsExpr', undefined, { epochs: fmt(estimate.epochs) })
+        : this._stepEstimateText('stepEstimate.totalExpr', undefined, {
+          epochs: fmt(estimate.epochs),
+          steps: fmt(estimate.steps_per_epoch),
+        }),
+      op: '=',
+      result: this._stepEstimateText('stepEstimate.stepsValue', undefined, { steps: fmt(estimate.total_steps) }),
+      isTotal: true,
+    });
+
+    return rows;
   },
 
   renderStepEstimatePanel() {
-    return `<div class="step-estimate-panel" :class="{ 'is-loading': stepEstimateLoading, 'is-error': !!stepEstimateError }">
+    return `<div class="step-estimate-panel">
       <div class="step-estimate-head">
         <div class="step-estimate-heading">
-          <span class="step-estimate-label" x-text="t('stepEstimate.label')"></span>
-          <strong class="step-estimate-total" x-show="stepEstimate" x-text="stepEstimateTitle()"></strong>
-          <span class="step-estimate-status" x-show="!stepEstimate && stepEstimateLoading" x-text="t('stepEstimate.calculating')"></span>
-          <span class="step-estimate-status step-estimate-status-error" x-show="!stepEstimate && !stepEstimateLoading" x-text="stepEstimateErrorText()"></span>
+          <div class="step-estimate-primary">
+            <span class="step-estimate-label"><span class="step-estimate-dot" aria-hidden="true"></span><span x-text="stepEstimateHeadingLabel()"></span></span>
+            <strong class="step-estimate-total" x-show="stepEstimate" x-text="stepEstimateTotalText()"></strong>
+            <span class="step-estimate-status" x-show="!stepEstimate && stepEstimateLoading" x-text="t('stepEstimate.calculating')"></span>
+            <span class="step-estimate-status" :class="{ 'step-estimate-status-error': stepEstimateHasWarningError() }" x-show="!stepEstimate && !stepEstimateLoading" x-text="stepEstimateErrorText()"></span>
+          </div>
+          <div class="step-estimate-metrics" x-show="stepEstimate">
+            <span class="step-estimate-metric">
+              <span class="step-estimate-metric-label" x-text="t('stepEstimate.metricStepsPerEpoch')"></span>
+              <span class="step-estimate-metric-value" x-text="stepEstimateStepsPerEpochText()"></span>
+            </span>
+            <span class="step-estimate-metric">
+              <span class="step-estimate-metric-label" x-text="stepEstimateEpochsLabel()"></span>
+              <span class="step-estimate-metric-value" x-text="stepEstimateEpochsText()"></span>
+            </span>
+            <span class="step-estimate-metric" :title="stepEstimateTotalBatchHint()">
+              <span class="step-estimate-metric-label" x-text="t('stepEstimate.metricTotalBatch')"></span>
+              <span class="step-estimate-metric-value" x-text="stepEstimateTotalBatchText()"></span>
+            </span>
+          </div>
         </div>
         <button type="button" class="step-estimate-refresh" @click="refreshStepEstimate()" :disabled="stepEstimateLoading" :title="t('stepEstimate.recalculate')" :aria-label="t('stepEstimate.recalculate')">
           <svg :class="{ spinning: stepEstimateLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 4v5h5M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5"/></svg>
         </button>
       </div>
-      <div class="step-estimate-formula" x-show="stepEstimate">
-        <div class="step-estimate-line"><span class="step-estimate-number">1</span><span x-text="stepEstimateImageFormula()"></span></div>
-        <div class="step-estimate-line" x-show="stepEstimateRegFormula()"><span class="step-estimate-number">2</span><span x-text="stepEstimateRegFormula()"></span></div>
-        <div class="step-estimate-line"><span class="step-estimate-number">3</span><span x-text="stepEstimateBatchFormula()"></span></div>
-        <div class="step-estimate-line"><span class="step-estimate-number">4</span><span x-text="stepEstimateEpochFormula()"></span></div>
-        <div class="step-estimate-line step-estimate-line-total"><span class="step-estimate-number">5</span><span x-text="stepEstimateTotalFormula()"></span></div>
+      <div class="step-estimate-body" x-show="stepEstimate">
+        <table class="step-estimate-table">
+          <tbody>
+            <template x-for="row in stepEstimateRows()" :key="row.key">
+              <tr class="step-estimate-row" :class="{ 'is-total': row.isTotal }">
+                <th scope="row" class="step-estimate-row-label" x-text="row.label"></th>
+                <td class="step-estimate-row-expr" x-text="row.expr"></td>
+                <td class="step-estimate-row-op" x-text="row.op" aria-hidden="true"></td>
+                <td class="step-estimate-row-result" x-text="row.result"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
         <div class="step-estimate-note" x-show="stepEstimate?.engine_id === 'musubi_tuner'" x-text="t('stepEstimate.kreaNote')"></div>
       </div>
     </div>`;
