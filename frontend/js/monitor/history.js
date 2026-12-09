@@ -133,6 +133,15 @@ window.monitorHistoryMixin = {
   },
 
   // ── Run Detail (查看历史训练) ─────────────────────────
+  _runDetailAbort: null,
+
+  _abortRunDetailFetch() {
+    if (this._runDetailAbort) {
+      this._runDetailAbort.abort();
+      this._runDetailAbort = null;
+    }
+  },
+
   async viewRunDetail(runDir, fromRoute = false, tab = 'overview') {
     /** 查看指定历史训练的详情（图表 + 日志 + 配置） */
     if (!fromRoute) {
@@ -140,7 +149,8 @@ window.monitorHistoryMixin = {
       return;
     }
     this._invalidatePreviewRequest();
-    this._runDetailRequestSeq++;
+    const seq = ++this._runDetailRequestSeq;
+    this._abortRunDetailFetch();
     this._logSliceRequestSeq++;
     this._resetLogPage();
     this.logFullQuery = '';
@@ -167,22 +177,35 @@ window.monitorHistoryMixin = {
     document.title = this.pageTitle + ' | lora-scripts-anima';
     // 等待 DOM 就绪后拉取数据
     await this.$nextTick();
+    if (seq !== this._runDetailRequestSeq || this.selectedRunDir !== runDir) return;
     await this._fetchRunDetail(runDir);
   },
 
   async _fetchRunDetail(runDir) {
-    if (this.selectedRunDir !== runDir) return;
+    if (!runDir || this.selectedRunDir !== runDir) return;
     const requestSeq = ++this._runDetailRequestSeq;
+    this._abortRunDetailFetch();
     const previewSnapshotSeq = this._previewSnapshotSeq;
     const isCurrent = () => requestSeq === this._runDetailRequestSeq && this.selectedRunDir === runDir;
+    const hadError = !!this.runDetailError;
+    this.runDetailError = '';
+    this.runDetailLoading = true;
+    if (hadError) this.renderDashboard();
+    const controller = new AbortController();
+    this._runDetailAbort = controller;
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30000);
     try {
       this.startProgress();
       const runDetailUrl = '/api/monitor/run-detail?run_dir=' + encodeURIComponent(runDir);
-      const r = await fetch(window.animaUrl(runDetailUrl));
+      const r = await fetch(window.animaUrl(runDetailUrl), { signal: controller.signal });
+      if (r.ok === false) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       if (!isCurrent()) return;
-      if (j.status === 'success') {
-        this.runDetailLoading = false;
+      if (j.status === 'success' && j.data) {
         this.runDetailData = j.data;
         this._applyOutputCount(runDir, j.data.output_count);
         this.runDetailData.perf_samples = this._mergeMonitorPerfSamples([], this._parseMonitorPerfLogs(j.data.log_lines));
@@ -198,15 +221,22 @@ window.monitorHistoryMixin = {
         this.logFullLoading = false;
         this.logAutoScroll = true;
         this._logAtBottom = true;
-        this.renderDashboard();
       } else {
         this.runDetailError = this.localizeApiError(j, 'monitor.loadRunFailed');
         this.toast(this.runDetailError, 'error', { details: this.apiErrorDetails(j) });
       }
     } catch (e) {
-      if (isCurrent()) this.runDetailError = this.t('monitor.runDetailError');
+      if (!isCurrent()) return;
+      if (!timedOut && (e?.name === 'AbortError' || controller.signal.aborted)) return;
+      this.runDetailError = this.t('monitor.runDetailError');
     } finally {
-      if (isCurrent()) { this.runDetailLoading = false; this.renderDashboard(); this.finishProgress(); }
+      clearTimeout(timeout);
+      if (requestSeq === this._runDetailRequestSeq) this._runDetailAbort = null;
+      if (isCurrent()) {
+        this.runDetailLoading = false;
+        this.finishProgress();
+        this.renderDashboard();
+      }
     }
   },
 
@@ -214,10 +244,13 @@ window.monitorHistoryMixin = {
     /** 清除历史运行详情及其派生缓存，防止返回实时监控后继续显示历史数据。 */
     this._invalidatePreviewRequest();
     this._runDetailRequestSeq++;
+    this._abortRunDetailFetch();
     this._logSliceRequestSeq++;
     this._resetLogPage();
     this.selectedRunDir = null;
     this.runDetailData = null;
+    this.runDetailLoading = false;
+    this.runDetailError = '';
     this.lossDataVersion++;
     this.trainParams = [];
     this.trainParamsVersion++;

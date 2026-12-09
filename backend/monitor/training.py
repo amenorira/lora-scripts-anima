@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
+from weakref import WeakValueDictionary
 
 from backend.constants import OUTPUT_DIR
 from backend.monitor.run_registry import resolve_run_dir_path
@@ -27,19 +28,53 @@ logging.getLogger("tensorboard").setLevel(logging.WARNING)
 # ── TensorBoard Event 缓存 ─────────────────────────────────
 # 缓存 EventAccumulator 实例，按 log_dir 索引
 # 每次请求检查 event file 的时间与大小；新 step 写入后立即 Reload。
+# 锁顺序固定为：entry lock -> _tb_cache_lock（_tb_cache_lock 仅做内存字典操作，从不跨 Reload 持有）。
+class _AccumulatorLock:
+    __slots__ = ("lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+
+
 _tb_cache: dict[str, tuple[float, tuple[str, int, int], str, Any]] = {}
 _tb_cache_lock = threading.Lock()
+_tb_entry_locks: WeakValueDictionary[tuple[str, str], _AccumulatorLock] = WeakValueDictionary()
 # Foreign sample sources retain only their small epoch tables, so several
 # resumed runs do not evict the current run's full step/LR accumulator.
 _tb_epoch_cache: dict[str, tuple] = {}
 
 # Live readers retain file cursors and new points, not the complete scalar history.
 _tb_live_cache: dict[str, tuple] = {}
-_tb_live_lock = threading.Lock()
 # 缓存每个 log_dir 已发现的最新 tfevents 路径与父目录 mtime，避免每秒 rglob 遍历（尤其在 FUSE 网盘上）
 _tb_event_path_cache: dict[str, tuple[float, Path, int]] = {}
 _TB_EVENT_RESCAN_LOCAL = 10.0
 _TB_EVENT_RESCAN_FUSE = 30.0
+
+
+def _get_tb_entry_lock(cache_kind: str, log_dir_str: str) -> _AccumulatorLock:
+    key = (cache_kind, log_dir_str)
+    with _tb_cache_lock:
+        holder = _tb_entry_locks.get(key)
+        if holder is None:
+            holder = _AccumulatorLock()
+            _tb_entry_locks[key] = holder
+        return holder
+
+
+def _store_tb_cache(
+    cache: dict[str, tuple],
+    log_dir_str: str,
+    stamp: tuple[str, int, int],
+    event_dir: str,
+    ea: Any,
+    *,
+    max_entries: int,
+) -> None:
+    with _tb_cache_lock:
+        cache[log_dir_str] = (time.time(), stamp, event_dir, ea)
+        if len(cache) > max_entries:
+            oldest = min((k for k in cache if k != log_dir_str), key=lambda k: cache[k][0])
+            del cache[oldest]
 
 # 监控面板采集的 TensorBoard scalar 标签（全量与增量读取共用）
 _LOSS_TAGS = (
@@ -147,80 +182,86 @@ def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_o
     except Exception:
         return None
 
+    cache_kind = "live" if incremental else "epoch" if epoch_only else "full"
     cache = _tb_live_cache if incremental else _tb_epoch_cache if epoch_only else _tb_cache
+    max_entries = 16 if epoch_only else 3
     log_dir_str = str(log_dir)
-    discovered = _discover_latest_event_file(log_dir)
-    if discovered is None:
+    holder = _get_tb_entry_lock(cache_kind, log_dir_str)
+    with holder.lock:
+        discovered = _discover_latest_event_file(log_dir)
+        if discovered is None:
+            with _tb_cache_lock:
+                cache.pop(log_dir_str, None)
+            return None
+
+        # 使用最新 event file 的所在目录（EventAccumulator 不递归搜索子目录）
+        latest_ef_path, latest_stat = discovered
+        stamp = (str(latest_ef_path), latest_stat.st_mtime_ns, latest_stat.st_size)
+        event_dir = str(latest_ef_path.parent)  # 实际包含 event file 的目录
+        now = time.time()
+
+        cached_ea = None
         with _tb_cache_lock:
-            cache.pop(log_dir_str, None)
-        return None
+            entry = cache.get(log_dir_str)
+            if entry is not None:
+                _, cached_stamp, cached_event_dir, existing_ea = entry
+                if cached_event_dir == event_dir and cached_stamp == stamp:
+                    cache[log_dir_str] = (now, stamp, cached_event_dir, existing_ea)
+                    return existing_ea
+                if cached_event_dir == event_dir:
+                    cached_ea = existing_ea
 
-    # 使用最新 event file 的所在目录（EventAccumulator 不递归搜索子目录）
-    latest_ef_path, latest_stat = discovered
-    stamp = (str(latest_ef_path), latest_stat.st_mtime_ns, latest_stat.st_size)
-    event_dir = str(latest_ef_path.parent)  # 实际包含 event file 的目录
-    now = time.time()
-
-    with _tb_cache_lock:
-        if log_dir_str in cache:
-            _, cached_stamp, cached_event_dir, cached_ea = cache[log_dir_str]
-            if cached_event_dir == event_dir and cached_stamp == stamp:
-                cache[log_dir_str] = (now, stamp, cached_event_dir, cached_ea)
+        if cached_ea is not None:
+            try:
+                cached_ea.Reload()
+                _store_tb_cache(cache, log_dir_str, stamp, event_dir, cached_ea, max_entries=max_entries)
                 return cached_ea
+            except Exception:
+                with _tb_cache_lock:
+                    if cache.get(log_dir_str, (None, None, None, None))[-1] is cached_ea:
+                        cache.pop(log_dir_str, None)
 
-            if cached_event_dir == event_dir:
-                try:
-                    cached_ea.Reload()
-                    cache[log_dir_str] = (now, stamp, event_dir, cached_ea)
-                    return cached_ea
-                except Exception:
-                    cache.pop(log_dir_str, None)
+        # 缓存未命中或日志目录切换：创建新 accumulator
+        try:
+            accumulator_type = event_accumulator.EventAccumulator
+            if incremental:
+                class LiveAccumulator(accumulator_type):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        self.pending = {}
+                        self.last_steps = {}
 
-    # 缓存未命中或日志目录切换：创建新 accumulator
-    try:
-        accumulator_type = event_accumulator.EventAccumulator
-        if incremental:
-            class LiveAccumulator(accumulator_type):
-                def __init__(self, *args, **kwargs):
-                    super().__init__(*args, **kwargs)
-                    self.pending = {}
-                    self.last_steps = {}
+                    def _ProcessScalar(self, tag, wall_time, step, scalar):
+                        if not math.isfinite(scalar):
+                            return
+                        if tag in _STEP_LOSS_TAGS:
+                            # 同一步的修正可能在下一次轮询才写入。
+                            point = {"step": step, "value": scalar}
+                            if tag == "loss/current" and math.isfinite(wall_time):
+                                point["wall_time"] = wall_time
+                            self.pending.setdefault(tag, {})[step] = point
+                        elif (tag in _LOSS_TAGS or _is_lr_tag(tag)) and step > self.last_steps.get(tag, -1):
+                            self.pending.setdefault(tag, {})[step] = {"step": step, "value": scalar}
+                            self.last_steps[tag] = step
 
-                def _ProcessScalar(self, tag, wall_time, step, scalar):
-                    if not math.isfinite(scalar):
-                        return
-                    if tag in _STEP_LOSS_TAGS:
-                        # 同一步的修正可能在下一次轮询才写入。
-                        point = {"step": step, "value": scalar}
-                        if tag == "loss/current" and math.isfinite(wall_time):
-                            point["wall_time"] = wall_time
-                        self.pending.setdefault(tag, {})[step] = point
-                    elif (tag in _LOSS_TAGS or _is_lr_tag(tag)) and step > self.last_steps.get(tag, -1):
-                        self.pending.setdefault(tag, {})[step] = {"step": step, "value": scalar}
-                        self.last_steps[tag] = step
+                accumulator_type = LiveAccumulator
+            elif epoch_only:
+                class EpochAccumulator(accumulator_type):
+                    def _ProcessScalar(self, tag, wall_time, step, scalar):
+                        if _is_epoch_loss_tag(tag):
+                            super()._ProcessScalar(tag, wall_time, step, scalar)
 
-            accumulator_type = LiveAccumulator
-        elif epoch_only:
-            class EpochAccumulator(accumulator_type):
-                def _ProcessScalar(self, tag, wall_time, step, scalar):
-                    if _is_epoch_loss_tag(tag):
-                        super()._ProcessScalar(tag, wall_time, step, scalar)
-
-            accumulator_type = EpochAccumulator
-        ea = accumulator_type(
-            event_dir,
-            size_guidance={event_accumulator.SCALARS: 0},
-        )
-        ea.Reload()
-        with _tb_cache_lock:
-            cache[log_dir_str] = (now, stamp, event_dir, ea)
+                accumulator_type = EpochAccumulator
+            ea = accumulator_type(
+                event_dir,
+                size_guidance={event_accumulator.SCALARS: 0},
+            )
+            ea.Reload()
             # Epoch-only readers are much smaller than complete step histories.
-            if len(cache) > (16 if epoch_only else 3):
-                oldest = min(cache, key=lambda k: cache[k][0])
-                del cache[oldest]
-        return ea
-    except Exception:
-        return None
+            _store_tb_cache(cache, log_dir_str, stamp, event_dir, ea, max_entries=max_entries)
+            return ea
+        except Exception:
+            return None
 
 
 # ── TensorBoard Event 降采样 (LTTB) ────────────────────────
@@ -282,25 +323,32 @@ def read_tensorboard_loss(
     # 扫描 per-run 文件夹下的 log/ 子目录
     log_dirs = _resolve_tb_log_dirs(run_dir)
 
+    cache_kind = "epoch" if epoch_only else "full"
     for log_dir in (log_dirs[:1] if run_dir else log_dirs[:5]):
-        ea = _get_cached_accumulator(log_dir, epoch_only=epoch_only)
-        if ea is None:
-            continue
+        holder = _get_tb_entry_lock(cache_kind, str(log_dir))
+        with holder.lock:
+            ea = _get_cached_accumulator(log_dir, epoch_only=epoch_only)
+            if ea is None:
+                continue
 
-        try:
-            available = ea.Tags().get("scalars", [])
-        except Exception:
-            continue
-
-        scalar_tags = [tag for tag in _LOSS_TAGS if tag in available and (not epoch_only or _is_epoch_loss_tag(tag))]
-        if not epoch_only:
-            scalar_tags.extend(tag for tag in available if _is_lr_tag(tag))
-        series_list = []
-        for tag in scalar_tags:
             try:
-                events = ea.Scalars(tag)
+                available = ea.Tags().get("scalars", [])
             except Exception:
                 continue
+
+            scalar_tags = [tag for tag in _LOSS_TAGS if tag in available and (not epoch_only or _is_epoch_loss_tag(tag))]
+            if not epoch_only:
+                scalar_tags.extend(tag for tag in available if _is_lr_tag(tag))
+
+            tag_events: list[tuple[str, list]] = []
+            for tag in scalar_tags:
+                try:
+                    tag_events.append((tag, list(ea.Scalars(tag))))
+                except Exception:
+                    continue
+
+        series_list = []
+        for tag, events in tag_events:
             # Full step curves use every epoch. Keep the existing cap for raw
             # exports and epoch series, which are returned without downsampling.
             sample_curve = downsample_to >= 3 and not _is_epoch_loss_tag(tag)
@@ -347,15 +395,17 @@ def read_tensorboard_incremental(run_dir: str | None = None) -> dict[str, list[d
     # 扫描 log 目录（复用 read_tensorboard_loss 的路径逻辑）
     log_dirs = _resolve_tb_log_dirs(run_dir)
 
-    with _tb_live_lock:
-        for log_dir in log_dirs[:1]:
+    for log_dir in log_dirs[:1]:
+        holder = _get_tb_entry_lock("live", str(log_dir))
+        with holder.lock:
             ea = _get_cached_accumulator(log_dir, incremental=True)
-            if ea is not None:
-                pending, ea.pending = ea.pending, {}
-                return {
-                    tag: [values[step] for step in sorted(values)]
-                    for tag, values in pending.items()
-                }
+            if ea is None:
+                continue
+            pending, ea.pending = ea.pending, {}
+        return {
+            tag: [values[step] for step in sorted(values)]
+            for tag, values in pending.items()
+        }
     return {}
 
 

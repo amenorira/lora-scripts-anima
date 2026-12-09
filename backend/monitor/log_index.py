@@ -12,7 +12,7 @@ import os
 import threading
 from weakref import WeakValueDictionary
 
-from backend.monitor.log_parser import clean_bytes, record_frames, MAX_SEARCH_MATCHES
+from backend.monitor.log_parser import clean_bytes, record_frame_offsets, MAX_SEARCH_MATCHES
 
 
 @dataclass
@@ -68,13 +68,17 @@ def indexed_slice(path: Path, offset: int, limit: int, query: str, tail: bool, *
                     index.offsets = array("Q")
                     index.generation = next(_generations)
                 handle.seek(start)
-                while handle.tell() < stat.st_size:
-                    position = handle.tell()
+                position = start
+                while position < stat.st_size:
                     raw = handle.readline(stat.st_size - position)
                     if not raw:
                         break
-                    for relative, _ in record_frames(raw):
-                        index.offsets.append(position + relative)
+                    if b"\r" not in raw.removesuffix(b"\n").removesuffix(b"\r"):
+                        index.offsets.append(position)
+                    else:
+                        for relative in record_frame_offsets(raw):
+                            index.offsets.append(position + relative)
+                    position += len(raw)
                 index.stamp = stamp
                 handle.seek(max(0, stat.st_size - 128))
                 index.tail = handle.read(128)
