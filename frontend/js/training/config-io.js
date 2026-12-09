@@ -100,7 +100,8 @@ window.trainingConfigIoMixin = {
       if (importedType === 'krea2-lora') this._syncKrea2CacheDir();
       this._captureProfileDraft(importedType, this.form, defaults);
       this.formDefaults = { ...defaults };
-      this.formHistory = [this.formDefaults];
+      // Edits after an import must undo within that configuration's dataset.
+      this.formHistory = [{ ...this.form }];
       this.formHistoryIdx = 0;
       this.rebuildForm();
       this.updateToml();

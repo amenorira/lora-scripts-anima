@@ -359,3 +359,90 @@ test('quick naming replaces existing names using dataset folders and current par
   stale.stepEstimate = { subsets: [{ name: '10_old_char', image_count: 10, sample_count: 100, is_reg: false }] };
   assert.equal(stale.suggestedOutputName(), '');
 });
+
+test('step estimate rows, total batch size and warning states handle single, reg, multi-GPU, max-steps and Krea modes', () => {
+  const dict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
+  const lookup = key => key.split('.').reduce((node, part) => (node ? node[part] : undefined), dict) || key;
+  const app = application('anima-lora');
+  app.t = lookup;
+  app.locale = 'zh-CN';
+
+  // Empty dataset prompt is neutral; real errors trigger warning state.
+  app._setStepEstimateError('stepEstimate.selectDataset');
+  assert.equal(app.stepEstimateHasWarningError(), false);
+  app._setStepEstimateError('stepEstimate.errors.noValidImageFolder');
+  assert.equal(app.stepEstimateHasWarningError(), true);
+
+  // Single uniform subset + bucketed training.
+  app.stepEstimateError = null;
+  app.stepEstimate = {
+    subsets: [{ name: '12_character', image_count: 17, repeats: 12, sample_count: 204, is_reg: false }],
+    repeated_samples: 204,
+    enable_bucket: true,
+    bucket_count: 15,
+    batch_size: 2,
+    batches_per_epoch: 102,
+    gradient_accumulation_steps: 2,
+    gpu_processes: 1,
+    steps_per_epoch: 51,
+    epochs: 20,
+    total_steps: 1020,
+    duration_mode: 'epochs',
+  };
+  assert.equal(app.stepEstimateTotalText(), '1,020 步');
+  assert.equal(app.stepEstimateTotalBatchText(), '4');
+  assert.equal(app.stepEstimateTotalBatchHint(), '批次大小 2 × 梯度累积 2 = 4');
+  const standardRows = app.stepEstimateRows();
+  assert.deepEqual(Array.from(standardRows, row => row.key), ['train', 'batches', 'epoch', 'total']);
+  assert.equal(standardRows[0].expr, '训练图 17 张 × 重复 12 次');
+  assert.equal(standardRows[1].expr, '204 样本按宽高比分 15 个桶，每桶按批次大小 2 划分（向上取整）');
+  assert.equal(standardRows[1].op, '=');
+  assert.equal(standardRows[3].isTotal, true);
+  assert.equal(standardRows[3].result, '1,020 步');
+
+  // Multi-subset + reg + multi-GPU + max_steps mode.
+  app.stepEstimate = {
+    subsets: [
+      { name: '10_a', image_count: 10, repeats: 10, sample_count: 100, is_reg: false },
+      { name: '5_b', image_count: 20, repeats: 5, sample_count: 100, is_reg: false },
+      { name: '1_reg', image_count: 210, repeats: 1, sample_count: 200, unused_images: 10, is_reg: true },
+    ],
+    repeated_samples: 400,
+    enable_bucket: false,
+    bucket_count: 0,
+    batch_size: 2,
+    batches_per_epoch: 200,
+    gradient_accumulation_steps: 2,
+    gpu_processes: 2,
+    steps_per_epoch: 50,
+    epochs: 24,
+    total_steps: 1200,
+    duration_mode: 'steps',
+  };
+  assert.equal(app.stepEstimateEpochsLabel(), '约合轮数');
+  assert.equal(app.stepEstimateTotalBatchText(), '8（2 张 GPU）');
+  const regRows = app.stepEstimateRows();
+  assert.deepEqual(Array.from(regRows, row => row.key), ['train', 'reg', 'batches', 'epoch', 'total']);
+  assert.match(regRows[1].expr, /另有 10 张未使用/);
+  assert.match(regRows[2].expr, /^合计 400 样本/);
+  assert.match(regRows[3].expr, /÷ 2 张 GPU ÷ 梯度累积 2/);
+  assert.match(regRows[4].expr, /按最大训练步数停止/);
+
+  // Krea 2 uses approximate batch operator.
+  app.stepEstimate = {
+    engine_id: 'musubi_tuner',
+    subsets: [{ name: 'dir_a', image_count: 32, repeats: 6, sample_count: 192, is_reg: false }],
+    repeated_samples: 192,
+    enable_bucket: false,
+    batch_size: 2,
+    batches_per_epoch: 96,
+    gradient_accumulation_steps: 1,
+    gpu_processes: 1,
+    steps_per_epoch: 96,
+    epochs: 10,
+    total_steps: 960,
+    duration_mode: 'epochs',
+  };
+  const kreaRows = app.stepEstimateRows();
+  assert.equal(kreaRows[1].op, '≈');
+});

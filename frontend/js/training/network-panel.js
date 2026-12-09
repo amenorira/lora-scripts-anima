@@ -100,12 +100,27 @@ window.trainingNetworkPanel = {
   _lycorisExclusionPreview() {
     const f = this.form;
     const profile = f.model_train_type || 'anima-lora';
-    if (profile !== 'anima-lora' || f.network_module !== 'lycoris.kohya' ||
-        f.lycoris_preset !== 'attn-mlp' || f.lycoris_anima_sd_default !== true) return '';
-    const field = window.getVisibleSections(profile).flatMap(section => section.fields || [])
-      .find(item => item.key === 'lycoris_anima_sd_default');
-    const patterns = f.lycoris_anima_train_adaln === true ? field?.excludeNamesWithAdaln : field?.excludeNames;
-    return patterns?.length ? 'exclude_name = [' + patterns.map(p => JSON.stringify(p)).join(', ') + ']' : '';
+    if (profile !== 'anima-lora' || f.network_module !== 'lycoris.kohya') return '';
+    const fields = window.getVisibleSections(profile).flatMap(section => section.fields || []);
+    const preset = String(f.lycoris_preset || 'full');
+    const patterns = [];
+    if (preset === 'attn-mlp' && f.lycoris_anima_sd_default === true) {
+      const sdField = fields.find(item => item.key === 'lycoris_anima_sd_default');
+      const base = f.lycoris_anima_train_adaln === true ? sdField?.excludeNamesWithAdaln : sdField?.excludeNames;
+      if (Array.isArray(base)) patterns.push(...base);
+    }
+    if (f.train_mlp === false) {
+      const mlpField = fields.find(item => item.key === 'train_mlp');
+      if (
+        mlpField?.lycorisExcludePattern
+        && Array.isArray(mlpField.lycorisPresets)
+        && mlpField.lycorisPresets.includes(preset)
+        && !patterns.includes(mlpField.lycorisExcludePattern)
+      ) {
+        patterns.push(mlpField.lycorisExcludePattern);
+      }
+    }
+    return patterns.length ? 'exclude_name = [' + patterns.map(p => JSON.stringify(p)).join(', ') + ']' : '';
   },
 
   // LyCORIS preset files are root-level TOML documents (the kohya adapter

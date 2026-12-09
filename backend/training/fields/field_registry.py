@@ -165,6 +165,27 @@ ADALN_INCLUDE_MODULES = (
     "networks.lokr",
 )
 ADALN_INCLUDE_PATTERN = r".*(adaln_modulation_cross_attn|adaln_modulation_mlp|adaln_modulation_self_attn).*"
+MLP_EXCLUDE_MODULES = (
+    "networks.lora_anima",
+    "networks.lora_generic",
+    "networks.loha",
+    "networks.lokr",
+)
+MLP_CONTROL_MODULES = (*MLP_EXCLUDE_MODULES, "lycoris.kohya")
+ANIMA_MLP_EXCLUDE_PATTERN = r"^blocks\.\d+\.mlp\..*"
+MOSS_MLP_EXCLUDE_PATTERN = r"^layers\.\d+\.proj\.ffn_.*"
+MLP_EXCLUDE_PATTERNS = {
+    "anima-lora": ANIMA_MLP_EXCLUDE_PATTERN,
+    "moss-image-lora": MOSS_MLP_EXCLUDE_PATTERN,
+}
+LYCORIS_ANIMA_MLP_EXCLUDE = r"^blocks\.\d+\.mlp(\.|$)"
+LYCORIS_ANIMA_MLP_PRESETS = (
+    "full",
+    "full-lin",
+    "attn-mlp",
+    "unet-only",
+    "unet-transformer-only",
+)
 LYCORIS_ANIMA_BASE_EXCLUDES = (r"^x_embedder\.", r"^t_embedder\.", r"^final_layer\.")
 LYCORIS_ANIMA_DEFAULT_EXCLUDES = (*LYCORIS_ANIMA_BASE_EXCLUDES, r".*_modulation.*")
 
@@ -327,6 +348,9 @@ shared_training_field('network_dropout', default=0, target="toml"),
 # ── 算法开关：network_module（选不同模块后，下列子参数紧随其后展开）──
 {"key": "network_module", "type": "select", "default": "networks.lora", "section": "network", "desc_key": "field.network_module", "target": "toml", "doc_slug": "network-parameters", "doc_anchor": "algorithms", "options": [{"v": "networks.lora_anima", "l": "networks.lora_anima", "dk": "opt.network_module_networks_lora_anima", "group": "anima"}, {"v": "networks.lora", "l": "networks.lora", "dk": "opt.network_module_networks_lora", "group": "sdxl"}, {"v": "networks.loha", "l": "networks.loha", "dk": "opt.network_module_networks_loha"}, {"v": "networks.lokr", "l": "networks.lokr", "dk": "opt.network_module_networks_lokr"}, {"v": "lycoris.kohya", "l": "lycoris.kohya", "dk": "opt.network_module_lycoris_kohya"}]},
     # ── 平级开关（nested: False）：与 network_module 同级渲染，仅显隐与其联动 ──
+    # 主干 Block 的 MLP / FFN 层默认训练；关闭后仅排除主干 Block 内 MLP，
+    # 不影响 AdaLN 调制层、LLM Adapter 或文本编码器。
+    {"key": "train_mlp", "type": "toggle", "default": True, "omit_default": True, "section": "network", "desc_key": "field.train_mlp", "target": "ui", "group": ["anima", "moss_image"], "nested": False, "show_if": show_if_one_of("network_module", MLP_CONTROL_MODULES), "hint_key": "field.train_mlpHint"},
     # AdaLN 调制层（Anima 专属，见上方 ADALN_* 常量注释）。lycoris.kohya 的 Anima
     # 路径未验证，不在支持集合内。
     {"key": "train_adaln", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_adaln", "target": "ui", "group": "anima", "nested": False, "show_if": show_if_one_of("network_module", ADALN_INCLUDE_MODULES), "hint_key": "field.train_adalnHint", "doc_slug": "adaln", "doc_anchor": "overview"},
@@ -939,6 +963,11 @@ def _to_camel(field: dict) -> dict:
             result["argKey"] = arg_name
             result["optimizerDefaults"] = OPTIMIZER_ARGUMENT_DEFAULTS.get(field["key"], {})
     key = field.get("key")
+    if key == "train_mlp":
+        result["excludePatternByProfile"] = dict(MLP_EXCLUDE_PATTERNS)
+        result["excludeModules"] = list(MLP_EXCLUDE_MODULES)
+        result["lycorisExcludePattern"] = LYCORIS_ANIMA_MLP_EXCLUDE
+        result["lycorisPresets"] = list(LYCORIS_ANIMA_MLP_PRESETS)
     if key == "train_adaln":
         result["includePattern"] = ADALN_INCLUDE_PATTERN
     if key == "lycoris_anima_sd_default":

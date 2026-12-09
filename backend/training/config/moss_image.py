@@ -177,14 +177,14 @@ def validate_captions(config: dict[str, Any]) -> list[str]:
     from backend.training.datasets.sd_dataset_config import build_sd_scripts_dataset_config
     from backend.training.datasets.step_estimator import _sd_dataset_helpers
 
-    _, glob_images, _ = _sd_dataset_helpers()
+    _, scan_images, _ = _sd_dataset_helpers()
     from library.dataset import split_caption_candidates
     from library.dreambooth_dataset import read_caption
 
     separator = str(config.get("multiline_caption_separator", "---===---"))
     errors = []
     for subset in build_sd_scripts_dataset_config(config, {})["datasets"][0]["subsets"]:
-        for image in glob_images(subset["image_dir"], "*"):
+        for image in scan_images(subset["image_dir"]):
             try:
                 caption = read_caption(str(image), str(config.get("caption_extension") or ".txt"), False, True)
                 if caption is None:

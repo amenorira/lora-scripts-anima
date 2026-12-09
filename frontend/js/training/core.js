@@ -263,6 +263,7 @@ window.trainingCoreMixin = {
     this._persistProfileFieldSources(route);
     this._persistActiveTrainingForm(route);
 
+    this._saveTrainingScrollPosition?.(route);
     this._cancelTrainingPreflight();
     this.stopSectionScroll();
   },
@@ -517,6 +518,7 @@ window.trainingCoreMixin = {
     if (typeof this.tritonRefresh === 'function') this.tritonRefresh(true).catch(() => {});
 
     this.scheduleStepEstimate();
+    this._restoreTrainingScrollPosition?.(r, trainType);
   },
 
   _mutateTrainingPanels(callback) {
@@ -668,16 +670,18 @@ window.trainingCoreMixin = {
     return toggleKey ? [key, toggleKey] : [key];
   },
 
-  _takeTrainingUndo(readValue, replaceValue) {
+  _takeTrainingUndo(readValue, replaceValue, inScope = () => true) {
     const current = JSON.stringify(readValue(this.form));
     for (let i = this.formHistoryIdx - 1; i >= 0; i--) {
-      const value = readValue(this.formHistory[i]);
+      const snapshot = this.formHistory[i];
+      if (!inScope(snapshot)) continue;
+      const value = readValue(snapshot);
       if (JSON.stringify(value) === current) continue;
       // Consume only this control's changes. Other controls keep their history,
       // and new edits can still append to the current end of the shared list.
       this.formHistory = this.formHistory.map((entry, index) =>
-        index > i ? replaceValue(entry, value) : entry);
-      return { value };
+        index > i && inScope(entry) ? replaceValue(entry, value, snapshot) : entry);
+      return { value, snapshot };
     }
     return null;
   },
@@ -688,7 +692,11 @@ window.trainingCoreMixin = {
     // A toggled input is one control: restore its text and enabled state together.
     const previous = this._takeTrainingUndo(
       state => Object.fromEntries(keys.filter(fieldKey => fieldKey in state).map(fieldKey => [fieldKey, state[fieldKey]])),
-      (state, value) => ({ ...state, ...value }),
+      // Offsets belong to the restored directory, including in rewritten history.
+      (state, value, snapshot) => ({ ...state, ...value,
+        ...(key === 'train_data_dir' && 'subset_timestep_offsets' in state
+          ? { subset_timestep_offsets: { ...snapshot.subset_timestep_offsets } } : {}),
+      }),
     );
     // No earlier change remains for this control.
     if (!previous) return;
@@ -701,6 +709,11 @@ window.trainingCoreMixin = {
         this._setFieldSource(fieldKey, 'user');
       }
     });
+    if (key === 'train_data_dir') {
+      this._syncKrea2CacheDir();
+      this.resetDatasetRepeatDrafts?.();
+      this._changeSubsetTimestepDataset(previous.snapshot.subset_timestep_offsets);
+    }
     this._persistProfileFieldSources();
     this.updateToml();
     this._refreshTrainingFieldPreviews(key);

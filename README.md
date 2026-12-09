@@ -4,7 +4,7 @@
 
 _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工具_
 
-一站式覆盖基础模型下载、自动打标、AI 标注、标签批量编辑、正则图生成、参数预览与实时训练监控。
+一站式覆盖基础模型下载、自动打标、AI 标注、标签批量编辑、正则图生成、LoRA Rank 调整、参数预览与实时训练监控。
 
 </div>
 
@@ -74,16 +74,17 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工具_
 - **模型库**：按主模型、文本编码器、VAE、预览加速 LoRA 分组核对本地文件，一键断点下载 Anima、Krea 2、MOSS-Image 所需权重至 `models/`。
 - **数据下载**：离线下载并更新 **Danbooru 中文词典**，供标签编辑器检索与悬浮查看释义。
 
-### 2. 数据集打标、清洗与正则图（侧栏「工具」）
+### 2. 数据集打标、清洗、正则图与 LoRA 调整（侧栏「工具」）
 - **Tagger 打标器**：集成 WD EVA02-Large、WD ViT-Large、CL Tagger、Camie Tagger 与 [PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0)（本地 PyTorch 推理，支持画风分类，首次下载约 1.95 GB），支持单图检查、分类阈值调节与批量写入。
 - **AI 标注**：独立工作区，对接兼容 OpenAI（Chat Completions / Responses）或 Anthropic Messages 协议的视觉模型接口，支持长/中/短多档位描述生成与未完成项补跑。
 - **标签编辑器**：支持标签块与文本双视图、批量查找替换、增删去重、排序清理与版本历史还原，内置离线中文词典搜索与悬浮释义卡。
 - **正则图生成**：按提示词在本地批量采样生成正则化图片，支持中断续生、失败项重试与单图重新生成。
+- **LoRA Rank 调整**：支持 `.safetensors`、`.pt`、`.pth`、`.ckpt` 的固定 Rank（降秩或补零升秩）与动态 Rank（按 Frobenius 保留率、奇异值累计或比值）调整及精度转换，提供逐层奇异值分析、目标文件大小反推与交互式分布图表。
 
 ### 3. 训练配置、适配器与优化器（侧栏「LoRA 训练」）
 - **表单与配置导入导出**：按分组配置参数，实时计算每轮样本与总步数并预览训练 TOML；支持导出当前 YAML 配置，或导入 YAML 与旧版扁平 TOML（自动忽略不支持的字段并提示）；可在 **训练记录** 回看历史运行与产物。
 - **LyCORIS 适配器弹窗**：支持 LoCon / LoHa / LoKr，按算法动态展示专属参数，可选内核后端（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA 及按模块筛选训练目标（如注意力、MLP、AdaLN）。
-- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、CAME、Adan、Lion、AdEMAMix、Prodigy、ProdigyPlusScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP，以及内置的 LoRA-RITE、Automagic3 / Automagic4、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，根据 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认学习率 `1.0`，Anima / MOSS-Image 默认 `0.1`，`constant` 调度，`max_grad_norm=0`），切换优化器时自动填入对应起始值并提示约束。
+- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP，以及内置的 LoRA-RITE、Automagic3 / Automagic4、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，根据 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认学习率 `1.0`，Anima / MOSS-Image 默认 `0.1`，`constant` 调度，`max_grad_norm=0`），切换优化器时自动填入对应起始值并提示约束。
 - **[4 项训练前预览](#pre-training-previews)**：开训前即可直观核对数据集分桶裁剪、时间步分布、学习率曲线及矩阵结构与预计权重体积。
 
 ### 4. 实时监控、运行控制与诊断（侧栏「训练监控」）
@@ -175,7 +176,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工具_
 
 可在启动脚本后附加参数，例如 `.\start.bat --listen` 或 `bash start.sh --port 12345`。
 
-需要为局域网访问设置密码时，用 `.\start.bat --listen --auth "用户名:密码"` 启动，打开面板后按浏览器提示登录。单独使用 `--listen` 时，能连接此端口的设备均可操作训练面板。命令行中的密码可能出现在终端历史和进程列表中。通过不受信任的网络访问时，请使用 HTTPS 反向代理或 SSH 隧道加密连接。
+需要为局域网访问设置密码时，用 `.\start.bat --listen --auth "用户名:密码"` 启动（或通过 `--auth-file` 凭据文件 / `ANIMA_AUTH` 环境变量传入，避免密码出现在终端历史和进程列表中），打开面板后按浏览器提示登录。单独使用 `--listen` 时，能连接此端口的设备均可操作训练面板。通过不受信任的网络访问时，请使用 HTTPS 反向代理或 SSH 隧道加密连接。
 
 <details>
 <summary>查看全部启动参数</summary>
@@ -183,15 +184,23 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工具_
 | 参数名称 | 适用范围 | 类型 | 默认值 | 说明 |
 |---------|----------|------|--------|------|
 | `--host` | 后端服务 | str | `"127.0.0.1"` | Web 服务监听主机名 |
-| `--port` | 后端服务 | int | `12333` | Web 服务监听端口（占用时回退至 `30000–30020`） |
+| `--port` | 后端服务 | int | `12333` | Web 服务监听端口（未显式指定且占用时回退至 `30000–30020`；显式指定时启用严格端口） |
+| `--strict-port` | 后端服务 | bool | `false` | 目标端口被占用时直接报错退出，不自动回退 |
 | `--listen` | 后端服务 | bool | `false` | 监听 `0.0.0.0`，允许局域网或外部访问 |
 | `--auth` | 后端服务 | str | 未启用 | 为面板、API、WebSocket 和 TensorBoard 代理启用 HTTP Basic 认证。格式为 `用户名:密码`，适用于所有监听地址 |
+| `--auth-file` | 后端服务 | str | 未启用 | 从文件首行读取 `用户名:密码` 作为 HTTP Basic 认证凭据 |
+| `--data-dir` | 后端服务 | str | 项目根目录 | 指定 `models`、`train`、`output`、`config`、`logs` 的外部数据根目录（也可用环境变量 `ANIMA_DATA_DIR`） |
+| `--root-path` | 后端服务 | str | 空 | 反向代理子路径前缀，如 `/proxy/12333`（也可用环境变量 `ANIMA_ROOT_PATH`） |
+| `--forwarded-allow-ips` | 后端服务 | str | `"127.0.0.1"` | 信任 `X-Forwarded-*` 请求头的代理 IP（也可用环境变量 `ANIMA_FORWARDED_ALLOW_IPS`） |
 | `--skip-prepare-environment` | 后端服务 | bool | `false` | 跳过启动时的运行环境依赖检查与修复 |
 | `--skip-prepare-onnxruntime` | 后端服务 | bool | `false` | 仅跳过 `onnxruntime-gpu` 的安装检查 |
 | `--disable-tensorboard` | 后端服务 | bool | `false` | 不随 GUI 启动内置 TensorBoard |
 | `--tensorboard-port` | 后端服务 | int | `0` | 内部 TensorBoard 端口，`0` 为自动分配（通过 `/tensorboard/` 访问） |
 | `--dev` | 后端服务 | bool | `false` | 开发者模式（启用 CORS 与热重载） |
 | `--quiet` / `-q` | 启动脚本 | bool | `false` | 免交互自动创建 `venv` 并安装依赖；默认跳过可选的 Git 修复提示 |
+| `--venv` | Linux 启动器 | str | `./venv` | 指定虚拟环境目录路径（也可用环境变量 `ANIMA_VENV_DIR`） |
+| `--use-system-python` | Linux 启动器 | bool | `false` | 直接复用系统 Python 3.12 而不创建/使用项目 `venv`（也可用 `ANIMA_USE_SYSTEM_PYTHON=1`） |
+| `--skip-runtime-sync` | Linux 启动器 | bool | `false` | 跳过启动前对运行时依赖的同步检查（也可用 `ANIMA_SKIP_RUNTIME_SYNC=1`） |
 | `--setup-git` | Windows 启动器 | bool | `false` | 非交互执行推荐的 Git 安装与 ZIP 仓库初始化 |
 | `--skip-git-setup` | Windows 启动器 | bool | `false` | 本次启动跳过 Git 安装与仓库初始化提示 |
 
@@ -228,9 +237,10 @@ lora-scripts-anima/
 │   ├── tageditor/              ← 标签编辑器后端
 │   ├── tagger/                 ← 自动打标（WD / CL / Camie / PixAI）与 AI 标注接口
 │   ├── regularization/         ← 正则图生成、采样与任务恢复
+│   ├── lora_resize/            ← LoRA Rank 调整与逐层奇异值分析
 │   └── gui.py                  ← GUI 服务入口（由启动脚本调用）
 ├── frontend/                   ← Alpine.js SPA 前端
-│   ├── js/                     ← 按模块组织的脚本（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared）
+│   ├── js/                     ← 按模块组织的脚本（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← 按需加载的工作区 HTML 模板
 │   ├── tensorboard/            ← TensorBoard 启动、主题与时间步图表
 │   └── css/ · i18n/ · assets/   ← 样式、三语词条与静态资源

@@ -529,6 +529,7 @@ window.trainingFieldRelations = {
     if (key === 'train_data_dir') {
       this._syncKrea2CacheDir();
       if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
+      if (String(oldVal || '').trim() !== String(value || '').trim()) this._changeSubsetTimestepDataset();
     }
     if (key === 'dit') this.scheduleKreaDitFormatCheck();
     if (key === 'optimizer_type' || key === 'gradient_accumulation_steps' ||
@@ -537,7 +538,7 @@ window.trainingFieldRelations = {
     }
     const fusedInputs = ['automagic_fused', 'gradient_accumulation_steps', 'max_grad_norm', 'mixed_precision', 'gpu_ids'];
     if (fusedInputs.includes(key)) this._enforceAutomagicFusedUiConstraints();
-    if (key === 'output_dir' || key === 'output_name' || key === 'resume') {
+    if (key === 'output_dir') {
       this.scheduleOutputPathInfo();
     }
     if (this._allShowIfKeys().indexOf(key) !== -1) this.showConditionalFields(key);

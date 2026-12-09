@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import sys
 from collections import Counter
 from functools import lru_cache
@@ -28,9 +29,17 @@ def _sd_dataset_helpers():
     if sd_scripts_path not in sys.path:
         sys.path.insert(0, sd_scripts_path)
 
-    from library.dataset import BaseDataset, BucketManager, glob_images
+    from library.dataset import IMAGE_EXTENSIONS, BaseDataset, BucketManager
 
-    return BucketManager, glob_images, BaseDataset.get_image_size
+    suffixes = tuple(os.path.normcase(ext) for ext in IMAGE_EXTENSIONS)
+
+    def scan_images(directory):
+        # Match glob_images("*") ordering and dotfile rules in one directory pass.
+        with os.scandir(directory) as entries:
+            return sorted(e.path for e in entries if not e.name.startswith(".")
+                          and os.path.normcase(e.name).endswith(suffixes) and e.is_file())
+
+    return BucketManager, scan_images, BaseDataset.get_image_size
 
 
 def warm_up() -> None:
@@ -149,8 +158,9 @@ def _read_image_size(image_path: str) -> tuple[int, int]:
     return _cached_image_size(image_path, stat.st_size, stat.st_mtime_ns)
 
 
-def _registered_dataset_subsets(config: dict[str, Any], glob_images) -> list[dict[str, Any]]:
+def _registered_dataset_subsets(config: dict[str, Any]) -> list[dict[str, Any]]:
     """Shared discovery and actual DreamBooth regularization registration counts."""
+    _, scan_images, _ = _sd_dataset_helpers()
     discovered = _dreambooth_subsets(str(config["train_data_dir"]), is_reg=False)
     if config.get("enable_reg_data", True) and config.get("reg_data_dir"):
         discovered += _dreambooth_subsets(str(config["reg_data_dir"]), is_reg=True)
@@ -162,7 +172,7 @@ def _registered_dataset_subsets(config: dict[str, Any], glob_images) -> list[dic
         if image_dir in seen:
             continue
         repeats = subset["num_repeats"]
-        image_paths = glob_images(image_dir, "*")
+        image_paths = scan_images(image_dir)
         if not image_paths:
             continue
         seen.add(image_dir)
@@ -249,7 +259,7 @@ def _sd_bucket_manager(config: dict[str, Any], resolution: tuple[int, int]):
     return manager
 
 
-def estimate_training_steps(config: dict[str, Any]) -> dict[str, Any]:
+def estimate_training_steps(config: dict[str, Any], *, subsets: list[dict] | None = None) -> dict[str, Any]:
     """Return an exact pre-training step estimate for the current DreamBooth directory UI."""
     if not isinstance(config, dict):
         raise StepEstimateError(
@@ -287,9 +297,9 @@ def estimate_training_steps(config: dict[str, Any]) -> dict[str, Any]:
             path=str(train_data_dir),
         )
 
-    _, glob_images, _ = _sd_dataset_helpers()
-    subsets = _registered_dataset_subsets(config, glob_images)
-    if not subsets:
+    if subsets is None:
+        subsets = _registered_dataset_subsets(config)
+    if not any(not s["is_reg"] for s in subsets):
         raise StepEstimateError(
             "No valid image folder found (example: 5_character) / 未找到有效图片目录（例如 5_character）",
             code="noValidImageFolder",

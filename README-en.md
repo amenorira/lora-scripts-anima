@@ -4,7 +4,7 @@
 
 _A local LoRA training suite for Anima, SDXL, MOSS-Image, and Krea 2_
 
-Download base models, auto-tag images, generate AI captions and regularization images, edit tags in bulk, preview training schedules, and monitor runs in real time.
+Download base models, auto-tag images, generate AI captions and regularization images, edit tags in bulk, resize and analyze LoRAs, preview training schedules, and monitor runs in real time.
 
 </div>
 
@@ -74,16 +74,17 @@ On first launch, the launcher prompts to create the `venv` virtual environment a
 - **Models**: Verify required base models, text encoders, VAEs, and preview LoRAs by group, and download missing files into `models/` with resume support.
 - **Downloads**: Download and update the offline **Danbooru Chinese dictionary** for tag search and hover definitions in the Tag Editor.
 
-### 2. Dataset tagging, captioning, and regularization (Sidebar: **Tools**)
+### 2. Dataset tagging, captioning, regularization, and LoRA resize (Sidebar: **Tools**)
 - **Tagger**: Local auto-tagging with WD EVA02-Large, WD ViT-Large, CL Tagger, Camie Tagger, and [PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0) (local PyTorch inference with style tags; ~1.95 GB download on first use), featuring single-image inspection, category thresholds, and batch output.
 - **AI Annotation**: Dedicated workspace connecting to any vision API compatible with OpenAI (Chat Completions / Responses) or Anthropic Messages protocols, with multi-length caption presets and resume support for unfinished images.
 - **Tag Editor**: Chip and plain-text views, batch find-and-replace, deduplication, sorting, cleanup, edit-history restore, and offline dictionary search with hover cards.
 - **Regularization Images**: Batch-generate regularization images locally from prompts, with run resume, failed-item retry, and single-image regeneration.
+- **LoRA Resize**: Resize and convert `.safetensors`, `.pt`, `.pth`, and `.ckpt` LoRAs with fixed rank (down-rank or zero-padded up-rank) or dynamic per-layer rank (Frobenius energy, cumulative singular value, or ratio), complete with cached SVD analysis, target file-size inversion, and interactive charts.
 
 ### 3. Training configuration, adapters, and optimizers (Sidebar: **LoRA Training**)
 - **Configuration and import/export**: Edit grouped parameters while viewing live step calculations and generated TOML; export YAML presets, import YAML or legacy flat TOML files (with notices for ignored fields), and inspect past runs under **Training Records**.
 - **LyCORIS adapter modal**: Configure LoCon / LoHa / LoKr with algorithm-specific fields, selectable kernel backends (`auto` / `Triton` / `TileLang` / `compile` / `Torch`), LoRA+, DoRA, and module-level target filtering (such as attention, MLP, and AdaLN).
-- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, CAME, Adan, Lion, AdEMAMix, Prodigy, ProdigyPlusScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, plus bundled LoRA-RITE, Automagic3 / Automagic4, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image with `constant` scheduler and `max_grad_norm=0`), each with curated starting values and constraint hints.
+- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, plus bundled LoRA-RITE, Automagic3 / Automagic4, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image with `constant` scheduler and `max_grad_norm=0`), each with curated starting values and constraint hints.
 - **[Four pre-training previews](#pre-training-previews)**: Inspect dataset bucket crops, timestep distributions, learning-rate curves, and matrix shapes with estimated file size before starting a run.
 
 ### 4. Real-time monitoring, run controls, and diagnostics (Sidebar: **Monitor**)
@@ -175,7 +176,7 @@ If loading preview images over a remote link delays real-time status updates, en
 
 Pass arguments to the launch script as needed, for example `.\start.bat --listen` or `bash start.sh --port 12345`.
 
-To require a password on the LAN, start with `.\start.bat --listen --auth "username:password"` and sign in at the browser prompt. With `--listen` alone, anyone who can reach the port can control the trainer. The password may appear in shell history and process listings. On untrusted networks, encrypt the connection with an HTTPS reverse proxy or SSH tunnel.
+To require a password on the LAN, start with `.\start.bat --listen --auth "username:password"` (or pass credentials via `--auth-file` / the `ANIMA_AUTH` environment variable to keep them out of shell history and process listings) and sign in at the browser prompt. With `--listen` alone, anyone who can reach the port can control the trainer. On untrusted networks, encrypt the connection with an HTTPS reverse proxy or SSH tunnel.
 
 <details>
 <summary>View all launch arguments</summary>
@@ -183,15 +184,23 @@ To require a password on the LAN, start with `.\start.bat --listen --auth "usern
 | Argument | Scope | Type | Default | Description |
 |----------|-------|------|---------|-------------|
 | `--host` | Backend server | str | `"127.0.0.1"` | Server listen hostname |
-| `--port` | Backend server | int | `12333` | Server listen port (falls back to `30000–30020` if occupied) |
+| `--port` | Backend server | int | `12333` | Server listen port (falls back to `30000–30020` when omitted; passing `--port` enables strict port mode) |
+| `--strict-port` | Backend server | bool | `false` | Exit with an error instead of falling back if the requested port is occupied |
 | `--listen` | Backend server | bool | `false` | Listen on `0.0.0.0` for LAN or external access |
 | `--auth` | Backend server | str | Off | Require HTTP Basic authentication for the UI, API, WebSocket, and TensorBoard proxy on any bind address. Format: `username:password` |
+| `--auth-file` | Backend server | str | Off | Read `username:password` from the first non-empty line of a file for HTTP Basic authentication |
+| `--data-dir` | Backend server | str | Project root | External base directory for `models`, `train`, `output`, `config`, and `logs` (env: `ANIMA_DATA_DIR`) |
+| `--root-path` | Backend server | str | Empty | Reverse proxy mount path prefix, such as `/proxy/12333` (env: `ANIMA_ROOT_PATH`) |
+| `--forwarded-allow-ips` | Backend server | str | `"127.0.0.1"` | Trusted proxy IPs for `X-Forwarded-*` headers (env: `ANIMA_FORWARDED_ALLOW_IPS`) |
 | `--skip-prepare-environment` | Backend server | bool | `false` | Skip dependency check and repair at startup |
 | `--skip-prepare-onnxruntime` | Backend server | bool | `false` | Skip the `onnxruntime-gpu` check only |
 | `--disable-tensorboard` | Backend server | bool | `false` | Do not launch the bundled TensorBoard |
 | `--tensorboard-port` | Backend server | int | `0` | Internal TensorBoard port; `0` picks a free port automatically (accessed via `/tensorboard/`) |
 | `--dev` | Backend server | bool | `false` | Developer mode (enables CORS and auto-reload) |
 | `--quiet` / `-q` | Launcher script | bool | `false` | Create `venv` and install dependencies unattended; skips optional Git setup prompts |
+| `--venv` | Linux launcher | str | `./venv` | Custom virtual environment directory path (env: `ANIMA_VENV_DIR`) |
+| `--use-system-python` | Linux launcher | bool | `false` | Reuse the system Python 3.12 instead of creating/using `venv` (env: `ANIMA_USE_SYSTEM_PYTHON=1`) |
+| `--skip-runtime-sync` | Linux launcher | bool | `false` | Skip runtime dependency synchronization before launch (env: `ANIMA_SKIP_RUNTIME_SYNC=1`) |
 | `--setup-git` | Windows launcher | bool | `false` | Perform the recommended Git install and ZIP repository setup non-interactively |
 | `--skip-git-setup` | Windows launcher | bool | `false` | Suppress Git installation and repository setup prompts for this launch |
 
@@ -228,9 +237,10 @@ lora-scripts-anima/
 │   ├── tageditor/              ← Tag Editor backend
 │   ├── tagger/                 ← Local taggers (WD / CL / Camie / PixAI) and AI captioning endpoints
 │   ├── regularization/         ← Regularization image generation, sampling, and recovery
+│   ├── lora_resize/            ← LoRA rank resizing and per-layer SVD analysis
 │   └── gui.py                  ← Internal GUI server entry (invoked by launch scripts)
 ├── frontend/                   ← Alpine.js SPA frontend
-│   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared)
+│   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared)
 │   ├── templates/              ← On-demand workspace HTML templates
 │   ├── tensorboard/            ← TensorBoard bootstrap, themes, and timestep charts
 │   └── css/ · i18n/ · assets/   ← Stylesheets, trilingual locale bundles, and static assets

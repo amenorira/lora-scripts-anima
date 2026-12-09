@@ -4,6 +4,28 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1209.502aa - 2026-12-09
+
+This release adds the **Train MLP Layers (`train_mlp`)** toggle, redesigns the **Training Step Calculation** panel, restores **Training page scroll position on refresh**, and improves **disk-cache conflict and regularization preflight checks**, **per-dataset timestep offset isolation**, and UI stability.
+
+### Features & Training Scope
+
+- **Added Train MLP Layers (`train_mlp`):** Enabled by default for Anima native networks, Anima LyCORIS built-in presets, and MOSS-Image native networks. Disabling it excludes only backbone block MLP/FFN layers (preserving AdaLN, LLM Adapter, and text encoders) to cut file size and reduce style overfitting—suited for composition, concept, or style-agnostic character runs—with live updates to structure preview, estimated size, and TOML output.
+- **Remember Training page scroll position:** Saves scroll offset and visible section anchor per route and training type in browser `sessionStorage` (no local files written) and restores position automatically once the form finishes rendering after refresh.
+
+### UI & Workflow
+
+- **Redesigned Training Step Calculation panel:** Summarizes total steps, steps per epoch, epochs, and total batch size in the header, followed by an always-expanded aligned formula table (noting per-bucket ceiling division and concise single-subset wording) and neutral styling when no dataset is selected.
+- **Stabilized output directory space hint:** Queries free disk space only when `output_dir` changes (not on `output_name` or `resume` edits), keeping a fixed placeholder updated in place to avoid layout shifts.
+
+### Preflight & Fixes
+
+- **Cache conflict and regularization preflight:** Detects per-subset disk-cache filename collisions (e.g., same stem with different extensions) before training when latent or text-encoder disk caching is enabled and reports both paths; validates regularization datasets against registered images (catching empty subfolders or duplicate dataset paths) and ignores stale paths when disabled; scans subset folders in a single pass.
+- **Isolated subset timestep offsets per dataset:** Scopes and restores offsets and input drafts per dataset across dataset switches, config imports, training-type changes, and folder undo so stale async scans cannot overwrite the active dataset.
+- **Tagging, CLI, and docs fixes:** Skips writing captions when the local tagger returns zero tags to preserve existing captions and raw scores; preserves the last folder when canceling file/directory dialogs; fixed manifest unpacking in `tools/download_anima_model.py`; and updated the trilingual READMEs with the LoRA Resize workspace, current optimizers, and launcher flags.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1204.79549...v26.1209.502aa)
+
 ## v26.1204.79549 - 2026-12-04
 
 This release introduces the **LoRA Resize workspace** with interactive SVD analysis and target-size solving, upgrades the **Dataset Repeats and Subset Timestep Offset panels** with one-click sample balancing and unapplied-change prompts, and polishes **sidebar transitions, navigation marquee scrolling**, and task reliability.

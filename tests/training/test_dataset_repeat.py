@@ -10,7 +10,7 @@ from backend.server.routes import training as training_routes
 from backend.training.datasets.krea2_dataset import image_files
 from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
 from backend.training.execution.sd_scripts_preflight import check_input_files
-from backend.utils import train_utils
+from backend.training.datasets.step_estimator import _registered_dataset_subsets
 from backend.training.datasets.dataset_repeat import (
     DatasetRepeatError,
     apply_subset_repeats,
@@ -40,7 +40,8 @@ class ApplySubsetRepeatsTests(unittest.TestCase):
 
     def test_zero_repeat_is_skipped_for_discovery_preflight_and_rename(self):
         self._subset("0_disabled")
-        self.assertIsNone(train_utils.training_image_count(str(self.train)))
+        config = {"train_data_dir": str(self.train)}
+        self.assertEqual(_registered_dataset_subsets(config), [])
         self.assertEqual(_dreambooth_subsets(str(self.train), is_reg=False), [])
         with self.assertRaises(DatasetRepeatError) as ctx:
             apply_subset_repeats(self.train, [{"name": "0_disabled", "repeats": 1}])
@@ -50,7 +51,7 @@ class ApplySubsetRepeatsTests(unittest.TestCase):
         self._subset("backup")
         (subset_dir / "nested").mkdir()
         (subset_dir / "nested" / "a.png").touch()
-        self.assertEqual(train_utils.training_image_count(str(self.train)), 1)
+        self.assertEqual(_registered_dataset_subsets(config)[0]["image_count"], 1)
         subset, = _dreambooth_subsets(str(self.train), is_reg=False)
         self.assertEqual((subset["num_repeats"], subset["class_tokens"]), (2, "my_subject"))
         reg = self.root / "reg"
@@ -59,18 +60,15 @@ class ApplySubsetRepeatsTests(unittest.TestCase):
             {"train_data_dir": str(self.train), "reg_data_dir": str(reg)}, "sdxl-lora"))
         self.assertEqual(error["data"]["errorCode"], "regDataDirNoSubfolders")
 
-    def test_image_count_respects_optional_training_codecs(self):
+    def test_krea_image_files_respect_optional_training_codecs(self):
         subset = self.train / "1_test"
         subset.mkdir()
         for ext in ("BMP", "avif", "jxl", "tiff"):
             (subset / f"image.{ext}").touch()
         (subset / "image.txt").touch()
         with patch("backend.utils.image_formats.find_spec", return_value=None):
-            self.assertEqual(train_utils.training_image_count(str(self.train)), 1)
             self.assertEqual({p.suffix for p in image_files(subset)}, {".BMP", ".avif"})
         with patch("backend.utils.image_formats.find_spec", return_value=object()):
-            self.assertEqual(train_utils.training_image_count(str(self.train)), 3)
-            self.assertEqual(train_utils.training_image_count(str(self.train), limit=2), 2)
             self.assertEqual({p.suffix for p in image_files(subset)}, {".BMP", ".avif", ".jxl"})
 
     def test_validation_failure_leaves_every_folder_untouched(self):

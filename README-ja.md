@@ -4,7 +4,7 @@
 
 _Anima・SDXL・MOSS-Image・Krea 2 に対応したローカル LoRA 学習ツール_
 
-ベースモデルのダウンロード、自動タグ付け、AI キャプション、タグ一括編集、正則化画像の生成、事前プレビュー、リアルタイム監視をひとつの画面で行えます。
+ベースモデルのダウンロード、自動タグ付け、AI キャプション、タグ一括編集、正則化画像の生成、LoRA ランク調整、事前プレビュー、リアルタイム監視をひとつの画面で行えます。
 
 </div>
 
@@ -74,16 +74,17 @@ _Anima・SDXL・MOSS-Image・Krea 2 に対応したローカル LoRA 学習ツ�
 - **モデル**：メインモデル、テキストエンコーダ、VAE、プレビュー用 LoRA の配置状況をグループごとに確認し、不足ファイルを `models/` へ直接ダウンロードできます。
 - **ダウンロード**：オフライン利用可能な **Danbooru 中国語辞書** を取得・更新し、タグ編集での検索とホバー解説に利用できます。
 
-### 2. データセット作成・タグ整理・正則化（サイドバー「ツール」）
+### 2. データセット作成・タグ整理・正則化・LoRA 調整（サイドバー「ツール」）
 - **Tagger**：WD EVA02-Large、WD ViT-Large、CL Tagger、Camie Tagger、[PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0)（ローカル PyTorch 推論・スタイルタグ対応、初回のみ約 1.95 GB を取得）を統合し、1 枚単位の確認、カテゴリ別のしきい値調整、一括出力を行えます。
 - **AI キャプション**：独立したワークスペースから OpenAI 互換（Chat Completions / Responses）や Anthropic Messages プロトコルの画像対応 API に接続し、複数の長さプリセットによる生成や未完了分の追加生成を行えます。
 - **タグ編集**：タグチップとテキストの切り替え、一括検索・置換、重複除去、並べ替え、クリーンアップ、編集履歴からの復元に加え、オフライン辞書検索とホバーカードを備えています。
 - **正則化画像の生成**：プロンプトからローカルで正則化画像を一括生成でき、中断からの再開、失敗項目の再試行、1 枚単位の再生成に対応します。
+- **LoRA ランク調整**：`.safetensors`・`.pt`・`.pth`・`.ckpt` の固定ランク（圧縮・ゼロ埋め拡張）および動的ランク（Frobenius 保持率、特異値の累積・比率）調整と精度変換に対応し、層別特異値解析、目標ファイルサイズからのしきい値逆算、対話型グラフを備えています。
 
 ### 3. 学習設定・アダプタ・オプティマイザ（サイドバー「LoRA 学習」）
 - **フォーム編集とインポート・エクスポート**：グループ別にパラメータを編集しながらステップ数計算と生成される TOML をリアルタイムで確認できます。YAML 設定のエクスポート、YAML や旧形式のフラットな TOML のインポート（未対応項目の通知付き）に対応し、過去の実行は **学習履歴** から確認できます。
 - **LyCORIS アダプタ設定**：LoCon / LoHa / LoKr に対応し、方式に応じた項目を表示します。カーネルバックエンド（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA、対象モジュール（Attention、MLP、AdaLN など）の絞り込みを設定できます。
-- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、CAME、Adan、Lion、AdEMAMix、Prodigy、ProdigyPlusScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP に加え、内蔵の LoRA-RITE、Automagic3 / Automagic4、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` に収録。損失の変化から学習率を自動調整し停止時期の目安をログに表示。既定値は SDXL が学習率 `1.0`、Anima / MOSS-Image が `0.1`、スケジューラ `constant`、`max_grad_norm=0`）を搭載し、選択時に推奨初期値と制約を自動反映します。
+- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP に加え、内蔵の LoRA-RITE、Automagic3 / Automagic4、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` に収録。損失の変化から学習率を自動調整し停止時期の目安をログに表示。既定値は SDXL が学習率 `1.0`、Anima / MOSS-Image が `0.1`、スケジューラ `constant`、`max_grad_norm=0`）を搭載し、選択時に推奨初期値と制約を自動反映します。
 - **[4 種類の事前プレビュー](#pre-training-previews)**：学習を始める前に、バケットのトリミング範囲、タイムステップ分布、学習率曲線、行列構造と推定ファイルサイズを確認できます。
 
 ### 4. リアルタイム監視・実行制御・データセット診断（サイドバー「モニター」）
@@ -175,7 +176,7 @@ SSH 経由で利用する場合は GUI のポートのみを転送します。UR
 
 必要に応じて起動スクリプトへ引数を渡せます（例：`.\start.bat --listen`、`bash start.sh --port 12345`）。
 
-LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユーザー名:パスワード"` で起動し、ブラウザーの認証画面でログインします。`--listen` だけで起動すると、ポートに接続できる端末からトレーナーを操作できます。パスワードはシェルの履歴やプロセス一覧に残る場合があります。信頼できないネットワークでは、HTTPS リバースプロキシまたは SSH トンネルで接続を暗号化してください。
+LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユーザー名:パスワード"`（シェルの履歴やプロセス一覧にパスワードを残さない場合は `--auth-file` または環境変数 `ANIMA_AUTH` を利用）で起動し、ブラウザーの認証画面でログインします。`--listen` だけで起動すると、ポートに接続できる端末からトレーナーを操作できます。信頼できないネットワークでは、HTTPS リバースプロキシまたは SSH トンネルで接続を暗号化してください。
 
 <details>
 <summary>すべての起動引数を表示</summary>
@@ -183,15 +184,23 @@ LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユ
 | 引数 | 対象 | 型 | 既定値 | 説明 |
 |------|------|----|--------|------|
 | `--host` | バックエンド | str | `"127.0.0.1"` | サーバーの待ち受けホスト名 |
-| `--port` | バックエンド | int | `12333` | サーバーの待ち受けポート（使用時は `30000〜30020` にフォールバック） |
+| `--port` | バックエンド | int | `12333` | サーバーの待ち受けポート（未指定で使用中の場合は `30000〜30020` にフォールバック。明示指定時は厳密ポートモード） |
+| `--strict-port` | バックエンド | bool | `false` | 指定ポートが使用中の場合にフォールバックせず即座にエラー終了 |
 | `--listen` | バックエンド | bool | `false` | `0.0.0.0` で待ち受け、LAN・外部アクセスを許可 |
 | `--auth` | バックエンド | str | 無効 | すべての待ち受けアドレスで UI、API、WebSocket、TensorBoard プロキシに HTTP Basic 認証を適用。形式は `ユーザー名:パスワード` |
+| `--auth-file` | バックエンド | str | 無効 | ファイルの先頭行から `ユーザー名:パスワード` を読み込んで HTTP Basic 認証を適用 |
+| `--data-dir` | バックエンド | str | プロジェクト直下 | `models`・`train`・`output`・`config`・`logs` の外部データ基準ディレクトリ（環境変数 `ANIMA_DATA_DIR` でも指定可） |
+| `--root-path` | バックエンド | str | 空 | リバースプロキシのサブパス接頭辞（例：`/proxy/12333`。環境変数 `ANIMA_ROOT_PATH` でも指定可） |
+| `--forwarded-allow-ips` | バックエンド | str | `"127.0.0.1"` | `X-Forwarded-*` ヘッダーを信頼するプロキシ IP（環境変数 `ANIMA_FORWARDED_ALLOW_IPS` でも指定可） |
 | `--skip-prepare-environment` | バックエンド | bool | `false` | 起動時の依存環境チェック・修復を省略 |
 | `--skip-prepare-onnxruntime` | バックエンド | bool | `false` | `onnxruntime-gpu` のチェックのみ省略 |
 | `--disable-tensorboard` | バックエンド | bool | `false` | GUI と同時に内蔵 TensorBoard を起動しない |
 | `--tensorboard-port` | バックエンド | int | `0` | TensorBoard の内部ポート。`0` は自動割り当て（アクセスは `/tensorboard/` 経由） |
 | `--dev` | バックエンド | bool | `false` | 開発者モード（CORS と自動リロードを有効化） |
 | `--quiet` / `-q` | 起動スクリプト | bool | `false` | 確認なしで `venv` と依存パッケージを導入（任意の Git 初期化確認は省略） |
+| `--venv` | Linux 起動処理 | str | `./venv` | 仮想環境ディレクトリのパスを指定（環境変数 `ANIMA_VENV_DIR` でも指定可） |
+| `--use-system-python` | Linux 起動処理 | bool | `false` | プロジェクトの `venv` を使わずシステムの Python 3.12 を再利用（`ANIMA_USE_SYSTEM_PYTHON=1` でも指定可） |
+| `--skip-runtime-sync` | Linux 起動処理 | bool | `false` | 起動前のランタイム依存同期チェックを省略（`ANIMA_SKIP_RUNTIME_SYNC=1` でも指定可） |
 | `--setup-git` | Windows 起動処理 | bool | `false` | 推奨の Git 導入と ZIP リポジトリ初期化を非対話で実行 |
 | `--skip-git-setup` | Windows 起動処理 | bool | `false` | 今回の起動では Git 導入・リポジトリ初期化の確認を表示しない |
 
@@ -228,9 +237,10 @@ lora-scripts-anima/
 │   ├── tageditor/              ← タグ編集バックエンド
 │   ├── tagger/                 ← 自動タグ付け（WD / CL / Camie / PixAI）・AI キャプション API
 │   ├── regularization/         ← 正則化画像の生成・サンプリング・復旧
+│   ├── lora_resize/            ← LoRA ランク調整・層別特異値解析
 │   └── gui.py                  ← GUI サーバーの内部エントリ（起動スクリプトから呼び出し）
 ├── frontend/                   ← Alpine.js SPA フロントエンド
-│   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / docs / shared）
+│   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← オンデマンド読み込みのワークスペース HTML
 │   ├── tensorboard/            ← TensorBoard 起動・テーマ・タイムステップグラフ
 │   └── css/ · i18n/ · assets/   ← スタイル、3 言語翻訳ファイル、静的アセット
