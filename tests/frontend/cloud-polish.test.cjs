@@ -222,16 +222,61 @@ test('tagger, AI captioning, and tag editor wire built-in picker for folders and
   assert.ok(calls.includes('teLoad:./train/picked_dir'));
 });
 
-test('output_dir preflight shows free_bytes inline with low-space warning below 10 GB', () => {
-  const { window } = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], { window: {} });
+test('output_dir preflight shows free_bytes inline with low-space warning below 10 GB', async () => {
+  const fetchUrls = [];
+  const timers = [];
+  const { window } = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], {
+    window: { animaUrl: url => url },
+    URLSearchParams,
+    setTimeout: fn => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    fetch: async url => {
+      fetchUrls.push(url);
+      return {
+        ok: true,
+        json: async () => ({
+          status: 'success',
+          data: { is_default: false, available: true, writable: true, path_is_directory: true, free_bytes: 200 * 1024 * 1024 * 1024 },
+        }),
+      };
+    },
+  });
   const app = composeMixins(window.utilsMixin, window.trainingCoreMixin, {
     t: translator('en-US'),
+    form: { output_dir: './output', output_name: 'my_lora', resume: '' },
   });
 
+  // Initial loading keeps the hint row visible with a placeholder and never exposes placeholder as a blocking error.
+  assert.equal(app.outputPathHintVisible(), true);
+  assert.equal(app.outputPathStatusClass(), 'is-ok');
+  assert.equal(app.outputPathSummaryText(), '-- free');
+  assert.equal(app.outputPathBlockingText(), app.t('training.outputPathCheckFailed'));
+
   app.outputPathInfo = { is_default: true, available: true, writable: true, path_is_directory: true, free_bytes: 50 * 1024 * 1024 * 1024 };
+  app._outputPathInfoSignature = JSON.stringify(app._outputPathPayload(app.form));
   assert.equal(app.outputPathHintVisible(), true);
   assert.equal(app.outputPathStatusClass(), 'is-ok');
   assert.match(app.outputPathSummaryText(), /50\.0 GB/);
+
+  // Changing output_name or resume does not schedule a refresh or clear existing free-space display.
+  app.form.output_name = 'renamed_lora';
+  app.form.resume = './output/state';
+  app.scheduleOutputPathInfo();
+  assert.equal(timers.length, 0);
+  assert.equal(fetchUrls.length, 0);
+  assert.match(app.outputPathSummaryText(), /50\.0 GB/);
+
+  // Changing output_dir preserves previous info until the debounced response arrives.
+  app.form.output_dir = 'D:/models';
+  app.scheduleOutputPathInfo();
+  assert.equal(timers.length, 1);
+  assert.equal(app.outputPathHintVisible(), true);
+  assert.match(app.outputPathSummaryText(), /50\.0 GB/);
+  timers[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetchUrls.length, 1);
+  assert.equal(fetchUrls[0], '/api/training/output-path-info?path=D%3A%2Fmodels');
+  assert.match(app.outputPathSummaryText(), /200 GB/);
 
   app.outputPathInfo = { is_default: true, available: true, writable: true, path_is_directory: true, free_bytes: 5 * 1024 * 1024 * 1024 };
   assert.equal(app.outputPathStatusClass(), 'is-low-space');

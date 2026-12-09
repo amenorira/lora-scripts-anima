@@ -1050,8 +1050,9 @@ input[type="checkbox"]:focus-visible {
   padding-top: 3px;
 }
 .output-path-hint {
-  width: 100%; margin-top: 4px;
+  width: 100%; margin-top: 4px; min-height: 18px;
   color: var(--warning); font-size: 12px; line-height: 1.45;
+  font-variant-numeric: tabular-nums;
 }
 .output-path-hint-summary { display: flex; align-items: flex-start; gap: 6px; }
 .output-path-hint-dot {
@@ -1060,6 +1061,7 @@ input[type="checkbox"]:focus-visible {
 }
 .output-path-hint.is-error { color: var(--danger); }
 .output-path-hint.is-ok { color: var(--text-tertiary); }
+.output-path-hint.is-ok .output-path-hint-dot { background: var(--section-save); }
 .output-path-hint.is-low-space { color: var(--warning); }
 .field-readonly-warn {
   font-size: 11.5px;

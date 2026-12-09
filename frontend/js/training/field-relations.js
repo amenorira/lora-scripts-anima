@@ -538,7 +538,7 @@ window.trainingFieldRelations = {
     }
     const fusedInputs = ['automagic_fused', 'gradient_accumulation_steps', 'max_grad_norm', 'mixed_precision', 'gpu_ids'];
     if (fusedInputs.includes(key)) this._enforceAutomagicFusedUiConstraints();
-    if (key === 'output_dir' || key === 'output_name' || key === 'resume') {
+    if (key === 'output_dir') {
       this.scheduleOutputPathInfo();
     }
     if (this._allShowIfKeys().indexOf(key) !== -1) this.showConditionalFields(key);

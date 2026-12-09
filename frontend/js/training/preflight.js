@@ -203,8 +203,6 @@ window.trainingPreflight = {
   _outputPathPayload(form = this.form) {
     return {
       path: String(form.output_dir || './output').trim() || './output',
-      outputName: String(form.output_name || 'my_lora').trim() || 'my_lora',
-      resume: !!String(form.resume || '').trim(),
     };
   },
 
@@ -224,8 +222,6 @@ window.trainingPreflight = {
     clearTimeout(this._outputPathInfoTimer);
     this._outputPathInfoTimer = null;
     const requestSeq = ++this._outputPathInfoRequestSeq;
-    this.outputPathInfo = null;
-    this.outputPathInfoError = '';
     if (delay) {
       this._outputPathInfoTimer = setTimeout(() => {
         this._outputPathInfoTimer = null;
@@ -239,8 +235,6 @@ window.trainingPreflight = {
   async _requestOutputPathInfo(requestSeq, payload) {
     const params = new URLSearchParams({
       path: payload.path,
-      output_name: payload.outputName,
-      resume: payload.resume ? 'true' : 'false',
     });
     try {
       const infoUrl = '/api/training/output-path-info?' + params.toString();
@@ -293,7 +287,7 @@ window.trainingPreflight = {
   outputPathHintVisible() {
     const info = this.outputPathInfo;
     if (this.outputPathInfoError) return true;
-    if (!info) return false;
+    if (!info) return true;
     if (!info.available || !info.writable || info.path_is_directory === false) return true;
     return !info.is_default || this._outputPathHasFreeBytes(info);
   },
@@ -306,7 +300,9 @@ window.trainingPreflight = {
     if (this.outputPathInfoError) {
       return this.t('training.outputPathCheckFailed');
     }
-    if (!info) return '';
+    if (!info) {
+      return this.t('training.outputPathFreeSpace').replace('{free}', '--');
+    }
     if (info.path_exists && info.path_is_directory === false) {
       return this.t('training.outputPathNotDirectory');
     }
@@ -327,7 +323,11 @@ window.trainingPreflight = {
   },
 
   outputPathBlockingText() {
-    return this.outputPathSummaryText() || this.t('training.outputPathCheckFailed');
+    const info = this.outputPathInfo;
+    if (this.outputPathInfoError || (info && (!info.available || !info.writable || info.path_is_directory === false))) {
+      return this.outputPathSummaryText() || this.t('training.outputPathCheckFailed');
+    }
+    return this.t('training.outputPathCheckFailed');
   },
 
   _formatStepEstimateNumber(value) {
