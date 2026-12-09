@@ -28,6 +28,40 @@ test('AdaLN preview merges the registry rule with custom patterns once', () => {
   assert.deepEqual(args.filter(a => a.startsWith('include_patterns=')), ["include_patterns=['custom', '" + field.includePattern + "']"]);
 });
 
+test('train_mlp defaults on before train_adaln and emits exclusions only when disabled', () => {
+  const enabled = preview('anima-lora', 'networks.lora_anima');
+  const fields = enabled.context.window.getVisibleSections('anima-lora').find(s => s.key === 'network').fields;
+  const mlpIdx = fields.findIndex(f => f.key === 'train_mlp');
+  const adalnIdx = fields.findIndex(f => f.key === 'train_adaln');
+  assert.ok(mlpIdx >= 0 && mlpIdx < adalnIdx);
+  assert.equal(fields[mlpIdx].default, true);
+  assert.equal(enabled.args.some(a => a.startsWith('exclude_patterns=')), false);
+  assert.doesNotMatch(enabled.text, /^train_mlp\s*=/m);
+
+  const disabled = preview('anima-lora', 'networks.lora_anima', {
+    train_mlp: false, network_args_custom: "exclude_patterns=['^custom\\\\.layer$']",
+  });
+  assert.deepEqual(
+    disabled.args.filter(a => a.startsWith('exclude_patterns=')),
+    ["exclude_patterns=['^custom\\\\.layer$', '^blocks\\\\.\\\\d+\\\\.mlp\\\\..*']"],
+  );
+  assert.equal(disabled.app._tomlPreviewOutputKey('train_mlp'), 'network_args');
+
+  const mossDisabled = preview('moss-image-lora', 'networks.lora_generic', { train_mlp: false });
+  assert.deepEqual(
+    mossDisabled.args.filter(a => a.startsWith('exclude_patterns=')),
+    ["exclude_patterns=['^layers\\\\.\\\\d+\\\\.proj\\\\.ffn_.*']"],
+  );
+
+  const lycoDisabled = preview('anima-lora', 'lycoris.kohya', {
+    lycoris_preset: 'full', train_mlp: false,
+  });
+  const lycoLine = lycoDisabled.app.lycorisConfigPreview().split('\n').find(s => s.startsWith('exclude_name = '));
+  assert.ok(lycoLine && lycoDisabled.text.includes('# ' + lycoLine));
+  assert.deepEqual(JSON.parse(lycoLine.split(' = ')[1]), ['^blocks\\.\\d+\\.mlp(\\.|$)']);
+  assert.equal(lycoDisabled.args.some(a => a.startsWith('exclude_patterns=')), false);
+});
+
 test('LyCORIS previews share registry exclusions without changing network_args', () => {
   for (const adaln of [false, true]) {
     const { app, text, args } = preview('anima-lora', 'lycoris.kohya', {

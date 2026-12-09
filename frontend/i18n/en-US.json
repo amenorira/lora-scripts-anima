@@ -1858,6 +1858,8 @@
 		"network_weights": "Initial LoRA weights",
 		"network_weightsHint": "Starts from an existing LoRA without restoring optimizer state or training progress. Use Resume training state to restore the optimizer, scheduler, and other saved state.",
 		"network_dropout": "Feature dropout",
+		"train_mlp": "Train MLP layers",
+		"train_mlpHint": "Trains backbone MLP layers, which mainly affect style, texture, and fine details. Turn off to reduce file size and style overfitting, suited for composition, concept, or style-agnostic character training.",
 		"train_adaln": "Train AdaLN layers",
 		"train_adalnHint": "Adds adapters for AdaLN modulation layers to the existing scope, training feature scales, offsets, and branch strengths across noise timesteps. Increases the parameter count and weight-file size.",
 		"enable_loraplus": "Enable LoRA+",

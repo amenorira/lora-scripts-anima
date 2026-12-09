@@ -1858,6 +1858,8 @@
 		"network_weights": "初始 LoRA 权重",
 		"network_weightsHint": "从已有 LoRA 继续学习，不恢复优化器状态和训练进度。需要恢复优化器、调度器等状态时，使用“恢复训练状态”。",
 		"network_dropout": "特征丢弃概率",
+		"train_mlp": "训练 MLP 层",
+		"train_mlpHint": "训练主干网络中的 MLP 层，主要影响画风、材质与画面细节。关闭可减小文件体积并减轻画风过拟合，适合构图、概念或不想绑定画风的角色训练。",
 		"train_adaln": "训练 AdaLN 调制层",
 		"train_adalnHint": "在原训练范围上加入 AdaLN 调制层的适配器，使其学习随噪声时间步变化的特征缩放、偏移和分支强度。开启会增加参数量和权重文件大小。",
 		"enable_loraplus": "启用 LoRA+",

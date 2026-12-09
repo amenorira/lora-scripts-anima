@@ -110,21 +110,39 @@ window.trainingTomlMixin = {
     if (netCustom && typeof netCustom === 'string') {
       netArgsArr.push(...netCustom.split('\n').map(s => s.trim()).filter(s => s && !isManagedLoraplusArg(s)));
     }
+    // 合并开关注入的正则模式（与 adapter.py 的 _extract_keyed_patterns 对齐），
+    // 避免与 network_args_custom 中同 key 项冲突。
+    const mergePatternArg = (argKey, pattern) => {
+      const idx = netArgsArr.findIndex(item => String(item).split('=', 1)[0].trim() === argKey);
+      let patterns = [];
+      if (idx >= 0) {
+        const raw = String(netArgsArr.splice(idx, 1)[0]).split('=').slice(1).join('=').trim();
+        const quoted = [...raw.matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g)]
+          .map(m => (m[1] !== undefined ? m[1] : m[2]).replace(/\\(['"\\])/g, '$1'));
+        patterns = quoted.length > 0 ? quoted : (raw ? [raw] : []);
+      }
+      if (!patterns.includes(pattern)) patterns.push(pattern);
+      const literal = '[' + patterns.map(p => `'${String(p).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`).join(', ') + ']';
+      netArgsArr.push(`${argKey}=${literal}`);
+    };
+    // MLP / FFN 层开关（默认开启，关闭时 → exclude_patterns），与 adapter.py 2.55 节一致
+    const mlpField = fieldByKey.get('train_mlp');
+    const mlpPattern = mlpField?.excludePatternByProfile?.[trainType];
+    if (
+      this.form.train_mlp === false
+      && mlpPattern
+      && Array.isArray(mlpField?.excludeModules)
+      && mlpField.excludeModules.includes(networkModule)
+      && this._fieldShowIfMet(mlpField)
+    ) {
+      mergePatternArg('exclude_patterns', mlpPattern);
+    }
     // AdaLN 调制层开关（Anima）→ include_patterns，与 adapter.py 2.6 节一致：
     // 用户在 network_args_custom 手写的同 key 项必须并集合成单条，
     // 否则 sd-scripts 端 net_kwargs 同 key 后者覆盖前者，会静默丢一边。
     const adalnField = fieldByKey.get('train_adaln');
     if (this.form.train_adaln === true && adalnField?.includePattern && this._fieldShowIfMet(adalnField)) {
-      const idx = netArgsArr.findIndex(item => String(item).split('=', 1)[0].trim() === 'include_patterns');
-      let patterns = [];
-      if (idx >= 0) {
-        const raw = String(netArgsArr.splice(idx, 1)[0]).split('=').slice(1).join('=').trim();
-        const quoted = [...raw.matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g)].map(m => (m[1] !== undefined ? m[1] : m[2]));
-        patterns = quoted.length > 0 ? quoted : (raw ? [raw] : []);
-      }
-      if (!patterns.includes(adalnField.includePattern)) patterns.push(adalnField.includePattern);
-      const literal = '[' + patterns.map(p => `'${String(p).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`).join(', ') + ']';
-      netArgsArr.push(`include_patterns=${literal}`);
+      mergePatternArg('include_patterns', adalnField.includePattern);
     }
     // LyCORIS UI fields → key=value
     for (const k of activeLycorisKeys) {
@@ -229,7 +247,7 @@ window.trainingTomlMixin = {
     if (String(this.form && this.form.model_train_type || '') === 'krea2-lora') return sourceKey;
     const argTarget = this._tomlPreviewArgTarget(sourceKey);
     if (argTarget) return argTarget.paramKey;
-    if (sourceKey === 'network_args_custom' || sourceKey === 'enable_loraplus' || sourceKey === 'train_adaln') return 'network_args';
+    if (sourceKey === 'network_args_custom' || sourceKey === 'enable_loraplus' || sourceKey === 'train_mlp' || sourceKey === 'train_adaln') return 'network_args';
     if (sourceKey === 'optimizer_args_custom') return 'optimizer_args';
     return sourceKey;
   },

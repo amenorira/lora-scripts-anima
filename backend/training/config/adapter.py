@@ -25,9 +25,13 @@ from backend.training.fields.field_registry import (
     LORAPLUS_RATIO_KEYS,
     LYCORIS_ANIMA_BASE_EXCLUDES,
     LYCORIS_ANIMA_DEFAULT_EXCLUDES,
+    LYCORIS_ANIMA_MLP_EXCLUDE,
+    LYCORIS_ANIMA_MLP_PRESETS,
     LYCORIS_COMMON_ARG_MAP,
     LYCORIS_KOHYA_ONLY_ARG_MAP,
     LYCORIS_KOHYA_SPECIFIC_ARG_MAP,
+    MLP_EXCLUDE_MODULES,
+    MLP_EXCLUDE_PATTERNS,
     NATIVE_NETWORK_ARG_MAP,
     get_supported_fields,
     get_ui_only_fields,
@@ -350,6 +354,19 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         for arg_key in LORAPLUS_RATIO_KEYS:
             source.pop(arg_key, None)
 
+    # ── 2.55. MLP / FFN 层 UI 开关（默认开启）→ exclude_patterns ──
+    # train_mlp 仅是产品开关，不传给 sd-scripts。关闭时按架构把主干 Block 的 MLP/FFN
+    # 排除正则并入 network_args（不影响 AdaLN 调制层、LLM Adapter 或文本编码器）。
+    # lycoris.kohya 在下方 4.5 节走动态 preset 的 exclude_name。
+    train_mlp = source.pop("train_mlp", True) is not False
+    if not train_mlp and source.get("network_module") in MLP_EXCLUDE_MODULES:
+        mlp_pattern = MLP_EXCLUDE_PATTERNS.get(str(source.get("model_train_type") or ""))
+        if mlp_pattern:
+            remaining, patterns = _extract_keyed_patterns(
+                list(source.get("network_args") or []), "exclude_patterns", [mlp_pattern]
+            )
+            source["network_args"] = [*remaining, f"exclude_patterns={patterns!r}"]
+
     # ── 2.6. AdaLN 调制层 UI 开关 → include_patterns ─────────────
     # train_adaln 仅是产品开关，不传给 sd-scripts。开启时把三条调制分支的 include
     # 正则并入 network_args（豁免上游默认排除）；模块不在支持集合内（或 SDXL 配置
@@ -384,20 +401,33 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         network_args = list(source.get("network_args") or [])
         scope_excludes: list[str] | None = None
         scope_preset_name: str | None = None
-        # Anima 范围细化（仅 attn-mlp 预设）：sd_default 对齐 sd-scripts 原生默认，
-        # 排除 _modulation/_embedder/final_layer；
-        # add_adaln 豁免 AdaLN 调制分支（等价主界面 train_adaln 开关的 include 语义）。
+        # Anima 范围细化：
+        # - sd_default（仅 attn-mlp 预设）对齐 sd-scripts 原生默认，排除 _modulation/_embedder/final_layer；
+        # - add_adaln 豁免 AdaLN 调制分支（等价主界面 train_adaln 开关的 include 语义）；
+        # - train_mlp=False 排除主干 DiT Block 的 MLP，适用于全部 Anima 内置预设。
         sd_default = source.pop("lycoris_anima_sd_default", False) is True
         add_adaln = source.pop("lycoris_anima_train_adaln", False) is True
-        if (
-            sd_default
-            and source.get("model_train_type") == "anima-lora"
-            and str(source.get("lycoris_preset") or "") == "attn-mlp"
-        ):
-            scope_preset_name = "attn-mlp"
-            excludes = LYCORIS_ANIMA_BASE_EXCLUDES if add_adaln else LYCORIS_ANIMA_DEFAULT_EXCLUDES
-            # 上游只从预设文件读 exclude_name，先与用户手写规则合并，再随预设落盘。
-            network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
+        if source.get("model_train_type") == "anima-lora":
+            custom_presets = [
+                item.partition("=")[2].strip()
+                for item in network_args
+                if isinstance(item, str) and item.partition("=")[0].strip() == "preset"
+            ]
+            effective_preset = str(
+                source.get("lycoris_preset")
+                or (custom_presets[-1] if custom_presets else "full")
+            )
+            excludes: list[str] = []
+            if sd_default and effective_preset == "attn-mlp":
+                excludes.extend(
+                    LYCORIS_ANIMA_BASE_EXCLUDES if add_adaln else LYCORIS_ANIMA_DEFAULT_EXCLUDES
+                )
+            if not train_mlp and effective_preset in LYCORIS_ANIMA_MLP_PRESETS:
+                excludes.append(LYCORIS_ANIMA_MLP_EXCLUDE)
+            if excludes:
+                scope_preset_name = effective_preset
+                # 上游只从预设文件读 exclude_name，先与用户手写规则合并，再随预设落盘。
+                network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
         excluded = set()
         if algo != "lokr":
             excluded.update({"lokr_factor", "unbalanced_factorization", "decompose_both", "full_matrix"})
