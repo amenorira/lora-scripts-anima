@@ -153,6 +153,9 @@ document.addEventListener('alpine:init', () => {
       });
 
       window.addEventListener('beforeunload', (e) => {
+        if (this.currentRoute && this.currentRoute.startsWith('train-')) {
+          this._saveTrainingScrollPosition?.(this.currentRoute);
+        }
         // Tag editor: 检查是否有未保存的修改
         if (this.currentRoute === 'tagEditor' &&
             (typeof this._teHasUnsavedEdits === 'function' ? this._teHasUnsavedEdits() : this.tagEditorModified)) {
@@ -419,12 +422,11 @@ document.addEventListener('alpine:init', () => {
       document.title = this.pageTitle + ' | lora-scripts-anima';
 
       const progressManagedByRoute = this.buildRouteContent({ routeTransition: true });
-      const restoreScrollTop = this._routeScrollPositions[route] || 0;
       this.$nextTick(() => setTimeout(() => {
         if (transitionSeq !== this._routeTransitionSeq || this.currentRoute !== route) return;
         const scroller = document.getElementById('mainContent');
         if (scroller) {
-          scroller.scrollTop = restoreScrollTop;
+          scroller.scrollTop = this._routeScrollPositions[route] || 0;
         }
         this.routeTransitioning = false;
         if (!progressManagedByRoute) this.finishProgress();

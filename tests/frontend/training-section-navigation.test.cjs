@@ -112,3 +112,66 @@ test('reduced motion jumps immediately and short final sections stay within the 
   app._updateActiveSection();
   assert.equal(app.activeSection, 'preview');
 });
+
+test('training scroll position restores by visible anchor when layout above changes across reload', () => {
+  const storage = new Map();
+  let position = 0;
+  let anchorTopOffset = 900;
+  const scroller = {
+    scrollHeight: 4000,
+    clientHeight: 700,
+    get scrollTop() { return position; },
+    set scrollTop(value) { position = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, value)); },
+    getBoundingClientRect: () => ({ top: 40 }),
+  };
+  const fieldRow = {
+    isConnected: true,
+    dataset: { fieldRow: 'max_train_epochs' },
+    classList: { contains: () => false },
+    closest: () => null,
+    matches: () => false,
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 40 + anchorTopOffset - scroller.scrollTop, bottom: 100 + anchorTopOffset - scroller.scrollTop, height: 60 }),
+  };
+  const formRoot = {
+    querySelectorAll: selector => (selector.includes('[data-field-row]') ? [fieldRow] : []),
+    querySelector: () => null,
+  };
+  const createApp = (trainType = 'anima-lora') => {
+    const { window } = loadFrontend(['training/sections'], {
+      window: { matchMedia: () => ({ matches: false }) },
+      sessionStorage: {
+        getItem: key => (storage.has(key) ? storage.get(key) : null),
+        setItem: (key, value) => storage.set(key, String(value)),
+      },
+      document: {
+        getElementById: id => (id === 'mainContent' ? scroller : id === 'trainFormContent' ? formRoot : null),
+        querySelector: selector => (selector === '.main-content' ? scroller : null),
+        querySelectorAll: () => [],
+      },
+    });
+    return composeMixins(window.trainingSections, {
+      currentRoute: 'train-basic',
+      _trainFormMountedRoute: 'train-basic',
+      _activeTrainType: trainType,
+      _routeScrollPositions: {},
+      form: { model_train_type: trainType },
+      $nextTick: cb => cb(),
+    });
+  };
+
+  scroller.scrollTop = 860;
+  createApp('anima-lora')._saveTrainingScrollPosition('train-basic');
+
+  // On reload before async panels above expand, the field sits 140px higher; anchor lands directly on it.
+  scroller.scrollTop = 0;
+  anchorTopOffset = 760;
+  const reloaded = createApp('anima-lora');
+  reloaded._restoreTrainingScrollPosition('train-basic', 'anima-lora');
+  assert.equal(scroller.scrollTop, 720);
+  assert.equal(reloaded._routeScrollPositions['train-basic'], 720);
+
+  scroller.scrollTop = 0;
+  createApp('sdxl-lora')._restoreTrainingScrollPosition('train-basic', 'sdxl-lora');
+  assert.equal(scroller.scrollTop, 0);
+});

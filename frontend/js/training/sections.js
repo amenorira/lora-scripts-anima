@@ -3,6 +3,7 @@
  */
 const sectionCollapseCleanups = new WeakMap();
 const sectionScrollCleanups = new WeakMap();
+const TRAIN_SCROLL_STORAGE_KEY = 'anima-train-scroll-v1';
 
 window.trainingSections = {
   // 分组折叠状态，响应式驱动 UI
@@ -157,6 +158,7 @@ window.trainingSections = {
       ticking = true;
       requestAnimationFrame(() => {
         self._updateActiveSection();
+        self._saveTrainingScrollPosition();
         ticking = false;
       });
     };
@@ -175,6 +177,79 @@ window.trainingSections = {
       if (scroller) scroller.removeEventListener('scroll', this._sectionScrollHandler);
       this._sectionScrollHandler = null;
     }
+  },
+
+  _captureTrainingScrollAnchor(scroller) {
+    const root = document.getElementById('trainFormContent');
+    if (!root || !scroller) return null;
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    for (const node of root.querySelectorAll('[data-field-row], .step-estimate-panel, .card-header')) {
+      if (node.closest('.field-hidden') || !node.getClientRects().length) continue;
+      if (node.closest('.card-collapsed') && !node.matches('.card-header')) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.height <= 0 || rect.bottom <= scrollerTop + 8) continue;
+      const offset = Math.round(rect.top - scrollerTop);
+      if (node.dataset.fieldRow) return { type: 'field', key: node.dataset.fieldRow, offset };
+      if (node.classList.contains('step-estimate-panel')) return { type: 'panel', key: 'step-estimate', offset };
+      const section = node.closest('.card[data-section]')?.dataset.section;
+      if (section) return { type: 'section', key: section, offset };
+    }
+    return null;
+  },
+
+  _resolveTrainingScrollAnchor(anchor) {
+    if (!anchor || typeof anchor !== 'object') return null;
+    const root = document.getElementById('trainFormContent');
+    if (!root) return null;
+    let node = null;
+    if (anchor.type === 'field' && anchor.key) {
+      node = Array.from(root.querySelectorAll('[data-field-row]')).find(item => item.dataset.fieldRow === anchor.key) || null;
+    } else if (anchor.type === 'panel' && anchor.key === 'step-estimate') {
+      node = root.querySelector('.step-estimate-panel');
+    } else if (anchor.type === 'section' && anchor.key) {
+      const card = Array.from(root.querySelectorAll('.card[data-section]')).find(item => item.dataset.section === anchor.key);
+      node = card ? card.querySelector('.card-header') : null;
+    }
+    if (!node || !node.isConnected || node.closest('.field-hidden') || !node.getClientRects().length) return null;
+    if (node.closest('.card-collapsed') && !node.matches('.card-header')) return null;
+    return node;
+  },
+
+  _saveTrainingScrollPosition(routeOverride) {
+    const route = routeOverride || this._trainFormMountedRoute || this.currentRoute;
+    if (!route || !route.startsWith('train-')) return;
+    const scroller = document.getElementById('mainContent') || document.querySelector('.main-content');
+    if (!scroller) return;
+    const trainType = this._activeTrainType || this.form?.model_train_type || '';
+    const scrollTop = Math.max(0, Math.round(scroller.scrollTop));
+    const anchor = scrollTop > 0 ? this._captureTrainingScrollAnchor(scroller) : null;
+    try {
+      sessionStorage.setItem(TRAIN_SCROLL_STORAGE_KEY, JSON.stringify({ route, trainType, scrollTop, anchor }));
+    } catch (_) {}
+  },
+
+  _restoreTrainingScrollPosition(route, trainType) {
+    if (this._routeScrollPositions && this._routeScrollPositions[route] !== undefined) return;
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(TRAIN_SCROLL_STORAGE_KEY) || 'null');
+    } catch (_) {}
+    if (!saved || saved.route !== route || saved.trainType !== trainType
+        || !Number.isFinite(saved.scrollTop) || saved.scrollTop <= 0) return;
+    this.$nextTick(() => {
+      if (this.currentRoute !== route || this._trainFormMountedRoute !== route) return;
+      const scroller = document.getElementById('mainContent') || document.querySelector('.main-content');
+      if (!scroller) return;
+      let targetTop = saved.scrollTop;
+      const anchorEl = this._resolveTrainingScrollAnchor(saved.anchor);
+      if (anchorEl && Number.isFinite(saved.anchor?.offset)) {
+        targetTop = scroller.scrollTop + Math.round(anchorEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top - saved.anchor.offset);
+      }
+      scroller.scrollTop = Math.min(Math.max(0, scroller.scrollHeight - scroller.clientHeight), Math.max(0, targetTop));
+      if (this._routeScrollPositions) this._routeScrollPositions[route] = scroller.scrollTop;
+      this._updateActiveSection();
+      this.positionSectionRail();
+    });
   },
 
   _updateActiveSection() {

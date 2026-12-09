@@ -263,6 +263,7 @@ window.trainingCoreMixin = {
     this._persistProfileFieldSources(route);
     this._persistActiveTrainingForm(route);
 
+    this._saveTrainingScrollPosition?.(route);
     this._cancelTrainingPreflight();
     this.stopSectionScroll();
   },
@@ -517,6 +518,7 @@ window.trainingCoreMixin = {
     if (typeof this.tritonRefresh === 'function') this.tritonRefresh(true).catch(() => {});
 
     this.scheduleStepEstimate();
+    this._restoreTrainingScrollPosition?.(r, trainType);
   },
 
   _mutateTrainingPanels(callback) {
