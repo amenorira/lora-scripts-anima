@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # start.sh - One-stop: environment check -> install -> launch
-# Run: bash start.sh
+# Run: bash start.sh [--backend auto|cuda|rocm] [--venv DIR] [--skip-runtime-sync] [--quiet] [gui args...]
 
 export ANIMA_STARTUP_STARTED_AT="$(date +%s.%N)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 VENV_DIR="${ANIMA_VENV_DIR:-$SCRIPT_DIR/venv}"
+GPU_BACKEND="${ANIMA_GPU_BACKEND:-auto}"
 USE_SYSTEM_PYTHON=0
 SKIP_RUNTIME_SYNC=0
 case "${ANIMA_USE_SYSTEM_PYTHON:-0}" in
@@ -84,12 +85,52 @@ _stop_startup_spinner() {
 
 _start_startup_spinner
 
+_print_usage() {
+    cat <<'EOF'
+Usage / 用法: bash start.sh [launcher options] [backend.gui options]
+
+Launcher options / 启动器参数:
+  --backend auto|cuda|rocm   GPU acceleration backend (default: auto, env: ANIMA_GPU_BACKEND)
+                             显卡加速后端（默认 auto，支持环境变量 ANIMA_GPU_BACKEND）
+  --venv DIR                 Virtual environment directory (default: ./venv, env: ANIMA_VENV_DIR)
+                             指定虚拟环境目录（默认 ./venv）
+  --use-system-python        Use host Python 3.12 directly instead of creating a venv
+                             直接使用系统 Python 3.12，不创建 venv
+  --skip-runtime-sync        Keep preinstalled CUDA/ROCm PyTorch >= 2.9.1 without overwriting
+                             保留已安装的 CUDA/ROCm PyTorch (>= 2.9.1)，跳过运行时覆盖
+  --quiet, -q                Auto-confirm initial venv installation
+                             首次安装时自动确认
+  --help, -h                 Show this launcher help message / 显示此帮助信息
+
+All other arguments (e.g. --host, --port, --listen, --data-dir, --root-path, --strict-port)
+are forwarded to `python -m backend.gui`.
+EOF
+}
+
 QUIET=0
 GUI_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --help|-h)
+            _stop_startup_spinner
+            _print_usage
+            exit 0
+            ;;
         --quiet|-q)
             QUIET=1
+            shift
+            ;;
+        --backend)
+            if [ $# -lt 2 ]; then
+                _stop_startup_spinner
+                _console_message "[FAIL] --backend requires a value (auto, cuda, or rocm). / --backend 需要指定参数值（auto、cuda 或 rocm）。"
+                exit 2
+            fi
+            GPU_BACKEND="$2"
+            shift 2
+            ;;
+        --backend=*)
+            GPU_BACKEND="${1#--backend=}"
             shift
             ;;
         --venv)
@@ -113,6 +154,11 @@ while [ $# -gt 0 ]; do
             SKIP_RUNTIME_SYNC=1
             shift
             ;;
+        --skip-prepare-onnxruntime)
+            export ANIMA_SKIP_PREPARE_ONNXRUNTIME=1
+            GUI_ARGS+=("$1")
+            shift
+            ;;
         --data-dir|--root-path)
             if [ $# -lt 2 ]; then
                 _stop_startup_spinner
@@ -132,6 +178,16 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+GPU_BACKEND="$(printf '%s' "$GPU_BACKEND" | tr '[:upper:]' '[:lower:]')"
+case "$GPU_BACKEND" in
+    auto|cuda|rocm) ;;
+    *)
+        _stop_startup_spinner
+        _console_message "[FAIL] Invalid --backend value '$GPU_BACKEND' (expected: auto, cuda, or rocm). / 无效的 --backend 参数 '$GPU_BACKEND'（可选：auto、cuda、rocm）。"
+        exit 2
+        ;;
+esac
 
 VENV_PYTHON="$VENV_DIR/bin/python"
 
@@ -179,6 +235,7 @@ if [ -z "$PYTHON_BIN" ]; then
 fi
 
 if [ "$USE_SYSTEM_PYTHON" = "1" ]; then
+    export ANIMA_USE_SYSTEM_PYTHON=1
     RUNTIME_PYTHON="$PYTHON_BIN"
     PYTHON_SOURCE="system ($PYTHON_SOURCE)"
 else
@@ -322,11 +379,9 @@ do_install() {
         "$VENV_PYTHON" -m pip install --upgrade pip -q 2>/dev/null || true
     fi
 
-    _console_message "[1/2] Installing PyTorch 2.12.1+cu130... / 正在安装 PyTorch 2.12.1+cu130……"
-    # 预锁定 setuptools 版本，避免 PyTorch 拉入 82+ 后被 [2/2] 降级
-    _pip_install "$VENV_PYTHON" "setuptools>=68,<82" -q || { _console_message "[ERROR] setuptools pre-lock failed. / setuptools 版本预锁定失败。"; exit 1; }
-    _pip_install "$VENV_PYTHON" torch==2.12.1+cu130 torchvision==0.27.1+cu130 --extra-index-url https://download.pytorch.org/whl/cu130
-    if [ $? -ne 0 ]; then _console_message "[ERROR] PyTorch install failed. / PyTorch 安装失败。"; exit 1; fi
+    _console_message "[1/2] Installing PyTorch and GPU acceleration runtime... / [1/2] 正在安装 PyTorch 与显卡加速运行时……"
+    "$VENV_PYTHON" -X utf8 -m tools.ensure_runtime --bootstrap --backend "$GPU_BACKEND"
+    if [ $? -ne 0 ]; then _console_message "[ERROR] PyTorch runtime installation failed. / PyTorch 运行时安装失败。"; exit 1; fi
 
     _console_message "[2/2] Installing project dependencies... / 正在安装项目依赖……"
     _pip_install "$VENV_PYTHON" -r requirements.txt
@@ -349,6 +404,7 @@ esac
 _fix_pip_mirror
 if [ "$USE_SYSTEM_PYTHON" != "1" ] && [ ! -f "$VENV_PYTHON" ]; then
     _console_message "[Notice] Virtual environment (venv) not found at $VENV_DIR. / 未找到虚拟环境（$VENV_DIR）。"
+    "$PYTHON_BIN" -X utf8 -m tools.runtime_profiles probe --backend "$GPU_BACKEND" --format text
     if [ "$QUIET" = "1" ]; then
         _console_message "  --quiet mode: auto-installing... / --quiet 模式：自动安装……"
         do_install
@@ -365,16 +421,21 @@ if [ "$USE_SYSTEM_PYTHON" != "1" ] && [ ! -f "$VENV_PYTHON" ]; then
     fi
 fi
 
-# -- Managed CUDA runtime migration --
-RUNTIME_SYNC_ARGS=()
+# -- Managed GPU runtime synchronization --
+RUNTIME_SYNC_ARGS=(--backend "$GPU_BACKEND")
 if [ "$SKIP_RUNTIME_SYNC" = "1" ]; then
     export ANIMA_SKIP_RUNTIME_SYNC=1
     RUNTIME_SYNC_ARGS+=(--skip-runtime-sync)
 fi
 "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_runtime "${RUNTIME_SYNC_ARGS[@]}"
-if [ $? -ne 0 ]; then
-    _console_message "[ERROR] CUDA 13.0 runtime synchronization failed. / CUDA 13.0 运行时同步失败。"
-    exit 1
+RUNTIME_RC=$?
+if [ "$RUNTIME_RC" -eq 2 ]; then
+    _console_message "[ERROR] Virtual environment does not match this machine's GPU backend. See details above. / 当前虚拟环境与本机显卡后端不匹配，请按上方提示处理。"
+    exit 2
+fi
+if [ "$RUNTIME_RC" -ne 0 ]; then
+    _console_message "[ERROR] GPU runtime synchronization failed. / GPU 运行时同步失败。"
+    exit "$RUNTIME_RC"
 fi
 
 # -- Shared Krea 2 dependency convergence --

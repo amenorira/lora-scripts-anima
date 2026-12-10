@@ -33,6 +33,24 @@ def module_bytes(module):
     return sum(t.numel() * t.element_size() for t in (*module.parameters(), *module.buffers()))
 
 
+def safe_free_vram_bytes(device) -> int | None:
+    """Query free GPU memory with safe fallback for WDDM / unified-memory drivers."""
+    try:
+        return int(torch.cuda.mem_get_info(device)[0])
+    except Exception as exc:
+        logger.warning("Failed to query free GPU memory / 查询空闲显存失败: %s", exc)
+        return None
+
+
+def _supports_native_bf16() -> bool:
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        return bool(torch.cuda.is_bf16_supported())
+    except Exception:
+        return False
+
+
 def automatic_swap_count(model, available, reserve):
     """Reserve workspace, then offload only as many blocks as needed."""
     remaining = module_bytes(model)
@@ -54,11 +72,11 @@ class AnimaRunner:
         self.settings, self.report, self.check = settings, report, check
         self.device = torch.device(f"cuda:{settings['gpu_index']}")
         if not torch.cuda.is_available():
-            raise RuntimeError("CUDA GPU required / 需要 CUDA GPU")
+            raise RuntimeError("GPU required / 需要可用 GPU")
         torch.cuda.set_device(self.device)
         # Missing mode identifies existing runs and preserves their explicit settings.
         self.automatic = settings.get("memory_mode", "manual") == "auto"
-        self.dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16) if self.automatic else (
+        self.dtype = (torch.bfloat16 if _supports_native_bf16() else torch.float16) if self.automatic else (
             torch.bfloat16 if settings["precision"] == "bf16" else torch.float16)
         # Vendor FP16 blocks promote residuals and modulation to FP32. Keep
         # their base weights in FP32 and use autocast, as in mixed training.
@@ -71,7 +89,9 @@ class AnimaRunner:
         if self.automatic:
             # Reserve workspace for the default ~1 MP output.
             # Higher resolutions or concurrent GPU workloads can require more headroom.
-            self.blocks_to_swap = automatic_swap_count(self.model, torch.cuda.mem_get_info(self.device)[0], 3 * 1024**3)
+            free_vram = safe_free_vram_bytes(self.device)
+            if free_vram is not None:
+                self.blocks_to_swap = automatic_swap_count(self.model, free_vram, 3 * 1024**3)
         if self.blocks_to_swap:
             from library.custom_offloading_utils import BlockSwapConfig
 
@@ -105,7 +125,8 @@ class AnimaRunner:
         self.check()
         if self.automatic:
             torch.cuda.empty_cache()
-            target = self.device if torch.cuda.mem_get_info(self.device)[0] >= self.encoder_bytes + 1024**3 else "cpu"
+            free_vram = safe_free_vram_bytes(self.device)
+            target = self.device if (free_vram is not None and free_vram >= self.encoder_bytes + 1024**3) else "cpu"
         else:
             target = "cpu" if self.settings["text_encoder_cpu"] else self.device
         self.report("encoding", f"Text encoder / 文本编码: {target}")
@@ -167,10 +188,12 @@ class AnimaRunner:
         self.report("decoding", "Decoding / 解码")
         # VAE decoding overlaps no text encoder. Blocks stay swapped on the CPU.
         torch.cuda.empty_cache()
-        if self.automatic and not self.blocks_to_swap and torch.cuda.mem_get_info(self.device)[0] < self.vae_bytes + 2 * 1024**3:
-            self.model.to("cpu")
-            self.model_offloaded = True
-            torch.cuda.empty_cache()
+        if self.automatic and not self.blocks_to_swap:
+            free_vram = safe_free_vram_bytes(self.device)
+            if free_vram is None or free_vram < self.vae_bytes + 2 * 1024**3:
+                self.model.to("cpu")
+                self.model_offloaded = True
+                torch.cuda.empty_cache()
         try:
             self.vae.to(self.device)
             pixels = self.vae.decode_to_pixels(latent.to(self.dtype)).float().cpu()

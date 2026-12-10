@@ -26,13 +26,57 @@ VERSIONS = {"flash-linear-attention": "0.5.2", "fla-core": "0.5.2", "causal-conv
 BASELINE = {"torch": "2.12.1+cu130", "transformers": "5.21.0", "einops": "0.7.0"}
 
 
+_IGNORED_SIGNATURE_KEYS = frozenset({"host", "backend", "hip", "backend_label", "cuda"})
+
+
+def _parse_torch_backend(torch_ver: str | None) -> tuple[str, str | None, str | None, str]:
+    """Infer (backend, cuda_ver, hip_ver, backend_label) from torch metadata without importing torch."""
+    raw = (torch_ver or "").strip().lower()
+    rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", raw)
+    if rocm_match:
+        hip = rocm_match.group(1)
+        return "rocm", None, hip, f"ROCm {hip}"
+    if "+rocm" in raw:
+        return "rocm", None, None, "ROCm"
+    cu_match = re.search(r"\+cu(\d+)", raw)
+    if cu_match:
+        digits = cu_match.group(1)
+        cuda = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
+        return "cuda", cuda, None, f"CUDA {cuda}"
+    if "+cu" in raw:
+        return "cuda", None, None, "CUDA"
+    return "cpu", None, None, "CPU"
+
+
+def _env_backend(env: dict) -> str:
+    explicit = env.get("backend")
+    if explicit:
+        return str(explicit).strip().lower()
+    packages = env.get("packages")
+    torch_ver = packages.get("torch") if isinstance(packages, dict) else None
+    backend, _, _, _ = _parse_torch_backend(torch_ver)
+    return backend
+
+
 def runtime_signature() -> dict:
     packages = {name: package_version(name) for name in (*BASELINE, "triton", "triton-windows")}
     machine = platform.machine().lower()
-    return {"python": f"{sys.version_info.major}.{sys.version_info.minor}", "platform": sys.platform,
-            "machine": {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine),
-            "bits": struct.calcsize("P") * 8, "packages": packages,
-            "interpreter": str(Path(sys.executable).resolve())}
+    backend, cuda_ver, hip_ver, backend_label = _parse_torch_backend(packages.get("torch"))
+    return {
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "platform": sys.platform,
+        "machine": {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine),
+        "bits": struct.calcsize("P") * 8,
+        "packages": packages,
+        "backend": backend,
+        "cuda": cuda_ver,
+        "hip": hip_ver,
+        "backend_label": backend_label,
+        "interpreter": str(Path(sys.executable).resolve()),
+    }
+
+
+detect_environment = runtime_signature
 
 
 def platform_tag(env: dict) -> str | None:
@@ -44,6 +88,8 @@ def platform_tag(env: dict) -> str | None:
 
 
 def incompatibility(env: dict) -> str | None:
+    if _env_backend(env) == "rocm":
+        return "unsupported_backend"
     if env["python"] != "3.12" or env["bits"] != 64:
         return "python"
     if not platform_tag(env):
@@ -61,8 +107,14 @@ def incompatibility(env: dict) -> str | None:
 def selected_wheels(env: dict) -> list[dict]:
     if reason := incompatibility(env):
         raise RuntimeError(f"Unsupported MOSS acceleration environment / 加速环境不匹配: {reason}")
+    target_backend = _env_backend(env)
     entries = json.loads(CATALOG.read_text(encoding="utf-8"))
-    return [entry for entry in entries if entry["name"].endswith(("-any.whl", f"-{platform_tag(env)}.whl"))]
+    return [
+        entry
+        for entry in entries
+        if entry.get("backend", "cuda") == target_backend
+        and entry["name"].endswith(("-any.whl", f"-{platform_tag(env)}.whl"))
+    ]
 
 
 def _catalog_digest() -> str:
@@ -87,8 +139,8 @@ def _site(state: dict) -> Path | None:
 
 def _available(state: dict, env: dict) -> bool:
     sig = state.get("signature")
-    sig_norm = {k: v for k, v in sig.items() if k != "host"} if isinstance(sig, dict) else None
-    env_norm = {k: v for k, v in env.items() if k != "host"} if isinstance(env, dict) else None
+    sig_norm = {k: v for k, v in sig.items() if k not in _IGNORED_SIGNATURE_KEYS} if isinstance(sig, dict) else None
+    env_norm = {k: v for k, v in env.items() if k not in _IGNORED_SIGNATURE_KEYS} if isinstance(env, dict) else None
     return bool(_site(state) and sig_norm == env_norm and state.get("catalog") == _catalog_digest()
                 and isinstance(state.get("verification"), dict) and state["verification"].get("ok") is True
                 and not incompatibility(env))
@@ -98,10 +150,21 @@ def current_status() -> dict:
     env, state = runtime_signature(), _read_state()
     installed = _site(state) is not None
     available = _available(state, env)
-    return {"installed": installed, "available": available, "enabled": available and state.get("enabled") is True,
-            "can_install": incompatibility(env) is None, "versions": VERSIONS, "env": env,
-            "reason": incompatibility(env) or ("changed" if installed and not available else None),
-            "verification": state.get("verification") if available else None}
+    reason = incompatibility(env) or ("changed" if installed and not available else None)
+    return {
+        "installed": installed,
+        "available": available,
+        "enabled": available and state.get("enabled") is True,
+        "can_install": incompatibility(env) is None,
+        "versions": VERSIONS,
+        "baseline_torch": BASELINE["torch"],
+        "env": env,
+        "reason": reason,
+        "verification": state.get("verification") if available else None,
+    }
+
+
+status = current_status
 
 
 def training_pythonpath() -> str | None:

@@ -151,6 +151,94 @@ class SampleEpochLossTests(unittest.TestCase):
                 training._tb_cache.pop(str(run / "log"), None)
                 training._tb_live_cache.pop(str(run / "log"), None)
 
+    def test_tb_per_entry_lock_isolates_runs_and_serializes_same_run(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run_a, run_b = root / "run_a", root / "run_b"
+            writer_a = EventFileWriter(str(run_a / "log"))
+            writer_b = EventFileWriter(str(run_b / "log"))
+
+            def record(writer, step, value):
+                writer.add_event(Event(step=step, summary=Summary(value=[
+                    Summary.Value(tag="loss/average", simple_value=value),
+                ])))
+                writer.flush()
+
+            try:
+                record(writer_a, 1, 0.5)
+                record(writer_b, 1, 0.25)
+                self.assertEqual(training.read_tensorboard_loss(run_dir=str(run_a))[0]["latest"], 0.5)
+                self.assertEqual(training.read_tensorboard_loss(run_dir=str(run_b))[0]["latest"], 0.25)
+                self.assertEqual(training.read_tensorboard_incremental(run_dir=str(run_a))["loss/average"][0]["step"], 1)
+
+                # Trigger Reload() on cached run_a full accumulator.
+                record(writer_a, 2, 0.4)
+                ea_a = training._tb_cache[str(run_a / "log")][-1]
+                orig_reload = ea_a.Reload
+                orig_tags = ea_a.Tags
+                reload_entered = threading.Event()
+                release_reload = threading.Event()
+                reloading = False
+                overlap = False
+
+                def blocking_reload():
+                    nonlocal reloading
+                    reloading = True
+                    reload_entered.set()
+                    release_reload.wait(5)
+                    try:
+                        return orig_reload()
+                    finally:
+                        reloading = False
+
+                def checked_tags():
+                    nonlocal overlap
+                    if reloading:
+                        overlap = True
+                    return orig_tags()
+
+                ea_a.Reload = blocking_reload
+                ea_a.Tags = checked_tags
+
+                res_a1, res_a2 = [], []
+                a2_done = threading.Event()
+                t1 = threading.Thread(target=lambda: res_a1.append(training.read_tensorboard_loss(run_dir=str(run_a))))
+                t1.start()
+                self.assertTrue(reload_entered.wait(2))
+
+                # Unrelated run_b and run_a's live incremental reader must not block on run_a's full Reload().
+                self.assertEqual(training.read_tensorboard_loss(run_dir=str(run_b))[0]["latest"], 0.25)
+                live_delta = training.read_tensorboard_incremental(run_dir=str(run_a))
+                self.assertEqual([p["step"] for p in live_delta["loss/average"]], [2])
+
+                # A concurrent reader on the SAME run_a full accumulator must wait for Reload().
+                def read_a2():
+                    res_a2.append(training.read_tensorboard_loss(run_dir=str(run_a)))
+                    a2_done.set()
+
+                t2 = threading.Thread(target=read_a2)
+                t2.start()
+                self.assertFalse(a2_done.wait(0.05))
+
+                release_reload.set()
+                t1.join(timeout=5)
+                t2.join(timeout=5)
+
+                self.assertTrue(a2_done.is_set())
+                self.assertFalse(overlap)
+                self.assertAlmostEqual(res_a1[0][0]["latest"], 0.4)
+                self.assertAlmostEqual(res_a2[0][0]["latest"], 0.4)
+            finally:
+                writer_a.close()
+                writer_b.close()
+                for run in (run_a, run_b):
+                    key = str(run / "log")
+                    training._tb_cache.pop(key, None)
+                    training._tb_live_cache.pop(key, None)
+                    training._tb_event_path_cache.pop(key, None)
+
 
 class SampleSourceLossTests(CrossDriveSandbox):
     def setUp(self):

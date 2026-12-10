@@ -32,5 +32,27 @@ def record_frames(raw: bytes):
         position += len(part) + 1
 
 
+def record_frame_offsets(raw: bytes):
+    """Yield original byte offsets matching record_frames(raw) without formatting text."""
+    body = raw.removesuffix(b'\n').removesuffix(b'\r')
+    if b'\r' not in body:
+        yield 0
+        return
+    parts = body.split(b'\r')
+    last = len(parts) - 1
+    position, first = 0, True
+    for index, part in enumerate(parts):
+        if index == last:
+            yield 0 if first else position
+        else:
+            text = part.decode('utf-8', errors='replace')
+            if '\x1b' in text:
+                text = ANSI_RE.sub('', text)
+            if STEP_RE.match(text):
+                yield 0 if first else position
+                first = False
+        position += len(part) + 1
+
+
 def clean_bytes(raw: bytes) -> str:
     return '\n'.join(text for record in raw.split(b'\n') for _, text in record_frames(record))

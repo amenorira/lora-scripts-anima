@@ -237,5 +237,62 @@ class TaggerWorkspaceTests(unittest.TestCase):
             tm.release_reserved(reservation)
 
 
+class TaggerAcceleratorTests(unittest.TestCase):
+    def test_active_onnx_device_label_and_dynamic_provider_selection(self):
+        import sys
+        import types
+        from backend.tagger.interrogators import base as tagger_base
+
+        self.assertEqual(tagger_base.active_onnx_device_label(SimpleNamespace(get_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])), "CUDA")
+        self.assertEqual(tagger_base.active_onnx_device_label(SimpleNamespace(get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])), "DirectML")
+        self.assertEqual(tagger_base.active_onnx_device_label(SimpleNamespace(get_providers=lambda: ["MIGraphXExecutionProvider", "CPUExecutionProvider"])), "MIGraphX")
+        self.assertEqual(tagger_base.active_onnx_device_label(SimpleNamespace(get_providers=lambda: ["ROCMExecutionProvider", "CPUExecutionProvider"])), "ROCm")
+        self.assertEqual(tagger_base.active_onnx_device_label(SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])), "CPU")
+
+        captured = {}
+
+        class FakeSessionOptions:
+            def __init__(self):
+                self.log_severity_level = 0
+                self.enable_mem_pattern = True
+
+        def fake_session(model_path, providers=None, sess_options=None):
+            captured["providers"] = list(providers or [])
+            captured["options"] = sess_options
+            return SimpleNamespace(get_providers=lambda: list(providers or []))
+
+        fake_ort = types.ModuleType("onnxruntime")
+        fake_ort.InferenceSession = fake_session
+        fake_ort.SessionOptions = FakeSessionOptions
+        fake_ort.get_available_providers = lambda: ["DmlExecutionProvider", "CPUExecutionProvider"]
+
+        dml_caps = {"capabilities": {"onnx_providers": ["DmlExecutionProvider", "CPUExecutionProvider"]}}
+        with patch.dict(sys.modules, {"onnxruntime": fake_ort}), \
+             patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=dml_caps):
+            sess = tagger_base.create_onnx_session("model.onnx")
+
+        self.assertEqual(captured["providers"], ["DmlExecutionProvider", "CPUExecutionProvider"])
+        self.assertFalse(captured["options"].enable_mem_pattern)
+        self.assertEqual(tagger_base.active_onnx_device_label(sess), "DirectML")
+
+    def test_registry_model_payload_exposes_gpu_available_and_backend(self):
+        from backend.tagger import registry as tagger_registry
+
+        rocm_caps = {
+            "vendor": "amd",
+            "backend": "rocm",
+            "gpus": [{"index": 0, "name": "AMD Radeon RX 7900 XTX", "memory_gb": 24}],
+        }
+        with patch.object(tagger_registry, "gpu_info", return_value={"name": "AMD Radeon RX 7900 XTX", "vram_total_mb": 24576}), \
+             patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=rocm_caps):
+            payload = tagger_registry.model_payload()
+        hw = payload["hardware"]
+        self.assertFalse(hw["nvidia"])
+        self.assertTrue(hw["gpu_available"])
+        self.assertEqual(hw["backend"], "rocm")
+        self.assertEqual(hw["gpu_name"], "AMD Radeon RX 7900 XTX")
+        self.assertEqual(hw["vram_total_mb"], 24576)
+
+
 if __name__ == "__main__":
     unittest.main()

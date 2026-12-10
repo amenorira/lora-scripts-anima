@@ -1909,9 +1909,9 @@
     <div class="modal-header lycoris-modal-header">
       <div>
         <div class="lycoris-modal-title" x-text="t('field.lycorisConfigTitle')">LyCORIS configuration</div>
-        <div class="lycoris-modal-subtitle" x-text="lycorisSummary()"></div>
+        <div class="lycoris-modal-subtitle lycoris-summary-list" @click="handleLycorisSummaryClick($event)" x-html="lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true })"></div>
       </div>
-      <button type="button" class="btn-icon preview-close lycoris-modal-close" @click="closeLycorisConfig()" :aria-label="t('common.close')">
+      <button type="button" class="btn-icon preview-close lycoris-modal-close" data-dialog-autofocus @click="closeLycorisConfig()" :aria-label="t('common.close')">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -1924,10 +1924,13 @@
       </aside>
     </div>
     <div class="modal-footer lycoris-modal-footer">
-      <button type="button" class="btn btn-ghost btn-sm" x-show="shapePreviewSupported()"
-              @click="closeLycorisConfig(() => openShapePreview())"
-              x-text="t('shapePreview.open')">Structure preview</button>
-      <button type="button" class="btn btn-ghost btn-sm" @click="closeLycorisConfig()" x-text="t('common.close')">Close</button>
+      <div class="shape-estimate-metrics" x-show="shapePreviewSupported()" :title="shapeEstimateError || ''" x-html="shapeEstimateMetricsHtml()"></div>
+      <div class="lycoris-modal-footer-actions">
+        <button type="button" class="btn btn-ghost btn-sm" x-show="shapePreviewSupported()"
+                @click="closeLycorisConfig(() => openShapePreview())"
+                x-text="t('shapePreview.open')">Structure preview</button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="closeLycorisConfig()" x-text="t('common.close')">Close</button>
+      </div>
     </div>
   </div>
 </dialog>

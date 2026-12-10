@@ -377,3 +377,61 @@ test('outputs tab binds delegated bounce marquee once, clears before rebuild, an
   const bannerHtml = app._historyBannerHtml(app.runDetailData, app.t);
   assert.ok(bannerHtml.includes('<b class="m-history-name" title="demo-run" x-loop-marquee.bounce><span>demo-run</span></b>'));
 });
+
+test('loadOutputFiles aborts silently on run reset and moves to loadFailed on timeout', async () => {
+  const requests = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const {window} = loadFrontend(['shared/utils', 'monitor/logs', 'monitor/core'], {
+    window: {}, document: {getElementById: () => null},
+    AbortController, URLSearchParams,
+    setTimeout(fn, ms) { const id = nextTimerId++; timers.set(id, {fn, ms}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(url, options = {}) {
+      const req = deferred();
+      const signal = options.signal;
+      if (signal) {
+        const onAbort = () => { const err = new Error('aborted'); err.name = 'AbortError'; req.reject(err); };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, {once: true});
+      }
+      requests.push({url, signal, ...req});
+      return req.promise;
+    },
+  });
+  const app = composeMixins(window.utilsMixin, window.monitorCoreMixin, {
+    selectedRunDir: 'output/run-1', runDetailData: {},
+    renderDashboard() {}, toast() {}, t: key => key,
+  });
+
+  // In-flight outputs fetch aborted by _resetOutputFilesForRun stays silent.
+  const first = app.loadOutputFiles();
+  assert.equal(requests.length, 1);
+  assert.equal(app.outputFilesLoading, true);
+  app._resetOutputFilesForRun('output/run-2');
+  assert.equal(requests[0].signal.aborted, true);
+  await first;
+  assert.equal(app.outputFilesLoading, false);
+  assert.equal(app.outputFilesError, '');
+  assert.equal(app._outputFilesLoaded, false);
+  assert.equal(app._outputFilesAbort, null);
+  assert.equal(timers.size, 0);
+
+  // Timeout on next run moves out of loading into loadFailed and marks loaded.
+  app.selectedRunDir = 'output/run-2';
+  const second = app.loadOutputFiles();
+  assert.equal(requests.length, 2);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].ms, 30000);
+  for (const [id, entry] of Array.from(timers.entries())) {
+    timers.delete(id);
+    entry.fn();
+  }
+  assert.equal(requests[1].signal.aborted, true);
+  await second;
+  assert.equal(app.outputFilesLoading, false);
+  assert.equal(app.outputFilesError, 'loadFailed');
+  assert.equal(app._outputFilesLoaded, true);
+  assert.equal(app._outputFilesAbort, null);
+  assert.equal(timers.size, 0);
+});

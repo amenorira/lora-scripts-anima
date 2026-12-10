@@ -3,12 +3,21 @@ window.monitorOutputsMixin = {
   outputRefreshFeedback: false, _outputRefreshFeedbackTimer: null,
   outputCanReveal: false,
   outputFilesDeleting: false,
+  _outputFilesAbort: null,
+
+  _abortOutputFilesFetch() {
+    if (this._outputFilesAbort) {
+      this._outputFilesAbort.abort();
+      this._outputFilesAbort = null;
+    }
+  },
 
   _resetOutputFilesForRun(runDir) {
     if (this._outputRefreshFeedbackTimer) clearTimeout(this._outputRefreshFeedbackTimer);
     this._outputRefreshFeedbackTimer = null;
     this.outputRefreshFeedback = false;
     this._outputFilesRequestSeq++;
+    this._abortOutputFilesFetch();
     this._outputFilesRunDir = runDir || '';
     this.outputFiles = [];
     this.outputCanReveal = false;
@@ -43,28 +52,39 @@ window.monitorOutputsMixin = {
   },
 
   async loadOutputFiles() {
+    const runDir = this.currentOutputRunDir;
+    if (!runDir) {
+      this._outputFilesRequestSeq++;
+      this._abortOutputFilesFetch();
+      this.outputFiles = [];
+      this.outputFilesSelected = {};
+      this.outputFilesLoading = false;
+      this.outputFilesError = 'noRun';
+      return;
+    }
+    if (this._outputFilesRunDir !== runDir) this._resetOutputFilesForRun(runDir);
     if (this.outputFilesLoading) {
       this._outputFilesNeedsRefresh = true;
       return;
     }
     this._outputFilesNeedsRefresh = false;
-    const runDir = this.currentOutputRunDir;
-    if (!runDir) {
-      this._outputFilesRequestSeq++;
-      this.outputFiles = [];
-      this.outputFilesSelected = {};
-      this.outputFilesError = 'noRun';
-      return;
-    }
-    if (this._outputFilesRunDir !== runDir) this._resetOutputFilesForRun(runDir);
     const requestSeq = ++this._outputFilesRequestSeq;
+    this._abortOutputFilesFetch();
     const countVersion = this._outputCountVersion;
     const previousFiles = JSON.stringify(this.outputFiles);
     this.outputFilesLoading = true;
     this.renderDashboard();
+    const controller = new AbortController();
+    this._outputFilesAbort = controller;
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30000);
     try {
       const outputsUrl = '/api/monitor/outputs?run_dir=' + encodeURIComponent(runDir);
-      const r = await fetch(window.animaUrl(outputsUrl));
+      const r = await fetch(window.animaUrl(outputsUrl), { signal: controller.signal });
+      if (r.ok === false) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       if (requestSeq !== this._outputFilesRequestSeq || runDir !== this.currentOutputRunDir) return;
       this._outputFilesLoaded = true;
@@ -96,11 +116,14 @@ window.monitorOutputsMixin = {
       }
     } catch (e) {
       if (requestSeq !== this._outputFilesRequestSeq || runDir !== this.currentOutputRunDir) return;
+      if (!timedOut && (e?.name === 'AbortError' || controller.signal.aborted)) return;
       this._outputFilesLoaded = true;
       this.outputFiles = [];
       this.outputFilesSelected = {};
       this.outputFilesError = 'loadFailed';
     } finally {
+      clearTimeout(timeout);
+      if (requestSeq === this._outputFilesRequestSeq) this._outputFilesAbort = null;
       if (requestSeq === this._outputFilesRequestSeq && runDir === this.currentOutputRunDir) {
         this.outputFilesLoading = false;
         if (JSON.stringify(this.outputFiles) !== previousFiles) this.outputFilesVersion++;

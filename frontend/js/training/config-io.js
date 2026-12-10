@@ -36,7 +36,75 @@ window.trainingConfigIoMixin = {
     document.getElementById('configFileInput').click();
   },
 
-  _applyImportedFlatConfig(parsed, isCurrent) {
+  _sanitizeImportedCapabilities(imported, defaults, trainType) {
+    const adjustments = [];
+    const caps = this.systemCapabilities;
+    const backend = String(caps?.backend || '').toLowerCase();
+    const record = (key, nextValue) => {
+      const prevValue = imported[key];
+      if (prevValue === nextValue) return;
+      imported[key] = nextValue;
+      adjustments.push({ key, from: prevValue, to: nextValue });
+    };
+
+    const xformersState = this._envComponentState?.('xformers');
+    const xformersUnsupported = (xformersState && !xformersState.installed && !xformersState.canInstall)
+      || backend === 'rocm'
+      || caps?.capabilities?.xformers?.supported === false;
+    const flashState = this._envComponentState?.('flash_attn');
+    const flashUnsupported = (flashState && !flashState.installed && !flashState.canInstall)
+      || backend === 'rocm'
+      || caps?.capabilities?.flash_attn?.supported === false;
+    const tritonState = this._envComponentState?.('triton');
+    const tritonUnsupported = Boolean(tritonState && !tritonState.installed && !tritonState.canInstall);
+    const bnbUnavailable = caps?.capabilities?.bitsandbytes_8bit?.available === false;
+
+    if (trainType === 'sdxl-lora' && imported.xformers === true && xformersUnsupported) {
+      record('xformers', false);
+      if (imported.sdpa !== true) {
+        imported.sdpa = true;
+        adjustments.push({ key: 'sdpa', from: false, to: true });
+      }
+    }
+    if (Object.hasOwn(imported, 'attn_mode')) {
+      if (imported.attn_mode === 'flash' && flashUnsupported) record('attn_mode', 'torch');
+      else if (imported.attn_mode === 'xformers' && xformersUnsupported) record('attn_mode', 'torch');
+    }
+    if (Object.hasOwn(imported, 'krea_attention_backend')) {
+      if (imported.krea_attention_backend === 'flash_attn' && flashUnsupported) record('krea_attention_backend', 'sdpa');
+      else if (imported.krea_attention_backend === 'xformers' && xformersUnsupported) record('krea_attention_backend', 'sdpa');
+    }
+    const compileBackend = String(imported.compile_backend || 'inductor').trim().toLowerCase();
+    if (imported.compile === true && compileBackend === 'inductor' && tritonUnsupported) {
+      record('compile', false);
+    }
+    const dynamoBackend = String(imported.dynamo_backend || 'inductor').trim().toLowerCase();
+    if (imported.torch_compile === true && dynamoBackend === 'inductor' && tritonUnsupported) {
+      record('torch_compile', false);
+    }
+    if (imported.convrot_int8_bwd === 'int8' && tritonUnsupported) {
+      record('convrot_int8_bwd', 'bf16');
+    }
+    if (bnbUnavailable && Object.hasOwn(imported, 'optimizer_type')
+        && this._isBitsandbytes8bitOptimizer?.(imported.optimizer_type)) {
+      record('optimizer_type', defaults.optimizer_type || 'AdamW');
+    }
+    if (backend === 'rocm' && imported.lycoris_kernel_backend === 'tilelang') {
+      record('lycoris_kernel_backend', defaults.lycoris_kernel_backend || 'auto');
+    }
+    if ((backend === 'rocm' || backend === 'cpu') && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType)) {
+      if (imported.cuda_allow_tf32 === true) record('cuda_allow_tf32', false);
+      if (imported.cuda_cudnn_benchmark === true) record('cuda_cudnn_benchmark', false);
+    }
+    return adjustments;
+  },
+
+  _formatImportCapabilityAdjustments(adjustments = this._lastConfigImportAdjustedFields) {
+    if (!Array.isArray(adjustments) || !adjustments.length) return '';
+    return adjustments.map(item => `${item.key} → ${item.to}`).join(', ');
+  },
+
+  _applyImportedFlatConfig(parsed, isCurrent, options = {}) {
     const fileImport = typeof isCurrent === 'function';
     // History reuse also replaces the form, so it supersedes pending file imports.
     if (!isCurrent) {
@@ -90,12 +158,21 @@ window.trainingConfigIoMixin = {
       Object.entries(migrated).forEach(([key, value]) => {
         if (validKeys.has(key)) imported[key] = value;
       });
+      const adjustments = options?.skipCapabilityAdjust
+        ? []
+        : this._sanitizeImportedCapabilities(imported, defaults, importedType);
+      this._lastConfigImportAdjustedFields = adjustments;
+      const adjustedKeys = new Set(adjustments.map(item => item.key));
+      const importSourceKeys = Object.keys(imported).filter(key => !adjustedKeys.has(key));
       this.form = { ...defaults, ...imported, model_train_type: importedType };
       this._markTrainingDraftEdited?.(importedType);
       this._optimizerDrafts = { ...this._optimizerDrafts, [importedType]: {} };
       this._optimizerRestore = null;
       this._activeTrainType = importedType;
-      this._replaceProfileFieldSources(importedType, defaults, Object.keys(imported), 'import');
+      this._replaceProfileFieldSources(importedType, defaults, importSourceKeys, 'import');
+      adjustments.forEach(({ key }) => {
+        if (this.form[key] !== defaults[key]) this._setFieldSource(key, 'auto', importedType);
+      });
       this._normalizeProfileSelectValues(importedType, defaults);
       if (importedType === 'krea2-lora') this._syncKrea2CacheDir();
       this._captureProfileDraft(importedType, this.form, defaults);
@@ -166,8 +243,16 @@ window.trainingConfigIoMixin = {
         this.dismissHistoryReuse?.();
         this._trainingDocumentId = d.data.document_id || null;
         const ignored = this._lastConfigImportIgnoredFields || [];
+        const adjusted = this._lastConfigImportAdjustedFields || [];
+        const warnings = [];
+        if (adjusted.length) {
+          warnings.push(this.t('common.importedWithCapabilityAdjustments').replace('{items}', this._formatImportCapabilityAdjustments(adjusted)));
+        }
         if (ignored.length) {
-          this.toast(this.t('common.importedWithIgnoredFields').replace('{fields}', ignored.join(', ')), 'warning');
+          warnings.push(this.t('common.importedWithIgnoredFields').replace('{fields}', ignored.join(', ')));
+        }
+        if (warnings.length) {
+          this.toast(warnings.join('\n'), 'warning');
         } else {
           this.toast(this.t('common.imported'));
         }

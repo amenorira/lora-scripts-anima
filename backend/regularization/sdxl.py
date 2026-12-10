@@ -34,11 +34,12 @@ class SdxlRunner:
         from library.sdxl_lpw_stable_diffusion import SdxlStableDiffusionLongPromptWeightingPipeline
         self.settings, self.report, self.check = settings, report, check
         if not torch.cuda.is_available():
-            raise RuntimeError("CUDA GPU required / 需要 CUDA GPU")
+            raise RuntimeError("GPU required / 需要可用 GPU")
         self.device = torch.device(f"cuda:{settings['gpu_index']}")
         torch.cuda.set_device(self.device)
         self.automatic = settings.get("memory_mode", "auto") == "auto"
-        self.dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16) if self.automatic else (
+        from .worker import _supports_native_bf16, module_bytes, safe_free_vram_bytes
+        self.dtype = (torch.bfloat16 if _supports_native_bf16() else torch.float16) if self.automatic else (
             torch.bfloat16 if settings["precision"] == "bf16" else torch.float16)
         self.model_dtype, self.blocks_to_swap = self.dtype, 0
         report("loading", "Loading SDXL / 正在加载 SDXL")
@@ -60,8 +61,8 @@ class SdxlRunner:
             vae, [encoder1, encoder2], [tokenize.tokenizer1, tokenize.tokenizer2], unet,
             create_scheduler(settings), None, None, requires_safety_checker=False)
         self.pipeline.to(self.device, self.dtype)
-        from .worker import module_bytes
-        self.offloaded = self.automatic and torch.cuda.mem_get_info(self.device)[0] < module_bytes(unet) + 3 * 1024**3
+        free_vram = safe_free_vram_bytes(self.device) if self.automatic else None
+        self.offloaded = self.automatic and (free_vram is None or free_vram < module_bytes(unet) + 3 * 1024**3)
         if self.offloaded:
             from accelerate import cpu_offload
             cpu_offload(unet, execution_device=self.device)

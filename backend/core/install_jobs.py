@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from backend.core.realtime import realtime_tasks
 from backend.tasks import tm
+from backend.utils.accelerator import clear_accelerator_cache
 
 
 class InstallJobs:
@@ -56,6 +57,10 @@ class InstallJobs:
                 error = str(exc)
                 emit(stage="error", message=error)
             finally:
+                try:
+                    clear_accelerator_cache()
+                except Exception:
+                    pass
                 tm.release_external(owner)
                 with self._lock:
                     job.update(done=True, success=code in (None, 0), returncode=code, error=error)

@@ -104,7 +104,7 @@ ENGINES: dict[str, TrainingEngine] = {
         pythonpath=(MUSUBI_TUNER_DIR / "src",),
         uses_sd_scripts_hooks=False,
         description=(
-            "musubi-tuner Krea 2 runtime using the shared main CUDA/PyTorch environment; "
+            "musubi-tuner Krea 2 runtime using the shared main GPU (CUDA/ROCm)/PyTorch environment; "
             "the root requirements.txt pins the shared stack without reading vendor requirement files."
         ),
     ),

@@ -407,7 +407,7 @@ window.trainingFieldRelations = {
     }
     if (this.form.model_train_type !== 'krea2-lora' && key === 'network_module' && value !== loraMuonNetwork &&
         this.form.optimizer_type === loraMuonType) {
-      this._switchOptimizer('AdamW8bit', 'auto');
+      this._switchOptimizer(this._defaultFallbackOptimizer?.() || 'AdamW8bit', 'auto');
       this.toast(this.t('field.lora_muonOptimizerAutoDisabled'), 'warning');
     }
     const oldVal = this.form[key];
@@ -464,9 +464,11 @@ window.trainingFieldRelations = {
         }
       }
     }
-    const kreaLockedReason = this.form.model_train_type === 'krea2-lora' ? this._readonlyReason(field) : '';
-    if (kreaLockedReason && value !== oldVal) {
-      this.toast(this.t(kreaLockedReason), 'warning');
+    const lockedReason = this.form.model_train_type === 'krea2-lora'
+      ? this._readonlyReason(field)
+      : (value === true ? (this._capabilityReadonlyReasonKey?.(key) || '') : '');
+    if (lockedReason && value !== oldVal) {
+      this.toast(this.t(lockedReason), 'warning');
       return null;
     }
 
@@ -511,6 +513,17 @@ window.trainingFieldRelations = {
     }
     if (['timestep_sampling', 'weighting_scheme'].includes(key)) {
       this._refreshSubsetTimestepEditor();
+    }
+    if ((key === 'compile' || key === 'torch_compile') && value === true) {
+      const st = this._envComponentState?.('triton');
+      if (st && !st.installed && !st.canInstall) {
+        const backendKey = key === 'torch_compile' ? 'dynamo_backend' : 'compile_backend';
+        if (Object.prototype.hasOwnProperty.call(this.form, backendKey)
+            && String(this.form[backendKey] || 'inductor').trim().toLowerCase() === 'inductor') {
+          this.form[backendKey] = 'eager';
+          this._setFieldSource?.(backendKey, 'auto');
+        }
+      }
     }
     if (key === 'cache_latents_to_disk' && oldVal !== true && value === true) {
       this.form.cache_latents = true;

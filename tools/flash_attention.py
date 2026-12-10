@@ -24,12 +24,42 @@ CATALOG = Path(__file__).with_name("flash_attention_wheels.json")
 def detect_environment() -> dict:
     import torch
 
-    version = Version(torch.__version__)
-    supported_gpu = torch.cuda.is_available() and all(
-        torch.cuda.get_device_capability(i)[0] >= 8 for i in range(torch.cuda.device_count()))
-    return {"python": f"{sys.version_info.major}.{sys.version_info.minor}",
-            "torch": str(version), "torch_tag": f"{version.major}.{version.minor}",
-            "cuda": torch.version.cuda, "tags": [str(tag) for tag in sys_tags()], "supported_gpu": supported_gpu}
+    raw_version = str(torch.__version__)
+    version = Version(raw_version)
+    version_ns = getattr(torch, "version", None)
+    cuda_ver = getattr(version_ns, "cuda", None) if version_ns is not None else None
+    hip_raw = getattr(version_ns, "hip", None) if version_ns is not None else None
+    hip_ver = str(hip_raw).split("-", 1)[0].strip() if hip_raw else None
+
+    if hip_ver or "+rocm" in raw_version.lower():
+        backend = "rocm"
+        if not hip_ver and "+rocm" in raw_version.lower():
+            hip_ver = raw_version.lower().split("+rocm", 1)[1].split("-", 1)[0].strip() or None
+        backend_label = f"ROCm {hip_ver}" if hip_ver else "ROCm"
+    elif cuda_ver or "+cu" in raw_version.lower():
+        backend = "cuda"
+        backend_label = f"CUDA {cuda_ver}" if cuda_ver else "CUDA"
+    else:
+        backend = "cpu"
+        backend_label = "CPU"
+
+    supported_gpu = (
+        backend == "cuda"
+        and torch.cuda.is_available()
+        and torch.cuda.device_count() > 0
+        and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(torch.cuda.device_count()))
+    )
+    return {
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "torch": str(version),
+        "torch_tag": f"{version.major}.{version.minor}",
+        "cuda": cuda_ver,
+        "hip": hip_ver,
+        "backend": backend,
+        "backend_label": backend_label,
+        "tags": [str(tag) for tag in sys_tags()],
+        "supported_gpu": supported_gpu,
+    }
 
 
 def matching_wheel_name(url: str, env: dict) -> str | None:
@@ -48,7 +78,10 @@ def matching_wheel_name(url: str, env: dict) -> str | None:
 
 
 def bundled_wheel(env: dict) -> dict | None:
+    target_backend = env.get("backend", "cuda" if env.get("cuda") else "cpu")
     for entry in json.loads(CATALOG.read_text(encoding="utf-8")):
+        if entry.get("backend", "cuda") != target_backend:
+            continue
         name = matching_wheel_name(entry["url"], env)
         if name:
             return {**entry, "name": name}
@@ -56,6 +89,11 @@ def bundled_wheel(env: dict) -> dict | None:
 
 
 def resolve_wheel(env: dict) -> dict:
+    if env.get("backend") == "rocm":
+        raise RuntimeError(
+            "ROCm PyTorch already provides FlashAttention acceleration via built-in SDPA (AOTriton); no standalone flash-attn wheel is needed. / "
+            "ROCm 版 PyTorch 已通过内置 SDPA（AOTriton）提供 FlashAttention 加速，无需单独安装 flash-attn 轮子。"
+        )
     wheel = bundled_wheel(env)
     if not wheel:
         raise RuntimeError("No matching FA2 wheel for this Python/PyTorch/CUDA/platform / 当前 Python/PyTorch/CUDA/平台组合没有预置轮子")
@@ -65,11 +103,42 @@ def resolve_wheel(env: dict) -> dict:
 def current_status() -> dict:
     env = detect_environment()
     version = package_version("flash-attn")
+    backend = env.get("backend", "cuda" if env.get("cuda") else "cpu")
+    env_summary = {
+        k: env.get(k)
+        for k in ("python", "torch", "cuda", "hip", "backend", "backend_label")
+    }
+    if backend == "rocm":
+        return {
+            "installed": bool(version),
+            "version": version,
+            "env": env_summary,
+            "has_wheel": False,
+            "can_install": False,
+            "reason": "rocm_unsupported",
+            "message": (
+                "ROCm PyTorch already provides FlashAttention acceleration via built-in SDPA (AOTriton); no standalone flash-attn wheel is needed. / "
+                "ROCm 版 PyTorch 已通过内置 SDPA（AOTriton）提供 FlashAttention 加速，无需单独安装此组件。"
+            ),
+        }
     wheel = bundled_wheel(env)
-    eligible = bool(wheel and env["cuda"] and env["supported_gpu"])
-    return {"installed": bool(version), "version": version,
-            "env": {k: env[k] for k in ("python", "torch", "cuda")},
-            "has_wheel": bool(wheel), "can_install": eligible}
+    eligible = bool(wheel and backend == "cuda" and env.get("cuda") and env.get("supported_gpu"))
+    reason: str | None = None
+    if not eligible:
+        if backend != "cuda" or not env.get("cuda"):
+            reason = "no_gpu"
+        elif not env.get("supported_gpu"):
+            reason = "gpu_arch_unsupported"
+        elif not wheel:
+            reason = "no_matching_wheel"
+    return {
+        "installed": bool(version),
+        "version": version,
+        "env": env_summary,
+        "has_wheel": bool(wheel),
+        "can_install": eligible,
+        "reason": reason,
+    }
 
 
 def verify_installation() -> dict:

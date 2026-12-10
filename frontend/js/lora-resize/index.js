@@ -111,12 +111,13 @@
           if (!this._loraResizeInitPromise) {
             this._loraResizeInitPromise = (async () => {
               const defaults = await this.loraResizeRequest('/defaults');
+              const gpuAvailable = defaults.gpu_available ?? defaults.cuda_available;
               this.loraResizeDefaults = defaults;
               this.loraResizeSettingsDefaults = {
                 ...createLoraResizeDefaults(),
                 output_dir: '',
                 output_filename: '',
-                device: defaults.default_device || (defaults.cuda_available ? 'cuda' : 'cpu'),
+                device: defaults.default_device || (gpuAvailable ? 'cuda' : 'cpu'),
                 svd_lowrank_niter: defaults.default_svd_lowrank_niter ?? 2,
               };
               this._loraResizeRestoreSettings(defaults);

@@ -20,7 +20,8 @@
         if (key === 'output_dir' && saved?.same_dir_as_source === true) continue;
         if (saved?.[key] != null) this.loraResizeSettings[key] = saved[key];
       }
-      if (!defaults.cuda_available && String(this.loraResizeSettings.device || '').startsWith('cuda')) {
+      const gpuAvailable = defaults.gpu_available ?? defaults.cuda_available;
+      if (!gpuAvailable && String(this.loraResizeSettings.device || '').startsWith('cuda')) {
         this.loraResizeSettings.device = 'cpu';
       }
     },

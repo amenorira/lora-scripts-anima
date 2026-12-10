@@ -32,7 +32,9 @@ window.environmentComponentsMixin = {
     if (silent) this.scheduleEnvironmentRender(); else { this.renderEnvironment(); this.finishProgress(); }
   },
 
-  async xfInstall() { this.xfBusy = true; this.xfError = null; this.xfInstallLog = ''; this.xfInstallElapsed = 0; this._envForceOpen('xf'); this.startProgress(); this.renderEnvironment();
+  async xfInstall() {
+    if (this.xfBusy || this.xfStatus?.can_install === false) return;
+    this.xfBusy = true; this.xfError = null; this.xfInstallLog = ''; this.xfInstallElapsed = 0; this._envForceOpen('xf'); this.startProgress(); this.renderEnvironment();
     try { const r = await fetch(window.animaUrl('/api/xformers/install'),{method:'POST'}); const result = await r.json();
       if (result.success && result.job_id) { this.xfInstallJobId = result.job_id; this._setEnvironmentRealtimeTask('xf', result.job_id); }
       else { this.xfBusy = false; this.xfError = this.localizeApiError(result, 'environment.installFailed'); this.finishProgress(); this.renderEnvironment(); }
@@ -47,6 +49,7 @@ window.environmentComponentsMixin = {
   },
 
   async tritonInstall() {
+    if (this.tritonBusy || this.tritonStatus?.can_install === false) return;
     this.tritonBusy = true; this.tritonError = null; this.tritonInstallLog = ''; this.tritonInstallElapsed = 0; this._envForceOpen('triton'); this.startProgress(); this.renderEnvironment();
     try {
       const r = await fetch(window.animaUrl('/api/triton/install'), { method: 'POST' });
@@ -91,6 +94,9 @@ window.environmentComponentsMixin = {
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(this.localizeApiError(result, 'environment.operationFailed'));
       this.mossAccelStatus = result.data;
+      if (typeof this.loadSystemCapabilities === 'function') {
+        await this.loadSystemCapabilities(true).catch(() => {});
+      }
     } catch (error) { this.mossAccelError = error.message || String(error); }
     this.renderEnvironment();
   },

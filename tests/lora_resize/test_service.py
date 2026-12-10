@@ -166,9 +166,43 @@ class TestLoraResizeServiceAndContracts(unittest.TestCase):
         with mock.patch.object(service, "query_torch_gpu_report", return_value=fake_report):
             d = service.get_defaults()
         self.assertTrue(d["cuda_available"])
+        self.assertTrue(d["gpu_available"])
+        self.assertEqual(d["backend"], "cuda")
+        self.assertEqual(d["backend_label"], "CUDA 12.4")
         self.assertEqual(d["gpu_name"], "RTX 4090")
         self.assertEqual(d["default_device"], "cuda:0")
         self.assertEqual([x["id"] for x in d["devices"]], ["cuda:0", "cuda:1", "cpu"])
+
+    def test_rocm_defaults_and_fnuz_dtype_names(self) -> None:
+        from backend.lora_resize import common as lr_common
+
+        fake_rocm = {
+            "torch_version": "2.9.1+rocm7.2.1",
+            "backend": "ROCm 7.2.1",
+            "backend_type": "rocm",
+            "gpus": [
+                {"index": 0, "name": "AMD Radeon RX 7900 XTX", "memory_gb": 24},
+                {"index": 1, "name": "AMD Radeon RX 9070 XT", "memory_gb": 16},
+            ],
+        }
+        service.clear_caches_for_test()
+        with mock.patch.object(service, "query_torch_gpu_report", return_value=fake_rocm):
+            d = service.get_defaults()
+        self.assertTrue(d["cuda_available"])
+        self.assertTrue(d["gpu_available"])
+        self.assertEqual(d["backend"], "rocm")
+        self.assertEqual(d["backend_label"], "ROCm 7.2.1")
+        self.assertEqual(d["devices"][0]["id"], "cuda:0")
+        self.assertEqual(d["devices"][0]["label"], "GPU:0 (AMD Radeon RX 7900 XTX)")
+        self.assertNotIn("CUDA", d["devices"][0]["label"])
+
+        import torch
+        if hasattr(torch, "float8_e4m3fnuz"):
+            lr_common._TORCH_DTYPE_NAME_CACHE = None
+            self.assertEqual(lr_common._torch_dtype_name(torch.float8_e4m3fnuz), "fp8_e4m3fnuz")
+        if hasattr(torch, "float8_e5m2fnuz"):
+            lr_common._TORCH_DTYPE_NAME_CACHE = None
+            self.assertEqual(lr_common._torch_dtype_name(torch.float8_e5m2fnuz), "fp8_e5m2fnuz")
 
     def test_empty_output_dir_and_filename_default_to_source_dir_and_auto_name(self) -> None:
         custom_dir = self.tmp / "nested_custom_folder"

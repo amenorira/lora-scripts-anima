@@ -22,6 +22,11 @@ from backend.constants import CACHE_DIR, REPO_ROOT
 from backend.monitor.snapshot import save_config_snapshot
 from backend.monitor.run_registry import read_run_config
 from backend.training.core_registry import PROFILES, engine_pythonpaths, get_engine
+from backend.utils.accelerator import (
+    get_accelerator_capabilities,
+    is_rocm_backend,
+    preferred_discrete_gpu_indices,
+)
 from backend.utils.file_io import read_log_tail
 
 
@@ -74,9 +79,26 @@ def detect_lycoris_kernel_backend(requested: str) -> tuple[str, str]:
     """
     探测并回退 LyCORIS 融合内核后端。
 
-    返回 (actual_backend, warning_message)。auto 恒可用，不做探测；
-    探测本身失败时按原值传递（训练进程启动后仍有明确报错）。
+    返回 (actual_backend, warning_message)。ROCm 下强制返回 torch 以绕开
+    vendor/lycoris/kernels/dispatch.py 把 AMD gfx 误判为 sm_80+ 与 tilelang
+    硬编码 sm_XY 的崩溃坑；CUDA 下 auto 恒可用，不做探测。
     """
+    try:
+        rocm = is_rocm_backend()
+    except Exception:
+        rocm = False
+    if rocm:
+        req = (requested or "auto").strip()
+        if req in ("", "auto", "torch"):
+            return "torch", ""
+        msg = (
+            f"LyCORIS kernel backend '{req}' is not supported on AMD ROCm; "
+            f"falling back to 'torch' / "
+            f"AMD ROCm 后端不支持 LyCORIS 内核后端 {req}，已强制回退为 torch"
+        )
+        log.warning(msg)
+        return "torch", msg
+
     if not requested or requested == "auto":
         return "auto", ""
     try:
@@ -167,6 +189,13 @@ def _build_train_env(
     if "TOKENIZERS_PARALLELISM" not in env:
         env["TOKENIZERS_PARALLELISM"] = "false"
 
+    # Windows ROCm requires enabling experimental AOTriton for flash/memory-efficient SDPA.
+    try:
+        if sys.platform == "win32" and is_rocm_backend():
+            env.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
+    except Exception:
+        pass
+
     return env
 
 
@@ -237,8 +266,37 @@ def run_train(
             log.error(f"Invalid GPU IDs / GPU ID 无效: {gpu_ids} — {e}")
             return {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
 
+    try:
+        accel_caps = get_accelerator_capabilities()
+    except Exception:
+        accel_caps = {}
+    is_rocm = accel_caps.get("backend") == "rocm"
+
+    if len(validated_ids) > 1 and is_rocm and not accel_caps.get("capabilities", {}).get("multi_gpu", True):
+        return {
+            "status": "error",
+            "message": (
+                "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
+                "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡"
+            ),
+        }
+
+    if not validated_ids and is_rocm:
+        # 核显与独显共存时默认隔离首选独显，和手动选卡使用同一套逻辑编号。
+        detected_gpus = accel_caps.get("gpus") or []
+        if len(detected_gpus) > 1 and any(g.get("is_integrated") for g in detected_gpus):
+            validated_ids = preferred_discrete_gpu_indices(detected_gpus)[:1]
+
     if validated_ids:
-        env_extra = {"CUDA_VISIBLE_DEVICES": ",".join(str(g) for g in validated_ids)}
+        # 子进程会重新解析可见设备列表，需把 PyTorch 逻辑编号映射回父进程列表中的设备。
+        mask = (os.environ.get("HIP_VISIBLE_DEVICES") if is_rocm else None) or os.environ.get("CUDA_VISIBLE_DEVICES")
+        visible = [token.strip() for token in mask.split(",")] if mask else []
+        if visible and any(g >= len(visible) or not visible[g] for g in validated_ids):
+            return {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
+        vis = ",".join(visible[g] if visible else str(g) for g in validated_ids)
+        env_extra = {"CUDA_VISIBLE_DEVICES": vis}
+        if is_rocm:
+            env_extra["HIP_VISIBLE_DEVICES"] = vis
         if len(validated_ids) > 1 and sys.platform == "win32":
             env_extra["USE_LIBUV"] = "0"
 
@@ -449,12 +507,30 @@ def detect_attention_backend(requested: str) -> tuple[str, str]:
     """
     if requested in ("torch", "sdpa"):
         return "torch", ""
+    try:
+        rocm = is_rocm_backend()
+    except Exception:
+        rocm = False
     if requested == "flash":
+        if rocm:
+            return (
+                "torch",
+                "FlashAttention is not supported on AMD ROCm; please use built-in SDPA / "
+                "AMD ROCm 后端不支持 FlashAttention，请改用内置 SDPA",
+            )
         from tools.flash_attention import package_version
 
         if not package_version("flash-attn"):
             return "torch", "FlashAttention is not installed. Install it in Environment first / FlashAttention 未安装，请先在环境管理中安装"
         return "flash", ""
+    if requested == "xformers" and rocm:
+        msg = (
+            "xformers is not supported on AMD ROCm; falling back to torch SDPA / "
+            "AMD ROCm 后端不支持 xformers，已自动降级为 torch SDPA"
+        )
+        log.warning(msg)
+        return "torch", msg
+
     available = _detect_available_attn()
 
     if requested in available:

@@ -34,7 +34,7 @@
 
 - **よく使う設定値**：学習中にタスクマネージャーの共有 GPU メモリが増えてステップが遅くなる場合は、まず **`0.95`** を試し、画面出力や他のアプリと併用する GPU では **`0.9`** を指定してください。ローカル LLM やタガーなどを並行して動かす場合は、Windows と Linux を問わず `0.7`〜`0.85` などを指定して空き VRAM を確保できます。
 - **勾配チェックポイントとの併用**：全ブロックで勾配チェックポイントを有効にし、`gradient_checkpointing_skip_blocks = 0` にしている場合は活性値キャッシュが小さいため、通常は空欄のままで問題ありません。これまで共有 GPU メモリを避けるために `gradient_checkpointing_skip_blocks` を下げたり勾配チェックポイントを有効にしたりしていた場合も、上限設定で空きキャッシュを抑えることで省略ブロック数を増やせるほか、VRAM に余裕があれば勾配チェックポイントを無効化して学習を高速化できる場合があります。
-- **適用範囲と上限超過時の動作**：今回の学習で選択した CUDA GPU にのみ適用され、CUDA 実行環境自体が使う少量の VRAM は含まれません。設定しても学習中に VRAM が不足する場合は、そのまま `CUDA out of memory` で学習を停止します。
+- **適用範囲と上限超過時の動作**：今回の学習で選択した GPU にのみ適用され、ドライバや GPU 実行環境自体が使う少量の VRAM は含まれません。設定しても学習中に VRAM が不足する場合は、そのまま OOM（`CUDA out of memory` 等）で学習を停止します。
 
 出典：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
 

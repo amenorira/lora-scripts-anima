@@ -31,8 +31,20 @@ def invalidate_history_cache() -> None:
 
 # ── 历史记录 ──────────────────────────────────────────────
 
+def _get_cached_history() -> list[dict] | None:
+    now = time.time()
+    with _history_cache_lock:
+        if _history_cache and now - _history_cache[0] < _HISTORY_CACHE_TTL:
+            return _history_cache[1]
+    return None
+
+
 def scan_history(*, refresh: bool = False) -> list[dict]:
     """Scan the history; startup and manual refresh also discover legacy runs."""
+    if not refresh:
+        cached = _get_cached_history()
+        if cached is not None:
+            return cached
     with _history_scan_lock:
         if refresh:
             try:

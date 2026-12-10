@@ -69,7 +69,7 @@ document.addEventListener('alpine:init', () => {
     autoLoadHistory: true,
     confirmPreviewBeforeTraining: true,
     desktopNotifications: false,
-    selectedGpuIndex: 0,
+    selectedGpuIndex: null,
 
     // Backend connectivity
     // This becomes true only after WebSocket ready + realtime snapshot.
@@ -137,6 +137,7 @@ document.addEventListener('alpine:init', () => {
         const body = await response.json();
         if (body.status === 'success') this.localPickerAvailable = !!body.data.available;
       }).catch(() => {});
+      if (typeof this.loadSystemCapabilities === 'function') void this.loadSystemCapabilities();
 
       this.theme = localStorage.getItem('anima-theme') || 'auto';
       this.resolveTheme();

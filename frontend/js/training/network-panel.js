@@ -3,13 +3,17 @@
  */
 window.trainingNetworkPanel = {
   lycorisModalOpen: false,
+  _lycorisPanelFields() {
+    const trainType = this.form.model_train_type || 'anima-lora';
+    const sections = window.getVisibleSections(trainType) || [];
+    return sections.flatMap(section => (section.fields || []))
+      .filter(field => !field.hidden && field.lycorisGroup);
+  },
+
   renderLycorisPanel() {
     const root = document.getElementById('lycorisConfigContent');
     if (!root) return;
-    const trainType = this.form.model_train_type || 'anima-lora';
-    const sections = window.getVisibleSections(trainType) || [];
-    const fields = sections.flatMap(section => (section.fields || []))
-      .filter(field => !field.hidden && field.lycorisGroup);
+    const fields = this._lycorisPanelFields();
     const groups = [
       ['basic', 'field.lycorisGroupBasic'],
       ['regularization', 'field.lycorisGroupRegularization'],
@@ -58,18 +62,194 @@ window.trainingNetworkPanel = {
     this._closeManagedModal('lycorisModalOpen');
   },
 
-  lycorisSummary() {
-    if (this.form.network_module !== 'lycoris.kohya') return '';
-    const algo = this.form.lycoris_algo || 'lora';
-    const preset = this.form.model_train_type === 'krea2-lora'
-      ? this.t(`opt.krea_target_${this.form.krea_target_mode || 'all'}`)
-      : (this.form.lycoris_preset || 'full');
-    const rank = this.form.network_dim ?? '—';
-    const alpha = this.form.network_alpha ?? '—';
-    // dora_wd 切换算法后可能残留 true，但实际仅 lora/loha/lokr 消费（adapter 会 pop），摘要需同门控
-    const dora = this.form.dora_wd === true && ['lora', 'loha', 'lokr'].includes(String(algo)) ? ' · DoRA' : '';
-    const algoLabel = this._lycorisAlgoLabel(algo);
-    return `${algoLabel} · ${preset} · Rank ${rank} · Alpha ${alpha}${dora}`;
+  lycorisHasChanges() {
+    if (this.form.network_module !== 'lycoris.kohya') return false;
+    const defaults = this.formDefaults || {};
+    return this._lycorisPanelFields().some(field => {
+      if (typeof this._fieldShowIfMet === 'function' && !this._fieldShowIfMet(field)) return false;
+      return String(this.form[field.key] ?? '') !== String(defaults[field.key] ?? '');
+    });
+  },
+
+  resetLycorisFields() {
+    const keys = this._lycorisPanelFields().map(field => field.key);
+    if (!keys.length) return;
+    const history = Array.isArray(this.formHistory) ? this.formHistory : null;
+    const historyIdx = this.formHistoryIdx;
+    let unchanged = true;
+    keys.forEach(fieldKey => {
+      const resolved = typeof this._resolveFieldDefault === 'function'
+        ? this._resolveFieldDefault(fieldKey)
+        : { value: this.formDefaults?.[fieldKey], source: 'default' };
+      if (this.form[fieldKey] !== resolved.value) {
+        unchanged = false;
+        this.setField(fieldKey, resolved.value);
+      }
+      if (this.formDefaults) this.formDefaults[fieldKey] = resolved.value;
+      if (typeof this._setFieldSource === 'function') this._setFieldSource(fieldKey, resolved.source);
+    });
+    if (history && !unchanged && typeof this.pushHistory === 'function') {
+      this.formHistory = history;
+      this.formHistoryIdx = historyIdx;
+      this.pushHistory({ ...this.form });
+    }
+    if (typeof this._persistProfileFieldSources === 'function') this._persistProfileFieldSources();
+    if (typeof this._syncAllConditionalFields === 'function') this._syncAllConditionalFields();
+    if (unchanged && typeof this.updateToml === 'function') this.updateToml();
+  },
+
+  lycorisSummaryEntries({ includeRankAlpha = false } = {}) {
+    if (this.form.network_module !== 'lycoris.kohya') return [];
+    const f = this.form;
+    const profile = f.model_train_type || 'anima-lora';
+    const isKrea = profile === 'krea2-lora';
+    const algo = String(f.lycoris_algo || (isKrea ? 'lokr' : 'lora')).toLowerCase();
+    const entries = [];
+    const pushText = (text, field, inPanel = true) => {
+      if (text) entries.push({ text, field, inPanel });
+    };
+    const pushPair = (keyText, valueText, field, inPanel = true) => {
+      entries.push({ keyText, valueText: String(valueText), text: `${keyText} ${valueText}`, field, inPanel });
+    };
+
+    pushText(this._lycorisAlgoLabel(algo), 'lycoris_algo');
+
+    if (isKrea) {
+      pushText(this.t(`opt.krea_target_${f.krea_target_mode || 'all'}`), 'krea_target_mode', false);
+    } else {
+      const preset = String(f.lycoris_preset || 'full');
+      pushText(preset, 'lycoris_preset');
+      if (profile === 'anima-lora' && preset === 'attn-mlp' && f.lycoris_anima_sd_default === true) {
+        pushText(this.t('field.lycorisSummarySdDefault'), 'lycoris_anima_sd_default');
+        if (f.lycoris_anima_train_adaln === true) {
+          pushText(this.t('field.lycorisSummaryAdaln'), 'lycoris_anima_train_adaln');
+        }
+      }
+    }
+
+    const nonEmpty = value => value !== '' && value !== null && value !== undefined;
+
+    if (includeRankAlpha) {
+      pushPair('Rank', nonEmpty(f.network_dim) ? f.network_dim : '—', 'network_dim', false);
+      pushPair('Alpha', nonEmpty(f.network_alpha) ? f.network_alpha : '—', 'network_alpha', false);
+    }
+
+    const panelKeys = new Set(this._lycorisPanelFields().map(field => field.key));
+    const hasField = key => panelKeys.has(key);
+    const okBasic = ['lora', 'loha', 'lokr'].includes(algo);
+
+    if (algo === 'lokr' && hasField('lokr_factor') && nonEmpty(f.lokr_factor) && String(f.lokr_factor) !== '-1') {
+      pushPair('Factor', f.lokr_factor, 'lokr_factor');
+    }
+    if (!isKrea && hasField('conv_dim') && nonEmpty(f.conv_dim)) {
+      const convAlpha = nonEmpty(f.conv_alpha) ? `/${f.conv_alpha}` : '';
+      pushPair('Conv', `${f.conv_dim}${convAlpha}`, 'conv_dim');
+    }
+    if (algo === 'lokr' && hasField('full_matrix') && f.full_matrix === true) {
+      pushText('Full Matrix', 'full_matrix');
+    } else if (algo === 'lokr' && hasField('decompose_both') && f.decompose_both === true) {
+      pushText('Decompose Both', 'decompose_both');
+    }
+    if (algo === 'lokr' && hasField('unbalanced_factorization') && f.unbalanced_factorization === true) {
+      pushText('Unbalanced', 'unbalanced_factorization');
+    }
+    if (okBasic && hasField('dora_wd') && f.dora_wd === true) {
+      pushText(f.wd_on_output === false ? this.t('field.lycorisSummaryDoraInput') : 'DoRA', 'dora_wd');
+    }
+    if (okBasic && hasField('rs_lora') && f.rs_lora === true) {
+      pushText('rsLoRA', 'rs_lora');
+    }
+    if (algo !== 'full' && hasField('bypass_mode') && f.bypass_mode === true) {
+      pushText('Bypass', 'bypass_mode');
+    }
+    if (okBasic && hasField('use_tucker') && f.use_tucker === true) {
+      pushText('Tucker', 'use_tucker');
+    }
+    if (okBasic && hasField('use_scalar') && f.use_scalar === true) {
+      pushText('Scalar', 'use_scalar');
+    }
+    if (hasField('train_norm') && f.train_norm === true) {
+      pushText(this.t('field.lycorisSummaryTrainNorm'), 'train_norm');
+    }
+    if (profile === 'anima-lora' && hasField('train_llm_adapter') && f.train_llm_adapter === true) {
+      pushText('LLM Adapter', 'train_llm_adapter');
+    }
+    if (hasField('lycoris_kernel_backend') && nonEmpty(f.lycoris_kernel_backend) && f.lycoris_kernel_backend !== 'auto') {
+      const kernelLabels = { triton: 'Triton', tilelang: 'TileLang', compile: 'Compile', torch: 'PyTorch' };
+      pushText(kernelLabels[String(f.lycoris_kernel_backend)] || String(f.lycoris_kernel_backend), 'lycoris_kernel_backend');
+    }
+    const bypassOn = f.bypass_mode === true;
+    const dropoutEffective = isKrea ? algo === 'lora' : (algo !== 'lokr' || bypassOn);
+    const rankDropoutEffective = isKrea ? ['lora', 'loha'].includes(algo) : (algo !== 'lokr' || !bypassOn);
+    if (hasField('dropout') && dropoutEffective && nonEmpty(f.dropout) && Number(f.dropout) > 0) {
+      pushPair('Dropout', f.dropout, 'dropout');
+    }
+    if (hasField('rank_dropout') && rankDropoutEffective && nonEmpty(f.rank_dropout) && Number(f.rank_dropout) > 0) {
+      pushPair('Rank Dropout', f.rank_dropout, 'rank_dropout');
+    }
+    if (hasField('module_dropout') && nonEmpty(f.module_dropout) && Number(f.module_dropout) > 0) {
+      pushPair('Module Dropout', f.module_dropout, 'module_dropout');
+    }
+
+    return entries;
+  },
+
+  _lycorisEntryTooltip(fieldKey) {
+    const field = this._fieldDefinition?.(fieldKey, this.form.model_train_type || 'anima-lora');
+    if (!field || !window.trainingFieldDisplay) return fieldKey;
+    const { text } = window.trainingFieldDisplay.label(
+      field,
+      this.form.model_train_type || 'anima-lora',
+      (key, fallback) => this.t(key, fallback)
+    );
+    return text && text !== fieldKey ? `${text} (${fieldKey})` : fieldKey;
+  },
+
+  lycorisSummaryHtml({ includeRankAlpha = false, panelOnly = false } = {}) {
+    return this.lycorisSummaryEntries({ includeRankAlpha })
+      .map(entry => {
+        const inner = entry.keyText
+          ? `<span class="lycoris-summary-key">${this.esc(entry.keyText)}</span><span class="lycoris-summary-value">${this.esc(entry.valueText)}</span>`
+          : this.esc(entry.text);
+        const clickable = Boolean(entry.field) && (!panelOnly || entry.inPanel);
+        if (!clickable) {
+          return `<span class="lycoris-summary-item">${inner}</span>`;
+        }
+        const tip = this._lycorisEntryTooltip(entry.field);
+        const escAttr = this.escapeAttr ? this.escapeAttr(tip) : this.esc(tip);
+        const escField = this.escapeAttr ? this.escapeAttr(entry.field) : this.esc(entry.field);
+        return `<button type="button" class="lycoris-summary-item lycoris-summary-jump" data-lycoris-field="${escField}" title="${escAttr}">${inner}</button>`;
+      })
+      .join('');
+  },
+
+  handleLycorisSummaryClick(event) {
+    const target = event?.target?.closest?.('[data-lycoris-field]');
+    const fieldKey = target?.dataset?.lycorisField;
+    if (fieldKey && typeof this.focusTrainingField === 'function') {
+      this.focusTrainingField(fieldKey);
+    }
+  },
+
+  _renderLycorisConfigRow() {
+    const dotsSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>`;
+    const resetSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`;
+    const layersSvg = `<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>`;
+    return `<div class="field field-nested" data-nest-level="1" :class="{ 'field-changed': lycorisHasChanges() }" x-show="form.network_module === 'lycoris.kohya'" x-cloak>
+      <div class="field-row">
+        <div class="field-info">
+          <div class="lycoris-config-label">${this.trainingText('field.lycorisParamsTitle')}</div>
+          <div class="lycoris-summary-list" @click="handleLycorisSummaryClick($event)" x-html="lycorisSummaryHtml()"></div>
+        </div>
+        <div class="field-control">
+          <button type="button" class="btn btn-preview lycoris-config-button" data-dialog-opens="lycorisDialog" @click="openLycorisConfig()">${layersSvg}${this.trainingText('field.configureLycoris')}</button>
+        </div>
+        <div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @click.outside="close(false)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
+          <button type="button" class="btn-menu" x-ref="trigger" :disabled="!lycorisHasChanges()" :aria-label="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="mounted ? $id('field-menu') : null" @click="toggle()">${dotsSvg}</button>
+          <template x-if="mounted"><div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('field-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak><button type="button" role="menuitem" tabindex="-1" @click="resetLycorisFields();close()">${resetSvg}<span x-text="t('field.resetLycoris')"></span></button></div></template>
+        </div>
+      </div>
+    </div>`;
   },
 
   // Algo select options carry a per-value i18n key (opt.lycoris_algo_*); the

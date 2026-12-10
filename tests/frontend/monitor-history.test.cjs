@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {loadGlobalFrontend, composeMixins, response, deferred} = require('./helpers.cjs');
+const {loadFrontend, loadGlobalFrontend, composeMixins, response, deferred} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
 loadGlobalFrontend(['shared/utils', 'monitor/logs', 'monitor/core', 'monitor/render']);
@@ -229,4 +229,113 @@ test('clicking the running card body opens dashboard while action buttons and te
 
   a._openRunningDashboard({detail: 1, clientX: 10, clientY: 10, target: {closest: sel => (sel === '.hist-running-actions' ? {} : null)}});
   assert.deepEqual(navigated, ['monitor-dashboard']);
+});
+
+function detailHarness() {
+  const requests = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const {window: w} = loadFrontend(['shared/utils', 'monitor/logs', 'monitor/core'], {
+    window: {}, document: {getElementById: () => null, title: ''},
+    AbortController, URLSearchParams,
+    setTimeout(fn, ms) { const id = nextTimerId++; timers.set(id, {fn, ms}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(url, options = {}) {
+      const req = deferred();
+      const signal = options.signal;
+      if (signal) {
+        const onAbort = () => { const err = new Error('aborted'); err.name = 'AbortError'; req.reject(err); };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, {once: true});
+      }
+      requests.push({url, signal, ...req});
+      return req.promise;
+    },
+  });
+  let renders = 0, starts = 0, finishes = 0;
+  const a = composeMixins(w.utilsMixin, w.monitorCoreMixin, {
+    t: key => key, toast() {}, navigate() {},
+    $nextTick: () => Promise.resolve(),
+    startProgress() { starts++; },
+    finishProgress() { finishes++; },
+    renderDashboard() { renders++; },
+  });
+  return {
+    app: a, requests, timers,
+    counts: () => ({renders, starts, finishes}),
+    fireTimers() {
+      for (const [id, entry] of Array.from(timers.entries())) {
+        timers.delete(id);
+        entry.fn();
+      }
+    },
+  };
+}
+
+test('_fetchRunDetail aborts in-flight requests silently on run switch and resetRunDetailState', async () => {
+  const {app: a, requests, timers, counts} = detailHarness();
+  a.selectedRunDir = 'output/run-a';
+  const reqA = a._fetchRunDetail('output/run-a');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].signal.aborted, false);
+  assert.equal(a.runDetailLoading, true);
+
+  // Switch to another run: run-a must be aborted silently without setting an error.
+  const viewB = a.viewRunDetail('output/run-b', true);
+  assert.equal(requests[0].signal.aborted, true);
+  await reqA;
+  assert.equal(a.runDetailError, '');
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /run_dir=output%2Frun-b/);
+  assert.equal(requests[1].signal.aborted, false);
+
+  // Leaving detail via resetRunDetailState aborts run-b cleanly and clears loading state.
+  a.resetRunDetailState();
+  assert.equal(requests[1].signal.aborted, true);
+  await viewB;
+  assert.equal(a.selectedRunDir, null);
+  assert.equal(a.runDetailLoading, false);
+  assert.equal(a.runDetailError, '');
+  assert.equal(a._runDetailAbort, null);
+  assert.equal(timers.size, 0);
+  assert.equal(counts().finishes, 0);
+});
+
+test('_fetchRunDetail timeout exits loading into error state and retry recovers cleanly', async () => {
+  const {app: a, requests, timers, counts, fireTimers} = detailHarness();
+  a.selectedRunDir = 'output/run-slow';
+  const timedOutReq = a._fetchRunDetail('output/run-slow');
+  assert.equal(a.runDetailLoading, true);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].ms, 30000);
+
+  fireTimers();
+  assert.equal(requests[0].signal.aborted, true);
+  await timedOutReq;
+
+  assert.equal(a.runDetailLoading, false);
+  assert.equal(a.runDetailError, 'monitor.runDetailError');
+  assert.equal(a.runDetailData, null);
+  assert.equal(a._runDetailAbort, null);
+  assert.equal(counts().finishes, 1);
+  const rendersAfterTimeout = counts().renders;
+
+  // Retry clears stale error immediately, re-renders loading feedback, and succeeds.
+  const retryReq = a._fetchRunDetail('output/run-slow');
+  assert.equal(a.runDetailError, '');
+  assert.equal(a.runDetailLoading, true);
+  assert.equal(counts().renders, rendersAfterTimeout + 1);
+
+  requests[1].resolve(response({
+    run_dir: 'output/run-slow', output_count: 2, train_params: [], previews: [], log_lines: [], log_total: 0,
+  }));
+  await retryReq;
+  assert.equal(a.runDetailLoading, false);
+  assert.equal(a.runDetailError, '');
+  assert.equal(a.runDetailData.run_dir, 'output/run-slow');
+  assert.equal(a._runDetailAbort, null);
+  assert.equal(timers.size, 0);
+  assert.equal(counts().finishes, 2);
 });

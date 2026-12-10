@@ -238,14 +238,33 @@ async def anima_model_download(request: Request) -> dict:
 # ── xformers and Triton ───────────────────────────────────────
 
 def _xformers_status_sync() -> dict:
+    from backend.utils.accelerator import get_accelerator_capabilities
+
+    caps = get_accelerator_capabilities()
+    xf_cap = caps.get("capabilities", {}).get("xformers", {})
+    backend = str(caps.get("backend") or "cpu")
+    backend_label = str(caps.get("backend_label") or "CPU")
+    can_install = bool(xf_cap.get("can_install", False))
+    reason = xf_cap.get("reason")
+
     version = package_version("xformers")
     torch_version = package_version("torch")
     env = {
         "python_tag": f"cp{sys.version_info.major}{sys.version_info.minor}",
         "torch_ver": torch_version,
         "cuda_ver": torch_cuda_version(torch_version) if torch_version else None,
+        "backend": backend,
+        "backend_label": backend_label,
     }
-    return {"installed": version is not None, "version": version, "env": env}
+    return {
+        "installed": version is not None,
+        "version": version,
+        "backend": backend,
+        "backend_label": backend_label,
+        "can_install": can_install,
+        "reason": reason,
+        "env": env,
+    }
 
 
 @router.get("/xformers/status")
@@ -255,6 +274,26 @@ async def xformers_status() -> dict:
 
 @router.post("/xformers/install")
 async def xformers_install() -> dict:
+    status = _xformers_status_sync()
+    if not status.get("can_install"):
+        reason = status.get("reason") or "unsupported_backend"
+        if reason == "rocm_unsupported":
+            message = (
+                "xFormers is not needed on AMD ROCm; PyTorch built-in SDPA (AOTriton) attention acceleration is used by default. / "
+                "AMD ROCm 无需安装 xFormers，训练默认使用 PyTorch 内置 SDPA（AOTriton）注意力加速。"
+            )
+        else:
+            message = (
+                "xFormers installation requires an NVIDIA CUDA GPU environment. / "
+                "安装 xFormers 需要 NVIDIA CUDA GPU 环境。"
+            )
+        return {
+            "success": False,
+            "reason": reason,
+            "error_code": "environmentXformersUnsupportedBackend",
+            "message": message,
+        }
+
     command = [
         sys.executable,
         "-m",
@@ -295,12 +334,52 @@ def _matching_triton_spec(torch_version: str | None = None) -> str:
 
 
 def _triton_status_sync() -> dict:
-    for package in ("triton", "triton-windows"):
+    from backend.utils.accelerator import get_accelerator_capabilities
+
+    caps = get_accelerator_capabilities()
+    triton_cap = caps.get("capabilities", {}).get("triton", {})
+    backend = str(caps.get("backend") or "cpu")
+    backend_label = str(caps.get("backend_label") or "CPU")
+    can_install = bool(triton_cap.get("can_install", False))
+    reason = triton_cap.get("reason")
+
+    if backend == "rocm" and sys.platform == "linux":
+        candidates = ("pytorch-triton-rocm", "triton", "triton-windows")
+    elif sys.platform == "win32":
+        candidates = ("triton-windows", "triton", "pytorch-triton-rocm")
+    else:
+        candidates = ("triton", "pytorch-triton-rocm", "triton-windows")
+
+    for package in candidates:
         version = package_version(package)
         if version is not None:
-            return {"installed": True, "version": version, "package": package, "platform_note": None}
+            return {
+                "installed": True,
+                "version": version,
+                "package": package,
+                "platform_note": None,
+                "backend": backend,
+                "backend_label": backend_label,
+                "can_install": can_install,
+                "reason": reason,
+            }
 
-    if sys.platform == "win32":
+    if reason == "bundled_with_rocm":
+        platform_note = (
+            "Triton（pytorch-triton-rocm）随 Linux ROCm PyTorch 一并分发，无需从 PyPI 单独安装 / "
+            "Triton (pytorch-triton-rocm) is bundled with Linux ROCm PyTorch and should not be installed from PyPI"
+        )
+    elif reason == "rocm_windows_unsupported":
+        platform_note = (
+            "Windows ROCm 暂不提供独立的 Triton 动态编译包（不影响内置 SDPA / AOTriton 注意力加速） / "
+            "Standalone dynamic Triton compilation is not yet available on Windows ROCm (built-in SDPA / AOTriton attention still works)"
+        )
+    elif reason == "no_gpu":
+        platform_note = (
+            "未检测到可用 GPU，无法安装 Triton / "
+            "No GPU detected; Triton installation is unavailable"
+        )
+    elif sys.platform == "win32":
         version_spec = _matching_triton_spec()
         package_label = f"triton-windows{version_spec}" if version_spec else "兼容版本的 triton-windows"
         package_label_en = f"triton-windows{version_spec}" if version_spec else "a compatible triton-windows version"
@@ -312,7 +391,16 @@ def _triton_status_sync() -> dict:
         )
     else:
         platform_note = "Triton 未安装。Linux 用户: pip install triton / Triton not installed. Linux: pip install triton"
-    return {"installed": False, "version": None, "package": None, "platform_note": platform_note}
+    return {
+        "installed": False,
+        "version": None,
+        "package": None,
+        "platform_note": platform_note,
+        "backend": backend,
+        "backend_label": backend_label,
+        "can_install": can_install,
+        "reason": reason,
+    }
 
 
 @router.get("/triton/status")
@@ -322,6 +410,31 @@ async def triton_status() -> dict:
 
 @router.post("/triton/install")
 async def triton_install() -> dict:
+    status = _triton_status_sync()
+    if not status.get("can_install"):
+        reason = status.get("reason") or "unsupported_backend"
+        if reason == "bundled_with_rocm":
+            message = (
+                "Linux ROCm bundles pytorch-triton-rocm with PyTorch; installing PyPI triton would overwrite it. / "
+                "Linux ROCm 已随 PyTorch 内置 pytorch-triton-rocm，禁止通过 pip 安装以避免覆盖破坏环境。"
+            )
+        elif reason == "rocm_windows_unsupported":
+            message = (
+                "Triton is not supported on Windows ROCm. / "
+                "Windows ROCm 暂不支持安装 Triton。"
+            )
+        else:
+            message = (
+                "Triton installation requires an NVIDIA CUDA GPU environment. / "
+                "安装 Triton 需要 NVIDIA CUDA GPU 环境。"
+            )
+        return {
+            "success": False,
+            "reason": reason,
+            "error_code": "environmentTritonUnsupportedBackend",
+            "message": message,
+        }
+
     triton_version = _matching_triton_spec()
 
     package = "triton-windows" if sys.platform == "win32" else "triton"

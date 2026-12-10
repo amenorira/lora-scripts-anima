@@ -34,7 +34,7 @@
 
 - **常用取值**：训练时若任务管理器中的共享 GPU 内存上升、单步变慢，可从 **`0.95`** 试起；显卡同时接显示器或运行其他程序时可设为 **`0.9`**；训练期间需同时运行本地 LLM、打标等程序时，在 Windows 或 Linux 下均可设为 `0.7`–`0.85` 预留显存。
 - **与梯度检查点配合**：全程开启梯度检查点且 `gradient_checkpointing_skip_blocks = 0` 时，激活缓存很小，通常保持留空即可。若此前为避开共享显存而调低了 `gradient_checkpointing_skip_blocks` 或开启了梯度检查点，设置上限减少空闲缓存占用后，可尝试重新调高跳过块数，显存充裕时也可尝试关闭梯度检查点以提升训练速度。
-- **作用范围与超限行为**：仅作用于本次训练选中的 CUDA 显卡，不含 CUDA 运行环境自身占用的少量显存；设置后如果训练时显存仍不够，会直接报 `CUDA out of memory` 停止训练。
+- **作用范围与超限行为**：仅作用于本次训练选中的 GPU，不含驱动与 GPU 运行环境自身占用的少量显存；设置后如果训练时显存仍不够，会直接报 OOM（如 `CUDA out of memory`）停止训练。
 
 来源：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
 

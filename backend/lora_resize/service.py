@@ -116,24 +116,44 @@ def _get_gpu_report() -> dict[str, Any]:
 
 def get_defaults() -> dict[str, Any]:
     """Return UI defaults and available compute devices (multi-GPU aware)."""
-    gpus = list(_get_gpu_report().get("gpus") or [])
+    report = _get_gpu_report()
+    gpus = list(report.get("gpus") or [])
+    raw_backend_label = str(report.get("backend") or "").strip()
+    raw_backend_type = str(report.get("backend_type") or "").strip().lower()
+    if raw_backend_type in {"cuda", "rocm", "cpu"}:
+        backend = raw_backend_type
+    elif raw_backend_label.lower().startswith("rocm"):
+        backend = "rocm"
+    elif raw_backend_label.lower().startswith("cuda") or gpus:
+        backend = "cuda"
+    else:
+        backend = "cpu"
+    backend_label = raw_backend_label or (
+        "ROCm" if backend == "rocm" else ("CUDA" if backend == "cuda" else "CPU")
+    )
+
     devices: list[dict[str, Any]] = []
     multi = len(gpus) > 1
+    device_tag = "CUDA" if backend == "cuda" else "GPU"
     for g in gpus:
         idx = int(g.get("index", 0))
         name = g.get("name") or ""
-        prefix = f"CUDA:{idx}" if multi else "CUDA"
+        prefix = f"{device_tag}:{idx}" if multi else device_tag
         devices.append({
             "id": f"cuda:{idx}" if multi else "cuda",
             "label": f"{prefix} ({name})" if name else prefix,
             "name": name,
             "index": idx,
             "memory_gb": g.get("memory_gb"),
+            "backend": backend,
         })
     default_device = devices[0]["id"] if devices else "cpu"
-    devices.append({"id": "cpu", "label": "CPU", "name": "CPU", "index": None})
+    devices.append({"id": "cpu", "label": "CPU", "name": "CPU", "index": None, "backend": "cpu"})
     return {
         "cuda_available": bool(gpus),
+        "gpu_available": bool(gpus),
+        "backend": backend,
+        "backend_label": backend_label,
         "gpu_name": gpus[0]["name"] if gpus else None,
         "devices": devices,
         "default_device": default_device,
@@ -179,16 +199,16 @@ def _resolve_compute_device(device: str | None) -> str:
         return "cuda" if torch.cuda.is_available() else "cpu"
     if cleaned == "cuda" or cleaned.startswith("cuda:"):
         if not torch.cuda.is_available():
-            raise LoraResizeError("loraResizeCudaUnavailable", "CUDA is not available / 当前环境不可用 CUDA")
+            raise LoraResizeError("loraResizeCudaUnavailable", "GPU is not available / 当前环境不可用 GPU")
         if cleaned == "cuda":
             return "cuda"
         try:
             gpu_idx = int(cleaned.split(":", 1)[1].strip())
         except ValueError as exc:
-            raise LoraResizeError("loraResizeInvalidParams", f"Invalid CUDA device: {cleaned}") from exc
+            raise LoraResizeError("loraResizeInvalidParams", f"Invalid GPU device: {cleaned}") from exc
         count = torch.cuda.device_count()
         if gpu_idx < 0 or gpu_idx >= count:
-            raise LoraResizeError("loraResizeCudaUnavailable", f"CUDA device {cleaned} is unavailable (detected {count} GPU(s))")
+            raise LoraResizeError("loraResizeCudaUnavailable", f"GPU device {cleaned} is unavailable (detected {count} GPU(s))")
         return f"cuda:{gpu_idx}"
     raise LoraResizeError("loraResizeInvalidParams", f"Unsupported device: {cleaned}")
 

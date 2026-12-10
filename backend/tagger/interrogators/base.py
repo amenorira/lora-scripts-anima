@@ -46,26 +46,77 @@ CAMIE_THRESHOLD_PRESETS = {
     "micro": CAMIE_MICRO_THRESHOLDS,
 }
 
-def create_onnx_session(model_path: str | Path):
-    """创建 CUDA 优先的 ONNX 会话（打标模型共享的默认配置）。
+_ONNX_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("CUDAExecutionProvider", "CUDA"),
+    ("DmlExecutionProvider", "DirectML"),
+    ("MIGraphXExecutionProvider", "MIGraphX"),
+    ("ROCMExecutionProvider", "ROCm"),
+)
 
-    导入 onnxruntime 前先导入 torch 是有意为之：让 torch 自带的 CUDA 运行库
+
+def active_onnx_device_label(session) -> str:
+    """Return a concise active execution device label for an ONNX Runtime session."""
+    try:
+        providers = list(session.get_providers()) if hasattr(session, "get_providers") else []
+    except Exception:
+        providers = []
+    for provider_name, label in _ONNX_PROVIDER_LABELS:
+        if provider_name in providers:
+            return label
+    return "CPU"
+
+
+def create_onnx_session(model_path: str | Path):
+    """创建按当前加速后端动态选择 EP 的 ONNX 会话（打标模型共享默认配置）。
+
+    导入 onnxruntime 前先尝试导入 torch：让 torch 自带的 CUDA/ROCm 运行库
     先进入进程。两个依赖都不允许在模块 import 时就加载——打标模型按需加载。
     """
-    import torch  # noqa: F401  # 确保 CUDA 运行库已加载
+    try:
+        import torch  # noqa: F401  # 确保 GPU 运行库已加载
+    except Exception:
+        pass
+    import onnxruntime
     from onnxruntime import InferenceSession
+
+    try:
+        from backend.utils.accelerator import get_accelerator_capabilities
+
+        preferred = list(
+            get_accelerator_capabilities().get("capabilities", {}).get("onnx_providers")
+            or ("CPUExecutionProvider",)
+        )
+    except Exception:
+        preferred = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    try:
+        available = list(onnxruntime.get_available_providers())
+    except Exception:
+        available = []
+
+    if available:
+        providers = [p for p in preferred if p in available]
+        if "CPUExecutionProvider" not in providers:
+            providers.append("CPUExecutionProvider")
+    else:
+        providers = list(preferred)
+        if "CPUExecutionProvider" not in providers:
+            providers.append("CPUExecutionProvider")
 
     try:
         from onnxruntime import SessionOptions
 
         options = SessionOptions()
         options.log_severity_level = 3
+        if providers and providers[0] == "DmlExecutionProvider":
+            # DirectML 下关闭 mem_pattern，避免显存抖动与异常峰值
+            options.enable_mem_pattern = False
     except Exception:
         options = None
 
     return InferenceSession(
         str(model_path),
-        providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+        providers=providers,
         sess_options=options,
     )
 

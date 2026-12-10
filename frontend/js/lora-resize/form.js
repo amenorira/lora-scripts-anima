@@ -109,16 +109,23 @@
         ...extra,
       });
 
-      const cudaDevices = devices.filter(d => String(d.id || '').startsWith('cuda'));
+      const gpuDevices = devices.filter(d => String(d.id || '').startsWith('cuda'));
+      const defaultBackend = String(this.loraResizeDefaults?.backend || '').trim().toLowerCase();
       const deviceOptions = devices.map(d => {
         const id = String(d.id || '');
         if (id.startsWith('cuda')) {
           const match = String(d.label || '').match(/\((.+)\)/);
-          const gpuName = d.name || (match ? match[1].trim() : '');
-          const idxSuffix = cudaDevices.length > 1 && id.includes(':') ? ' #' + id.split(':')[1] : '';
+          const rawMatch = match ? match[1].trim() : '';
+          const gpuName = d.name || (rawMatch && !['GPU', 'CUDA', 'ROCM'].includes(rawMatch.toUpperCase()) ? rawMatch : '');
+          const idxSuffix = gpuDevices.length > 1 && id.includes(':') ? ' #' + id.split(':')[1] : '';
+          const rawBackend = String(d.backend || defaultBackend || '').trim().toLowerCase();
+          const backendName = rawBackend === 'rocm' ? 'ROCm' : rawBackend === 'cuda' ? 'CUDA' : '';
+          const baseLabel = backendName
+            ? this.loraResizeT('deviceGpuBackend').replace('{backend}', backendName)
+            : this.loraResizeT('deviceCuda');
           return {
             v: id,
-            l: this.loraResizeT('deviceCuda') + idxSuffix,
+            l: baseLabel + idxSuffix,
             ...(gpuName && gpuName.toUpperCase() !== 'GPU' ? { d: gpuName } : {}),
           };
         }

@@ -311,10 +311,16 @@ window.environmentRenderMixin = {
   //  Hero 总览面板
   // ═══════════════════════════════════════════════════════
   _renderOverview(T) {
-    const xfOk = !!(this.xfStatus && this.xfStatus.installed);
-    const trOk = !!(this.tritonStatus && this.tritonStatus.installed);
     const accelReady = !!(this.xfStatus && this.tritonStatus && this.faStatus && this.mossAccelStatus);
-    const accelDone = [xfOk, trOk, !!this.faStatus?.installed, !!this.mossAccelStatus?.enabled].filter(Boolean).length;
+    const accelItems = [
+      { active: !!this.xfStatus?.installed, applicable: !!(this.xfStatus && (this.xfStatus.installed || this.xfStatus.can_install !== false)) },
+      { active: !!this.faStatus?.installed, applicable: !!(this.faStatus && (this.faStatus.installed || this.faStatus.can_install !== false)) },
+      { active: !!this.tritonStatus?.installed, applicable: !!(this.tritonStatus && (this.tritonStatus.installed || this.tritonStatus.can_install !== false)) },
+      { active: !!this.mossAccelStatus?.enabled, applicable: !!(this.mossAccelStatus && (this.mossAccelStatus.installed || this.mossAccelStatus.available || this.mossAccelStatus.enabled || this.mossAccelStatus.can_install !== false)) },
+    ];
+    const applicableAccel = accelItems.filter(item => item.applicable);
+    const accelDone = applicableAccel.filter(item => item.active).length;
+    const accelTotal = applicableAccel.length;
 
     const sdEngine = this.trainingCores?.engines?.find(i => i.id === 'sd_scripts');
     const sdOk = sdEngine ? !!sdEngine.available : !!this.sdStatus?.local;
@@ -356,9 +362,14 @@ window.environmentRenderMixin = {
       const num = ready ? T(key).replace('{count}', done) : '–';
       return `<span>${label} ${num}</span>`;
     };
+    const accelSummaryText = !accelReady
+      ? '–'
+      : accelTotal === 0
+        ? T('overview.accelNoneApplicable')
+        : T('overview.accelCount').replace('{count}', accelDone).replace('{total}', accelTotal);
     const diskHtml = this._renderOverviewDisk(T);
     const summaryHtml = `<div class="env-hero-summary">`
-      + summary(accelDone, 'overview.accelCount', accelReady, T('overview.accel'))
+      + `<span>${T('overview.accel')} ${this.esc(accelSummaryText)}</span>`
       + `<span class="env-summary-sep">·</span>`
       + summary(coreDone, 'overview.availableCount', coreReady, T('overview.core'))
       + `<span class="env-summary-sep">·</span>`

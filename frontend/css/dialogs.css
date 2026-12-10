@@ -194,9 +194,10 @@ dialog.modal-overlay::backdrop { background: transparent; }
   max-height: calc(100vh - var(--modal-workbench-margin-y));
   max-height: calc(100dvh - var(--modal-workbench-margin-y));
 }
-.lycoris-modal-header { flex-shrink: 0; }
+.lycoris-modal-header { flex-shrink: 0; gap: 12px; }
+.lycoris-modal-header > div { min-width: 0; }
 .lycoris-modal-title { font-size: 16px; font-weight: 700; }
-.lycoris-modal-subtitle { color: var(--text-secondary); font-size: 12px; margin-top: 3px; }
+.lycoris-modal-subtitle { margin-top: 4px; }
 .lycoris-modal-body { min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 20px; padding: 18px 22px; }
 .lycoris-form-scroll { min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 4px; }
 .lycoris-panel-fields { max-width: 920px; margin: 0 auto; }
@@ -209,11 +210,20 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .lycoris-config-preview { min-height: 260px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-size: 12px; }
 .lycoris-config-preview .toml-line { display: block; min-height: 1.6em; }
 .lycoris-preview-notes { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warning) 8%, transparent); color: var(--text-secondary); white-space: pre-line; font-size: 11px; line-height: 1.5; }
-.lycoris-modal-footer { flex-shrink: 0; justify-content: flex-end; }
-.lycoris-config-entry { margin: 8px 0 14px; }
-.lycoris-config-button { width: 100%; min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--bg-surface-raised); color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; text-align: center; transition: border-color var(--duration-fast); }
-.lycoris-config-button:hover { border-color: var(--border-input); }
-.lycoris-config-summary { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.lycoris-modal-footer { flex-shrink: 0; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.lycoris-modal-footer-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.lycoris-config-label { font-size: 12px; color: var(--text-secondary); line-height: 1.35; }
+.lycoris-summary-list { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 4px; color: var(--text-primary); font-size: 13px; font-weight: 400; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.lycoris-summary-item { display: inline-flex; align-items: baseline; white-space: nowrap; }
+.lycoris-summary-jump { padding: 0; border: 0; border-bottom: 1px solid transparent; background: transparent; color: inherit; font: inherit; letter-spacing: 0.01em; cursor: pointer; transition: border-color var(--duration-fast) var(--ease-out); }
+.lycoris-summary-jump:hover { border-bottom-color: var(--text-tertiary); }
+.lycoris-summary-jump:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: 2px; border-radius: 2px; }
+.lycoris-summary-key { color: color-mix(in srgb, var(--text-primary) 72%, var(--text-secondary)); }
+.lycoris-summary-value { color: var(--text-primary); font-weight: 600; margin-left: 4px; }
+.lycoris-config-button { width: var(--control-w-form); height: var(--control-h-form); gap: 7px; padding: 0 12px; font-weight: 600; }
+@container train-form (max-width: 480px) {
+  #trainFormContent .field-control > .lycoris-config-button { width: auto; min-width: 0; max-width: 100%; }
+}
 @media (max-width: 560px) {
   .lycoris-modal-overlay { padding: 8px; }
   .modal-workbench--lycoris {
@@ -744,10 +754,19 @@ dialog.modal-overlay::backdrop { background: transparent; }
 
 /* ── Anima weight-decomposition (matrix shape) preview ──── */
 .shape-preview-entry {
-  width: 100%; margin-top: 7px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  width: 100%; margin-top: 8px; display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap;
 }
-.shape-preview-entry .btn { display: inline-flex; align-items: center; gap: 6px; }
-.shape-estimate-summary { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.shape-preview-entry .btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.shape-estimate-metrics {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px;
+  font-size: 12.5px; line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.shape-estimate-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.shape-estimate-label { color: color-mix(in srgb, var(--text-primary) 68%, var(--text-secondary)); font-weight: 400; }
+.shape-estimate-value { color: var(--text-primary); font-weight: 600; }
+.shape-estimate-status { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
+.shape-estimate-status.is-error { color: var(--warning); }
 .shape-preview-summary { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 10px 20px; border-bottom: 1px solid var(--border-default); font-size: 12px; color: var(--text-secondary); }
 .shape-preview-summary strong { color: var(--text-primary); }
 .shape-preview-selector { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px 0; font-size: 12px; }

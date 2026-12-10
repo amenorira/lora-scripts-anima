@@ -446,6 +446,8 @@ window.trainingConditions = {
     if (!field) return '';
     if (field.readonlyIf && this._evalShowIfCond(field.readonlyIf)) return field.readonlyIf.reasonKey || '';
     if (this._readonlyIfAnyMet(field.readonlyIfAny)) return field.readonlyReasonKey || '';
+    const capReason = this._capabilityReadonlyReasonKey?.(field.key);
+    if (capReason) return capReason;
     return '';
   },
 
@@ -484,8 +486,8 @@ window.trainingConditions = {
     // Clean up previous watchers（防御：过滤非函数元素，避免 w is not a function 崩溃）
     if (this._readonlyWatchers) { this._readonlyWatchers.forEach(function(w) { if (typeof w === 'function') w(); }); }
     this._readonlyWatchers = [];
-    // Include training type for multi-condition auto_value without duplicating it.
-    new Set([...this._allReadonlyIfKeys(), 'model_train_type']).forEach(k => {
+    // Include training type and capability-locked toggles so imported ON values lock as soon as turned OFF.
+    new Set([...this._allReadonlyIfKeys(), 'model_train_type', 'xformers', 'compile', 'torch_compile']).forEach(k => {
       self._readonlyWatchers.push(self._watchTrainingState(() => self.form[k], () => self.updateReadonlyStates(true)));
     });
     // Initial apply
@@ -580,6 +582,15 @@ window.trainingConditions = {
       try { conds = JSON.parse(row.getAttribute('data-readonly-if-any') || '[]'); } catch (e) { /* 防御损坏 */ }
       const met = self._readonlyIfAnyMet(conds);
       apply(row, met, row.getAttribute('data-readonly-if-reason'));
+    });
+
+    // Capability-gated one-way toggle locks (locked when OFF; imported ON remains editable so users can turn it off).
+    document.querySelectorAll('[data-capability-readonly="1"]').forEach(row => {
+      const fieldKey = row.getAttribute('data-field-row');
+      const reasonKey = fieldKey ? (self._capabilityReadonlyReasonKey?.(fieldKey) || '') : '';
+      if (reasonKey) row.setAttribute('data-readonly-if-reason', reasonKey);
+      else row.removeAttribute('data-readonly-if-reason');
+      apply(row, Boolean(reasonKey), reasonKey);
     });
   },
 

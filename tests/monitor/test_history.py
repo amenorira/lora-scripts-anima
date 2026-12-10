@@ -432,3 +432,49 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(running["elapsed"], "12:34")
         self.assertEqual(running["eta"], "22:10")
         self.assertTrue(running["artifact_available"])
+
+    def test_scan_history_cache_hit_bypasses_scan_lock(self):
+        import threading
+
+        self.make_run("cached-run")
+        initial = history.scan_history()
+        self.assertEqual([row["name"] for row in initial], ["cached-run"])
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_import():
+            entered.set()
+            release.wait(5)
+            return {"imported": 0}
+
+        refreshed = []
+        with patch.object(history, "import_legacy_external_runs", side_effect=slow_import):
+            refresh_thread = threading.Thread(target=lambda: refreshed.append(history.scan_history(refresh=True)))
+            refresh_thread.start()
+            self.assertTrue(entered.wait(2))
+            self.assertTrue(history._history_scan_lock.locked())
+
+            # Valid cache hit must return immediately without waiting on _history_scan_lock.
+            self.assertEqual(history.scan_history(), initial)
+
+            # After invalidation, cache miss waits for the active scan and observes new runs.
+            history.invalidate_history_cache()
+            self.make_run("added-run")
+            after_invalidation = []
+            miss_done = threading.Event()
+
+            def miss_scan():
+                after_invalidation.append(history.scan_history())
+                miss_done.set()
+
+            miss_thread = threading.Thread(target=miss_scan)
+            miss_thread.start()
+            self.assertFalse(miss_done.wait(0.05))
+            release.set()
+            refresh_thread.join(timeout=5)
+            miss_thread.join(timeout=5)
+
+        self.assertTrue(miss_done.is_set())
+        self.assertEqual({row["name"] for row in refreshed[0]}, {"cached-run", "added-run"})
+        self.assertEqual({row["name"] for row in after_invalidation[0]}, {"cached-run", "added-run"})

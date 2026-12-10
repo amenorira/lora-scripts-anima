@@ -6,7 +6,7 @@
 
 An optimizer controls how gradients update trainable weights, directly shaping convergence speed, optimizer-state VRAM usage, and update stability. This guide covers all four model types: Anima, SDXL, MOSS-Image, and Krea 2.
 
-- **First run or clean baseline**: use `AdamW8bit` with the selected model type's default learning rate and scheduler.
+- **First run or clean baseline**: use `AdamW8bit` with the selected model type's default learning rate and scheduler (on Windows AMD ROCm where `bitsandbytes` 8-bit optimizers are unavailable, start with `AdamW`, or `AdaFactor` / `CAME` when VRAM is tight).
 - **Tight optimizer-state VRAM**: start with an `8bit` variant; if memory still overflows, compare `PagedAdamW8bit` or factorized `CAME`.
 - **Isolated loss spikes or low-precision weight drift**: keep data and learning rate fixed and compare [`StableAdamW`](#stableadamw-options).
 - **Less manual step-size sweeping**: compare [`Prodigy`](#prodigy-options) or [`ProdigyPlusScheduleFree`](#prodigyplus-options) and scale step size via `d_coef`.

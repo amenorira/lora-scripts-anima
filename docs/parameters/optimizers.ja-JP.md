@@ -6,7 +6,7 @@
 
 オプティマイザは勾配から学習対象の重みを更新し、収束速度、状態用の VRAM 使用量、更新の安定性を左右します。本ガイドは Anima、SDXL、MOSS-Image、Krea 2 の 4 つのモデル種別を対象とします。
 
-- **初回の学習・基準作り**：`AdamW8bit` と各モデル種別の既定の学習率・スケジューラから始めます。
+- **初回の学習・基準作り**：`AdamW8bit` と各モデル種別の既定の学習率・スケジューラから始めます（`bitsandbytes` 8-bit が利用できない Windows AMD ROCm 環境では `AdamW`、VRAM が厳しい場合は `AdaFactor` や `CAME` を使用してください）。
 - **状態メモリ（VRAM）の節約**：まず `8bit` 版を使い、それでも収まらない場合は `PagedAdamW8bit` または二次統計を分解する `CAME` と比較します。
 - **一時的な損失の急増・低精度重みの誤差対策**：データと学習率を固定し、[`StableAdamW`](#stableadamw-options) と比較します。
 - **ステップ幅の手動調整を減らす**：[`Prodigy`](#prodigy-options) または [`ProdigyPlusScheduleFree`](#prodigyplus-options) を試し、強さは `d_coef` で調整します。
