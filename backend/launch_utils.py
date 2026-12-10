@@ -250,33 +250,60 @@ def pip_install(package: str, version: Optional[str] = None,
 
 # ── 特定依赖的装机/修复逻辑 ───────────────────────────────
 
-def torch_cuda_version(version: Optional[str] = None) -> Optional[str]:
-    """Read standard wheel tags without loading torch; probe custom builds only."""
+def torch_accelerator_info(version: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """Read standard torch wheel tags without importing torch; probe untagged builds only.
+
+    Returns ("cuda", "13.0"), ("rocm", "7.2.1"), or ("cpu", None).
+    """
     try:
         if version is None:
             version = importlib_metadata.version("torch")
-        match = re.search(r"\+cu(\d+)", version)
-        if match:
-            digits = match.group(1)
-            return f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
-        if "+cpu" in version or "+rocm" in version:
-            return None
+        lower = version.strip().lower()
+        cu_match = re.search(r"\+cu(\d+)", lower)
+        if cu_match:
+            digits = cu_match.group(1)
+            formatted = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
+            return "cuda", formatted
+        rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", lower)
+        if rocm_match:
+            return "rocm", rocm_match.group(1)
+        if "+rocm" in lower:
+            return "rocm", None
+        if "+cpu" in lower:
+            return "cpu", None
     except importlib_metadata.PackageNotFoundError:
-        return None
-    # Locally built / untagged wheels still need the original runtime probe.
+        return "cpu", None
+    # Locally built / untagged wheels still need a runtime probe.
     try:
         import torch
-        return torch.version.cuda
+
+        hip = getattr(torch.version, "hip", None)
+        if hip:
+            clean_hip = str(hip).split("-", 1)[0].strip() or str(hip)
+            return "rocm", clean_hip
+        cuda = getattr(torch.version, "cuda", None)
+        if cuda:
+            return "cuda", str(cuda)
+        return "cpu", None
     except Exception:
-        return None
+        return "cpu", None
+
+
+def torch_cuda_version(version: Optional[str] = None) -> Optional[str]:
+    """Read standard wheel tags without loading torch; probe custom builds only."""
+    backend, ver = torch_accelerator_info(version)
+    return ver if backend == "cuda" else None
 
 
 def setup_windows_bitsandbytes() -> None:
-    """Windows 下校验 bitsandbytes 的 CUDA dll 与 torch 构建匹配，不匹配则重装。"""
+    """Windows CUDA 下校验 bitsandbytes 的 CUDA dll 与 torch 构建匹配，不匹配则重装。"""
     if sys.platform != "win32":
         return
 
-    cuda = torch_cuda_version()
+    backend, cuda = torch_accelerator_info()
+    if backend != "cuda":
+        return
+
     expected_dll = f"libbitsandbytes_cuda{cuda.replace('.', '')}.dll" if cuda else None
 
     bnb_dir = Path(sysconfig.get_paths()["purelib"]) / "bitsandbytes"
@@ -287,61 +314,63 @@ def setup_windows_bitsandbytes() -> None:
         log.error("bitsandbytes install is broken (missing or CUDA dll mismatch with torch build); reinstalling / "
                   "bitsandbytes 安装异常（未安装或 CUDA dll 与 torch 构建不匹配），正在重装")
         run_pip("uninstall bitsandbytes -y", "bitsandbytes", live=True)
-        run_pip("install bitsandbytes", "bitsandbytes", live=True)
+        run_pip("install --no-deps bitsandbytes==0.50.2", "bitsandbytes", live=True)
 
 
-# onnxruntime-gpu 与 CUDA 的对应表（仅列项目用到的组合）：
-# 1.20.1 需 CUDA 12.x + cuDNN 9；1.27.0 需 CUDA 13 + cuDNN 9
-_ORT_VERSION_BY_CUDA_MAJOR = {
-    "12": "1.20.1",
-    "13": "1.27.0",
-}
+from tools.runtime_profiles import (
+    ONNX_CONFLICT_PACKAGES as _ONNX_CONFLICT_PACKAGES,
+    ROCM_LINUX_ACCEPTED_ORT_PACKAGES as _ROCM_LINUX_ACCEPTED_ORT_PACKAGES,
+    resolve_onnxruntime_spec,
+)
 
 
-def _resolve_ort_version_for_torch() -> Optional[str]:
-    """按已安装 torch 的 CUDA 后缀推导兼容的 onnxruntime-gpu 版本。
-
-    torch 未装好（首次启动还在装）或读不到 CUDA 后缀时返回 None，
-    由调用方走不约束版本的路径。
-    """
-    cuda = torch_cuda_version()
-    return _ORT_VERSION_BY_CUDA_MAJOR.get(cuda.split(".")[0]) if cuda else None
+def _uninstall_conflicting_onnxruntime() -> None:
+    for package in _ONNX_CONFLICT_PACKAGES:
+        if is_installed(package):
+            run_pip(f"uninstall {package} -y", "onnxruntime", live=True)
 
 
 def setup_onnxruntime(onnx_version: Optional[str] = None,
                       index_url: Optional[str] = None) -> None:
-    """确保 onnxruntime-gpu 就位且版本与 torch 的 CUDA 构建匹配；版本不符时整体换装。"""
-    env_version = os.environ.get("ONNXRUNTIME_VERSION")
-    if env_version:
-        pinned = env_version
-    elif onnx_version:
-        pinned = onnx_version
-    else:
-        pinned = _resolve_ort_version_for_torch()
-        if pinned:
-            log.info(
-                "Resolved onnxruntime-gpu==%s from torch CUDA build",
-                pinned,
-                extra={"console": False},
-            )
+    """按当前 torch 后端确保匹配的 onnxruntime 就位，并避免不同 flavor 互相覆盖。"""
+    backend, backend_ver = torch_accelerator_info()
+    env_version = (os.environ.get("ONNXRUNTIME_VERSION") or "").strip() or None
+    package, pinned, target = resolve_onnxruntime_spec(
+        backend,
+        sys.platform,
+        onnx_version=onnx_version,
+        env_version=env_version,
+        cuda_version=backend_ver if backend == "cuda" else None,
+    )
 
-    target = f"onnxruntime-gpu=={pinned}" if pinned else "onnxruntime-gpu"
-    if is_installed(target):
+    # Linux ROCm 未显式指定版本时，保留已安装的 MIGraphX / ROCm / CPU onnxruntime
+    if backend == "rocm" and sys.platform != "win32" and not pinned:
+        if any(is_installed(pkg) for pkg in _ROCM_LINUX_ACCEPTED_ORT_PACKAGES):
+            return
+    elif is_installed(target):
         return
 
-    # 目标版本不在位：清掉两种 flavors 后统一安装，避免 cpu/gpu 包互相顶包
-    for package in ("onnxruntime", "onnxruntime-gpu"):
-        if is_installed(package):
-            run_pip(f"uninstall {package} -y", "onnxruntime", live=True)
-    log.info("installing onnxruntime / 正在安装 onnxruntime")
-    pip_install("onnxruntime-gpu", pinned, index_url=index_url, live=True)
+    if backend != "rocm" and not env_version and not onnx_version and pinned:
+        log.info("Resolved %s from torch CUDA build", target, extra={"console": False})
+
+    # 目标版本不在位：清掉互斥 flavors 后统一安装，避免不同 onnxruntime 包互相顶包
+    _uninstall_conflicting_onnxruntime()
+    log.info("installing %s / 正在安装 %s", package, package)
+    pip_install(package, pinned, index_url=index_url, live=True)
 
 
 # ── 启动编排 ─────────────────────────────────────────────
 
-# onnxruntime-gpu 由 setup_onnxruntime() 按当前 torch 的 CUDA 大版本单独管理，
-# 不在 check_requirements() 中按 requirements.txt 静态钉版覆盖，避免 CUDA 12 环境循环拉锯。
-_REQUIREMENTS_MANAGED_ELSEWHERE = frozenset({"onnxruntime-gpu", "onnxruntime"})
+# 后端专属包由 tools.ensure_runtime / setup_onnxruntime / setup_windows_bitsandbytes 按当前 GPU 后端单独管理，
+# 不在 check_requirements() 中按 requirements.txt 静态钉版覆盖。
+_REQUIREMENTS_MANAGED_ELSEWHERE = frozenset({
+    "onnxruntime-gpu",
+    "onnxruntime",
+    "onnxruntime-directml",
+    "onnxruntime-rocm",
+    "nvidia-ml-py",
+    "bitsandbytes",
+})
 
 
 def _requirement_name(line: str) -> str:
@@ -383,9 +412,13 @@ def check_requirements() -> None:
 
 
 def prepare_environment(prepare_onnxruntime: bool = True) -> None:
-    if sys.platform == "win32":
-        # Windows 上 triton 不可用，关掉 xformers 的 triton 探测
+    backend, _ = torch_accelerator_info()
+    if sys.platform == "win32" and backend == "cuda":
+        # Windows CUDA 上关掉 xformers 的 triton 探测
         os.environ["XFORMERS_FORCE_DISABLE_TRITON"] = "1"
+    elif sys.platform == "win32" and backend == "rocm":
+        # 尊重用户显式设置的 HSA_OVERRIDE_GFX_VERSION / TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL
+        os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
     os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
     os.environ["BITSANDBYTES_NOWELCOME"] = "1"
@@ -413,7 +446,7 @@ def prepare_environment(prepare_onnxruntime: bool = True) -> None:
         try:
             setup_onnxruntime()
         except Exception:
-            log.warning("onnxruntime-gpu setup skipped (GPU may be unavailable) / onnxruntime-gpu 初始化跳过 (可能无 GPU)")
+            log.warning("onnxruntime setup skipped (GPU may be unavailable) / onnxruntime 初始化跳过 (可能无 GPU)")
 
 
 # ── 端口与磁盘 ───────────────────────────────────────────

@@ -1,0 +1,434 @@
+from pathlib import Path
+import sys
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+from backend.core.install_jobs import InstallJobs
+from backend.utils import accelerator as accel
+from backend.utils import devices as dev_mod
+
+
+def _make_fake_props(
+    *,
+    name: str,
+    total_memory_gb: int = 24,
+    major: int = 8,
+    minor: int = 9,
+    multi_processor_count: int = 128,
+    gcn_arch_name: str | None = None,
+):
+    attrs = {
+        "name": name,
+        "total_memory": total_memory_gb * (1024**3),
+        "major": major,
+        "minor": minor,
+        "multi_processor_count": multi_processor_count,
+    }
+    if gcn_arch_name is not None:
+        attrs["gcnArchName"] = gcn_arch_name
+    return types.SimpleNamespace(**attrs)
+
+
+def _make_fake_torch(
+    *,
+    version: str,
+    cuda_ver: str | None = None,
+    hip_ver: str | None = None,
+    available: bool = True,
+    gpus: list | None = None,
+    bf16_supported: bool = True,
+    has_fp8: bool = True,
+    has_sdpa: bool = True,
+):
+    gpu_list = list(gpus or [])
+    mod = types.ModuleType("torch")
+    mod.__version__ = version
+    mod.version = types.SimpleNamespace(cuda=cuda_ver, hip=hip_ver)
+    if has_fp8:
+        mod.float8_e4m3fn = object()
+
+    cuda_ns = types.SimpleNamespace(
+        is_available=lambda: available,
+        device_count=lambda: len(gpu_list),
+        get_device_properties=lambda idx: gpu_list[idx],
+        is_bf16_supported=lambda: bf16_supported,
+    )
+    mod.cuda = cuda_ns
+
+    cudnn_ns = types.SimpleNamespace(
+        is_available=lambda: bool(cuda_ver and available),
+        version=lambda: 90700 if cuda_ver else None,
+    )
+    mod.backends = types.SimpleNamespace(cudnn=cudnn_ns)
+
+    func_ns = types.SimpleNamespace()
+    if has_sdpa:
+        func_ns.scaled_dot_product_attention = lambda *a, **kw: None
+    mod.nn = types.SimpleNamespace(functional=func_ns)
+    return mod
+
+
+class AcceleratorCapabilitiesTests(unittest.TestCase):
+    def setUp(self):
+        accel.clear_accelerator_cache()
+        self.addCleanup(accel.clear_accelerator_cache)
+
+    def test_cuda_sm89_capabilities(self):
+        fake_torch = _make_fake_torch(
+            version="2.12.1+cu130",
+            cuda_ver="13.0",
+            gpus=[_make_fake_props(name="NVIDIA GeForce RTX 4090", total_memory_gb=24, major=8, minor=9)],
+        )
+        pkgs = {"bitsandbytes": "0.50.2", "triton-windows": "3.7.1.post27", "xformers": "0.0.35"}
+        with patch.dict(sys.modules, {"torch": fake_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[Path("libbitsandbytes_cuda130.dll")]), \
+             patch("tools.flash_attention.current_status", return_value={"can_install": True}), \
+             patch("tools.moss_acceleration.current_status", return_value={"can_install": True, "reason": None}):
+            snap = accel.get_accelerator_capabilities(force_refresh=True)
+
+        self.assertEqual(snap["vendor"], "nvidia")
+        self.assertEqual(snap["backend"], "cuda")
+        self.assertEqual(snap["backend_version"], "13.0")
+        self.assertEqual(snap["backend_label"], "CUDA 13.0")
+        self.assertEqual(snap["visible_devices_env"], "CUDA_VISIBLE_DEVICES")
+        self.assertEqual(snap["torch_device_type"], "cuda")
+        self.assertEqual(snap["gpus"][0]["arch"], "sm_89")
+        self.assertFalse(snap["gpus"][0]["is_integrated"])
+
+        caps = snap["capabilities"]
+        self.assertTrue(caps["bf16"])
+        self.assertTrue(caps["tf32"])
+        self.assertTrue(caps["fp8_software_dequant"])
+        self.assertEqual(caps["fp8_scaled_mm_dtype"], "e4m3fn")
+        self.assertTrue(caps["sdpa"])
+        self.assertTrue(caps["flash_attn"]["supported"])
+        self.assertTrue(caps["flash_attn"]["can_install"])
+        self.assertTrue(caps["xformers"]["supported"])
+        self.assertTrue(caps["xformers"]["installed"])
+        self.assertTrue(caps["triton"]["installed"])
+        self.assertEqual(caps["triton"]["package"], "triton-windows")
+        self.assertTrue(caps["moss_accel"]["can_install"])
+        self.assertTrue(caps["bitsandbytes_8bit"]["available"])
+        self.assertEqual(caps["lycoris_kernel_backend"], "auto")
+        self.assertTrue(caps["multi_gpu"])
+        self.assertEqual(caps["onnx_providers"], ["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+        self.assertTrue(accel.is_cuda_backend())
+        self.assertFalse(accel.is_rocm_backend())
+
+    def test_rocm_linux_rdna3_rdna4_cdna3_capabilities(self):
+        # 1. RDNA3 (gfx1100): fp8_software_dequant=True, fp8_scaled_mm_dtype=None, tf32=False
+        rdna3_torch = _make_fake_torch(
+            version="2.12.1+rocm7.2",
+            hip_ver="7.2.53150-abc123",
+            gpus=[_make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24, gcn_arch_name="gfx1100:sramecc+:xnack-")],
+        )
+        pkgs = {"pytorch-triton-rocm": "3.7.0", "bitsandbytes": "0.50.2"}
+        with patch.dict(sys.modules, {"torch": rdna3_torch}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[Path("libbitsandbytes_rocm72.so")]), \
+             patch.object(accel, "_verify_bnb_rocm_native_library", return_value=(True, None)):
+            snap = accel.get_accelerator_capabilities(force_refresh=True)
+
+        self.assertEqual(snap["vendor"], "amd")
+        self.assertEqual(snap["backend"], "rocm")
+        self.assertEqual(snap["visible_devices_env"], "HIP_VISIBLE_DEVICES")
+        self.assertEqual(snap["gpus"][0]["arch"], "gfx1100")
+
+        caps = snap["capabilities"]
+        self.assertTrue(caps["bf16"])
+        self.assertFalse(caps["tf32"])
+        self.assertTrue(caps["fp8_software_dequant"])
+        self.assertIsNone(caps["fp8_scaled_mm_dtype"])
+        self.assertTrue(caps["sdpa"])
+        self.assertFalse(caps["flash_attn"]["can_install"])
+        self.assertFalse(caps["xformers"]["can_install"])
+        self.assertFalse(caps["moss_accel"]["can_install"])
+        self.assertTrue(caps["triton"]["supported"])
+        self.assertTrue(caps["triton"]["installed"])
+        self.assertFalse(caps["triton"]["can_install"])
+        self.assertEqual(caps["triton"]["package"], "pytorch-triton-rocm")
+        self.assertEqual(caps["triton"]["reason"], "bundled_with_rocm")
+        self.assertTrue(caps["bitsandbytes_8bit"]["supported"])
+        self.assertTrue(caps["bitsandbytes_8bit"]["available"])
+        self.assertEqual(caps["lycoris_kernel_backend"], "torch")
+        self.assertTrue(caps["multi_gpu"])
+        self.assertEqual(
+            caps["onnx_providers"],
+            ["MIGraphXExecutionProvider", "ROCMExecutionProvider", "CPUExecutionProvider"],
+        )
+        self.assertTrue(accel.is_rocm_backend())
+
+        # 2. RDNA4 (gfx1201): native e4m3fn
+        rdna4_torch = _make_fake_torch(
+            version="2.12.1+rocm7.2",
+            hip_ver="7.2",
+            gpus=[_make_fake_props(name="AMD Radeon RX 9070 XT", total_memory_gb=16, gcn_arch_name="gfx1201")],
+        )
+        with patch.dict(sys.modules, {"torch": rdna4_torch}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", return_value=None):
+            rdna4_caps = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]
+        self.assertEqual(rdna4_caps["fp8_scaled_mm_dtype"], "e4m3fn")
+        self.assertFalse(rdna4_caps["tf32"])
+
+        # 3. CDNA3 (gfx942): native e4m3fnuz
+        cdna3_torch = _make_fake_torch(
+            version="2.12.1+rocm7.2",
+            hip_ver="7.2",
+            gpus=[_make_fake_props(name="AMD Instinct MI300X", total_memory_gb=192, gcn_arch_name="gfx942")],
+        )
+        with patch.dict(sys.modules, {"torch": cdna3_torch}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", return_value=None):
+            cdna3_caps = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]
+        self.assertEqual(cdna3_caps["fp8_scaled_mm_dtype"], "e4m3fnuz")
+        self.assertFalse(cdna3_caps["tf32"])
+
+    def test_rocm_windows_capabilities_and_discrete_gpu_filtering(self):
+        win_rocm_torch = _make_fake_torch(
+            version="2.9.1+rocm7.2.1",
+            hip_ver="7.2.1",
+            gpus=[
+                _make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24, gcn_arch_name="gfx1100"),
+                _make_fake_props(name="AMD Radeon(TM) Graphics", total_memory_gb=1, gcn_arch_name="gfx1036"),
+            ],
+        )
+        with patch.dict(sys.modules, {"torch": win_rocm_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(accel, "_package_version", return_value=None), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[]):
+            snap = accel.get_accelerator_capabilities(force_refresh=True)
+
+        self.assertEqual(snap["backend_label"], "ROCm 7.2.1")
+        self.assertEqual(accel.preferred_discrete_gpu_indices(snap["gpus"]), [0])
+        # All-iGPU fallback returns all indices instead of empty list
+        self.assertEqual(accel.preferred_discrete_gpu_indices([snap["gpus"][1]]), [1])
+
+        caps = snap["capabilities"]
+        self.assertFalse(caps["multi_gpu"])
+        self.assertFalse(caps["tf32"])
+        self.assertTrue(caps["fp8_software_dequant"])
+        self.assertIsNone(caps["fp8_scaled_mm_dtype"])
+        self.assertFalse(caps["triton"]["supported"])
+        self.assertFalse(caps["triton"]["can_install"])
+        self.assertEqual(caps["triton"]["reason"], "rocm_windows_unsupported")
+        self.assertFalse(caps["bitsandbytes_8bit"]["supported"])
+        self.assertFalse(caps["bitsandbytes_8bit"]["available"])
+        self.assertEqual(caps["lycoris_kernel_backend"], "torch")
+        self.assertEqual(caps["onnx_providers"], ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    def test_cpu_fallback_and_cache_isolation(self):
+        cpu_torch = _make_fake_torch(version="2.12.1+cpu", available=False)
+        with patch.dict(sys.modules, {"torch": cpu_torch}), \
+             patch.object(accel, "_package_version", return_value=None):
+            snap = accel.get_accelerator_capabilities(force_refresh=True)
+            self.assertEqual(snap["vendor"], "cpu")
+            self.assertEqual(snap["backend"], "cpu")
+            self.assertEqual(snap["backend_label"], "CPU")
+            self.assertEqual(snap["torch_device_type"], "cpu")
+            self.assertFalse(snap["capabilities"]["bf16"])
+            self.assertFalse(snap["capabilities"]["tf32"])
+            self.assertFalse(snap["capabilities"]["fp8_software_dequant"])
+            self.assertFalse(snap["capabilities"]["multi_gpu"])
+            self.assertEqual(snap["capabilities"]["onnx_providers"], ["CPUExecutionProvider"])
+
+            # Mutating returned snapshot must not corrupt cached copy
+            snap["backend"] = "mutated"
+            snap2 = accel.get_accelerator_capabilities()
+            self.assertEqual(snap2["backend"], "cpu")
+
+    def test_rocm_linux_bitsandbytes_rejects_cpu_lib_version_mismatch_and_mock_loader(self):
+        rdna3_torch = _make_fake_torch(
+            version="2.12.1+rocm7.2",
+            hip_ver="7.2.53150-abc123",
+            gpus=[_make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24, gcn_arch_name="gfx1100")],
+        )
+        pkgs = {"pytorch-triton-rocm": "3.7.0", "bitsandbytes": "0.50.2"}
+
+        # 1. Only libbitsandbytes_cpu.so exists (no libbitsandbytes_rocm*.so) -> must be unavailable
+        # even if importing bitsandbytes succeeds.
+        fake_bnb = types.ModuleType("bitsandbytes")
+        with patch.dict(sys.modules, {"torch": rdna3_torch, "bitsandbytes": fake_bnb}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", side_effect=lambda patterns: [] if any("rocm" in p for p in patterns) else [Path("libbitsandbytes_cpu.so")]):
+            bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
+        self.assertTrue(bnb_cap["supported"])
+        self.assertFalse(bnb_cap["available"])
+        self.assertEqual(bnb_cap["reason"], "rocm_library_missing")
+
+        # 2. Only ROCm 6.x binary present on ROCm 7.2 runtime -> version mismatch.
+        with patch.dict(sys.modules, {"torch": rdna3_torch}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[Path("libbitsandbytes_rocm62.so")]):
+            bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
+        self.assertFalse(bnb_cap["available"])
+        self.assertEqual(bnb_cap["reason"], "rocm_version_mismatch")
+
+        # 3. Matching .so reported, but cextension fell back to ErrorHandlerMockBNBNativeLibrary.
+        rocm_so = Path("libbitsandbytes_rocm72.so")
+
+        class ErrorHandlerMockBNBNativeLibrary:
+            compiled_with_cuda = False
+
+        mock_cext = types.ModuleType("bitsandbytes.cextension")
+        mock_cext.ErrorHandlerMockBNBNativeLibrary = ErrorHandlerMockBNBNativeLibrary
+        mock_cext.lib = ErrorHandlerMockBNBNativeLibrary()
+        with patch.dict(sys.modules, {"torch": rdna3_torch, "bitsandbytes.cextension": mock_cext}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[rocm_so]):
+            bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
+        self.assertFalse(bnb_cap["available"])
+        self.assertEqual(bnb_cap["reason"], "rocm_library_load_failed")
+
+        # 4. CPU-only BNBNativeLibrary (compiled_with_cuda=False) -> rejected.
+        cpu_cext = types.ModuleType("bitsandbytes.cextension")
+        cpu_cext.ErrorHandlerMockBNBNativeLibrary = ErrorHandlerMockBNBNativeLibrary
+        cpu_cext.lib = types.SimpleNamespace(compiled_with_cuda=False)
+        with patch.dict(sys.modules, {"torch": rdna3_torch, "bitsandbytes.cextension": cpu_cext}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[rocm_so]):
+            bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
+        self.assertFalse(bnb_cap["available"])
+        self.assertEqual(bnb_cap["reason"], "rocm_cpu_fallback")
+
+        # 5. Real GPU native library loaded (compiled_with_cuda=True) -> available.
+        ok_cext = types.ModuleType("bitsandbytes.cextension")
+        ok_cext.ErrorHandlerMockBNBNativeLibrary = ErrorHandlerMockBNBNativeLibrary
+        ok_cext.lib = types.SimpleNamespace(compiled_with_cuda=True)
+        with patch.dict(sys.modules, {"torch": rdna3_torch, "bitsandbytes.cextension": ok_cext}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[rocm_so]):
+            bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
+        self.assertTrue(bnb_cap["available"])
+        self.assertIsNone(bnb_cap["reason"])
+
+    def test_install_job_completion_invalidates_cached_triton_capability(self):
+        fake_torch = _make_fake_torch(
+            version="2.12.1+cu130",
+            cuda_ver="13.0",
+            gpus=[_make_fake_props(name="NVIDIA GeForce RTX 4090", total_memory_gb=24, major=8, minor=9)],
+        )
+        pkgs = {"bitsandbytes": "0.50.2"}
+        jobs = InstallJobs("triton", log_lines=10)
+
+        def fake_installer(emit):
+            pkgs["triton-windows"] = "3.7.1.post27"
+            emit(message="installed triton")
+            return 0
+
+        async def _noop_register(*_args, **_kwargs):
+            return None
+
+        def _drive_coro(coro):
+            try:
+                coro.send(None)
+            except StopIteration as exc:
+                return exc.value
+            raise AssertionError("Coroutine unexpectedly yielded")
+
+        with patch.dict(sys.modules, {"torch": fake_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[Path("libbitsandbytes_cuda130.dll")]), \
+             patch("tools.flash_attention.current_status", return_value={"can_install": True}), \
+             patch("tools.moss_acceleration.current_status", return_value={"can_install": True, "reason": None}), \
+             patch("backend.core.install_jobs.tm.claim_external", return_value=True), \
+             patch("backend.core.install_jobs.tm.release_external"), \
+             patch("backend.core.install_jobs.realtime_tasks.register", side_effect=_noop_register):
+            before = accel.get_accelerator_capabilities(force_refresh=True)
+            self.assertFalse(before["capabilities"]["triton"]["installed"])
+
+            res = _drive_coro(jobs.start(fake_installer))
+            self.assertTrue(res["success"])
+            job_id = res["job_id"]
+            deadline = time.monotonic() + 3.0
+            while not jobs.snapshot(job_id)["done"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(jobs.snapshot(job_id)["done"])
+
+            # Without passing force_refresh, cached snapshot must have been cleared by InstallJobs.
+            after = accel.get_accelerator_capabilities()
+            self.assertTrue(after["capabilities"]["triton"]["installed"])
+
+
+class DevicesModuleTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(dev_mod, "torch_gpus", ()))
+
+    def test_discrete_first_keeps_torch_indices(self):
+        torch = _make_fake_torch(
+            version="2.9.1+rocm7.2.1", hip_ver="7.2.1",
+            gpus=[
+                _make_fake_props(name="AMD Radeon(TM) Graphics", total_memory_gb=1),
+                _make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24),
+            ],
+        )
+        with patch.dict(sys.modules, {"torch": torch}), patch.object(dev_mod, "printable_devices", []):
+            report = dev_mod.check_torch_gpu()
+            self.assertEqual([g["index"] for g in report["gpus"]], [1, 0])
+            self.assertTrue(dev_mod.printable_devices[0].startswith("GPU 1:"))
+            self.assertEqual(dev_mod.default_gpu_index(), 1)
+
+    def test_rocm_does_not_emit_cu130_version_mismatch_warning(self):
+        rocm_win_torch = _make_fake_torch(
+            version="2.9.1+rocm7.2.1",
+            hip_ver="7.2.1",
+            gpus=[_make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24, gcn_arch_name="gfx1100:xnack-")],
+        )
+        with patch.dict(sys.modules, {"torch": rocm_win_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(dev_mod, "printable_devices", []), \
+             patch.object(dev_mod.log, "warning") as warn_mock:
+            report = dev_mod.check_torch_gpu()
+        warn_mock.assert_not_called()
+        self.assertEqual(report["backend"], "ROCm 7.2.1")
+        self.assertEqual(report["backend_type"], "rocm")
+        self.assertEqual(report["vendor"], "amd")
+        self.assertEqual(report["gpus"][0]["arch"], "gfx1100")
+        self.assertFalse(report["gpus"][0]["is_integrated"])
+
+        rocm_linux_torch = _make_fake_torch(
+            version="2.12.1+rocm7.2",
+            hip_ver="7.2",
+            gpus=[_make_fake_props(name="AMD Radeon RX 9070 XT", total_memory_gb=16, gcn_arch_name="gfx1201")],
+        )
+        with patch.dict(sys.modules, {"torch": rocm_linux_torch}), \
+             patch.object(sys, "platform", "linux"), \
+             patch.object(dev_mod, "printable_devices", []), \
+             patch.object(dev_mod.log, "warning") as warn_mock:
+            report_linux = dev_mod.check_torch_gpu()
+        warn_mock.assert_not_called()
+        self.assertEqual(report_linux["backend_type"], "rocm")
+        self.assertEqual(report_linux["gpus"][0]["arch"], "gfx1201")
+
+    def test_cuda_mismatched_version_still_warns(self):
+        old_cuda_torch = _make_fake_torch(
+            version="2.8.0+cu128",
+            cuda_ver="12.8",
+            gpus=[_make_fake_props(name="NVIDIA GeForce RTX 4090", total_memory_gb=24, major=8, minor=9)],
+        )
+        with patch.dict(sys.modules, {"torch": old_cuda_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(dev_mod, "printable_devices", []), \
+             patch.object(dev_mod.log, "warning") as warn_mock:
+            report = dev_mod.check_torch_gpu()
+        self.assertEqual(warn_mock.call_count, 1)
+        self.assertIn("2.12.1+cu130", str(warn_mock.call_args))
+        self.assertEqual(report["backend_type"], "cuda")
+        self.assertEqual(report["vendor"], "nvidia")
+        self.assertEqual(report["gpus"][0]["arch"], "sm_89")
+
+
+if __name__ == "__main__":
+    unittest.main()

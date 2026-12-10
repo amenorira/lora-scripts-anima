@@ -187,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-prepare-environment", action="store_true",
                         help="Skip dependency check/repair at startup")
     parser.add_argument("--skip-prepare-onnxruntime", action="store_true",
-                        help="Skip onnxruntime-gpu setup only")
+                        help="Skip onnxruntime setup only")
     parser.add_argument("--disable-tensorboard", action="store_true",
                         help="Do not launch the bundled TensorBoard")
     parser.add_argument("--tensorboard-host", type=str, default=None, help=argparse.SUPPRESS)
@@ -258,8 +258,9 @@ def launch(args: argparse.Namespace) -> None:
     free_disk_gb = check_environment()
 
     if not args.skip_prepare_environment:
-        # --skip-prepare-onnxruntime 单独跳过 onnxruntime 修复（其余依赖检查照常）
-        prepare_environment(prepare_onnxruntime=not args.skip_prepare_onnxruntime)
+        # --skip-prepare-onnxruntime / ANIMA_SKIP_PREPARE_ONNXRUNTIME 单独跳过 onnxruntime 修复（其余依赖检查照常）
+        skip_ort = bool(args.skip_prepare_onnxruntime or _env_bool("ANIMA_SKIP_PREPARE_ONNXRUNTIME"))
+        prepare_environment(prepare_onnxruntime=not skip_ort)
 
     strict_port = bool(
         getattr(args, "strict_port", False)

@@ -473,33 +473,53 @@ class RequirementsAndRuntimeSyncTests(unittest.TestCase):
         self.assertTrue(any("tqdm" in cmd for cmd in pip_commands))
 
     def test_ensure_runtime_skip_sync_keeps_compatible_cuda_torch(self):
+        nv_host = {
+            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
+            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
+        }
         with (
+            patch.dict(os.environ, {}, clear=False),
+            patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
+            patch.object(ensure_runtime, "package_version", return_value="2.9.1+cu128"),
             patch.object(ensure_runtime, "_probe_cuda_torch", return_value=("2.9.1+cu128", "12.8")),
             patch.object(ensure_runtime, "pip") as pip_mock,
         ):
+            os.environ.pop("ANIMA_GPU_BACKEND", None)
             rc = ensure_runtime.main(["--skip-runtime-sync"])
         self.assertEqual(rc, 0)
         pip_mock.assert_not_called()
 
         with (
             patch.dict(os.environ, ANIMA_SKIP_RUNTIME_SYNC="1"),
+            patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
+            patch.object(ensure_runtime, "package_version", return_value="2.10.0+cu126"),
             patch.object(ensure_runtime, "_probe_cuda_torch", return_value=("2.10.0+cu126", "12.6")),
             patch.object(ensure_runtime, "pip") as pip_mock,
         ):
+            os.environ.pop("ANIMA_GPU_BACKEND", None)
             rc = ensure_runtime.main([])
         self.assertEqual(rc, 0)
         pip_mock.assert_not_called()
 
     def test_ensure_runtime_skip_sync_still_upgrades_old_or_cpu_torch(self):
+        nv_host = {
+            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
+            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
+        }
         for probe in (("2.8.0+cu124", "12.4"), ("2.9.1+cpu", None)):
             with (
                 self.subTest(probe=probe),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.dict(os.environ, {}, clear=False),
+                patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
+                patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
                 patch.object(ensure_runtime, "_probe_cuda_torch", return_value=probe),
                 patch.object(ensure_runtime, "package_version", return_value=probe[0]),
                 patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
                 patch.object(ensure_runtime, "sync_triton"),
                 patch.object(ensure_runtime, "sync_optional_packages", return_value=[]),
             ):
+                os.environ.pop("ANIMA_GPU_BACKEND", None)
                 rc = ensure_runtime.main(["--skip-runtime-sync"])
             self.assertEqual(rc, 0)
             pip_mock.assert_called_once()

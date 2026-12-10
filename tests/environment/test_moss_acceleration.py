@@ -1,4 +1,5 @@
 import copy
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -50,6 +51,53 @@ class IsolatedBundleTests(unittest.TestCase):
         self.assertTrue(target.is_relative_to(self.cache))
         self.assertFalse(target.exists())
         self.assertNotIn("--upgrade", command)
+
+    def test_rocm_backend_is_unsupported_without_blocking_training(self):
+        self.activate()
+        self.signature = {
+            "python": "3.12",
+            "bits": 64,
+            "platform": "linux",
+            "machine": "x86_64",
+            "backend": "rocm",
+            "hip": "7.2",
+            "backend_label": "ROCm 7.2",
+            "packages": {
+                "torch": "2.12.1+rocm7.2",
+                "transformers": accel.BASELINE["transformers"],
+                "einops": accel.BASELINE["einops"],
+                "triton": None,
+                "triton-windows": None,
+            },
+        }
+        status = accel.current_status()
+        self.assertFalse(status["can_install"])
+        self.assertEqual(status["reason"], "unsupported_backend")
+        self.assertEqual(status["baseline_torch"], accel.BASELINE["torch"])
+        self.assertEqual(status["env"]["backend"], "rocm")
+        self.assertEqual(status["env"]["hip"], "7.2")
+        self.assertEqual(status["env"]["backend_label"], "ROCm 7.2")
+        self.assertIsNone(accel.training_pythonpath())
+
+    def test_wheels_catalog_defaults_to_cuda_backend_without_changing_digest_and_detect_environment(self):
+        entries = json.loads(accel.CATALOG.read_text(encoding="utf-8"))
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertEqual(entry.get("backend", "cuda"), "cuda")
+
+        rocm_pkgs = {
+            "torch": "2.9.1+rocm7.2.1",
+            "transformers": accel.BASELINE["transformers"],
+            "einops": accel.BASELINE["einops"],
+            "triton": None,
+            "triton-windows": None,
+        }
+        with patch.object(accel, "package_version", side_effect=lambda name: rocm_pkgs.get(name)):
+            env = accel.detect_environment()
+        self.assertEqual(env["backend"], "rocm")
+        self.assertEqual(env["hip"], "7.2.1")
+        self.assertEqual(env["backend_label"], "ROCm 7.2.1")
+        self.assertEqual(accel.incompatibility(env), "unsupported_backend")
 
 
 def _run_inline_coro(coro):

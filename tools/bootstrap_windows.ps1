@@ -25,6 +25,22 @@ $script:Quiet = $false
 $script:SetupGit = $false
 $script:SkipGitSetup = $false
 $script:AssumeYes = $false
+$script:GpuBackend = "auto"
+$script:SkipRuntimeSync = $false
+$script:InvalidBackendValue = $null
+if ($env:ANIMA_GPU_BACKEND) {
+    $envBackend = $env:ANIMA_GPU_BACKEND.Trim().ToLowerInvariant()
+    if ($envBackend -in @("auto", "cuda", "rocm")) {
+        $script:GpuBackend = $envBackend
+    } else {
+        $script:InvalidBackendValue = $env:ANIMA_GPU_BACKEND
+    }
+}
+if ($env:ANIMA_SKIP_RUNTIME_SYNC) {
+    if ($env:ANIMA_SKIP_RUNTIME_SYNC.Trim().ToLowerInvariant() -in @("1", "true", "yes", "on")) {
+        $script:SkipRuntimeSync = $true
+    }
+}
 $script:ForwardArgs = @()
 $script:BootstrapExitCode = 0
 $script:InitialSetupHeaderShown = $false
@@ -60,6 +76,41 @@ for ($i = 0; $i -lt $args.Count; $i++) {
     }
     if ($arg -eq "--bootstrap-assume-yes") {
         $script:AssumeYes = $true
+        continue
+    }
+    if ($arg -eq "--skip-runtime-sync") {
+        $script:SkipRuntimeSync = $true
+        continue
+    }
+    if ($arg -eq "--skip-prepare-onnxruntime") {
+        $env:ANIMA_SKIP_PREPARE_ONNXRUNTIME = "1"
+        $script:ForwardArgs += $arg
+        continue
+    }
+    if ($arg -eq "--backend") {
+        if (($i + 1) -ge $args.Count) {
+            $script:InvalidBackendValue = ""
+            continue
+        }
+        $i++
+        $backendVal = ([string]$args[$i]).Trim().ToLowerInvariant()
+        if ($backendVal -in @("auto", "cuda", "rocm")) {
+            $script:GpuBackend = $backendVal
+            $script:InvalidBackendValue = $null
+        } else {
+            $script:InvalidBackendValue = [string]$args[$i]
+        }
+        continue
+    }
+    if ($arg -like "--backend=*") {
+        $rawBackend = $arg.Substring("--backend=".Length)
+        $backendVal = $rawBackend.Trim().ToLowerInvariant()
+        if ($backendVal -in @("auto", "cuda", "rocm")) {
+            $script:GpuBackend = $backendVal
+            $script:InvalidBackendValue = $null
+        } else {
+            $script:InvalidBackendValue = $rawBackend
+        }
         continue
     }
     if ($arg -like "--bootstrap-action=*") {
@@ -1101,8 +1152,7 @@ function Install-ProjectEnvironment {
     $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
     $env:PIP_PREFER_BINARY = "1"
     Write-Text "install_torch" -Color Cyan
-    Invoke-PipInstall $venvPython @("install", "setuptools>=68,<82")
-    Invoke-PipInstall $venvPython @("install", "torch==2.12.1+cu130", "torchvision==0.27.1+cu130", "--extra-index-url", "https://download.pytorch.org/whl/cu130")
+    Invoke-NativeLive $venvPython @("-X", "utf8", "-m", "tools.ensure_runtime", "--bootstrap", "--backend", $script:GpuBackend) $script:RepositoryRoot (Get-Text "runtime_sync_label")
     Write-Text "install_project" -Color Cyan
     Invoke-PipInstall $venvPython @("install", "-r", "requirements.txt") $script:RepositoryRoot
     Ensure-MusubiSharedRuntime $venvPython
@@ -1161,6 +1211,7 @@ function Invoke-MainBootstrap {
         Write-Text "python_using" @($python.Source, $python.Path) -Color Green
         & $python.Path --version | Out-Host
         Write-Text "venv_missing" -Color Yellow
+        & $python.Path -X utf8 -m tools.runtime_profiles probe --backend $script:GpuBackend --format text | Out-Host
         if (-not (Confirm-RequiredInstall "venv_install_prompt")) {
             Write-Text "cancelled" -Color Yellow
             $script:BootstrapExitCode = 0
@@ -1169,9 +1220,20 @@ function Invoke-MainBootstrap {
         Install-ProjectEnvironment $python.Path
     }
     Set-Location $script:RepositoryRoot
-    & $venvPython -X utf8 -m tools.ensure_runtime
-    if ($LASTEXITCODE -ne 0) {
-        throw (Get-Text "process_failed" @("CUDA 13.0 runtime upgrade", $LASTEXITCODE))
+    $runtimeArgs = @("-X", "utf8", "-m", "tools.ensure_runtime", "--backend", $script:GpuBackend)
+    if ($script:SkipRuntimeSync) {
+        $env:ANIMA_SKIP_RUNTIME_SYNC = "1"
+        $runtimeArgs += "--skip-runtime-sync"
+    }
+    & $venvPython @runtimeArgs
+    $runtimeExitCode = $LASTEXITCODE
+    if ($runtimeExitCode -eq 2) {
+        Write-Text "venv_hardware_mismatch" -Color Red
+        $script:BootstrapExitCode = 2
+        return
+    }
+    if ($runtimeExitCode -ne 0) {
+        throw (Get-Text "process_failed" @((Get-Text "runtime_sync_label"), $runtimeExitCode))
     }
     Ensure-MusubiSharedRuntime $venvPython
 
@@ -1214,6 +1276,9 @@ try {
         exit 0
     }
     if ($script:Action -ne "run") { throw "Unknown bootstrap action: $($script:Action)" }
+    if ($null -ne $script:InvalidBackendValue) {
+        throw (Get-Text "invalid_backend_arg" @($script:InvalidBackendValue))
+    }
     Invoke-MainBootstrap
     Stop-StartupProgress
     exit $script:BootstrapExitCode

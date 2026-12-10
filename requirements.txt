@@ -3,9 +3,11 @@
 # 应用后端、监控、打标器与 sd-scripts / musubi-tuner 训练核心共用
 # 这一套钉版。安装器不再读取 vendor 内的 requirements.txt，也不修改
 # 任何上游仓库文件；vendor/sd-scripts 上游若增删依赖，需人工同步到此。
-# 安装顺序：启动器先单独安装 CUDA 版 PyTorch，再整体安装本文件。
-# torch / torchvision 不在此列，原因同上（避免解析时拉到非 CUDA 版）。
-# Triton 由 tools.ensure_runtime 尝试安装，失败不阻止启动，可在环境管理页重试。
+# 安装顺序：启动器先通过 tools/ensure_runtime.py 按目标后端（NVIDIA CUDA / AMD ROCm）
+# 安装对应的 PyTorch / ROCm SDK 与后端专属包，再整体安装本文件（全平台公共依赖）。
+# torch / torchvision 以及厂商专属包（nvidia-ml-py==13.595.45、bitsandbytes==0.50.2、
+# onnxruntime-gpu==1.27.0 等）由 tools/runtime_profiles.py 按显卡后端自动管理，不在此列。
+# Triton 在 CUDA 环境下由 tools.ensure_runtime 尝试安装，失败不阻止启动，可在环境管理页重试。
 # ============================================================
 
 # ── 后端（FastAPI）──
@@ -18,9 +20,8 @@ requests>=2.32,<3
 python-multipart==0.0.32
 websockets==14.2
 
-# ── 系统监控 ──
+# ── 系统监控（NVIDIA 专属 nvidia-ml-py==13.595.45 由 tools/runtime_profiles.py 按后端管理）──
 psutil>=7.0.0
-nvidia-ml-py==13.595.45
 
 # ── 数据处理 ──
 pandas>=2.0
@@ -32,9 +33,9 @@ PyYAML>=6.0,<7
 setuptools>=68,<82
 
 # ── 训练栈（sd-scripts 与 musubi-tuner 共用；运行时检查直接读取本文件的版本约束）──
+# bitsandbytes==0.50.2 由 tools/runtime_profiles.py 按 CUDA / Linux ROCm 后端自动管理。
 accelerate==1.15.0
 av==17.1.0
-bitsandbytes==0.50.2
 diffusers==0.42.1
 easydict==1.13
 einops==0.7.0
@@ -68,10 +69,10 @@ rich==14.1.0
 # 实现 Run 默认按时间倒序，升级时需重新验证。
 tensorboard==2.21.0
 
-# ── ONNX 推理（WD14 tagger 需要，GPU 版包含 CPU 支持）──
-# 固定 1.27.0 匹配当前 torch+cu130（CUDA 13.x + cuDNN 9）。
-# setup_onnxruntime() 会按 torch 实际 CUDA 版本动态升降级，此处为静态兜底。
-onnxruntime-gpu==1.27.0
+# ── ONNX 推理（WD14 tagger 需要）──
+# 按显卡后端由 tools/runtime_profiles.py、tools/ensure_runtime.py 与 setup_onnxruntime() 管理：
+# CUDA -> onnxruntime-gpu==1.27.0（按 CUDA 大版本动态匹配）；
+# Windows ROCm -> onnxruntime-directml；Linux ROCm -> onnxruntime / onnxruntime-rocm / MIGraphX。
 
 # ── PixAI Tagger 自定义 PyTorch 模型 ──
 timm==1.0.22
