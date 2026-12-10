@@ -25,7 +25,7 @@ window.trainingShapePreviewMixin = {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/></svg>
         <span x-text="t('shapePreview.open')">Structure preview</span>
       </button>
-      <span class="shape-estimate-summary" :title="shapeEstimateError" x-text="shapeEstimateSummary()"></span>
+      <div class="shape-estimate-metrics" :title="shapeEstimateError || ''" x-html="shapeEstimateMetricsHtml()"></div>
     </div>`;
   },
 
@@ -113,11 +113,70 @@ window.trainingShapePreviewMixin = {
     return `${(bytes / 1048576).toFixed(2)} MiB`;
   },
 
+  _shapePreviewCompactParams(count) {
+    const value = Number(count);
+    if (!Number.isFinite(value)) return '';
+    const trim = text => text.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
+    if (value < 10000) return value.toLocaleString();
+    if (value < 999500) return `${trim((value / 1000).toFixed(value < 100000 ? 1 : 0))}K`;
+    if (value < 999500000) return `${trim((value / 1000000).toFixed(value < 10000000 ? 2 : 1))}M`;
+    return `${trim((value / 1000000000).toFixed(2))}B`;
+  },
+
   shapeEstimateSummary() {
     if (this.shapeEstimateLoading && !this.shapeEstimate) return this.t('shapePreview.estimating');
     if (this.shapeEstimateError) return this.t('shapePreview.estimateFailed');
     if (!this.shapeEstimate) return '';
     return `${this.t('shapePreview.estimatedSize')} ${this._shapePreviewBytes(this.shapeEstimate.estimatedBytes)}`;
+  },
+
+  shapeEstimateMetricEntries() {
+    if ((this.shapeEstimateLoading && !this.shapeEstimate) || this.shapeEstimateError || !this.shapeEstimate) {
+      return [];
+    }
+    const est = this.shapeEstimate;
+    const hasNum = value => value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value));
+    const entries = [];
+    if (hasNum(est.estimatedBytes)) {
+      entries.push({
+        label: this.t('shapePreview.estimatedSize'),
+        value: this._shapePreviewBytes(Number(est.estimatedBytes)),
+        tooltip: est.precision ? `${String(est.precision).toUpperCase()} safetensors` : '',
+      });
+    }
+    if (hasNum(est.params)) {
+      entries.push({
+        label: this.t('shapePreview.totalParams'),
+        value: this._shapePreviewCompactParams(Number(est.params)),
+        tooltip: `${this.t('shapePreview.totalParams')}: ${this._shapePreviewCount(Number(est.params))}`,
+      });
+    }
+    if (hasNum(est.moduleCount)) {
+      const hasLokr = Array.isArray(est.groups) && est.groups.some(group => group.algo === 'lokr');
+      entries.push({
+        label: this.t('shapePreview.layerCount'),
+        value: String(Number(est.moduleCount)),
+        tooltip: hasLokr && hasNum(est.fullW2Count)
+          ? `${this.t('shapePreview.fullW2Count')}: ${Number(est.fullW2Count)}`
+          : '',
+      });
+    }
+    return entries;
+  },
+
+  shapeEstimateMetricsHtml() {
+    if (this.shapeEstimateLoading && !this.shapeEstimate) {
+      return `<span class="shape-estimate-status">${this.esc(this.t('shapePreview.estimating'))}</span>`;
+    }
+    if (this.shapeEstimateError) {
+      return `<span class="shape-estimate-status is-error">${this.esc(this.t('shapePreview.estimateFailed'))}</span>`;
+    }
+    return this.shapeEstimateMetricEntries()
+      .map(entry => {
+        const titleAttr = entry.tooltip ? ` title="${this.escapeAttr ? this.escapeAttr(entry.tooltip) : this.esc(entry.tooltip)}"` : '';
+        return `<span class="shape-estimate-item"${titleAttr}><span class="shape-estimate-label">${this.esc(entry.label)}</span><span class="shape-estimate-value">${this.esc(entry.value)}</span></span>`;
+      })
+      .join('');
   },
 
   openShapePreview() {
