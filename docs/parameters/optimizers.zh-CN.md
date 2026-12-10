@@ -6,7 +6,7 @@
 
 优化器决定根据梯度更新权重的步幅、方向平滑与状态显存占用。本指南覆盖 Anima、SDXL、MOSS-Image 和 Krea 2 四种训练类型。
 
-- **初次训练或建立基准**：选择 `AdamW8bit`，配合各训练类型的默认学习率与调度器。
+- **初次训练或建立基准**：选择 `AdamW8bit`，配合各训练类型的默认学习率与调度器（Windows AMD ROCm 下不可用 `bitsandbytes` 8-bit 优化器时，默认改用 `AdamW`，显存吃紧时改用 `AdaFactor` 或 `CAME`）。
 - **优化器状态显存不足**：先用 `8bit` 变体；仍超出显存时对比 `PagedAdamW8bit` 或分解二阶状态的 `CAME`。
 - **Loss 偶发尖峰或低精度权重更新不稳**：固定数据与学习率，对比 [`StableAdamW`](#stableadamw-options)。
 - **减少手动试错步长**：对比 [`Prodigy`](#prodigy-options) 或 [`ProdigyPlusScheduleFree`](#prodigyplus-options)，通过 `d_coef` 微调尺度。
