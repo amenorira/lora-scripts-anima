@@ -1,27 +1,74 @@
 /* 训练核心及加速组件的状态与详情；由 environment-render.js 装配。 */
 window.environmentComponentsRenderMixin = {
+  _envBackendLabel(status, env) {
+    const e = env || status?.env || {};
+    if (e.backend_label) return String(e.backend_label);
+    if (status?.backend_label) return String(status.backend_label);
+    if (e.hip) return `ROCm ${e.hip}`;
+    if (e.cuda) return `CUDA ${e.cuda}`;
+    return '';
+  },
+
+  _xfUnavailableReasonText(T, reason) {
+    if (reason === 'rocm_unsupported') return T('xfReason_rocm_unsupported');
+    if (reason === 'no_gpu') return T('xfReason_no_gpu');
+    return T('backendNotApplicable');
+  },
+
+  _tritonUnavailableReasonText(T, reason) {
+    if (reason === 'bundled_with_rocm') return T('tritonReason_bundled_with_rocm');
+    if (reason === 'rocm_windows_unsupported') return T('tritonReason_rocm_windows_unsupported');
+    if (reason === 'rocm_unsupported') return T('tritonReason_rocm_unsupported');
+    if (reason === 'no_gpu') return T('tritonReason_no_gpu');
+    return T('backendNotApplicable');
+  },
+
+  _mossAccelReasonText(T, status) {
+    const reason = status?.reason;
+    switch (reason) {
+      case 'python': return T('mossAccelReason_python');
+      case 'platform': return T('mossAccelReason_platform');
+      case 'baseline': return T('mossAccelReason_baseline').replace('{torch}', status.baseline_torch || '2.12.1+cu130');
+      case 'triton': return T('mossAccelReason_triton');
+      case 'changed': return T('mossAccelReason_changed');
+      case 'rocm_unsupported': return T('mossAccelReason_rocm_unsupported');
+      case 'unsupported_backend': return T('mossAccelReason_unsupported_backend');
+      default: return T('backendNotApplicable');
+    }
+  },
+
   // ═══════════════════════════════════════════════════════
   //  FlashAttention
   _renderFaRow(T) {
     const status = this.faStatus;
     const open = this._envCardOpen('fa');
     const error = this.faError;
-    const state = this.faBusy ? 'loading' : error ? 'err' : !status ? 'loading' : status.installed ? 'ok' : 'muted';
+    const isRocmBuiltinSdpa = status?.reason === 'rocm_unsupported';
+    const backendUnsupported = isRocmBuiltinSdpa || status?.reason === 'unsupported_backend';
+    const state = this.faBusy ? 'loading' : error ? 'err' : !status ? 'loading' : (status.installed || isRocmBuiltinSdpa) ? 'ok' : 'muted';
     const key = this.faBusy ? 'installing' : error ? 'operationFailed' : !status ? 'loadingShort'
-      : status.installed ? 'installed' : 'optionalNotInstalled';
+      : status.installed ? 'installed' : isRocmBuiltinSdpa ? 'builtinSdpa' : backendUnsupported ? 'notApplicable' : 'optionalNotInstalled';
     const disabled = this.faBusy || !status?.can_install;
     const head = this._renderRowHead('fa', open, {
       name: 'FlashAttention 2', desc: T('fa.hint'),
       version: status?.version ? `<span class="env-row-version" title="${this.escapeAttr(status.version)}">v${this.esc(status.version.split('+')[0])}</span>` : '',
       badge: `<span class="env-badge env-badge-${state}">${this.esc(T(key))}</span>`,
-      action: status?.installed ? '' : `<button type="button" class="btn btn-sm btn-secondary env-head-btn" data-env-action="fa-install" ${disabled ? 'disabled' : ''}>${this.esc(T('install'))}</button>`,
+      action: status?.installed || backendUnsupported ? '' : `<button type="button" class="btn btn-sm btn-secondary env-head-btn" data-env-action="fa-install" ${disabled ? 'disabled' : ''}>${this.esc(T('install'))}</button>`,
       detailKey: 'fa', detailLabel: T('details'),
     });
     let body = `<div class="env-msg env-msg-info">${this.esc(T('fa.usage'))}</div>`;
     if (status) {
       const env = status.env || {};
-      body += this._renderDetailGroup(T('envLabel'), this.esc(`Python ${env.python || '—'} · PyTorch ${env.torch || '—'} · CUDA ${env.cuda || '—'}`));
-      if (!status.can_install) body += `<div class="env-msg">${this.esc(T(status.has_wheel ? 'fa.unsupported' : 'fa.noWheel'))}</div>`;
+      const backendText = this._envBackendLabel(status, env) || `CUDA ${env.cuda || '—'}`;
+      body += this._renderDetailGroup(T('envLabel'), this.esc(`Python ${env.python || '—'} · PyTorch ${env.torch || '—'} · ${backendText}`));
+      if (!status.can_install) {
+        const reasonText = status.reason === 'rocm_unsupported'
+          ? T('fa.rocmUnsupported')
+          : status.reason === 'unsupported_backend'
+            ? T('fa.unsupportedBackend')
+            : T(status.has_wheel ? 'fa.unsupported' : 'fa.noWheel');
+        body += `<div class="env-msg">${this.esc(reasonText)}</div>`;
+      }
     }
     if (error) body += this._renderErrorBar(T, error, 'faInstallLog');
     if (this.faBusy) {
@@ -45,6 +92,7 @@ window.environmentComponentsRenderMixin = {
   // ═══════════════════════════════════════════════════════
   _renderXfRow(T) {
     const xs = this.xfStatus; const xfEnv = xs?.env || {}; const xfInstalled = xs?.installed;
+    const canInstall = xs?.can_install !== false;
     const open = this._envCardOpen('xf');
 
     if (this.xfBusy) {
@@ -59,13 +107,16 @@ window.environmentComponentsRenderMixin = {
       return this._renderRow('xf', 'loading', open, head, body);
     }
 
+    const isRocmNotNeeded = xs?.reason === 'rocm_unsupported';
     const state = this.xfError ? 'err' : !xs ? 'loading' : xfInstalled ? 'ok' : 'muted';
     const badge = this.xfError ? `<span class="env-badge env-badge-err">${T('operationFailed')}</span>`
       : !xs ? `<span class="env-badge env-badge-loading">${T('loadingShort')}</span>`
       : xfInstalled ? `<span class="env-badge env-badge-ok">${T('installed')}</span>`
+      : isRocmNotNeeded ? `<span class="env-badge env-badge-muted">${this.esc(T('notNeeded'))}</span>`
+      : !canInstall ? `<span class="env-badge env-badge-muted">${this.esc(T('notApplicable'))}</span>`
       : `<span class="env-badge env-badge-muted">${T('optionalNotInstalled')}</span>`;
     const version = xfInstalled && xs.version ? `<span class="env-row-version">v${this.esc(xs.version)}</span>` : '';
-    const headBtn = xs && !xfInstalled
+    const headBtn = xs && !xfInstalled && canInstall
       ? `<button type="button" class="btn btn-sm btn-secondary env-head-btn" data-env-action="xf">${this.esc(T('install'))}</button>`
       : '';
     const head = this._renderRowHead('xf', open, {
@@ -80,17 +131,26 @@ window.environmentComponentsRenderMixin = {
 
     if (xs) {
       const envItems = [];
-      if (xfInstalled) envItems.push(`<span class="env-env-item">xformers <em>v${xs.version||'?'}</em></span>`);
-      if (xfEnv.python_tag) envItems.push(`<span class="env-env-item"><em>${xfEnv.python_tag}</em></span>`);
-      if (xfEnv.torch_ver) envItems.push(`<span class="env-env-item">PyTorch <em>${xfEnv.torch_ver}</em></span>`);
-      if (xfEnv.cuda_ver) envItems.push(`<span class="env-env-item">CUDA <em>cu${xfEnv.cuda_ver.replace('.','')}</em></span>`);
+      if (xfInstalled) envItems.push(`<span class="env-env-item">xformers <em>v${this.esc(xs.version || '?')}</em></span>`);
+      if (xfEnv.python_tag) envItems.push(`<span class="env-env-item"><em>${this.esc(xfEnv.python_tag)}</em></span>`);
+      if (xfEnv.torch_ver) envItems.push(`<span class="env-env-item">PyTorch <em>${this.esc(xfEnv.torch_ver)}</em></span>`);
+      const backendLabel = this._envBackendLabel(xs, xfEnv);
+      if (backendLabel) {
+        envItems.push(`<span class="env-env-item"><em>${this.esc(backendLabel)}</em></span>`);
+      } else if (xfEnv.cuda_ver) {
+        envItems.push(`<span class="env-env-item">CUDA <em>cu${this.esc(String(xfEnv.cuda_ver).replace('.', ''))}</em></span>`);
+      }
       body += this._renderDetailGroup(T('envLabel'), envItems.join(' &middot; ') || `<span class="env-text-dim">${T('notDetected')}</span>`);
 
-      if (!xfInstalled) body += `<div class="env-msg env-msg-info">${T('xfInstallInfo')}</div>`;
+      if (!xfInstalled) {
+        body += !canInstall
+          ? `<div class="env-msg">${this.esc(this._xfUnavailableReasonText(T, xs.reason))}</div>`
+          : `<div class="env-msg env-msg-info">${T('xfInstallInfo')}</div>`;
+      }
 
     }
     body += `<div class="env-actions">`
-      + (xfInstalled ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="xf">${this.esc(T('reinstall'))}</button>` : '')
+      + (xfInstalled && canInstall ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="xf">${this.esc(T('reinstall'))}</button>` : '')
       + this._renderRefreshBtn('xf', this.xfBusy, true) + '</div>';
 
     return this._renderRow('xf', state, open, head, body);
@@ -205,10 +265,12 @@ window.environmentComponentsRenderMixin = {
     const busy = this.mossAccelBusy;
     const error = this.mossAccelError;
     const open = this._envCardOpen('mossAccel');
+    const backendUnsupported = status?.reason === 'rocm_unsupported' || status?.reason === 'unsupported_backend';
     const state = error ? 'err' : busy || !status ? 'loading' : status.enabled ? 'ok' : 'muted';
     const label = error ? T('operationFailed') : busy ? T('mossAccelWorking') : !status ? T('loadingShort')
-      : status.enabled ? T('mossAccelEnabled') : status.reason ? T('mossAccelUnavailable')
-        : status.available ? T('mossAccelDisabled') : T('optionalNotInstalled');
+      : status.enabled ? T('mossAccelEnabled') : backendUnsupported ? T('notApplicable')
+        : status.reason ? T('mossAccelUnavailable')
+          : status.available ? T('mossAccelDisabled') : T('optionalNotInstalled');
     let action = '';
     if (!busy && status) {
       const command = status.enabled ? 'disable' : status.available ? 'enable' : status.can_install ? 'install' : null;
@@ -227,12 +289,22 @@ window.environmentComponentsRenderMixin = {
       ? this._renderDetailGroup(this.esc(T('mossAccelTargetVersion')), `<span class="env-row-version">${this.esc(versionText)}</span>`)
       : '')
       + this._renderDetailGroup('FLA', this.esc(T('mossAccelFlaInfo')))
-      + this._renderDetailGroup('Conv', this.esc(T('mossAccelConvInfo')))
-      + `<div class="env-msg env-msg-info">${this.esc(T('mossAccelInfo'))}</div>`;
+      + this._renderDetailGroup('Conv', this.esc(T('mossAccelConvInfo')));
+    if (status) {
+      const env = status.env || {};
+      const backendText = this._envBackendLabel(status, env);
+      const torchVer = env.torch || env.packages?.torch;
+      const envParts = [];
+      if (env.python) envParts.push(`Python ${env.python}`);
+      if (torchVer) envParts.push(`PyTorch ${torchVer}`);
+      if (backendText) envParts.push(backendText);
+      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(' · ')));
+    }
+    body += `<div class="env-msg env-msg-info">${this.esc(T('mossAccelInfo'))}</div>`;
     if (error) body += this._renderErrorBar(T, error, 'mossAccelInstallLog');
     if (busy) body += this._renderProgressPanel({ stage: 'working', elapsed: this.mossAccelInstallElapsed,
       stageLabel: T('mossAccelVerifying') }) + this._renderLog(this.mossAccelInstallLog);
-    if (status?.reason) body += `<div class="env-msg env-msg-info">${this.esc(T('mossAccelReason_' + status.reason))}</div>`;
+    if (status?.reason) body += `<div class="env-msg env-msg-info">${this.esc(this._mossAccelReasonText(T, status))}</div>`;
     if (status?.verification?.gpu) body += this._renderDetailGroup('GPU', this.esc(status.verification.gpu));
     if (!busy) {
       body += '<div class="env-actions">';
@@ -247,6 +319,8 @@ window.environmentComponentsRenderMixin = {
   // ═══════════════════════════════════════════════════════
   _renderTritonRow(T) {
     const tr = this.tritonStatus;
+    const canInstall = tr?.can_install !== false;
+    const isBundledRocm = !!(tr?.installed && tr?.reason === 'bundled_with_rocm');
     const open = this._envCardOpen('triton');
 
     // Busy: installing
@@ -267,12 +341,16 @@ window.environmentComponentsRenderMixin = {
       ? `<span class="env-badge env-badge-err">${T('operationFailed')}</span>`
       : !tr
         ? `<span class="env-badge env-badge-loading">${T('loadingShort')}</span>`
-        : tr.installed
-          ? `<span class="env-badge env-badge-ok">${T('tritonInstalled')}</span>`
-          : `<span class="env-badge env-badge-muted">${T('notInstalled')}</span>`;
+        : isBundledRocm
+          ? `<span class="env-badge env-badge-ok">${this.esc(T('tritonBundledRocm'))}</span>`
+          : tr.installed
+            ? `<span class="env-badge env-badge-ok">${T('tritonInstalled')}</span>`
+            : !canInstall
+              ? `<span class="env-badge env-badge-muted">${this.esc(T('notApplicable'))}</span>`
+              : `<span class="env-badge env-badge-muted">${T('notInstalled')}</span>`;
     const version = tr && tr.installed && tr.version
       ? `<span class="env-row-version">v${this.esc(tr.version)}${tr.package ? ' · ' + this.esc(tr.package) : ''}</span>` : '';
-    const headBtn = tr && !tr.installed
+    const headBtn = tr && !tr.installed && canInstall
       ? `<button type="button" class="btn btn-sm btn-secondary env-head-btn" data-env-action="triton">${this.esc(T('install'))}</button>`
       : '';
     const head = this._renderRowHead('triton', open, {
@@ -286,14 +364,25 @@ window.environmentComponentsRenderMixin = {
     if (this.tritonError) body += this._renderErrorBar(T, this.tritonError, 'tritonInstallLog');
 
     if (tr) {
+      const trEnv = tr.env || {};
+      const trBackend = this._envBackendLabel(tr, trEnv);
+      const envParts = [];
+      if (trEnv.python) envParts.push(`Python ${trEnv.python}`);
+      if (trEnv.torch) envParts.push(`PyTorch ${trEnv.torch}`);
+      if (trBackend) envParts.push(trBackend);
+      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(' · ')));
+
       if (tr.installed) {
-        body += this._renderDetailGroup(T('verLabel'), `<span class="env-env-item">${this.esc(tr.package||'triton')} <em>v${this.esc(tr.version||'?')}</em></span>`);
+        body += this._renderDetailGroup(T('verLabel'), `<span class="env-env-item">${this.esc(tr.package || 'triton')} <em>v${this.esc(tr.version || '?')}</em></span>`);
+        if (isBundledRocm) body += `<div class="env-msg env-msg-info">${this.esc(T('tritonReason_bundled_with_rocm'))}</div>`;
+      } else if (!canInstall) {
+        body += `<div class="env-msg">${this.esc(this._tritonUnavailableReasonText(T, tr.reason))}</div>`;
       } else {
         body += `<div class="env-msg env-msg-info">${T('tritonInstallInfo')}</div>`;
       }
     }
     body += `<div class="env-actions">`
-      + (tr?.installed ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="triton">${this.esc(T('reinstall'))}</button>` : '')
+      + (tr?.installed && canInstall ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="triton">${this.esc(T('reinstall'))}</button>` : '')
       + this._renderRefreshBtn('triton', this.tritonBusy, true) + '</div>';
     return this._renderRow('triton', state, open, head, body);
   },

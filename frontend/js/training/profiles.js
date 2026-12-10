@@ -32,7 +32,99 @@ window.trainingProfiles = {
     }); });
     defaults.model_train_type = trainType;
     defaults.network_module = this._defaultNetworkModule(trainType);
+    this._applyCapabilityDefaults(defaults, trainType);
     return defaults;
+  },
+
+  _applyCapabilityDefaults(defaults, trainType) {
+    const caps = this.systemCapabilities;
+    if (!caps || typeof caps !== 'object') return defaults;
+    const backend = String(caps.backend || '').toLowerCase();
+    const features = caps.capabilities || {};
+    if (trainType === 'sdxl-lora' && (backend === 'rocm' || features.xformers?.supported === false)) {
+      if (Object.prototype.hasOwnProperty.call(defaults, 'sdpa')) defaults.sdpa = true;
+      if (Object.prototype.hasOwnProperty.call(defaults, 'xformers')) defaults.xformers = false;
+    }
+    if ((backend === 'rocm' || backend === 'cpu') && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType)) {
+      if (Object.prototype.hasOwnProperty.call(defaults, 'cuda_allow_tf32')) defaults.cuda_allow_tf32 = false;
+      if (Object.prototype.hasOwnProperty.call(defaults, 'cuda_cudnn_benchmark')) defaults.cuda_cudnn_benchmark = false;
+    }
+    if (features.bitsandbytes_8bit?.available === false) {
+      const currentOpt = String(defaults.optimizer_type || '').toLowerCase();
+      if (currentOpt === 'adamw8bit') {
+        defaults.optimizer_type = 'AdamW';
+      }
+    }
+    if (features.triton?.installed === false && features.triton?.can_install === false) {
+      if (Object.prototype.hasOwnProperty.call(defaults, 'compile_backend')
+          && String(defaults.compile_backend || '').toLowerCase() === 'inductor') {
+        defaults.compile_backend = 'eager';
+      }
+      if (Object.prototype.hasOwnProperty.call(defaults, 'dynamo_backend')
+          && String(defaults.dynamo_backend || '').toLowerCase() === 'inductor') {
+        defaults.dynamo_backend = 'eager';
+      }
+    }
+    return defaults;
+  },
+
+  _defaultFallbackOptimizer() {
+    if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false) {
+      return 'AdamW';
+    }
+    return 'AdamW8bit';
+  },
+
+  _applyLateCapabilityDefaults() {
+    const trainType = this.form?.model_train_type || this._activeTrainType;
+    if (!trainType || !this.form || !this.formDefaults || !this.systemCapabilities) return false;
+    const nextDefaults = this._buildFormDefaults(trainType);
+    const managedKeys = [
+      'sdpa', 'xformers', 'cuda_allow_tf32', 'cuda_cudnn_benchmark',
+      'optimizer_type', 'compile_backend', 'dynamo_backend',
+    ];
+    let valueChanged = false;
+    let defaultChanged = false;
+    let optimizerChanged = false;
+    managedKeys.forEach(key => {
+      if (!Object.prototype.hasOwnProperty.call(nextDefaults, key)) return;
+      const prevDefault = this.formDefaults[key];
+      const nextDefault = nextDefaults[key];
+      const shouldUpdateValue = this._fieldSources?.[key] === 'default'
+        && this.form[key] === prevDefault
+        && nextDefault !== this.form[key];
+      if (prevDefault !== nextDefault) {
+        this.formDefaults[key] = nextDefault;
+        defaultChanged = true;
+      }
+      if (shouldUpdateValue) {
+        this.form[key] = nextDefault;
+        valueChanged = true;
+        if (key === 'optimizer_type') optimizerChanged = true;
+      }
+    });
+    if (!valueChanged && !defaultChanged) return false;
+    if (valueChanged) {
+      if (Array.isArray(this.formHistory) && this.formHistory.length === 1 && this.formHistoryIdx === 0) {
+        this.formHistory = [{ ...this.form }];
+      }
+      this._captureProfileDraft(trainType, this.form, nextDefaults);
+      if (typeof this._persistProfileDrafts === 'function') this._persistProfileDrafts();
+      if (typeof this._persistActiveTrainingForm === 'function') this._persistActiveTrainingForm();
+      if (optimizerChanged && typeof this.showConditionalFields === 'function') {
+        this.showConditionalFields('optimizer_type');
+      }
+      if (optimizerChanged && typeof this.updateReadonlyStates === 'function') {
+        this.updateReadonlyStates(true);
+      }
+      if (optimizerChanged && typeof this._refreshTrainingOptionErrors === 'function') {
+        this._refreshTrainingOptionErrors();
+      }
+      if (typeof this.updateToml === 'function') this.updateToml();
+    } else if (defaultChanged && typeof this.updateReadonlyStates === 'function') {
+      this.updateReadonlyStates(true);
+    }
+    return true;
   },
 
   _normalizeLegacyLoraMuonForm(source) {

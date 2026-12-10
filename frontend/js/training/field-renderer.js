@@ -41,7 +41,9 @@ window.trainingFieldRenderer = {
     const options = items => (items || []).filter(option => window.trainingFieldDisplay.optionApplies(option, this.form.model_train_type || 'anima-lora'))
       .map(option => {
         const labelKey = option.labelKey || option.dk;
-        const reason = this._adamwOptionDisabledReason?.(field.key, option.v) || '';
+        const reason = this._adamwOptionDisabledReason?.(field.key, option.v)
+          || this._capabilityOptionDisabledReason?.(field.key, option.v)
+          || '';
         const resolved = { v: option.v, l: window.trainingFieldDisplay.optionLabel(option, (key, fallback) => this.t(key, fallback)), labelKey };
         if (option.dKey) resolved.dKey = option.dKey;
         if (option.dKey) resolved.d = this.t(option.dKey);
@@ -379,10 +381,16 @@ window.trainingFieldRenderer = {
     } else if (field.type === 'select') {
       const fc = this._trainingSelectConfig(field);
       const selectAlign = field.layout === 'stacked' ? 'left' : 'right';
-      const configExpression = ['foreach', 'adamw_fused', 'krea_adamw_fused'].includes(dataKey)
+      const dynamicSelectKeys = [
+        'foreach', 'adamw_fused', 'krea_adamw_fused',
+        'attn_mode', 'krea_attention_backend', 'optimizer_type',
+        'lycoris_kernel_backend', 'convrot_int8_bwd',
+        'compile_backend', 'dynamo_backend',
+      ];
+      const configExpression = dynamicSelectKeys.includes(dataKey)
         ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(fc)}'`;
       const triggerHtml = `<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="${fieldAriaLabel}"${labelAttrs} aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'"><span class="anima-select-trigger-text" x-text="selectedLabel"></span><svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
-      const menuHtml = `<template x-if="open"><div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }"><div class="anima-select-menu-scroll"><template x-for="(group, gIdx) in displayGroups" :key="gIdx"><div class="anima-select-group"><div class="anima-select-group-label" x-show="group.label" x-text="group.label"></div><template x-for="opt in group.options" :key="opt.v"><div class="anima-select-option" :class="{ active: opt.v === value }" @click="select(opt.v)"><span class="anima-select-option-content"><span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span><span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d"></span></span><svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></div></template></div></template><div x-show="displayGroups.length === 0" style="padding:8px 12px;font-size:12px;color:var(--text-tertiary)">—</div></div></div></template>`;
+      const menuHtml = `<template x-if="open"><div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }"><div class="anima-select-menu-scroll"><template x-for="(group, gIdx) in displayGroups" :key="gIdx"><div class="anima-select-group"><div class="anima-select-group-label" x-show="group.label" x-text="group.label"></div><template x-for="opt in group.options" :key="opt.v"><div class="anima-select-option" :class="{ active: opt.v === value }" :aria-disabled="opt.disabled ? 'true' : null" @click="select(opt.v)"><span class="anima-select-option-content"><span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span><span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d"></span></span><svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></div></template></div></template><div x-show="displayGroups.length === 0" style="padding:8px 12px;font-size:12px;color:var(--text-tertiary)">—</div></div></div></template>`;
       inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @click.outside="close()" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
     } else if (field.type === 'textarea') {
       inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;
@@ -525,6 +533,21 @@ window.trainingFieldRenderer = {
       }
     }
 
+    // ── Capability one-way lock (unsupported toggles locked when OFF; imported ON stays editable to turn off) ──
+    let capabilityReadonlyActive = false;
+    if (!field.readonlyIf && !field.readonlyIfAny && dataKey === 'xformers') {
+      readonlyAttrs = ' data-capability-readonly="1"';
+      const capReason = this._capabilityReadonlyReasonKey?.(dataKey) || '';
+      if (capReason) {
+        capabilityReadonlyActive = true;
+        readonlyAttrs += ` data-readonly-if-active="1" data-readonly-if-reason="${this.escapeAttr(capReason)}"`;
+        const reasonText = this.t(capReason);
+        if (reasonText) {
+          readonlyWarnHtml = `<div class="field-readonly-warn">${this.esc(reasonText)}</div>`;
+        }
+      }
+    }
+
     // ── Nested detection (explicit layout parent or conditional parent) ──
     // 计算嵌套层级：一个字段的层级 = 其布局父字段的层级 + 1，父级若无则为 0。
     // 这样"开关→选项→子选项"的树形层级通过递增缩进 + 加深左边框一眼可读。
@@ -575,7 +598,7 @@ window.trainingFieldRenderer = {
           <button type="button" class="btn-menu" x-ref="trigger" :aria-label="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="mounted ? $id('field-menu') : null" @click="toggle()">${_dotsSvg}</button>
           ${_menuPopupHtml}
         </div>`;
-    const staticReadonlyClass = isStaticReadonly ? ' field-readonly' : '';
+    const staticReadonlyClass = (isStaticReadonly || capabilityReadonlyActive) ? ' field-readonly' : '';
     const valueChangedExpr = `String(form.${dataKey}) !== String(formDefaults.${dataKey})`;
     const changedExpr = toggleKey
       ? `form.${toggleKey} && (${valueChangedExpr} || String(form.${toggleKey}) !== String(formDefaults.${toggleKey}))`
@@ -602,8 +625,183 @@ window.trainingFieldRenderer = {
     </div>`;
   },
 
-  // ── 环境联动提示：检查当前字段值依赖的后端是否已安装（Alpine 响应式）──
-  // x-show 与扩展状态及 form 值联动。
+  _envComponentState(kind) {
+    const statusMap = { flash_attn: this.faStatus, xformers: this.xfStatus, triton: this.tritonStatus };
+    const status = statusMap[kind] || null;
+    const cap = this.systemCapabilities?.capabilities?.[kind] || null;
+    if (!status && !cap) return null;
+    const installed = status ? !!status.installed : !!cap?.installed;
+    let canInstall = true;
+    if (status && typeof status.can_install === 'boolean') canInstall = status.can_install;
+    else if (cap && typeof cap.can_install === 'boolean') canInstall = cap.can_install;
+    const reason = status?.reason || cap?.reason || null;
+    return { installed, canInstall, reason };
+  },
+
+  _isBitsandbytes8bitOptimizer(value = this.form?.optimizer_type) {
+    const normalized = String(value || '').trim().toLowerCase();
+    if (!normalized) return false;
+    return ['adamw8bit', 'pagedadamw8bit', 'lion8bit', 'pagedlion8bit'].includes(normalized)
+      || normalized.startsWith('bitsandbytes.optim.');
+  },
+
+  _compileUsesInductor(key, values = this.form) {
+    const f = values || {};
+    const backendKey = (key === 'torch_compile' || key === 'dynamo_backend') ? 'dynamo_backend' : 'compile_backend';
+    return String(f[backendKey] || 'inductor').trim().toLowerCase() === 'inductor';
+  },
+
+  _capabilityOptionDisabledReason(key, value) {
+    switch (key) {
+      case 'attn_mode':
+        if (value === 'flash') {
+          const st = this._envComponentState('flash_attn');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
+        }
+        if (value === 'xformers') {
+          const st = this._envComponentState('xformers');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
+        }
+        return '';
+      case 'krea_attention_backend':
+        if (value === 'flash_attn') {
+          const st = this._envComponentState('flash_attn');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
+        }
+        if (value === 'xformers') {
+          const st = this._envComponentState('xformers');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
+        }
+        return '';
+      case 'optimizer_type':
+        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
+            && this._isBitsandbytes8bitOptimizer(value)) {
+          return this.t('environment.envHintBitsandbytesUnavailable');
+        }
+        return '';
+      case 'lycoris_kernel_backend':
+        if (this.systemCapabilities?.backend === 'rocm' && value === 'tilelang') {
+          return this.t('environment.envHintTilelangRocmUnsupported');
+        }
+        return '';
+      case 'convrot_int8_bwd':
+        if (value === 'int8') {
+          const st = this._envComponentState('triton');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintConvrotInt8BwdUnsupported');
+        }
+        return '';
+      case 'compile_backend':
+      case 'dynamo_backend':
+        if (value === 'inductor') {
+          const st = this._envComponentState('triton');
+          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintTritonUnsupported');
+        }
+        return '';
+      default:
+        return '';
+    }
+  },
+
+  _capabilityReadonlyReasonKey(key) {
+    if (!this.form) return '';
+    if (key === 'xformers') {
+      if (this.form.xformers === true) return '';
+      const st = this._envComponentState('xformers');
+      return st && !st.installed && !st.canInstall ? 'environment.envHintXformersUnsupported' : '';
+    }
+    return '';
+  },
+
+  _envHintKey(dataKey) {
+    const f = this.form || {};
+    switch (dataKey) {
+      case 'attn_mode':
+        if (f.attn_mode === 'flash') {
+          const st = this._envComponentState('flash_attn');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
+          }
+        }
+        if (f.attn_mode === 'xformers') {
+          const st = this._envComponentState('xformers');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
+          }
+        }
+        return '';
+      case 'krea_attention_backend':
+        if (f.krea_attention_backend === 'flash_attn') {
+          const st = this._envComponentState('flash_attn');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
+          }
+        }
+        if (f.krea_attention_backend === 'xformers') {
+          const st = this._envComponentState('xformers');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
+          }
+        }
+        return '';
+      case 'xformers':
+        if (f.xformers) {
+          const st = this._envComponentState('xformers');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
+          }
+        }
+        return '';
+      case 'compile':
+      case 'torch_compile':
+        if (f[dataKey] && this._compileUsesInductor(dataKey, f)) {
+          const st = this._envComponentState('triton');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintTritonNotInstalled' : 'environment.envHintTritonUnsupported';
+          }
+        }
+        return '';
+      case 'optimizer_type':
+        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
+            && this._isBitsandbytes8bitOptimizer(f.optimizer_type)) {
+          return 'environment.envHintBitsandbytesUnavailable';
+        }
+        return '';
+      case 'lycoris_kernel_backend':
+        if (this.systemCapabilities?.backend === 'rocm' && f.lycoris_kernel_backend === 'tilelang') {
+          return 'environment.envHintTilelangRocmUnsupported';
+        }
+        return '';
+      case 'convrot_int8_bwd':
+        if (f.convrot_int8_bwd === 'int8') {
+          const st = this._envComponentState('triton');
+          if (st && !st.installed) {
+            return st.canInstall ? 'environment.envHintConvrotInt8BwdTritonNotInstalled' : 'environment.envHintConvrotInt8BwdUnsupported';
+          }
+        }
+        return '';
+      default:
+        return '';
+    }
+  },
+
+  envHintText(dataKey) {
+    switch (this._envHintKey(dataKey)) {
+      case 'environment.envHintFlashNotInstalled': return this.t('environment.envHintFlashNotInstalled');
+      case 'environment.envHintFlashUnsupported': return this.t('environment.envHintFlashUnsupported');
+      case 'environment.envHintXformersNotInstalled': return this.t('environment.envHintXformersNotInstalled');
+      case 'environment.envHintXformersUnsupported': return this.t('environment.envHintXformersUnsupported');
+      case 'environment.envHintTritonNotInstalled': return this.t('environment.envHintTritonNotInstalled');
+      case 'environment.envHintTritonUnsupported': return this.t('environment.envHintTritonUnsupported');
+      case 'environment.envHintBitsandbytesUnavailable': return this.t('environment.envHintBitsandbytesUnavailable');
+      case 'environment.envHintTilelangRocmUnsupported': return this.t('environment.envHintTilelangRocmUnsupported');
+      case 'environment.envHintConvrotInt8BwdTritonNotInstalled': return this.t('environment.envHintConvrotInt8BwdTritonNotInstalled');
+      case 'environment.envHintConvrotInt8BwdUnsupported': return this.t('environment.envHintConvrotInt8BwdUnsupported');
+      default: return '';
+    }
+  },
+
+  // ── 环境联动提示：检查当前字段值依赖的后端是否已安装或受当前 GPU 后端支持（Alpine 响应式）──
+  // x-show 与扩展状态、systemCapabilities 及 form 值联动。
   _getEnvHint(dataKey) {
     switch (dataKey) {
       case 'resolution':
@@ -626,15 +824,16 @@ window.trainingFieldRenderer = {
       case 'network_module':
         return this._shapePreviewEntry();
       case 'attn_mode':
-        return `<div x-show="faStatus && !faStatus.installed && form.attn_mode==='flash'" x-cloak class="field-hint field-hint-warn">${this.trainingText('environment.envHintFlashNotInstalled')}</div>`
-          + `<div x-show="xfStatus && !xfStatus.installed && form.attn_mode==='xformers'" x-cloak class="field-hint field-hint-warn">${this.trainingText('environment.envHintXformersNotInstalled')}</div>`;
       case 'krea_attention_backend':
-        return `<div x-show="faStatus && !faStatus.installed && form.krea_attention_backend==='flash_attn'" x-cloak class="field-hint field-hint-warn">${this.trainingText('environment.envHintFlashNotInstalled')}</div>`
-          + `<div x-show="xfStatus && !xfStatus.installed && form.krea_attention_backend==='xformers'" x-cloak class="field-hint field-hint-warn">${this.trainingText('environment.envHintXformersNotInstalled')}</div>`;
       case 'xformers':
-        return `<div x-show="xfStatus && !xfStatus.installed && form.xformers" class="field-hint field-hint-warn">${this.trainingText('environment.envHintXformersNotInstalled')}</div>`;
       case 'compile':
-        return `<div x-show="tritonStatus && !tritonStatus.installed && form.compile" class="field-hint field-hint-warn">${this.trainingText('environment.envHintTritonNotInstalled')}</div>`;
+      case 'torch_compile':
+      case 'optimizer_type':
+      case 'lycoris_kernel_backend':
+      case 'convrot_int8_bwd': {
+        const keyLit = this.escapeJsString(dataKey);
+        return `<div x-show="envHintText('${keyLit}')" x-cloak class="field-hint field-hint-warn" x-text="envHintText('${keyLit}')">${this.esc(this.envHintText(dataKey))}</div>`;
+      }
     }
     return '';
   },

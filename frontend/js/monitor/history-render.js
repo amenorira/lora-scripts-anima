@@ -883,7 +883,12 @@ window.monitorHistoryRenderMixin = {
       this.historyReuseSource = sourceName;
       this.historyResumeMeta = resumeState ? { source: sourceName, step: resumeStep, path: resumeState } : null;
       const ignored = this._lastConfigImportIgnoredFields || [];
-      this.historyReuseWarning = [j.data.config_warning, ignored.length ? this.t('common.importedWithIgnoredFields').replace('{fields}', ignored.join(', ')) : ''].filter(Boolean).join('\n');
+      const adjusted = this._lastConfigImportAdjustedFields || [];
+      this.historyReuseWarning = [
+        j.data.config_warning,
+        adjusted.length ? this.t('common.importedWithCapabilityAdjustments').replace('{items}', this._formatImportCapabilityAdjustments?.(adjusted) || adjusted.map(item => `${item.key} → ${item.to}`).join(', ')) : '',
+        ignored.length ? this.t('common.importedWithIgnoredFields').replace('{fields}', ignored.join(', ')) : '',
+      ].filter(Boolean).join('\n');
       if (this.historyReuseWarning) this.toast(this.historyReuseWarning, 'warning');
       else if (!resumeState) this.toast(t('configLoaded'), 'success');
       if (routeSeq === this._routeTransitionSeq) {
@@ -922,7 +927,7 @@ window.monitorHistoryRenderMixin = {
     this.historyReuseBusy = 'undo';
     this._historyReuseApplying = true;
     try {
-      await this._applyConfigToTraining(undo.form);
+      await this._applyConfigToTraining(undo.form, { skipCapabilityAdjust: true });
       this._profileFormDrafts = undo.drafts || {};
       this._profileFieldSources = undo.sources || {};
       this._fieldSources = undo.fieldSources || {};
@@ -951,7 +956,7 @@ window.monitorHistoryRenderMixin = {
     }
   },
 
-  async _applyConfigToTraining(params) {
-    await this._applyImportedFlatConfig(params);
+  async _applyConfigToTraining(params, options = {}) {
+    await this._applyImportedFlatConfig(params, undefined, options);
   },
 };

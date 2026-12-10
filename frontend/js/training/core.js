@@ -38,6 +38,37 @@ window.trainingCoreMixin = {
   // Training state
   trainingBlocked: false,
   activeTaskId: null,
+  systemCapabilities: null,
+  _systemCapabilitiesPromise: null,
+  _systemCapabilitiesSeq: 0,
+
+  async loadSystemCapabilities(force = false) {
+    if (!force && this.systemCapabilities) return this.systemCapabilities;
+    if (!force && this._systemCapabilitiesPromise) return this._systemCapabilitiesPromise;
+    if (typeof fetch !== 'function') return null;
+    const url = typeof window !== 'undefined' && typeof window.animaUrl === 'function'
+      ? window.animaUrl('/api/system/capabilities')
+      : '/api/system/capabilities';
+    const seq = ++this._systemCapabilitiesSeq;
+    const request = (async () => {
+      try {
+        const response = await fetch(url);
+        if (!response || !response.ok) return this.systemCapabilities;
+        const payload = await response.json();
+        const data = payload && typeof payload === 'object'
+          ? (payload.capabilities ? payload : (payload.data && payload.data.capabilities ? payload.data : null))
+          : null;
+        if (data && seq === this._systemCapabilitiesSeq) this.systemCapabilities = data;
+        return this.systemCapabilities;
+      } catch (_) {
+        return this.systemCapabilities;
+      } finally {
+        if (this._systemCapabilitiesPromise === request) this._systemCapabilitiesPromise = null;
+      }
+    })();
+    this._systemCapabilitiesPromise = request;
+    return request;
+  },
 
   trainTypes: [
     { v: 'anima-lora', l: 'Anima LoRA', dk: 'opt.model_train_type_anima-lora' },
@@ -327,6 +358,14 @@ window.trainingCoreMixin = {
     this.scheduleOutputPathInfo();
     this.$nextTick(() => this.updateToml());
     this.scheduleKreaDitFormatCheck();
+    if (!this.systemCapabilities && typeof this.loadSystemCapabilities === 'function') {
+      this.loadSystemCapabilities().then(caps => {
+        if (caps && this._trainFormMountedRoute === route) {
+          this._applyLateCapabilityDefaults?.();
+          this.updateReadonlyStates?.(true);
+        }
+      }).catch(() => {});
+    }
 
     return true;
   },
@@ -513,9 +552,20 @@ window.trainingCoreMixin = {
 
     // 非阻塞静默刷新可管理扩展的环境状态，
     // 供 renderField 联动提示调用；不 await，不阻塞表单首屏。
-    this.xfRefresh(true).catch(() => {});
-    if (typeof this.faRefresh === 'function') this.faRefresh(true).catch(() => {});
-    if (typeof this.tritonRefresh === 'function') this.tritonRefresh(true).catch(() => {});
+    const syncReadonlyIfMounted = () => {
+      if (this._trainFormMountedRoute === r) this.updateReadonlyStates?.(true);
+    };
+    this.xfRefresh(true).then(syncReadonlyIfMounted).catch(() => {});
+    if (typeof this.faRefresh === 'function') this.faRefresh(true).then(syncReadonlyIfMounted).catch(() => {});
+    if (typeof this.tritonRefresh === 'function') this.tritonRefresh(true).then(syncReadonlyIfMounted).catch(() => {});
+    if (!this.systemCapabilities && typeof this.loadSystemCapabilities === 'function') {
+      this.loadSystemCapabilities().then(caps => {
+        if (caps && this._trainFormMountedRoute === r) {
+          this._applyLateCapabilityDefaults?.();
+          this.updateReadonlyStates?.(true);
+        }
+      }).catch(() => {});
+    }
 
     this.scheduleStepEstimate();
     this._restoreTrainingScrollPosition?.(r, trainType);

@@ -138,6 +138,13 @@ window.environmentTasksMixin = {
       await this.mossAccelRefresh(true);
       if (failed) this.mossAccelError = resolveError(data, data.error || data.lines);
     }
+    if (['fa', 'xf', 'triton', 'mossAccel'].includes(slot)
+        && typeof this.loadSystemCapabilities === 'function') {
+      await this.loadSystemCapabilities(true).catch(() => {});
+      if (typeof this.updateReadonlyStates === 'function' && this.form) {
+        this.updateReadonlyStates(true);
+      }
+    }
     this.finishProgress();
     this.scheduleEnvironmentRender();
   },
