@@ -4,6 +4,36 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1210.681a6 - 2026-12-10
+
+This release introduces native **AMD ROCm training support** across Linux and Windows (experimental single-GPU), covering automatic environment deployment, live hardware telemetry, training guards, and backend-aware UI adaptation. It also adds **live file-size and parameter estimation for LyCORIS** and resolves **history detail loading stalls**.
+
+### Native AMD ROCm Support
+
+| Platform & GPU | Auto-Deployed Runtime | Requirements & Scope |
+| --- | --- | --- |
+| **Linux · AMD ROCm** | PyTorch 2.12.1 + ROCm 7.2 | Recommended for RDNA3 (RX 7000) / RDNA4 (RX 9000) / CDNA |
+| **Windows · AMD ROCm** | ROCm 7.2.1 SDK + PyTorch 2.9.1 | Experimental single-GPU; Windows 11 + Adrenalin 26.2.2+ (RDNA3 / RDNA4 / Strix Halo) |
+| **Windows / Linux · NVIDIA** | PyTorch 2.12.1 + CUDA 13.0 | R580+ driver (RTX 30 / 40 / 50 series) |
+
+- **Automatic detection and deployment:** Prioritizes discrete GPUs over integrated graphics, displays detected hardware, target backend, and full package manifest before creating `venv` (overridable via `--backend`), detects cross-vendor `venv` mismatches to prevent mixed environments, and adds integrity verification and resumable caching for large ROCm wheels.
+- **Backend-aware defaults and config compatibility:** Applies safe per-backend defaults (SDPA / AOTriton on ROCm, TF32 and cuDNN benchmark disabled, AdamW when 8-bit optimizers are unavailable, `eager` compile backend without Triton) without overriding presets or manual edits. Unsupported options are disabled in place, and importing configs or reusing history runs automatically adapts incompatible fields with clear notices.
+- **Training guards and tool integration:** Isolates discrete GPUs, enables HIP runtimes, forces LyCORIS onto the PyTorch backend, and blocks unsupported configurations (such as Windows multi-GPU) during preflight. Taggers auto-select ONNX execution providers (CUDA / DirectML / MIGraphX / CPU), while Regularization and LoRA Resize label `GPU (ROCm)` and `GPU (CUDA)` distinctly.
+- **Live AMD GPU telemetry:** Monitors AMD utilization, VRAM, temperature, and power on both Linux and Windows. Unavailable sensor slots hide automatically in the top bar, and the Environment page hides inapplicable accelerator packages and refreshes capabilities after changes.
+
+### LyCORIS Configuration & Network Estimates
+
+- **Compact nested entry:** Relocated the LyCORIS configuration trigger to a standard nested row under `network_module` with a modified indicator and one-click reset.
+- **Direct-navigation summary:** Displays only active core and non-default options for the selected algorithm; selecting any item jumps directly to its control inside the modal.
+- **Live size and parameter estimation:** Displays **estimated file size**, **total trainable parameters**, and **covered layers** beside the shape preview and in the LyCORIS modal footer, updating immediately as rank or target modules change.
+
+### Reliability & Documentation
+
+- **Resolved history detail loading stalls:** Added request cancellation and timeout handling for run details and output listings (aborting stale requests on switch or navigation with retry on timeout); split the TensorBoard event cache lock, prioritized valid history caches, and optimized large log pagination indexing to keep history and outputs responsive during active training.
+- **Updated trilingual README and guides:** Reorganized the Chinese, English, and Japanese READMEs to present core UI screenshots and Quick Start upfront; documented AMD ROCm driver requirements, SDPA acceleration, `--backend` launch flags, and cross-machine `venv` rebuilds, and updated the memory optimization and optimizer guides.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1209.502aa...v26.1210.681a6)
+
 ## v26.1209.502aa - 2026-12-09
 
 This release adds the **Train MLP Layers (`train_mlp`)** toggle, redesigns the **Training Step Calculation** panel, restores **Training page scroll position on refresh**, and improves **disk-cache conflict and regularization preflight checks**, **per-dataset timestep offset isolation**, and UI stability.
