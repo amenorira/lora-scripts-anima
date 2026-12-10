@@ -27,6 +27,8 @@ async def enabled(request: Request) -> dict:
                 "error_code": "environmentInvalidToggleRequest",
             }
         result = await asyncio.to_thread(moss_acceleration.set_enabled, value)
+        from backend.utils.accelerator import clear_accelerator_cache
+        clear_accelerator_cache()
         return {"success": True, "data": result}
     except RuntimeError as exc:
         return {"success": False, "message": str(exc), "error_code": "environmentMossVerifyRequired"}

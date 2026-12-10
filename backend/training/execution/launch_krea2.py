@@ -141,7 +141,7 @@ async def prepare_cache(config: dict, reserved_task):
     validation_errors = validate_krea2_config(config)
     if validation_errors:
         return _krea2_error(validation_errors, "invalidKrea2Config")
-    preflight = await _settled_to_thread(krea2_preflight, config, False)
+    preflight = await _settled_to_thread(krea2_preflight, config, False, gpu_ids=gpu_ids)
     if not preflight["ok"]:
         return _krea2_error(preflight["errors"], "krea2PreflightFailed")
 

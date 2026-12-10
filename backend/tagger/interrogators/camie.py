@@ -17,7 +17,11 @@ from typing import Any, Dict, List, Tuple
 
 from PIL import Image
 
-from backend.tagger.interrogators.base import Interrogator, create_onnx_session
+from backend.tagger.interrogators.base import (
+    Interrogator,
+    active_onnx_device_label,
+    create_onnx_session,
+)
 from backend.tagger.tagger_download import tagger_hub_download
 from backend.log import log
 
@@ -64,13 +68,10 @@ class CamieTaggerInterrogator(Interrogator):
 
         self.model = create_onnx_session(model_path)
 
-        device = (
-            "CUDA" if "CUDAExecutionProvider" in self.model.get_providers()
-            else "CPU"
-        )
+        device = active_onnx_device_label(self.model)
         print(f"Loaded {self.name} model from {model_path} (device: {device}) / 模型加载完成")
         if device == "CPU":
-            print("  ⚠ GPU inference not enabled, fell back to CPU. Check onnxruntime-gpu and CUDA versions to enable acceleration. / 未启用 GPU 推理，已回退 CPU。如需加速，请检查 onnxruntime-gpu 版本与 CUDA 是否匹配。")
+            print("  ⚠ GPU inference not enabled, fell back to CPU. Check ONNX Runtime GPU/DirectML/ROCm provider installation to enable acceleration. / 未启用 GPU 推理，已回退 CPU。如需加速，请检查对应 GPU 后端的 ONNX Runtime 加速组件安装。")
 
         # ── Parse metadata JSON ──────────────────────────────
         with open(metadata_path, "r", encoding="utf-8") as f:

@@ -107,7 +107,22 @@ def _model_installed(spec: TaggerModelSpec) -> bool:
 
 
 def model_payload() -> dict:
+    from backend.utils.accelerator import get_accelerator_capabilities
+
     hardware = gpu_info() or {}
+    try:
+        caps = get_accelerator_capabilities()
+    except Exception:
+        caps = {}
+    backend = str(caps.get("backend") or ("cuda" if hardware else "cpu"))
+    vendor = str(caps.get("vendor") or ("nvidia" if hardware else "cpu"))
+    gpu_available = bool(hardware) or backend in {"cuda", "rocm"}
+    cap_gpus = caps.get("gpus") or []
+    gpu_name = hardware.get("name") or (cap_gpus[0].get("name", "") if cap_gpus else "")
+    vram_total_mb = int(
+        hardware.get("vram_total_mb")
+        or ((cap_gpus[0].get("memory_gb") or 0) * 1024 if cap_gpus else 0)
+    )
     models = []
     for spec in MODEL_SPECS:
         installed = _model_installed(spec)
@@ -121,8 +136,10 @@ def model_payload() -> dict:
         "default_model_id": DEFAULT_MODEL_ID,
         "models": models,
         "hardware": {
-            "nvidia": bool(hardware),
-            "gpu_name": hardware.get("name", ""),
-            "vram_total_mb": int(hardware.get("vram_total_mb") or 0),
+            "nvidia": vendor == "nvidia",
+            "gpu_available": gpu_available,
+            "backend": backend,
+            "gpu_name": gpu_name,
+            "vram_total_mb": vram_total_mb,
         },
     }

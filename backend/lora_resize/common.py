@@ -77,7 +77,12 @@ def _torch_dtype_name(dtype: Any) -> str:
             torch.int64: "int64",
             torch.uint8: "uint8",
         }
-        for attr, label in (("float8_e4m3fn", "fp8_e4m3"), ("float8_e5m2", "fp8_e5m2")):
+        for attr, label in (
+            ("float8_e4m3fn", "fp8_e4m3"),
+            ("float8_e5m2", "fp8_e5m2"),
+            ("float8_e4m3fnuz", "fp8_e4m3fnuz"),
+            ("float8_e5m2fnuz", "fp8_e5m2fnuz"),
+        ):
             dt = getattr(torch, attr, None)
             if dt is not None:
                 mapping[dt] = label
@@ -150,16 +155,16 @@ def _validate_device(device: str | None) -> str | None:
     if cleaned == "cuda" or cleaned.startswith("cuda:"):
         torch = _import_torch()
         if not torch.cuda.is_available():
-            raise ValueError("CUDA device requested but CUDA is not available / 已选择 CUDA 但当前环境不可用 GPU")
+            raise ValueError("GPU device requested but GPU is not available / 已选择 GPU 但当前环境不可用 GPU")
         if ":" in cleaned:
             idx_str = cleaned.split(":", 1)[1].strip()
             try:
                 gpu_idx = int(idx_str)
             except ValueError as exc:
-                raise ValueError(f"Invalid CUDA device index: {cleaned}") from exc
+                raise ValueError(f"Invalid GPU device index: {cleaned}") from exc
             count = torch.cuda.device_count()
             if gpu_idx < 0 or gpu_idx >= count:
-                raise ValueError(f"CUDA device index out of range: {cleaned} (available: {count})")
+                raise ValueError(f"GPU device index out of range: {cleaned} (available: {count})")
             return f"cuda:{gpu_idx}"
         return "cuda"
     raise ValueError(f"Unsupported device: {cleaned}")

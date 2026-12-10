@@ -12,6 +12,24 @@ from backend.training.datasets.sd_dataset_config import (
 from backend.training.datasets.step_estimator import StepEstimateError, _registered_dataset_subsets, estimate_training_steps
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
 from backend.utils import train_utils
+from backend.utils.accelerator import get_accelerator_capabilities
+
+_BNB_8BIT_OPTIMIZERS = frozenset({
+    "adamw8bit",
+    "pagedadamw8bit",
+    "lion8bit",
+    "pagedlion8bit",
+})
+
+
+def _is_bitsandbytes_8bit_optimizer(optimizer_type: object) -> bool:
+    norm = str(optimizer_type or "").strip().lower()
+    if not norm:
+        return False
+    if norm in _BNB_8BIT_OPTIMIZERS or norm.startswith("bitsandbytes."):
+        return True
+    tail = norm.rsplit(".", 1)[-1]
+    return tail in _BNB_8BIT_OPTIMIZERS
 
 
 @dataclass
@@ -44,6 +62,64 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     # ── Anima Backend Adapter: whitelist filter + NaN cleanup + path normalization ──
     # 保存原始 config（含 UI-only 字段如 positive_prompts），adapter 之后会被剥离
     _ui_config = dict(config)
+    accel_caps = get_accelerator_capabilities()
+    backend = accel_caps.get("backend", "cpu")
+    backend_label = accel_caps.get("backend_label") or backend
+    caps_map = accel_caps.get("capabilities") or {}
+
+    if len(gpu_ids or []) > 1 and backend == "rocm" and not caps_map.get("multi_gpu", True):
+        return None, _training_error(
+            message=(
+                "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
+                "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡"
+            ),
+            code="multiGpuUnsupported",
+        )
+
+    if _is_bitsandbytes_8bit_optimizer(config.get("optimizer_type")):
+        bnb_cap = caps_map.get("bitsandbytes_8bit") or {}
+        if backend != "cpu" and not bnb_cap.get("available", False):
+            opt_name = str(config.get("optimizer_type") or "")
+            return None, _training_error(
+                message=(
+                    f"Optimizer '{opt_name}' requires bitsandbytes 8-bit, which is unavailable on {backend_label}; "
+                    f"please switch to AdamW or AdaFactor / "
+                    f"优化器 {opt_name} 需要 bitsandbytes 8-bit，在当前后端（{backend_label}）不可用，建议改用 AdamW 或 AdaFactor"
+                ),
+                code="optimizerUnavailable",
+                params={"optimizer": opt_name, "backend": backend},
+            )
+
+    inductor_compile = (
+        bool(config.get("compile"))
+        and str(config.get("compile_backend") or "inductor").strip().lower() == "inductor"
+    ) or (
+        bool(config.get("torch_compile"))
+        and str(config.get("dynamo_backend") or "inductor").strip().lower() == "inductor"
+    )
+    if inductor_compile and backend != "cpu":
+        triton_cap = caps_map.get("triton") or {}
+        if not triton_cap.get("installed", False):
+            if triton_cap.get("can_install", False):
+                return None, _training_error(
+                    message=(
+                        "torch.compile (inductor) requires Triton, which is not installed; "
+                        "please install Triton in Environment or disable compile / "
+                        "torch.compile（inductor）需要 Triton，当前环境未安装，请前往“环境管理”安装或关闭该选项"
+                    ),
+                    code="compileTritonNotInstalled",
+                    params={"backend": backend_label},
+                )
+            return None, _training_error(
+                message=(
+                    f"torch.compile (inductor) requires Triton, which is not supported on {backend_label}; "
+                    f"please disable compile / "
+                    f"当前后端（{backend_label}）暂不支持 Triton 动态编译（torch.compile），请关闭此选项（不影响内置 SDPA 加速）"
+                ),
+                code="compileTritonUnsupported",
+                params={"backend": backend_label},
+            )
+
     # ── LyCORIS 融合内核后端：进程级环境变量，不进 TOML ──────────
     # vendor 经 LYCORIS_KERNEL_BACKEND 读取（kernels/dispatch.py:58 / select.py:78）。
     # 启动前探测可用性：不可用的命名后端回退 auto 并携带警告（与 attn_mode 降级同模式）。
@@ -51,6 +127,15 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     lycoris_kernel_warning = ""
     if str(config.get("network_module") or "") == "lycoris.kohya":
         requested = str(config.get("lycoris_kernel_backend") or "auto")
+        if backend == "rocm" and requested.strip().lower() == "tilelang":
+            return None, _training_error(
+                message=(
+                    "LyCORIS kernel backend 'tilelang' is not supported on AMD ROCm; "
+                    "please select 'auto' or 'torch' / "
+                    "AMD ROCm 后端不支持 LyCORIS tilelang 内核，请改用 auto 或 torch"
+                ),
+                code="lycorisKernelUnsupported",
+            )
         lycoris_kernel_backend, lycoris_kernel_warning = detect_lycoris_kernel_backend(requested)
     from backend.training import adapt_config, detect_attention_backend, validate_training_config
 
@@ -96,6 +181,16 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
         if attn_warning:
             log.warning(f"[Attn] {attn_warning}")
             config["attn_mode"] = attn_actual
+
+    # SDXL 等使用布尔开关 xformers/sdpa 的配置：当 xformers 不可用（尤其是 ROCm）时自动降级为 SDPA。
+    if config.get("xformers"):
+        attn_actual, attn_warning = detect_attention_backend("xformers")
+        if attn_actual != "xformers":
+            config["xformers"] = False
+            config["sdpa"] = True
+            if attn_warning:
+                log.warning(f"[Attn] {attn_warning}")
+                adapter_warnings.append(attn_warning)
 
     return SdScriptsSettings(
         config=config, ui_config=_ui_config, adapter_id=adapter_id,
@@ -192,9 +287,25 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
         if caption_errors:
             return None, _training_error(message="\n".join(caption_errors), code="captionsInvalid", details=caption_errors)
         if config.get("convrot_int8_bwd") == "int8":
-            from library.convrot_int8_kernels import HAS_TRITON
+            triton_installed = bool(
+                get_accelerator_capabilities().get("capabilities", {}).get("triton", {}).get("installed")
+            )
+            has_triton = triton_installed
+            if has_triton:
+                try:
+                    from library.convrot_int8_kernels import HAS_TRITON
+                    has_triton = bool(HAS_TRITON)
+                except Exception:
+                    has_triton = False
 
-            if not HAS_TRITON:
-                return None, _training_error(message="ConvRot INT8 backward requires CUDA and Triton / INT8 反向需要 CUDA 与 Triton", code="int8BackwardUnavailable")
+            if not has_triton:
+                return None, _training_error(
+                    message=(
+                        "ConvRot INT8 backward requires Triton, which is unavailable in the current environment; "
+                        "please switch convrot_int8_bwd to 'bf16' / "
+                        "ConvRot INT8 反向需要 Triton，当前环境不可用，建议将 convrot_int8_bwd 改为 bf16"
+                    ),
+                    code="int8BackwardUnavailable",
+                )
 
     return suggest_cpu_threads, None

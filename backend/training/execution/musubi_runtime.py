@@ -22,10 +22,12 @@ from tools.ensure_runtime import package_version
 
 
 # Only the probe's package selection lives here; shared version constraints come
-# from requirements.txt. CUDA wheels are installed separately, so their minimum
-# compatibility requirements remain independent of the shared pip manifest.
+# from requirements.txt. GPU PyTorch wheels (CUDA / ROCm) are installed separately,
+# so their minimum compatibility requirements remain independent of the shared pip
+# manifest. bitsandbytes is optional (e.g. unavailable on Windows ROCm) and is
+# validated on demand during preflight when an 8-bit optimizer is selected.
 _SHARED_RUNTIME_PACKAGES = (
-    "accelerate", "av", "bitsandbytes", "diffusers", "einops",
+    "accelerate", "av", "diffusers", "einops",
     "huggingface-hub", "opencv-python", "pillow", "prodigy-plus-schedule-free",
     "pytorch_optimizer", "safetensors", "toml", "tqdm", "transformers",
     "tokenizers", "voluptuous", "ftfy", "easydict", "sentencepiece",
@@ -115,7 +117,7 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
             "ok": False,
             "errors": [f"Cannot read shared runtime requirements / 无法读取共享运行时依赖约束: {exc}"],
             "versions": {}, "python": sys.executable, "torch_path": None,
-            "torch_cuda": None, "imports_verified": False,
+            "torch_cuda": None, "torch_hip": None, "imports_verified": False,
         }
     versions = installed_versions(packages)
     errors: list[str] = []
@@ -130,16 +132,18 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
 
     torch_path = None
     torch_cuda = None
+    torch_hip = None
     if verify_imports:
         try:
             import torch
 
             torch_path = str(getattr(torch, "__file__", ""))
             torch_cuda = getattr(torch.version, "cuda", None)
-            if not torch_cuda:
+            torch_hip = getattr(torch.version, "hip", None)
+            if not (torch_cuda or torch_hip):
                 errors.append(
-                    "torch must be a CUDA build for Krea 2, but the active interpreter loaded a CPU-only Torch / "
-                    "Krea 2 需要 CUDA 版 torch，当前解释器加载的是仅 CPU 版"
+                    "torch must be a GPU-enabled (CUDA or ROCm) build for Krea 2, but the active interpreter loaded a CPU-only Torch / "
+                    "Krea 2 需要支持 GPU（CUDA 或 ROCm）的 torch，当前解释器加载的是仅 CPU 版"
                 )
         except Exception as exc:  # pragma: no cover - metadata check above normally catches this
             errors.append(f"failed to import torch / 无法导入 torch: {exc}")
@@ -180,11 +184,11 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
             )
     else:
         for package_name in ("torch", "torchvision"):
-            installed = versions.get(package_name) or ""
-            if "+cu" not in installed:
+            installed = (versions.get(package_name) or "").lower()
+            if "+cu" not in installed and "+rocm" not in installed:
                 errors.append(
-                    f"{package_name} must be a CUDA wheel for Krea 2, but package metadata is not CUDA-tagged / "
-                    f"Krea 2 需要 CUDA 版 {package_name}，但当前包元数据未包含 CUDA 标记"
+                    f"{package_name} must be a CUDA or ROCm wheel for Krea 2, but package metadata has no GPU tag / "
+                    f"Krea 2 需要 CUDA 或 ROCm 版 {package_name}，但当前包元数据未包含 GPU 标记"
                 )
 
     return {
@@ -194,5 +198,6 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
         "python": sys.executable,
         "torch_path": torch_path,
         "torch_cuda": torch_cuda,
+        "torch_hip": torch_hip,
         "imports_verified": verify_imports,
     }

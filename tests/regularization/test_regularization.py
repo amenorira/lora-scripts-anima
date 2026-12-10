@@ -97,6 +97,12 @@ class GenerationTests(unittest.TestCase):
         finally:
             constants.refresh_storage_paths()
 
+    def test_safe_free_vram_bytes_handles_driver_error_gracefully(self):
+        with patch("torch.cuda.mem_get_info", side_effect=RuntimeError("WDDM query failed")):
+            self.assertIsNone(worker.safe_free_vram_bytes(torch.device("cuda:0")))
+        with patch("torch.cuda.mem_get_info", return_value=(8 * 1024**3, 24 * 1024**3)):
+            self.assertEqual(worker.safe_free_vram_bytes(torch.device("cuda:0")), 8 * 1024**3)
+
 
 if __name__ == "__main__":
     unittest.main()

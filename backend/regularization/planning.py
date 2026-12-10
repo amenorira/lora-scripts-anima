@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.constants import DEFAULT_ANIMA_DIT, resolve_project_path
 from backend.training.config.anima_blocks import validate_anima_block_limits
+from backend.utils.devices import default_gpu_index
 from backend.utils.image_formats import BASE_IMAGE_EXTENSIONS
 from . import storage
 
@@ -52,7 +53,7 @@ class Settings(BaseModel):
     precision: Literal["bf16", "fp16"] = "bf16"
     blocks_to_swap: int = Field(0, ge=0)
     text_encoder_cpu: bool = True
-    gpu_index: int = Field(0, ge=0, le=31)
+    gpu_index: int = Field(default_factory=default_gpu_index, ge=0, le=31)
 
     @model_validator(mode="after")
     def validate_sdxl(self):

@@ -689,6 +689,14 @@ async def list_available_cards() -> APIResponse:
     return APIResponseSuccess(data={"cards": printable_devices})
 
 
+@router.get("/system/capabilities")
+async def system_capabilities() -> dict:
+    """返回当前加速后端（CUDA / ROCm / CPU）、显卡列表与运行时能力快照。"""
+    from backend.utils.accelerator import get_accelerator_capabilities
+
+    return await asyncio.to_thread(get_accelerator_capabilities)
+
+
 _sd_scripts_version_cache: dict | None = None
 
 
