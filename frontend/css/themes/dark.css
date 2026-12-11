@@ -8,12 +8,12 @@
   color-scheme: dark;
 
   /* Neutral gray surfaces; color stays in text, states and section accents. */
-  --accent: #6b9fe8;
-  --accent-solid: #3276d8;
-  --accent-solid-hover: #3072d2;
-  --accent-hover: #82aff0;
-  --accent-soft: rgba(107, 159, 232, 0.13);
-  --accent-muted: rgba(107, 159, 232, 0.07);
+  --accent: #5c9cf5;
+  --accent-solid: #2b6ee0;
+  --accent-solid-hover: #235ec7;
+  --accent-hover: #79b0f8;
+  --accent-soft: rgba(92, 156, 245, 0.15);
+  --accent-muted: rgba(92, 156, 245, 0.08);
   --bg-root: #242426;
   --bg-surface: #2d2d30;
   --bg-surface-raised: #353539;
@@ -24,26 +24,27 @@
   --bg-input-action: #252527;
   --bg-overlay: rgba(0, 0, 0, 0.38);
 
-  --text-primary: #f4f5f6;
-  --text-secondary: #cfd2d6;
+  --text-primary: #eaecf0;
+  --text-secondary: #c0c4ca;
   --text-tertiary: #a3a8b0;
+  --text-placeholder: #868b94;
   --text-sidebar: #d7dade;
   --text-sidebar-muted: #9ba1aa;
-  --text-sidebar-active: #ffffff;
+  --text-sidebar-active: #f0f2f5;
 
   --border-default: #424247;
-  --border-input: #45454a;
-  --border-focus: #6b9fe8;
-  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23a1a09a' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --border-input: #54545b;
+  --border-focus: #5c9cf5;
+  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23a3a8b0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --scrollbar-thumb: rgba(178, 178, 184, 0.24);
   --scrollbar-thumb-hover: rgba(178, 178, 184, 0.42);
 
-  --text-preview: #f0f1f2;
+  --text-preview: #e8eaee;
   --text-preview-key: #c4a0f0;
   --text-preview-eq: #c4a0f0;
   --text-preview-num: #f0a060;
   --text-preview-str: #9ece6a;
-  --text-preview-comment: #8a8990;
+  --text-preview-comment: #9a9da6;
   --toml-change-flash: rgba(189, 145, 49, 0.52);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.18);
@@ -57,7 +58,7 @@
   --border-subtle: #39393d;
   --bg-canvas: #2d2d30;
 
-  --success: #34d399;
+  --success: #22c987;
   --warning: #f59e0b;
   --info: #60a5fa;
   --chart-range: #ffa23d;
@@ -71,9 +72,11 @@
   --tag-copyright: #b98bf0;
   --tag-character: #63c98c;
   --tag-meta: #e2a55c;
-  --danger: #ff6b6b;
-  --danger-hover: #f05555;
-  --danger-soft: rgba(255, 107, 107, 0.12);
+  --danger: #f56262;
+  --danger-hover: #e84e4e;
+  --danger-solid: #cf3030;
+  --danger-solid-hover: #b82626;
+  --danger-soft: rgba(245, 98, 98, 0.13);
 
   /* 资源监控状态色（暗色主题调亮，保持柔和） */
   --res-ok: #34d399;
@@ -84,18 +87,18 @@
   --surface-2: var(--bg-surface-raised);
   --text-muted: var(--text-tertiary);
   --section-model: #4d94ff;
-  --section-network: #10b981;
+  --section-network: #18c287;
   --section-optimizer: #f59e0b;
-  --section-training: #8b5cf6;
-  --section-save: #0ea5e9;
-  --section-regularization: #f43f5e;
-  --section-performance: #6366f1;
-  --section-preview: #ec4899;
-  --section-caption: #78716c;
+  --section-training: #9668f7;
+  --section-save: #1bb2f2;
+  --section-regularization: #f54e6b;
+  --section-performance: #7378f5;
+  --section-preview: #ef58a3;
+  --section-caption: #a39d98;
   --state-changed: #f59e0b;
-  --state-filled: #4ade80;
-  --diff-added: #55e055;
-  --diff-removed: #e05555;
+  --state-filled: #34d378;
+  --diff-added: #34d378;
+  --diff-removed: #f26666;
 
   --btn-primary-bg: var(--accent-soft);
   --btn-start-bg: transparent;
@@ -120,10 +123,10 @@
   --log-fg: #e5e7ea;
   --log-line-hover: #303034;
   --log-line-number: #a0a5ad;
-  --log-lvl-info: #6796e6;
-  --log-lvl-warn: #cd9731;
-  --log-lvl-error: #f44747;
-  --log-lvl-debug: #b267e6;
+  --log-lvl-info: #5c9cf5;
+  --log-lvl-warn: #e3a530;
+  --log-lvl-error: #f75f5f;
+  --log-lvl-debug: #be7cf2;
   --log-error-weight: 400;
   --log-ts: #8b949e;
   --log-str: #a5d6ff;
@@ -137,6 +140,9 @@
   --log-punct: #8b949e;
   --log-url: #48a0c7;
   --log-mark-bg: rgba(210, 164, 78, 0.32);
+  --log-repeat-fg: #79c0ff;
+  --log-repeat-bg: rgba(72, 160, 199, 0.16);
+  --log-repeat-border: rgba(121, 192, 255, 0.3);
 }
 
 /* ── 本主题专属组件规则 ───────────────────────────────────── */

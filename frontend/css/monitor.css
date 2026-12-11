@@ -52,15 +52,15 @@
 .m-tab-panel:focus-within::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text-tertiary) 28%, transparent); }
 :is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar-track { background: transparent; }
-:is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, rgba(120, 113, 108, 0.22)); border-radius: var(--radius-pill); }
-:is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, rgba(120, 113, 108, 0.42)); }
+:is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, rgba(100, 109, 123, 0.24)); border-radius: var(--radius-pill); }
+:is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"])::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, rgba(100, 109, 123, 0.46)); }
 /* Firefox 不认识 ::-webkit-scrollbar，用 scrollbar-color 兜底（不影响宽度） */
 @supports not (selector(::-webkit-scrollbar)) {
   .m-tab-panel { scrollbar-width: thin; scrollbar-color: transparent transparent; }
   .preview-lightbox-panes { scrollbar-width: thin; }
   .m-tab-panel:hover,
   .m-tab-panel:focus-within { scrollbar-color: var(--border-default) transparent; }
-  :is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"]) { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb, rgba(120, 113, 108, 0.22)) transparent; }
+  :is(.m-dd-dash-side, .m-dd-images-body, .m-dd-section > [data-dd-slot="analysis"]) { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb, rgba(100, 109, 123, 0.24)) transparent; }
 }
 #historyList { min-height: 120px; contain: style; }
 #environmentPage { min-width: 0; min-height: 300px; contain: style; container-type: inline-size; }
@@ -952,7 +952,7 @@
 /* VSCode 2026 — list.hoverBackground (#1e1f20) */
 .log-line:hover { background: var(--log-line-hover, #1e1f20); }
 /* 完整日志搜索命中行：行底高亮 */
-.log-line.log-line-match { background: rgba(72, 160, 199, 0.10); }
+.log-line.log-line-match { background: var(--accent-soft); }
 /* Original row numbers survive grouping and pagination. */
 .log-line::before {
   content: attr(data-line-no);
@@ -967,14 +967,11 @@
 .log-repeat-count {
   display: inline-block; vertical-align: baseline;
   flex: 0 0 auto; margin: 1px 0 1px 10px; padding: 0 6px;
-  color: #79c0ff; background: rgba(72, 160, 199, 0.16);
-  border: 1px solid rgba(121, 192, 255, 0.3); border-radius: var(--radius-tile);
+  color: var(--log-repeat-fg, #075985); background: var(--log-repeat-bg, #e0f2fe);
+  border: 1px solid var(--log-repeat-border, #7db5d2); border-radius: var(--radius-tile);
   font-size: 11px; line-height: 1.5; font-weight: 600;
 }
 .log-line.log-line-current-match { box-shadow: inset 3px 0 var(--accent, #48a0c7); }
-[data-theme="light"] .log-repeat-count {
-  color: #075985; background: #e0f2fe; border-color: #7db5d2;
-}
 /* ═══════ Inline syntax tokens — VSCode 2026 Dark (2026-dark.json) ═══════ */
 /* Log levels: VSCode colors log severity via the token.*-token scopes.
    Plain colored text — no badge, no background (matches VSCode log view). */

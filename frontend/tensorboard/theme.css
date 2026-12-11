@@ -1,18 +1,18 @@
 /* Keep TensorBoard's header neutral, using the trainer's light/dark palette.
    Scoped overrides also cover the plugin selector and its overflow controls. */
 body app-header {
-  --anima-header-bg: var(--anima-theme-header-bg, #eceef1);
-  --anima-header-text: var(--anima-theme-header-text, #1b1e23);
-  --anima-header-border: var(--anima-theme-header-border, #c9ced6);
-  --anima-header-accent: var(--anima-theme-header-accent, #2d6bc4);
+  --anima-header-bg: var(--anima-theme-header-bg, #eaedf2);
+  --anima-header-text: var(--anima-theme-header-text, #252a32);
+  --anima-header-border: var(--anima-theme-header-border, #d8dde5);
+  --anima-header-accent: var(--anima-theme-header-accent, #2563eb);
   box-shadow: 0 1px 0 var(--anima-header-border) !important;
 }
 
 body.dark-mode app-header {
   --anima-header-bg: var(--anima-theme-header-bg, #1f1f21);
-  --anima-header-text: var(--anima-theme-header-text, #f4f5f6);
+  --anima-header-text: var(--anima-theme-header-text, #eaecf0);
   --anima-header-border: var(--anima-theme-header-border, #424247);
-  --anima-header-accent: var(--anima-theme-header-accent, #6b9fe8);
+  --anima-header-accent: var(--anima-theme-header-accent, #5c9cf5);
 }
 
 /* The trainer owns the theme while embedded; standalone keeps TB's toggle. */

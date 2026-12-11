@@ -84,6 +84,10 @@ body {
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
+::selection {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
 /* Keep keyboard focus visible without the browser's platform-orange ring. */
 button:focus,
 a:focus { outline: none; }
@@ -98,10 +102,10 @@ summary:focus-visible {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb, rgba(120,113,108,0.22));
+  background: var(--scrollbar-thumb, rgba(100, 109, 123, 0.24));
   border-radius: var(--radius-pill);
 }
-::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, rgba(120,113,108,0.45)); }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, rgba(100, 109, 123, 0.46)); }
 
 /* ── Boot shell: keep sidebar chrome steady on refresh, fade in hydrated content ── */
 html[data-sidebar-collapsed="1"] .sidebar {
@@ -658,14 +662,14 @@ html[data-app-boot="ready"] .right-panel {
 }
 .backend-status.degraded {
   color: var(--warning);
-  background: rgba(245, 158, 11, 0.10);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
 }
 .backend-status.degraded .backend-status-dot {
   animation: status-training-pulse 1.4s ease-in-out infinite;
 }
 .backend-status.disconnected {
   color: var(--danger);
-  background: rgba(220, 38, 38, 0.08);
+  background: var(--danger-soft);
   animation: status-alert-pulse 2s ease-in-out infinite;
 }
 .backend-status-dot {
@@ -1292,6 +1296,11 @@ input[type="search"]:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus) {
   background: var(--bg-input-hover);
 }
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-placeholder, var(--text-tertiary));
+  opacity: 1;
+}
 input:focus, textarea:focus {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -1454,7 +1463,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
 .btn-stop {
   background: transparent; color: var(--danger); border-color: var(--danger);
 }
-.btn-stop:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
+.btn-stop:hover { background: var(--danger-solid, var(--danger)); color: #fff; border-color: var(--danger-solid, var(--danger)); }
 
 .btn-sm { min-height: var(--control-h-sm); padding: 5px 11px; font-size: 11.5px; }
 

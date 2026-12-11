@@ -8,9 +8,9 @@
 [data-theme="comfy"] {
   color-scheme: dark;
 
-  /* azure 主色：solid=azure-600 #0b8ce9，文字/hover=azure-400 #31b9f4 */
+  /* azure 主色：solid 对齐白字按钮底 #0974c4，文字/hover=azure-400 #31b9f4 */
   --accent: #31b9f4;
-  --accent-solid: #0b8ce9;
+  --accent-solid: #0974c4;
   --accent-solid-hover: #075f9f;
   --accent-hover: #78bae9;
   --accent-soft: rgba(49, 185, 244, 0.14);
@@ -27,18 +27,19 @@
   --bg-input-action: #131314;
   --bg-overlay: rgba(0, 0, 0, 0.38);
 
-  --text-primary: #ffffff;
-  --text-secondary: #a0a0a0;   /* smoke-700 */
-  --text-tertiary: #9b9ba1;
-  --text-sidebar: #a0a0a0;
-  --text-sidebar-muted: #8a8a8a;
-  --text-sidebar-active: #ffffff;
+  --text-primary: #eaecef;
+  --text-secondary: #babcc2;
+  --text-tertiary: #909298;
+  --text-placeholder: #7e8086;
+  --text-sidebar: #babcc2;
+  --text-sidebar-muted: #96989e;
+  --text-sidebar-active: #f0f2f5;
 
   /* interface-stroke=charcoal-400，subtle=300，default=200 */
   --border-default: #3c3d42;
-  --border-input: #494a50;
+  --border-input: #56575e;
   --border-focus: #31b9f4;
-  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23a0a0a0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23909298' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
   --border-subtle: #313235;
@@ -46,10 +47,10 @@
   --text-preview: #e6e6e6;
   --text-preview-key: #78bae9;
   --text-preview-eq: #78bae9;
-  --text-preview-num: #fd9903;
-  --text-preview-str: #00cd72;
-  --text-preview-comment: #8e8e93;
-  --toml-change-flash: rgba(253, 153, 3, 0.45);
+  --text-preview-num: #f8a31b;
+  --text-preview-str: #1fd184;
+  --text-preview-comment: #92949a;
+  --toml-change-flash: rgba(248, 163, 27, 0.45);
 
   /* ComfyUI 面板阴影：1px 1px 8px #0006 */
   --shadow-sm: 1px 1px 4px rgba(0, 0, 0, 0.3);
@@ -71,9 +72,9 @@
   --radius-md: var(--radius-panel);
   --radius-lg: var(--radius-panel);
 
-  /* 状态色：jade/gold/coral */
-  --success: #00cd72;
-  --warning: #fd9903;
+  /* 状态色：jade/gold/coral（适度去荧光，兼顾散光长时观感） */
+  --success: #1fd184;
+  --warning: #f8a31b;
   --info: #31b9f4;
   --chart-range: #ffa23d;
   --env-component-model: #83b7f2;
@@ -86,13 +87,15 @@
   --tag-copyright: #a98ae8;
   --tag-character: #6cc08a;
   --tag-meta: #d9a05a;
-  --danger: #f75951;
-  --danger-hover: #e04e48;
-  --danger-soft: rgba(247, 89, 81, 0.12);
+  --danger: #f5625b;
+  --danger-hover: #e54e47;
+  --danger-solid: #cf3030;
+  --danger-solid-hover: #b82626;
+  --danger-soft: rgba(245, 98, 91, 0.13);
 
-  --res-ok: #00cd72;
-  --res-warn: #fd9903;
-  --res-danger: #f75951;
+  --res-ok: #1fd184;
+  --res-warn: #f8a31b;
+  --res-danger: #f5625b;
 
   --surface-default: var(--bg-surface);
   --surface-2: var(--bg-surface-raised);
@@ -100,18 +103,18 @@
 
   /* Section accents 是本应用的身份标识，沿用暗色主题值 */
   --section-model: #4d94ff;
-  --section-network: #10b981;
-  --section-optimizer: #f59e0b;
-  --section-training: #8b5cf6;
-  --section-save: #0ea5e9;
-  --section-regularization: #f43f5e;
-  --section-performance: #6366f1;
-  --section-preview: #ec4899;
-  --section-caption: #78716c;
-  --state-changed: #fd9903;
-  --state-filled: #00cd72;
-  --diff-added: #00cd72;
-  --diff-removed: #f75951;
+  --section-network: #18c287;
+  --section-optimizer: #f8a31b;
+  --section-training: #9668f7;
+  --section-save: #1bb2f2;
+  --section-regularization: #f54e6b;
+  --section-performance: #7378f5;
+  --section-preview: #ef58a3;
+  --section-caption: #a39d98;
+  --state-changed: #f8a31b;
+  --state-filled: #1fd184;
+  --diff-added: #1fd184;
+  --diff-removed: #f5625b;
 
   /* Darker blue keeps white button labels readable in both states. */
   --btn-primary-bg: #0974c4;
@@ -136,11 +139,11 @@
   --log-bg: #1b1c1e;
   --log-fg: #e5e5e5;
   --log-line-hover: #262729;
-  --log-line-number: #7a7a7a;
-  --log-lvl-info: #6796e6;
-  --log-lvl-warn: #cd9731;
-  --log-lvl-error: #f44747;
-  --log-lvl-debug: #b267e6;
+  --log-line-number: #909298;
+  --log-lvl-info: #5c9cf5;
+  --log-lvl-warn: #e3a530;
+  --log-lvl-error: #f75f5f;
+  --log-lvl-debug: #be7cf2;
   --log-error-weight: 400;
   --log-ts: #8b949e;
   --log-str: #a5d6ff;
@@ -153,7 +156,10 @@
   --log-unit: #8b949e;
   --log-punct: #8b949e;
   --log-url: #48a0c7;
-  --log-mark-bg: rgba(253, 153, 3, 0.32);
+  --log-mark-bg: rgba(248, 163, 27, 0.32);
+  --log-repeat-fg: #79c0ff;
+  --log-repeat-bg: rgba(72, 160, 199, 0.16);
+  --log-repeat-border: rgba(121, 192, 255, 0.3);
 }
 
 /* ── 本主题专属组件规则 ───────────────────────────────────── */

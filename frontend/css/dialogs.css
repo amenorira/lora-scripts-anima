@@ -148,8 +148,8 @@ dialog.modal-overlay::backdrop { background: transparent; }
 }
 .btn-icon.preview-close { flex-shrink: 0; }
 :is(.btn-icon, .preview-icon-button).preview-close:hover:not(:disabled),
-:is(.btn-icon, .preview-icon-button).preview-close:focus-visible:not(:disabled) { background: #c42b1c; color: #fff; }
-:is(.btn-icon, .preview-icon-button).preview-close:active:not(:disabled) { background: #a82418; color: #fff; }
+:is(.btn-icon, .preview-icon-button).preview-close:focus-visible:not(:disabled) { background: var(--danger-solid, #cf3030); color: #fff; }
+:is(.btn-icon, .preview-icon-button).preview-close:active:not(:disabled) { background: var(--danger-solid-hover, #b82626); color: #fff; }
 .modal-workbench {
   --modal-workbench-width: 60rem;
   --modal-workbench-margin-x: 2.5rem;
@@ -404,10 +404,10 @@ dialog.modal-overlay::backdrop { background: transparent; }
   color: var(--danger);
 }
 .control-force-btn:hover:not(:disabled) {
-  background: var(--danger); border-color: var(--danger); color: #fff;
+  background: var(--danger-solid, var(--danger)); border-color: var(--danger-solid, var(--danger)); color: #fff;
 }
 .control-force-btn:active:not(:disabled) {
-  background: var(--danger-hover); border-color: var(--danger-hover); color: #fff; opacity: 1;
+  background: var(--danger-solid-hover, var(--danger-hover)); border-color: var(--danger-solid-hover, var(--danger-hover)); color: #fff; opacity: 1;
 }
 .control-force-btn:disabled { opacity: 0.4; pointer-events: none; }
 .btn-stop-confirm {

@@ -149,7 +149,7 @@ dialog.te-shortcuts::backdrop, dialog.te-lightbox::backdrop { background: transp
 
 /* ===== Tag Cloud Row ===== */
 .te-tag-row { display: inline-flex; max-width: 100%; align-items: center; gap: 5px; padding: 3px 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); border-radius: var(--radius-control); font-size: 11px; cursor: pointer; position: relative; overflow: hidden; transition: background 0.1s; }
-.te-tag-row:hover { background: var(--hover-overlay); }
+.te-tag-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, var(--bg-input)); }
 .te-tag-row.selected { background: var(--accent-soft); border-color: var(--accent); }
 .te-tag-row.excluded { background: var(--danger-soft); border-color: var(--danger); }
 .te-tag-row.has-context-menu, .te-editor .te-editor-tag.has-context-menu, .te-selected-tag.has-context-menu { box-shadow: inset 0 0 0 1px var(--accent); }
@@ -203,7 +203,7 @@ dialog.te-shortcuts::backdrop, dialog.te-lightbox::backdrop { background: transp
 .te-selection-count { font-size: 11px; color: var(--text-tertiary); margin-left: auto; }
 .te-selected-tags { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 5px; }
 .te-selected-tag { display: inline-flex; max-width: 100%; gap: 6px; align-items: center; min-width: 0; padding: 3px 6px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); font-size: 11px; }
-.te-selected-tag:hover, .te-selected-tag:focus-within { background: var(--hover-overlay); }
+.te-selected-tag:hover, .te-selected-tag:focus-within { background: color-mix(in srgb, var(--text-primary) 8%, var(--bg-input)); }
 .te-selected-tag .te-editor-tag-name { color: var(--tag-cat, var(--text-primary)); }
 .te-tag-sort { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--text-tertiary); }
 .te-tag-sort .te-sort-btn { border: 0; padding: 3px 6px; border-radius: var(--radius-control); background: transparent; color: inherit; cursor: pointer; }
@@ -395,18 +395,18 @@ body.te-preview-resizing, body.te-preview-resizing * { cursor: row-resize !impor
 
 /* ===== Image Lightbox ===== */
 body.te-lightbox-open { overflow: hidden; }
-.te-lightbox { position: fixed; inset: 0; z-index: 4000; display: grid; grid-template-rows: 44px minmax(0, 1fr); background: var(--image-viewer-bg); color: #fff; }
+.te-lightbox { position: fixed; inset: 0; z-index: 4000; display: grid; grid-template-rows: 44px minmax(0, 1fr); background: var(--image-viewer-bg); color: #e6e9ef; }
 .te-lightbox-topbar { display: flex; align-items: center; gap: 16px; min-width: 0; padding: 0 10px 0 14px; border-bottom: 1px solid var(--image-viewer-border); background: var(--image-viewer-bar); }
 .te-lightbox-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(255,255,255,0.86); font-family: var(--font-mono); font-size: 11px; }
 .te-lightbox-tools { display: flex; align-items: center; gap: 3px; }
 .te-lightbox-tools button { width: 32px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--image-viewer-control); cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.te-lightbox-tools button:hover, .te-lightbox-tools button:focus-visible { color: #fff; background: var(--image-viewer-hover); border-color: var(--image-viewer-border); outline: none; }
+.te-lightbox-tools button:hover, .te-lightbox-tools button:focus-visible { color: #e6e9ef; background: var(--image-viewer-hover); border-color: var(--image-viewer-border); outline: none; }
 .te-lightbox-tools button:disabled { opacity: 0.28; cursor: default; background: transparent; border-color: transparent; }
 .te-lightbox-tools .te-lightbox-scale { width: 54px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .te-lightbox-tools .te-lightbox-close { margin-left: 5px; }
 .te-lightbox-image { width: calc(100vw - 72px); height: calc(100vh - 64px); }
 .te-lightbox-nav { position: fixed; z-index: 4001; top: 50%; width: 38px; height: 56px; margin-top: -6px; border: 1px solid rgba(255,255,255,0.12); border-radius: var(--radius-control); background: rgba(18,21,27,0.7); color: rgba(255,255,255,0.8); cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.te-lightbox-nav:hover, .te-lightbox-nav:focus-visible { color: #fff; background: rgba(35,40,49,0.94); outline: 1px solid rgba(255,255,255,0.28); }
+.te-lightbox-nav:hover, .te-lightbox-nav:focus-visible { color: #e6e9ef; background: rgba(35,40,49,0.94); outline: 1px solid rgba(255,255,255,0.28); }
 .te-lightbox-prev { left: 10px; }
 .te-lightbox-next { right: 10px; }
 

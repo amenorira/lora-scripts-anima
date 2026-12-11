@@ -8,18 +8,20 @@
   /* 原生控件（select 弹出列表、滚动条等）跟随浅色界面，不随 OS 深色 */
   color-scheme: light;
 
-  --accent: #2d6bc4;
+  --accent: #2563eb;
   --accent-solid: var(--accent);
   --accent-solid-hover: var(--accent-solid);
-  --accent-hover: #2563b8;
-  --accent-soft: rgba(45, 107, 196, 0.12);
-  --accent-muted: rgba(45, 107, 196, 0.07);
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --accent-muted: rgba(37, 99, 235, 0.06);
   --danger: #dc2626;
   --danger-hover: #b91c1c;
+  --danger-solid: #dc2626;
+  --danger-solid-hover: #b91c1c;
   --danger-soft: rgba(220, 38, 38, 0.10);
-  --success: #10b981;
+  --success: #159947;
   --warning: #ea580c;
-  --info: #3b82f6;
+  --info: #2563eb;
   --chart-range: #c4660d;
   --env-component-model: #245da8;
   --env-component-encoder: #7747a8;
@@ -37,36 +39,37 @@
   --res-warn: #99500a;
   --res-danger: #b13e43;
 
-  --bg-root: #f3f4f6;
-  --bg-surface: #ffffff;
-  --bg-surface-raised: #f6f7f8;
-  --bg-sidebar: #eceef1;
+  --bg-root: #f4f6f9;
+  --bg-surface: #fcfdfe;
+  --bg-surface-raised: #f1f4f8;
+  --bg-sidebar: #eaedf2;
   --bg-preview: #f7f8fa;
-  --bg-input: #f8f9fa;
-  --bg-input-hover: #f4f6f8;
-  --bg-input-action: #eceef1;
+  --bg-input: #f5f7fa;
+  --bg-input-hover: #eef1f6;
+  --bg-input-action: #edf0f4;
   --bg-overlay: rgba(0, 0, 0, 0.22);
 
-  --text-primary: #1b1e23;
-  --text-secondary: #4f5660;
-  --text-tertiary: #68707b;
-  --text-sidebar: #30353c;
-  --text-sidebar-muted: #5f6670;
-  --text-sidebar-active: #15181c;
-  --text-preview: #1e1b18;
-  --text-preview-key: #7c5cbf;
-  --text-preview-eq: #7c5cbf;
+  --text-primary: #252a32;
+  --text-secondary: #4b5360;
+  --text-tertiary: #646d7b;
+  --text-placeholder: #788291;
+  --text-sidebar: #3b424d;
+  --text-sidebar-muted: #5a6370;
+  --text-sidebar-active: #1e232a;
+  --text-preview: #252a32;
+  --text-preview-key: #7c56cf;
+  --text-preview-eq: #7c56cf;
   --text-preview-num: #d97706;
   --text-preview-str: #059669;
-  --text-preview-comment: #6f6a63;
+  --text-preview-comment: #7b8491;
   --toml-change-flash: rgba(255, 214, 92, 0.58);
 
-  --border-default: #c9ced6;
-  --border-input: #8f96a1;
-  --border-focus: #2d6bc4;
-  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2378716c' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --scrollbar-thumb: rgba(120, 113, 108, 0.22);
-  --scrollbar-thumb-hover: rgba(120, 113, 108, 0.45);
+  --border-default: #d8dde5;
+  --border-input: #838c99;
+  --border-focus: #2563eb;
+  --select-arrow-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23646d7b' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --scrollbar-thumb: rgba(100, 109, 123, 0.24);
+  --scrollbar-thumb-hover: rgba(100, 109, 123, 0.46);
 
   --shadow-sm: none;
   --shadow-md: 0 6px 18px rgba(20, 24, 31, 0.10);
@@ -75,9 +78,9 @@
   --hover-overlay: rgba(0,0,0,0.05);
   --active-overlay: rgba(0,0,0,0.08);
   --hover-btn: rgba(0,0,0,0.06);
-  --bg-sunken: #eceef1;
-  --border-subtle: #e5e7eb;
-  --bg-canvas: #ffffff;
+  --bg-sunken: #edf0f4;
+  --border-subtle: #e0e5ed;
+  --bg-canvas: #fcfdfe;
 
   --radius-panel: 0;
   --radius-control: 2px;
@@ -90,7 +93,7 @@
   --text-muted: var(--text-tertiary);
 
   /* Section accents stay distinct without competing with the content. */
-  --section-model: #4d94ff;
+  --section-model: #3b82f6;
   --section-network: #10b981;
   --section-optimizer: #f59e0b;
   --section-training: #8b5cf6;
@@ -101,8 +104,8 @@
   --section-caption: #78716c;
   --state-changed: #d97706;
   --state-filled: #16a34a;
-  --diff-added: #16884f;
-  --diff-removed: #dc4c4c;
+  --diff-added: #159947;
+  --diff-removed: #dc2626;
 
   /* Primary actions remain outlined in the light and dark themes. */
   --btn-primary-bg: var(--accent-soft);
@@ -124,17 +127,17 @@
   --diag-prev-line: rgba(82, 92, 108, 0.66);
   --diag-full-line: #4b5563;
 
-  --log-bg: #ffffff;
-  --log-fg: #1e1e1e;
+  --log-bg: #fafbfd;
+  --log-fg: #252a32;
   --log-line-hover: #edf2f7;
-  --log-line-number: #999;
-  --log-lvl-info: #098658;
-  --log-lvl-warn: #a31515;
-  --log-lvl-error: #a31515;
-  --log-lvl-debug: #0451a5;
+  --log-line-number: #7b8491;
+  --log-lvl-info: #0e8755;
+  --log-lvl-warn: #d9620b;
+  --log-lvl-error: #dc2626;
+  --log-lvl-debug: #2563eb;
   --log-error-weight: 700;
-  --log-ts: #999;
-  --log-str: #a31515;
+  --log-ts: #7b8491;
+  --log-str: #8250df;
   --log-num: #098658;
   --log-const: #0451a5;
   --log-kw: #0451a5;
@@ -142,9 +145,12 @@
   --log-path: #267f99;
   --log-module: #0451a5;
   --log-unit: #6a737d;
-  --log-punct: #8b949e;
+  --log-punct: #767f8c;
   --log-url: #006ab1;
   --log-mark-bg: rgba(200, 150, 20, 0.25);
+  --log-repeat-fg: #075985;
+  --log-repeat-bg: #e0f2fe;
+  --log-repeat-border: #7db5d2;
 }
 
 /* ── 本主题专属组件规则 ───────────────────────────────────── */
@@ -154,8 +160,8 @@
 
 /* Keep the connected page distinct from both the rail and its hover fill. */
 [data-theme="light"] .sidebar {
-  --sidebar-shell-bg: #e2e5eb;
-  --sidebar-tab-border: #adb5c1;
+  --sidebar-shell-bg: #e4e8ef;
+  --sidebar-tab-border: #b0b8c5;
   --sidebar-tab-radius: 6px;
   --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 72%, var(--sidebar-shell-bg));
   --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 92%, var(--sidebar-shell-bg));
