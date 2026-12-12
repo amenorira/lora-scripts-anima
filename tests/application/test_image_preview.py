@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from backend.image_preview import (
     get_cached_preview_path,
+    lookup_cached_preview_path,
     open_preview_source,
 )
 
@@ -27,6 +28,60 @@ def _asymmetric_marker_image(width: int, height: int) -> Image.Image:
 
 
 class ImagePreviewTests(unittest.TestCase):
+    def test_plain_previews_reuse_pixels_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for ext in ("png", "jpg", "webp"):
+                src = root / f"plain.{ext}"
+                image = _asymmetric_marker_image(640, 400)
+                if ext != "jpg":
+                    image.putalpha(128)
+                image.save(src, icc_profile=b"test-profile")
+                for first in (True, False):
+                    with self.subTest(ext=ext, orient=first):
+                        cache = root / str(first)
+                        rendered = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=first)
+                        with patch("backend.image_preview.open_preview_source", side_effect=AssertionError("decoded again")):
+                            self.assertEqual(lookup_cached_preview_path(src, "thumb", 320, cache_dir=cache, orient=not first), rendered)
+                            self.assertEqual(get_cached_preview_path(src, "thumb", 320, cache_dir=cache, orient=not first), rendered)
+                        self.assertIsNone(lookup_cached_preview_path(src, "thumb", 128, cache_dir=cache))
+                        with Image.open(rendered) as output:
+                            self.assertEqual(output.info["icc_profile"], b"test-profile")
+                            if ext != "jpg":
+                                self.assertEqual(output.getpixel((0, 0))[3], 128)
+                src.write_bytes(b"broken")
+                self.assertIsNone(lookup_cached_preview_path(src, "thumb", cache_dir=cache))
+
+    def test_exif_and_xmp_never_reuse_transformed_pixels_for_crops(self):
+        from PIL.PngImagePlugin import PngInfo
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for ext in ("jpg", "png", "webp", "xmp.png"):
+                for orientation in (2, 6):
+                    src = root / f"{orientation}.{ext}"
+                    image = _asymmetric_marker_image(640, 400)
+                    if ext == "xmp.png":
+                        info = PngInfo()
+                        info.add_itxt("XML:com.adobe.xmp", f'tiff:Orientation="{orientation}"')
+                        image.save(src, pnginfo=info)
+                    else:
+                        exif = image.getexif()
+                        exif[274] = orientation
+                        image.save(src, exif=exif)
+                    for first in (False, True):
+                        with self.subTest(ext=ext, orientation=orientation, first=first):
+                            cache = root / str(first)
+                            path = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=first)
+                            self.assertIsNone(lookup_cached_preview_path(src, "thumb", cache_dir=cache, orient=not first))
+                            other = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=not first)
+                            raw, oriented = (other, path) if first else (path, other)
+                            with Image.open(raw) as crop, Image.open(oriented) as preview:
+                                self.assertEqual(crop.size, (320, 200))
+                                self.assertGreater(crop.getpixel((5, 5))[0], 180)
+                                self.assertEqual(preview.size, (200, 320) if orientation == 6 else (320, 200))
+                                self.assertLess(preview.getpixel((5, 5))[0], 70)
+
     def test_exif_orientations_match_full_res_transpose_including_odd_and_panoramic(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -196,7 +251,7 @@ class ImagePreviewTests(unittest.TestCase):
                 return save_orig(img, *args, **kwargs)
 
             with patch.object(Image.Image, "save", spy_save), ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(lambda _: get_cached_preview_path(source, "thumb", cache_dir=cache), range(6)))
+                results = list(pool.map(lambda i: get_cached_preview_path(source, "thumb", cache_dir=cache, orient=bool(i % 2)), range(6)))
 
             self.assertEqual(len(set(results)), 1)
             self.assertEqual(encodes, 1)

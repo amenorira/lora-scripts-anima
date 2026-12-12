@@ -29,6 +29,7 @@ _prune_running_lock = threading.Lock()
 _render_locks = tuple(threading.Lock() for _ in range(256))
 # Bound concurrent cold decode/resize/encode workers to cap memory spikes on 4K PNG/WebP.
 _decode_semaphore = threading.Semaphore(3)
+_ORIENTATION_METADATA = {"exif", "Raw profile type exif", "xmp", "XML:com.adobe.xmp"}
 
 _VARIANT_DEFAULTS = {
     "thumb": {"size": 320, "quality": 90},
@@ -184,12 +185,17 @@ def _thumbnail_target_size(src_size: tuple[int, int], max_size: int) -> tuple[in
     return max_size, y
 
 
-def _apply_preview_orientation(image: Image.Image, orient: bool) -> None:
+def _apply_preview_orientation(image: Image.Image, orient: bool) -> bool:
+    """Return whether crop and EXIF-aware views can share these pixels."""
+    # PNG metadata may follow the pixel data. Check before transpose strips
+    # orientation, and don't require raw crop previews to parse EXIF.
+    image.load()
+    shareable = image.format in {"JPEG", "PNG", "WEBP"} and _ORIENTATION_METADATA.isdisjoint(image.info)
     if orient:
         ImageOps.exif_transpose(image, in_place=True)
     else:
-        image.load()
         image.info.pop("exif", None)
+    return shareable
 
 
 def _schedule_preview_cache_prune(cache_dir: Path) -> None:
@@ -217,7 +223,7 @@ def _preview_cache_spec(
     cache_dir: Path = IMAGE_PREVIEW_CACHE_DIR,
     orient: bool = True,
     stat: os.stat_result | None = None,
-) -> tuple[Path, str, int | None, int, int]:
+) -> tuple[Path, Path, int | None, int, int]:
     defaults = _VARIANT_DEFAULTS[variant]
     target_size = defaults["size"] if size is None else max(64, min(int(size), 4096))
     quality = int(defaults["quality"])
@@ -228,10 +234,19 @@ def _preview_cache_spec(
     key_src = (
         f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}|{target_size or ''}|"
         f"q{quality}|m{method}|alpha100|{PREVIEW_RENDER_VERSION}"
-        f"{'' if orient else '|raw-v1'}"
     )
-    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore")).hexdigest()
-    return cache_dir / f"{key}.webp", key, target_size, quality, method
+    key = hashlib.sha1(key_src.encode("utf-8", errors="ignore"))
+    shared = cache_dir / f"{key.hexdigest()}.plain.webp"
+    # Retain both existing orientation-specific cache keys.
+    if not orient:
+        key.update(b"|raw-v1")
+    return shared, cache_dir / f"{key.hexdigest()}.webp", target_size, quality, method
+
+
+def _cached_render(shared: Path, target: Path) -> Path | None:
+    if shared.exists():
+        return shared
+    return target if target.exists() else None
 
 
 def lookup_cached_preview_path(
@@ -252,10 +267,10 @@ def lookup_cached_preview_path(
     variant = normalize_variant(variant)
     if variant == "original":
         return source
-    target, _, _, _, _ = _preview_cache_spec(
+    shared, target, _, _, _ = _preview_cache_spec(
         source, variant, size, cache_dir=cache_dir, orient=orient, stat=stat
     )
-    return target if target.exists() else None
+    return _cached_render(shared, target)
 
 
 def get_cached_preview_path(
@@ -275,21 +290,22 @@ def get_cached_preview_path(
     if variant == "original":
         return source
 
-    target, key, target_size, quality, method = _preview_cache_spec(
+    shared, target, target_size, quality, method = _preview_cache_spec(
         source, variant, size, cache_dir=cache_dir, orient=orient, stat=stat
     )
-    if target.exists():
-        return target
+    if cached := _cached_render(shared, target):
+        return cached
 
-    render_lock = _render_locks[int(key[:8], 16) % len(_render_locks)]
+    render_lock = _render_locks[int(shared.name[:8], 16) % len(_render_locks)]
     with render_lock:
-        if target.exists():
-            return target
+        if cached := _cached_render(shared, target):
+            return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
-        temporary = cache_dir / f".{key}.{os.getpid()}.{threading.get_ident()}.tmp"
+        temporary = cache_dir / f".{target.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
             with _decode_semaphore, open_preview_source(source) as opened:
-                if target_size is not None and opened.format in {"JPEG", "MPO"}:
+                jpeg = opened.format in {"JPEG", "MPO"}
+                if target_size is not None and jpeg:
                     exif_orient = opened.getexif().get(274) if orient else None
                     if orient and exif_orient in {5, 6, 7, 8}:
                         transposed = _thumbnail_target_size((opened.height, opened.width), target_size)
@@ -307,11 +323,10 @@ def get_cached_preview_path(
                             opened._size = resized.size
                             opened._mode = resized.mode
                             opened.readonly = 0
-                    _apply_preview_orientation(opened, orient)
-                else:
-                    _apply_preview_orientation(opened, orient)
-                    if target_size is not None:
-                        opened.thumbnail((target_size, target_size), Image.Resampling.LANCZOS)
+                if _apply_preview_orientation(opened, orient):
+                    target = shared
+                if target_size is not None and not jpeg:
+                    opened.thumbnail((target_size, target_size), Image.Resampling.LANCZOS)
                 image, lossless = _render_mode(opened)
                 save_options = {
                     "format": "WEBP",

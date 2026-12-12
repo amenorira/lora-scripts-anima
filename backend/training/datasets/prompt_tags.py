@@ -9,8 +9,10 @@ from pathlib import Path
 from backend.training.datasets.step_estimator import StepEstimateError
 
 
-@lru_cache(maxsize=4096)
-def _caption_tags(filename: str, modified_ns: int, size: int) -> tuple[str, ...] | None:
+_CAPTION_CACHE_SIZE = 4096
+
+
+def _read_caption_tags(filename: str) -> tuple[str, ...] | None:
     with Path(filename).open("rb") as handle:
         data = handle.read(512 * 1024 + 1)
     if len(data) > 512 * 1024:
@@ -24,6 +26,11 @@ def _caption_tags(filename: str, modified_ns: int, size: int) -> tuple[str, ...]
         except json.JSONDecodeError:
             pass
     return tuple(dict.fromkeys(tag.strip() for tag in text.split(",") if tag.strip()))
+
+
+@lru_cache(maxsize=_CAPTION_CACHE_SIZE)
+def _caption_tags(filename: str, revision: tuple[int, ...]) -> tuple[str, ...] | None:
+    return _read_caption_tags(filename)
 
 
 def _frequencies(counter: Counter) -> list[dict]:
@@ -62,6 +69,7 @@ def inspect_prompt_tags(config: dict) -> dict:
     combined_leading: Counter = Counter()
     subsets = []
     totals = dict(image_count=0, caption_count=0, missing_count=0, unreadable_count=0, structured_count=0)
+    cache_slots = _CAPTION_CACHE_SIZE
     for folder, images in sorted(groups, key=lambda item: str(item[0])):
         counts: Counter = Counter()
         leading: Counter = Counter()
@@ -71,7 +79,16 @@ def inspect_prompt_tags(config: dict) -> dict:
             caption = image.with_suffix(extension)
             try:
                 stat = caption.stat()
-                tags = _caption_tags(str(caption.resolve()), stat.st_mtime_ns, stat.st_size)
+                # Keep a stable prefix: scanning a longer list through the LRU
+                # would evict each entry just before its next use.
+                if cache_slots:
+                    cache_slots -= 1
+                    # stat follows links. Its file ID detects retargeting without
+                    # resolving every path, including on a warm workbench refresh.
+                    path = caption.absolute() if stat.st_ino else caption.resolve()
+                    tags = _caption_tags(str(path), (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size))
+                else:
+                    tags = _read_caption_tags(str(caption))
             except FileNotFoundError:
                 totals["missing_count"] += 1
                 continue
