@@ -18,7 +18,7 @@ from backend.tagger import captioning, api_engine
 from backend.tagger.errors import TaggerNotFoundError, TaggerRuntimeError, TaggerUserError
 from backend.tagger.interrogator import available_interrogators, split_str
 from backend.tagger.interrogators.base import Interrogator
-from backend.tagger.registry import MODEL_SPEC_BY_ID
+from backend.tagger.registry import MODEL_SPEC_BY_ID, invalidate_install_cache
 from backend.utils.file_io import atomic_write_text, read_text
 from backend.tasks import gpu_inference_lock, tm
 from backend.tagger.workspace_tasks import (
@@ -347,7 +347,6 @@ def _run_task(task: dict, paths: list[Path], options: dict, conflict: str, write
     spec = None
     prefetch_stop = threading.Event()
     producer = None
-    model_ready = False
     first_inference_done = False
     final_status = "done"
     final_error = ""
@@ -386,13 +385,15 @@ def _run_task(task: dict, paths: list[Path], options: dict, conflict: str, write
             try:
                 if decode_error:
                     raise decode_error
-                if not model_ready:
+                if not task["model_ready"]:
                     set_phase("loading_model")
                     _task_log(task, "loading", "phase", model=spec.name)
                     started = time.perf_counter()
                     _load_local_model(spec.id, options)
+                    invalidate_install_cache(spec.id)
+                    with task["lock"]:
+                        task["model_ready"] = True
                     set_phase("first_inference")
-                    model_ready = True
                     _task_log(task, "ready", model=spec.name, elapsed=f"{time.perf_counter() - started:.1f}")
                     if spec.id == "pixai-tagger-v1.0":
                         label = available_interrogators[spec.id].precision_label
@@ -570,7 +571,7 @@ def create_task(payload: dict) -> str:
         "dataset_claim": None,
     }
     if engine != "api":
-        task.update(current_result=None, results={})
+        task.update(current_result=None, results={}, model_ready=False)
     with _tasks_lock:
         if _busy_locked():
             raise TaggerRuntimeError("taggerAnotherTaskRunning", "Another Tagger task is running / 已有反推任务正在运行")

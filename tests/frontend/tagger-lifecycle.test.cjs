@@ -35,6 +35,48 @@ test('local task creation response stays attached to the initiating source mode'
   assert.equal(storage.has('anima-ai-tagger-task-id'),false);
 });
 
+test('a tracked local task updates only its own model badge and ignores stale snapshots', () => {
+  const {window} = loadFrontend('tagger/index');
+  const app = composeMixins(window.taggerMixin, {
+    taggerModels: ['a', 'b'].map(id => ({ id, family:'tagger', installed:false, status:'download_on_first_use' })),
+    taggerSelectedModel:'b', taggerSourceMode:'folder', taggerTaskId:'local',
+    _taggerTasks:{local:{status:'created',engine:'onnx'}},
+    t:key=>key, toast(){}, taggerModelPurpose:()=>'',
+  });
+  const apply = data => app.applyTaggerTaskSnapshot({model_id:'a', source_kind:'folder', ...data}, '', 'local', false);
+  const badge = () => app.taggerModelSelectConfig().groups[0].options[0].badges[0].textKey;
+  apply({status:'running', model_ready:false, snapshot_revision:2});
+  apply({status:'running', model_ready:true, snapshot_revision:1});
+  assert.equal(badge(), 'selectBadge.downloadOnUse');
+  apply({status:'running', model_ready:true, snapshot_revision:3});
+  assert.equal(badge(), 'selectBadge.downloaded');
+  assert.equal(app.taggerModels[0].status, 'ready');
+  assert.equal(app.taggerModel().installed, false);
+  app.applyTaggerTaskSnapshot({engine:'onnx', model_id:'b', status:'done', model_ready:true}, '', 'restored', false);
+  assert.equal(app.taggerModel().installed, false);
+});
+
+test('restoring an active task picks up a model loaded after the model list was read', async () => {
+  const { window } = loadFrontend('tagger/index', {
+    window: {},
+    localStorage: { getItem: () => 'task-1', setItem() {} },
+    fetch: async () => response({
+      status: 'running', engine: 'onnx', model_id: 'a', model_ready: true, source_kind: 'folder',
+    }),
+  });
+  const app = composeMixins(window.taggerMixin, {
+    currentRoute: 'tagger', taggerSelectedModel: 'b',
+    taggerModels: ['a', 'b'].map(id => ({ id, family: 'tagger', installed: false, status: 'download_on_first_use' })),
+    realtimeSubscribe() {}, refreshTaggerItems() {}, t: key => key,
+  });
+  assert.equal(await app.restoreTaggerTask('task-1'), true);
+  const options = app.taggerModelSelectConfig().groups[0].options;
+  assert.equal(options[0].badges[0].textKey, 'selectBadge.downloaded');
+  assert.equal(app.taggerModels[0].status, 'ready');
+  assert.equal(options[1].badges[0].textKey, 'selectBadge.downloadOnUse');
+  assert.equal(app.taggerSelectedModel, 'b');
+});
+
 test('a rejected local launch preserves the previous result, failures and recovery ID', async () => {
   const storage = new Map([['anima-tagger-task-id', 'old-task']]), errors = [];
   const {window} = loadFrontend('tagger/index', {

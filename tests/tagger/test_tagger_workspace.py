@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
-from backend.tagger import workspace, workspace_tasks
+from backend.tagger import registry, workspace, workspace_tasks
 from backend.tagger.errors import TaggerNotFoundError, TaggerRuntimeError, error_data
 from backend.server.routes import tagger as tagger_routes
 from backend.tasks import tm
@@ -144,9 +144,30 @@ class TaggerWorkspaceTests(unittest.TestCase):
                                                      model_id="wd-vit-large-tagger-v3", write_captions=True))
                 result = self._wait(task_id)
             self.assertEqual((result["skipped"], result["written"], result["failed"]), (2, 0, 0))
+            self.assertTrue(result["model_ready"])
             self.assertEqual(sum(line["event"] == "empty_tags" for line in result["logs"]), 2)
             self.assertFalse((root / "new.txt").exists())
             self.assertEqual((root / "old.txt").read_bytes(), original)
+
+    def test_only_loading_the_local_model_invalidates_its_cached_download_status(self):
+        model_id = "wd-vit-large-tagger-v3"
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.dict(registry._install_cache, {model_id: (time.monotonic(), False)}),
+              patch.object(workspace, "_load_local_model") as load,
+              patch.object(workspace, "_local_tags", return_value=(["tag"], {}))):
+            root = Path(temporary)
+            self._image(root / "sample.png")
+            (root / "sample.txt").write_text("existing", encoding="utf-8")
+            source = workspace.scan_source(str(root), True)
+            args = dict(source_token=source["source_token"], model_id=model_id, write_captions=True)
+            skipped = self._wait(workspace.create_task(dict(args, conflict="ignore")))
+            self.assertFalse(skipped["model_ready"])
+            self.assertIn(model_id, registry._install_cache)
+            load.assert_not_called()
+            done = self._wait(workspace.create_task(dict(args, conflict="copy")))
+            self.assertTrue(done["model_ready"])
+            self.assertNotIn(model_id, registry._install_cache)
+            load.assert_called_once()
 
     def _wait(self, task_id: str) -> dict:
         deadline = time.time() + 5

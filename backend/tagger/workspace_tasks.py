@@ -107,7 +107,8 @@ def _task_snapshot_unlocked(task: dict) -> dict:
         "caption_options": (task.get("options") or {}).get("captioning"),
         "logs": list(task["logs"]),
         "error_detail": task.get("error_detail"),
-        **({"current_result": task.get("current_result")} if task["engine"] != "api" else {}),
+        **({"current_result": task.get("current_result"), "model_ready": task.get("model_ready", False)}
+           if task["engine"] != "api" else {}),
         "updated_at": task["updated_at"],
         "snapshot_revision": task["snapshot_revision"],
     }

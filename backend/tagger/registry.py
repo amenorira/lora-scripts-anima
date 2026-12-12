@@ -92,6 +92,11 @@ MODEL_SPEC_BY_ID = {spec.id: spec for spec in MODEL_SPECS}
 _install_cache: dict[str, tuple[float, bool]] = {}
 
 
+def invalidate_install_cache(model_id: str) -> None:
+    """Drop the pre-download result when the local model has loaded."""
+    _install_cache.pop(model_id, None)
+
+
 def _model_installed(spec: TaggerModelSpec) -> bool:
     cached = _install_cache.get(spec.id)
     if cached and time.monotonic() - cached[0] < 30:
