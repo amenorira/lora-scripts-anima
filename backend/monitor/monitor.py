@@ -22,10 +22,15 @@ from backend.constants import OUTPUT_DIR
 from backend.core.realtime import realtime_hub, realtime_tasks, task_topic
 from backend.utils.file_io import is_fuse_or_network_fs
 from backend.monitor.hardware import gpu_info, system_info
-from backend.monitor.training import parse_log_progress, primary_learning_rate_tag, read_tensorboard_incremental
+from backend.monitor.training import (
+    parse_log_progress,
+    parse_sampling_update,
+    primary_learning_rate_tag,
+    read_tensorboard_incremental,
+)
+from backend.training.preview.prompt_file import count_scheduled_prompts
 from backend.monitor.artifacts import newest_previews, read_output_summary
 from backend.monitor.log_files import LiveRunLog, find_train_log_path, read_log_slice
-from backend.monitor.run_control import reported_progress
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
 from backend.tasks import tm
 
@@ -33,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 _PROGRESS_FIELDS = (
     "step", "total_steps", "percent", "loss", "lr", "metrics_step", "epoch",
-    "eta", "elapsed", "speed", "has_error", "error_msg",
+    "eta", "elapsed", "speed", "has_error", "error_msg", "sampling",
 )
 _MAX_REALTIME_LOG_CHARS = 48 * 1024
 _MAX_REALTIME_LOG_LINES = 1000
@@ -167,6 +172,7 @@ class TaskMonitor:
         self._last_artifact_check: dict[str, float] = {}
         self._last_artifact_signature: dict[str, tuple] = {}
         self._pending_artifact_signature: dict[str, tuple] = {}
+        self._sampling_meta: dict[str, dict[str, Any]] = {}
         # 控制台进度条状态
         self._console_progress = None
         self._progress_task_id = None
@@ -312,10 +318,15 @@ class TaskMonitor:
             pass
 
     def _merge_progress(self, task_id: str, updates: dict) -> dict:
-        """合并增量进度；空值不能覆盖之前已经解析到的有效字段。"""
+        """合并增量进度；空值不能覆盖之前已经解析到的有效字段（sampling 允许显式清空）。"""
         current = self._last_progress.setdefault(task_id, {})
         for key, value in updates.items():
-            if key not in _PROGRESS_FIELDS or value is None or value == "":
+            if key not in _PROGRESS_FIELDS:
+                continue
+            if key == "sampling":
+                current[key] = dict(value) if isinstance(value, dict) else None
+                continue
+            if value is None or value == "":
                 continue
             if key == "lr":
                 value = _format_learning_rate(value)
@@ -389,6 +400,61 @@ class TaskMonitor:
             if current_status == "RUNNING":
                 await self._collect_task_data(task_id)
         
+    def _advance_sampling_progress(
+        self,
+        task_id: str,
+        log_delta: dict | None,
+        ctrl_snap: dict,
+        updates: dict,
+    ) -> tuple[dict | None, bool]:
+        """Update per-task preview-sampling state from log delta and control snapshot."""
+        meta = self._sampling_meta.setdefault(task_id, {})
+        prev_sampling = self._last_progress.get(task_id, {}).get("sampling")
+        multi_process = bool(ctrl_snap.get("multi_process") or meta.get("multi_process"))
+        delta = log_delta or {}
+        previous = None if delta.get("reset") else prev_sampling
+        parsed, starts = parse_sampling_update(
+            delta.get("lines", []),
+            state={**previous, "train_step": meta["train_step"]} if previous else None,
+            multi_process=multi_process,
+        )
+        ctrl_state = ctrl_snap.get("state")
+        saved_at = ctrl_snap.get("last_sample_time")
+        saved = saved_at is not None and saved_at != meta.get("last_sample_time", saved_at)
+        # A missing status file must not erase the last observed save.
+        if ctrl_state is not None:
+            meta["last_sample_time"] = saved_at
+
+        if not parsed or ctrl_state in ("paused", "stopped", "failed", "finished", "aborted", "interrupted"):
+            return None, prev_sampling is not None
+        train_step = parsed.pop("train_step")
+        step = updates.get("step")
+        if isinstance(step, int) and step > train_step:
+            return None, prev_sampling is not None
+
+        # A save can belong to an earlier batch, even if both starts arrived in
+        # this poll. A pending manual request can already be decoding by now.
+        manual_pending = ctrl_snap.get("manual_sample_pending")
+        if saved:
+            manual_handoff = manual_pending and (starts > 1 or previous is not None)
+            if not starts or (parsed["phase"] == "decoding" and not manual_handoff):
+                return None, prev_sampling is not None
+
+        meta["train_step"] = train_step
+        if starts:
+            # A queued manual request may overlap a scheduled batch. Don't guess
+            # its size. Otherwise follow the trainer's prompt reload boundary.
+            total = None
+            if not multi_process and not manual_pending:
+                if meta.get("prompt_path"):
+                    total = count_scheduled_prompts(meta["prompt_path"], moss=meta["moss"])
+                else:
+                    total = ctrl_snap.get("prompt_total") or meta.get("prompt_total")
+            parsed["image_total"] = total
+        if parsed["image_total"] and parsed["image_index"] > parsed["image_total"]:
+            parsed["image_total"] = None
+        return parsed, parsed != prev_sampling
+
     async def _collect_task_data(self, task_id: str) -> None:
         """收集任务进度和日志增量"""
         try:
@@ -397,10 +463,21 @@ class TaskMonitor:
             run_dir_path = Path(run_dir) if run_dir else None
             if run_dir_path is not None:
                 self._active_run_dir = run_dir_path
+            task = tm.get_task(task_id)
+            control = task.control if task else None
             if run_dir_path and task_id not in self._output_names:
                 config = await asyncio.to_thread(read_run_config, run_dir_path)
-                if config:
-                    self._output_names[task_id] = config.get("output_name", "")
+                self._output_names[task_id] = config.get("output_name", "")
+                meta = self._sampling_meta.setdefault(task_id, {})
+                meta["multi_process"] = (record.get("gpu_processes") or 1) > 1
+                path = config.get("sample_prompts")
+                profile = config.get("model_train_type") or (record.get("extra") or {}).get("profile_id")
+                if path and profile == "krea2-lora":
+                    # Krea 2 prepares its prompts once at startup.
+                    meta["prompt_total"] = await asyncio.to_thread(count_scheduled_prompts, path)
+                elif path:
+                    meta["prompt_path"] = path
+                    meta["moss"] = profile == "moss-image-lora"
             output_name = self._output_names.get(task_id, "")
 
             # 增量索引只扫描追加内容，行号/进度条覆盖规则与 HTTP 分页一致。
@@ -408,12 +485,19 @@ class TaskMonitor:
                 self._read_log_delta, task_id, run_dir_path
             )
 
-            task = tm.get_task(task_id)
-            updates = reported_progress(await asyncio.to_thread(task.control.status)) if task and task.control else {}
+            ctrl_snap = await asyncio.to_thread(control.monitor_snapshot) if control else {}
+            updates = dict(ctrl_snap.get("progress") or {})
             for key in ("speed", "eta", "elapsed"):
                 updates.pop(key, None)
             if log_delta:
                 updates = await asyncio.to_thread(parse_log_progress, log_delta["lines"], updates)
+
+            next_sampling, sampling_changed = await asyncio.to_thread(
+                self._advance_sampling_progress, task_id, log_delta, ctrl_snap, updates
+            )
+            if updates or sampling_changed:
+                updates["sampling"] = next_sampling
+
             if updates:
                 previous = dict(self._last_progress.get(task_id, {}))
                 progress = self._merge_progress(task_id, updates)
@@ -614,6 +698,7 @@ class TaskMonitor:
         self._last_artifact_check.pop(task_id, None)
         self._last_artifact_signature.pop(task_id, None)
         self._pending_artifact_signature.pop(task_id, None)
+        self._sampling_meta.pop(task_id, None)
         if not self._last_progress:
             self._active_run_dir = None
         logger.debug(f"清理任务状态: {task_id}")

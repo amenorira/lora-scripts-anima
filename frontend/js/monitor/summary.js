@@ -125,6 +125,7 @@ window.monitorSummaryMixin = {
       progress.style.width = percent + '%';
       progress.parentElement.setAttribute('aria-valuenow', String(percent));
     }
+    this._patchSummarySampling(root, d, liveControl, running, paused, isHistory, t);
     const live = running && !paused;
     this._patchSummaryLossProfile(root, lossSeries || avgLossSeries, latestAvgLoss?.value ?? null, live, t, animate);
     this._patchSummaryLrProfile(root, lrSeries, total, live, t);
@@ -207,10 +208,21 @@ window.monitorSummaryMixin = {
       html += '</section>';
       return html;
     }
-    html += '<div class="m-summary-progress"><div class="m-summary-progress-top"><span>' + this.esc(t('overallProgress')) + '</span><div class="m-summary-progress-figures"><strong data-summary-field="step"></strong><b data-summary-field="percent"></b></div></div>';
+    html += '<div class="m-summary-progress"><div class="m-summary-progress-top"><div class="m-summary-progress-label-row"><span>' + this.esc(t('overallProgress')) + '</span>';
+    if (!isHistory) {
+      html += '<span class="m-sampling-inline" data-sampling-inline hidden role="status" aria-live="polite">'
+        + '<span class="m-sampling-inline-icon" aria-hidden="true"><svg class="m-sampling-ring" data-sampling-ring viewBox="0 0 16 16">'
+        + '<circle class="m-sampling-ring-track" cx="8" cy="8" r="5.6"/>'
+        + '<circle class="m-sampling-ring-arc" data-sampling-ring-arc cx="8" cy="8" r="5.6"/>'
+        + '</svg></span>'
+        + '<span class="m-sampling-inline-text" data-sampling-text></span>'
+        + '<span class="m-sampling-inline-num" data-sampling-num hidden></span>'
+        + '</span>';
+    }
+    html += '</div><div class="m-summary-progress-figures"><strong data-summary-field="step"></strong><b data-summary-field="percent"></b></div></div>';
     html += '<div class="m-overview-progress" role="progressbar" aria-label="' + this.esc(t('overallProgress')) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-overview-progress></i></div>';
     html += '<div class="m-summary-progress-bottom"><span data-summary-field="epoch"></span>';
-    if (!isHistory) html += `<span role="status" x-text="controlTask === liveTaskId && controlState?.command?.status === 'pending' && ['save','save_state','sample'].includes(controlState.command.action) ? t(controlState.command.action === 'sample' && controlState.command.phase === 'encoding' ? 'control.encodingPending' : 'control.' + controlState.command.action + 'Pending') : (controlState?.state === 'paused' && controlState.replica ? t('control.replica') : '')"></span>`;
+    if (!isHistory) html += `<span role="status" x-text="controlTask === liveTaskId && controlState?.command?.status === 'pending' && ['save','save_state'].includes(controlState.command.action) ? t('control.' + controlState.command.action + 'Pending') : (controlState?.state === 'paused' && controlState.replica ? t('control.replica') : '')"></span>`;
     html += '</div></div>';
     html += '<div class="m-live-metrics">';
     html += this._summaryTileHtml('loss', t('currentLoss'), t('recentLoss'), t('lossPulseHint'));
@@ -261,6 +273,82 @@ window.monitorSummaryMixin = {
       state = { COMPLETED: 'FINISHED', FINISHED: 'FINISHED', ERROR: 'FAILED', TIMEOUT: 'FAILED', FAILED: 'FAILED', TERMINATED: 'TERMINATED', STOPPED: 'STOPPED' }[status] || 'UNKNOWN';
     }
     return { state, running: state === 'RUNNING', completed: state === 'FINISHED', terminal: isHistory || ['FINISHED', 'FAILED', 'TERMINATED', 'STOPPED'].includes(state) };
+  },
+
+  _resolveSummarySamplingState(d, liveControl, running, paused, isHistory) {
+    if (isHistory || !running || paused) return null;
+    if (d?.sampling && d.sampling.phase) return d.sampling;
+    const cmd = liveControl?.command;
+    if (cmd && cmd.status === 'pending' && cmd.action === 'sample') {
+      return {
+        phase: cmd.phase === 'encoding' ? 'encoding' : 'queued',
+        image_index: 0,
+        image_total: null,
+        step: 0,
+        total_steps: 0,
+      };
+    }
+    return null;
+  },
+
+  _patchSummarySampling(root, d, liveControl, running, paused, isHistory, t) {
+    const inline = root.querySelector('[data-sampling-inline]');
+    if (!inline) return;
+    const sampling = this._resolveSummarySamplingState(d, liveControl, running, paused, isHistory);
+    if (!sampling) {
+      if (!inline.hidden) inline.hidden = true;
+      return;
+    }
+    if (inline.hidden) inline.hidden = false;
+
+    const phase = String(sampling.phase || 'sampling');
+    const imageIndex = Number(sampling.image_index) || 0;
+    const imageTotal = Number(sampling.image_total) || 0;
+    const step = Number(sampling.step) || 0;
+    const totalSteps = Number(sampling.total_steps) || 0;
+    const multi = imageTotal > 1 && imageIndex > 0;
+    const hasSteps = phase === 'sampling' && totalSteps > 0;
+    const indeterminate = !hasSteps;
+
+    let label = '';
+    if (phase === 'encoding') {
+      label = t('samplingEncoding');
+    } else if (phase === 'queued') {
+      label = t('samplingQueued');
+    } else if (phase === 'decoding') {
+      label = multi
+        ? t('samplingDecodingCount').replace('{i}', imageIndex).replace('{n}', imageTotal)
+        : t('samplingDecoding');
+    } else {
+      label = multi
+        ? t('samplingRunningCount').replace('{i}', imageIndex).replace('{n}', imageTotal)
+        : t('samplingRunning');
+    }
+
+    const numText = hasSteps
+      ? t('samplingSteps').replace('{step}', step).replace('{total}', totalSteps)
+      : '';
+
+    const textEl = inline.querySelector('[data-sampling-text]');
+    if (textEl && textEl.textContent !== label) textEl.textContent = label;
+    const numEl = inline.querySelector('[data-sampling-num]');
+    if (numEl) {
+      numEl.hidden = !numText;
+      if (numText && numEl.textContent !== numText) numEl.textContent = numText;
+    }
+
+    // 原地更新圆环属性，不重建 SVG DOM 以保持过渡和旋转连贯。
+    const ring = inline.querySelector('[data-sampling-ring]');
+    const arc = inline.querySelector('[data-sampling-ring-arc]');
+    if (ring && arc) {
+      ring.classList.toggle('is-spin', indeterminate);
+      const circ = 2 * Math.PI * 5.6;
+      const dasharray = indeterminate ? '12 24' : circ.toFixed(2);
+      const pct = totalSteps > 0 ? Math.max(0, Math.min(100, step * 100 / totalSteps)) : 0;
+      const dashoffset = indeterminate ? '0' : (circ * (1 - pct / 100)).toFixed(2);
+      if (arc.getAttribute('stroke-dasharray') !== dasharray) arc.setAttribute('stroke-dasharray', dasharray);
+      if (arc.getAttribute('stroke-dashoffset') !== dashoffset) arc.setAttribute('stroke-dashoffset', dashoffset);
+    }
   },
 
   _summaryTileHtml(key, label, meta, scaleHint = '') {

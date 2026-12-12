@@ -77,6 +77,7 @@ async def build_live_monitor_snapshot(
         "state": "IDLE", "state_label": "Idle / 空闲",
         "step": 0, "total_steps": 0, "percent": 0, "loss": None, "lr": None,
         "epoch": None, "eta": None, "speed": None, "has_error": False, "error_msg": None,
+        "sampling": None,
         "run_dir": record["run_dir"] if record else "",
         "gpu_processes": record.get("gpu_processes") if record else None,
         "output_dir": record["run_dir"] if record else "",
@@ -106,4 +107,6 @@ async def build_live_monitor_snapshot(
     result["train_params"] = extract_train_params(train_config, result["training_profile"])
     if log_progress is not None:
         result.update(log_progress)
+    if active_status == "RUNNING":
+        result["sampling"] = task_monitor.latest_progress(active_task_id).get("sampling")
     return result

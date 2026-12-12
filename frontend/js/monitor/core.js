@@ -394,6 +394,7 @@ window.monitorCoreMixin = {
       next.log_lines = [];
       next.previews = [];
       next.train_params = [];
+      next.sampling = null;
     }
 
     // HTTP detail must not overwrite lifecycle state owned by the task poll.
@@ -409,6 +410,9 @@ window.monitorCoreMixin = {
     if (sameTask && (liveStep > snapshotStep || (progressChanged && liveStep === snapshotStep))) {
       for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed']) {
         if (current[key] != null && current[key] !== '') next[key] = current[key];
+      }
+      if (Object.prototype.hasOwnProperty.call(current, 'sampling')) {
+        next.sampling = current.sampling ?? null;
       }
     }
     if (sameTask && current.has_error) {
@@ -541,6 +545,16 @@ window.monitorCoreMixin = {
     }, 800);
   },
 
+  _sameSamplingProgress(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.phase === b.phase
+      && a.image_index === b.image_index
+      && a.image_total === b.image_total
+      && a.step === b.step
+      && a.total_steps === b.total_steps;
+  },
+
   handleRealtimeTaskProgress(data) {
     if (!data || !data.data) return;
     const progress = data.data;
@@ -556,6 +570,13 @@ window.monitorCoreMixin = {
           this.monitorData[key] = progress[key];
         }
       });
+      if (Object.prototype.hasOwnProperty.call(progress, 'sampling')) {
+        const nextSampling = progress.sampling && typeof progress.sampling === 'object' ? progress.sampling : null;
+        if (!this._sameSamplingProgress(this.monitorData.sampling || null, nextSampling)) {
+          this.monitorData.sampling = nextSampling;
+          changed = true;
+        }
+      }
       if (changed) this._monitorProgressVersion++;
       this._observeMonitorClock(this.monitorData);
     }

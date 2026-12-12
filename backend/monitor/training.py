@@ -413,8 +413,9 @@ def read_tensorboard_incremental(run_dir: str | None = None) -> dict[str, list[d
 
 # ── 训练日志解析正则（模块级预编译，避免每次调用重复匹配） ──
 _RE_PROGRESS = re.compile(
-    r"steps:\s*(?P<pct>\d{1,3})%\|.*?\|\s*(?P<step>\d+)\s*/\s*(?P<total>\d+)"
-    r"(?:\s*\[(?P<elapsed>[^<,\]]+)(?:<(?P<eta>[^,\]]+))?[^\]]*\])?"
+    r"^\s*steps:\s*(?P<pct>\d{1,3})%\|.*?\|\s*(?P<step>\d+)\s*/\s*(?P<total>\d+)"
+    r"(?:\s*\[(?P<elapsed>[^<,\]]+)(?:<(?P<eta>[^,\]]+))?[^\]]*\])?",
+    re.MULTILINE | re.IGNORECASE,
 )
 _RE_LOSS_CURRENT = re.compile(r"loss/current\s*[=:]\s*([0-9.eE+-]+)")
 _RE_LOSS_AVERAGE = re.compile(r"loss/average\s*[=:]\s*([0-9.eE+-]+)")
@@ -429,6 +430,100 @@ _RE_ERROR_CUDA = re.compile(r"cuda out of memory", re.IGNORECASE)
 _RE_ERROR_EXEC = re.compile(r"error executing job", re.IGNORECASE)
 _RE_ERROR_EXIT = re.compile(r"exited with code [1-9]", re.IGNORECASE)
 _RE_ERROR_FAIL = re.compile(r"failed to (?:load|initialize|open|import|download|start|create)", re.IGNORECASE)
+
+# ── 采样预览进度解析正则 ──
+_RE_SAMPLE_START = re.compile(
+    r"generating sample images at step(?:\s*/[^:]*)?(?:\s*:|\s+)\s*(\d+)",
+    re.IGNORECASE,
+)
+_RE_SAMPLE_PROMPT = re.compile(r"(?:^|\s)prompt:\s+", re.IGNORECASE)
+_RE_SAMPLE_NEG_PROMPT = re.compile(r"negative[_ ]prompt:\s+", re.IGNORECASE)
+_RE_SAMPLE_SOLVER_DONE = re.compile(r"Preview finished\s*/\s*预览采样完成", re.IGNORECASE)
+_RE_SAMPLE_BAR = re.compile(
+    r"^\s*(?P<label>[^|]*?)(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<cur>\d+)\s*/\s*(?P<tot>\d+)(?:\s*\[|$)"
+)
+_RE_NON_SAMPLE_BAR_LABEL = re.compile(
+    r"(?:^\s*steps\s*:|(?:^|\b)(?:loading\b|read caption|get image size|sampling timesteps|generating captions|caching|downloading|fetching))",
+    re.IGNORECASE,
+)
+_RE_SAMPLE_EXIT = re.compile(
+    r"(?:no prompt file|training finished|saving checkpoint:|saving model:|model saved|epoch is incremented|^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    re.IGNORECASE,
+)
+
+
+def parse_sampling_update(
+    lines: list[str],
+    *,
+    state: dict | None = None,
+    multi_process: bool = False,
+) -> tuple[dict | None, int]:
+    """Advance sampling state and count batch starts, including back-to-back batches."""
+    current = state.copy() if state else None
+    starts = 0
+
+    for raw_line in lines:
+        line = str(raw_line or "")
+        if not line.strip():
+            continue
+
+        start_match = _RE_SAMPLE_START.search(line)
+        if start_match:
+            starts += 1
+            current = {
+                "phase": "sampling",
+                "image_index": 0,
+                "step": 0,
+                "total_steps": 0,
+                "train_step": int(start_match.group(1)),
+            }
+            continue
+
+        if current is None:
+            continue
+
+        if _RE_SAMPLE_EXIT.search(line):
+            current = None
+            continue
+
+        train_match = _RE_PROGRESS.match(line)
+        if train_match:
+            train_step = int(train_match.group("step"))
+            started_at = current.get("train_step")
+            if started_at is None or train_step > started_at or current["image_index"] > 0 or current["total_steps"] > 0:
+                current = None
+            continue
+
+        if _RE_SAMPLE_SOLVER_DONE.search(line):
+            current["phase"] = "decoding"
+            if current["total_steps"] > 0:
+                current["step"] = current["total_steps"]
+            continue
+
+        if _RE_SAMPLE_PROMPT.search(line) and not _RE_SAMPLE_NEG_PROMPT.search(line):
+            if not multi_process:
+                current["image_index"] += 1
+            current["phase"] = "sampling"
+            current["step"] = 0
+            current["total_steps"] = 0
+            continue
+
+        bar_match = _RE_SAMPLE_BAR.match(line)
+        if bar_match:
+            label = (bar_match.group("label") or "").strip()
+            if label and _RE_NON_SAMPLE_BAR_LABEL.search(label):
+                continue
+            cur = int(bar_match.group("cur"))
+            tot = int(bar_match.group("tot"))
+            if tot > 0:
+                if not multi_process and current["image_index"] == 0:
+                    current["image_index"] = 1
+                step = max(0, min(cur, tot))
+                current["step"] = step
+                current["total_steps"] = tot
+                current["phase"] = "decoding" if step >= tot else "sampling"
+
+    return current, starts
 
 
 def parse_log_progress(lines: list[str], native: dict | None = None) -> dict:

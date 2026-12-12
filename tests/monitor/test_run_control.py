@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.monitor.run_control import ControlRequest, TrainingControl, read_object, saved_training_state
+from backend.monitor.run_control import ControlRequest, TrainingControl, read_object, reported_progress, saved_training_state
 from backend.monitor.sample_loss import _apply_sample_events
 
 
@@ -408,12 +408,20 @@ class TrainingControlTests(unittest.TestCase):
 
         async def scenario():
             instance = monitor.TaskMonitor()
-            fake_task = MagicMock()
-            fake_task.control.status.return_value = {
+            status_payload = {
                 "schema_version": 1,
                 "progress": {"global_step": 66, "max_train_steps": 800},
                 "loss": {"current": 0.04518099129199982},
                 "speed": {"sec_per_step": 1.44, "eta_sec": 1649, "elapsed_sec": 180},
+            }
+            fake_task = MagicMock()
+            fake_task.control.monitor_snapshot.side_effect = lambda: {
+                "progress": reported_progress(status_payload),
+                "state": "running",
+                "prompt_total": None,
+                "multi_process": False,
+                "last_sample_time": None,
+                "manual_sample_pending": False,
             }
             deltas = iter([
                 {"lines": [lines[1]], "offset": 0, "total": 1, "reset": False, "truncated": False},
@@ -432,8 +440,8 @@ class TrainingControlTests(unittest.TestCase):
                   patch.object(instance, "_update_console_progress"),
                   patch.object(monitor.realtime_hub, "publish", side_effect=record_publish)):
                 await instance._collect_task_data("task-1")
-                fake_task.control.status.return_value["progress"]["global_step"] = 67
-                fake_task.control.status.return_value["speed"]["sec_per_step"] = 1.42
+                status_payload["progress"]["global_step"] = 67
+                status_payload["speed"]["sec_per_step"] = 1.42
                 await instance._collect_task_data("task-1")
 
         asyncio.run(scenario())

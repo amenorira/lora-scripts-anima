@@ -114,7 +114,7 @@ window.monitorMetricsMixin = {
   _parseMonitorPerfLogs(lines = [], offset = 0) {
     const samples = [];
     for (const [i, line] of (lines || []).entries()) {
-      const match = /\bsteps:\s*\d{1,3}%\|[^|]*\|\s*(\d+)\s*\/\s*\d+\s*\[[^\]]*?,\s*(\d+(?:\.\d+)?)\s*(s\/it|it\/s)\b/i.exec(line);
+      const match = /^\s*steps:\s*\d{1,3}%\|[^|]*\|\s*(\d+)\s*\/\s*\d+\s*\[[^\]]*?,\s*(\d+(?:\.\d+)?)\s*(s\/it|it\/s)\b/i.exec(line);
       if (!match || Number(match[1]) <= 0) continue;
       const [, step, amount, unit] = match;
       const rate = Number(amount);

@@ -91,6 +91,7 @@ class TrainingControl:
         self.multi_process = multi_process
         self.lock = threading.Lock()
         self.manifest = {}
+        self._preset_total = None
         self.name = ""
         self.action = ""
         self.command_run_id = ""
@@ -104,6 +105,11 @@ class TrainingControl:
     def _load_manifest(self):
         if not self.manifest:
             self.manifest = read_object(self.root / "manifest.json")
+            # Presets are fixed at launch. Only used if the live prompt path is unavailable.
+            self._preset_total = sum(
+                not isinstance(item, dict) or item.get("sample_steps") != 0
+                for item in self.manifest.get("preview_prompts") or []
+            ) or None
         return self.manifest
 
     def _events_from(self, offset):
@@ -183,8 +189,8 @@ class TrainingControl:
             pass
         return False
 
-    def _view(self, *, prompts=False):
-        status = self.status()
+    def _view(self, *, prompts=False, status=None):
+        status = self.status() if status is None else status
         manifest = self._load_manifest() if status else self.manifest
         args = manifest.get("args", {})
         state = status.get("state")
@@ -237,6 +243,22 @@ class TrainingControl:
                 result["prompts"] = browser_json(result["prompts"])
                 result["preview_defaults"] = browser_json(result["preview_defaults"])
             return result
+
+    def monitor_snapshot(self) -> dict:
+        """Read status.json once and return progress plus lightweight sampling metadata."""
+        with self.lock:
+            status = self.status()
+            view = self._view(status=status)
+            cmd = view["command"] or {}
+            last_sample = status.get("last_sample") or {}
+            return {
+                "progress": view["progress"],
+                "state": view["state"],
+                "prompt_total": self._preset_total,
+                "multi_process": self.multi_process or self.manifest.get("training", {}).get("num_processes", 1) != 1,
+                "last_sample_time": last_sample.get("time") if isinstance(last_sample, dict) else None,
+                "manual_sample_pending": cmd.get("action") == "sample" and cmd.get("status") == "pending",
+            }
 
     def submit(self, request, environ):
         with self.lock:
