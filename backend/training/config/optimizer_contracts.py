@@ -246,6 +246,13 @@ for _key in ("betas", "weight_decay"):
     OPTIMIZER_ARGUMENT_DEFAULTS[_key]["schedulefree.RAdamScheduleFree"] = OPTIMIZER_ARGUMENT_DEFAULTS[_key][RADAM_SCHEDULEFREE_OPTIMIZER_TYPE]
 
 
+def is_bitsandbytes_8bit_optimizer(value: object) -> bool:
+    name = str(value or "").strip().lower()
+    return name.startswith("bitsandbytes.") or name.rsplit(".", 1)[-1] in {
+        "adamw8bit", "pagedadamw8bit", "lion8bit", "pagedlion8bit",
+    }
+
+
 def is_empty_optimizer_value(value: Any) -> bool:
     if value is None:
         return True

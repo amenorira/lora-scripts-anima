@@ -3,11 +3,12 @@ const assert = require('node:assert/strict');
 const {loadFrontend, loadGlobalFrontend, composeMixins, response, deferred} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/logs', 'monitor/core', 'monitor/render']);
+loadGlobalFrontend(['shared/utils', 'monitor/logs', 'monitor/core', 'monitor/render', 'training/config-io']);
 window.loadTrainingFields = async () => {};
 
 function app(overrides = {}) {
-  return Object.assign(composeMixins(window.utilsMixin, window.monitorCoreMixin, window.monitorRenderMixin), {
+  return Object.assign(composeMixins(window.utilsMixin, window.monitorCoreMixin, window.monitorRenderMixin, window.trainingConfigIoMixin), {
+    loadSystemCapabilities: async () => ({backend: 'cuda', capabilities: {}}),
     historyItems: [], t: key => key, tMonitor: key => key,
     toast() {}, startProgress() {}, finishProgress() {}, renderHistory() {}, navigate() {},
   }, overrides);

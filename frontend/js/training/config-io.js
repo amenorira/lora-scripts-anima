@@ -36,6 +36,25 @@ window.trainingConfigIoMixin = {
     document.getElementById('configFileInput').click();
   },
 
+  // Check the original draft up to commit. A cross-profile commit replaces it
+  // deliberately, so the next-tick check tracks the new form instead.
+  _beginConfigImport() {
+    const seq = ++this._configImportRequestSeq;
+    const route = this.currentRoute, routeSeq = this._routeTransitionSeq;
+    const form = this.form, type = form?.model_train_type, session = this._trainingSessionRoute;
+    const isLatest = () => seq === this._configImportRequestSeq;
+    const isCurrent = () => isLatest() && route === this.currentRoute && routeSeq === this._routeTransitionSeq;
+    const sourceIsCurrent = () => isCurrent() && this.form === form
+      && form?.model_train_type === type && this._trainingSessionRoute === session;
+    const ready = async () => {
+      const caps = await this.loadSystemCapabilities();
+      if (!sourceIsCurrent()) return false;
+      if (!caps) this.toast(this.t('common.importCapabilitiesFailed'), 'error');
+      return !!caps;
+    };
+    return { isLatest, isCurrent, sourceIsCurrent, ready };
+  },
+
   _sanitizeImportedCapabilities(imported, defaults, trainType) {
     const adjustments = [];
     const caps = this.systemCapabilities;
@@ -47,16 +66,9 @@ window.trainingConfigIoMixin = {
       adjustments.push({ key, from: prevValue, to: nextValue });
     };
 
-    const xformersState = this._envComponentState?.('xformers');
-    const xformersUnsupported = (xformersState && !xformersState.installed && !xformersState.canInstall)
-      || backend === 'rocm'
-      || caps?.capabilities?.xformers?.supported === false;
-    const flashState = this._envComponentState?.('flash_attn');
-    const flashUnsupported = (flashState && !flashState.installed && !flashState.canInstall)
-      || backend === 'rocm'
-      || caps?.capabilities?.flash_attn?.supported === false;
-    const tritonState = this._envComponentState?.('triton');
-    const tritonUnsupported = Boolean(tritonState && !tritonState.installed && !tritonState.canInstall);
+    const xformersUnsupported = this._envComponentState?.('xformers')?.blocked;
+    const flashUnsupported = this._envComponentState?.('flash_attn')?.blocked;
+    const tritonUnsupported = this._envComponentState?.('triton')?.blocked;
     const bnbUnavailable = caps?.capabilities?.bitsandbytes_8bit?.available === false;
 
     if (trainType === 'sdxl-lora' && imported.xformers === true && xformersUnsupported) {
@@ -74,13 +86,8 @@ window.trainingConfigIoMixin = {
       if (imported.krea_attention_backend === 'flash_attn' && flashUnsupported) record('krea_attention_backend', 'sdpa');
       else if (imported.krea_attention_backend === 'xformers' && xformersUnsupported) record('krea_attention_backend', 'sdpa');
     }
-    const compileBackend = String(imported.compile_backend || 'inductor').trim().toLowerCase();
-    if (imported.compile === true && compileBackend === 'inductor' && tritonUnsupported) {
-      record('compile', false);
-    }
-    const dynamoBackend = String(imported.dynamo_backend || 'inductor').trim().toLowerCase();
-    if (imported.torch_compile === true && dynamoBackend === 'inductor' && tritonUnsupported) {
-      record('torch_compile', false);
+    for (const key of ['compile', 'torch_compile']) {
+      if (tritonUnsupported && imported[key] === true && this._compileUsesInductor(key, imported)) record(key, false);
     }
     if (imported.convrot_int8_bwd === 'int8' && tritonUnsupported) {
       record('convrot_int8_bwd', 'bf16');
@@ -89,7 +96,7 @@ window.trainingConfigIoMixin = {
         && this._isBitsandbytes8bitOptimizer?.(imported.optimizer_type)) {
       record('optimizer_type', defaults.optimizer_type || 'AdamW');
     }
-    if (backend === 'rocm' && imported.lycoris_kernel_backend === 'tilelang') {
+    if (this._lycorisKernelBlocked?.(imported.lycoris_kernel_backend)) {
       record('lycoris_kernel_backend', defaults.lycoris_kernel_backend || 'auto');
     }
     if ((backend === 'rocm' || backend === 'cpu') && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType)) {
@@ -105,23 +112,16 @@ window.trainingConfigIoMixin = {
   },
 
   _applyImportedFlatConfig(parsed, isCurrent, options = {}) {
-    const fileImport = typeof isCurrent === 'function';
-    // History reuse also replaces the form, so it supersedes pending file imports.
-    if (!isCurrent) {
-      this._configImportRequestSeq++;
-      isCurrent = () => true;
-    }
+    if (!isCurrent) isCurrent = this._beginConfigImport().isLatest;
     let targetForm = this.form;
-    const route = this.currentRoute, routeSeq = this._routeTransitionSeq;
-    const canApply = () => !fileImport || (isCurrent() && this.form === targetForm
-      && this.currentRoute === route && this._routeTransitionSeq === routeSeq);
+    const canApply = () => isCurrent() && this.form === targetForm;
     if (!canApply()) return Promise.resolve(false);
     parsed = this._normalizeLegacyLoraMuonForm
       ? this._normalizeLegacyLoraMuonForm(parsed)
       : parsed;
     const targetRoute = this.currentRoute?.startsWith('train-') ? this.currentRoute : 'train-basic';
     const validTypes = new Set((this.trainTypes || []).map(item => item.v));
-    let currentType = String(this.form && this.form.model_train_type || 'anima-lora');
+    const currentType = String(this.form && this.form.model_train_type || 'anima-lora');
     const importedType = String(parsed.model_train_type || currentType);
     if (!validTypes.has(importedType)) throw new Error(this.t('common.unsupportedTrainingType').replace('{type}', () => importedType));
     if (Object.hasOwn(parsed, 'preview_loras') && this._normalizePreviewLoras) {
@@ -140,13 +140,8 @@ window.trainingConfigIoMixin = {
         }
       });
     });
-    // A history import may precede the first training-page mount.
-    if (!fileImport && this.currentRoute && !this.currentRoute.startsWith('train-')) {
-      this._ensureTrainingSession?.(targetRoute);
-      currentType = String(this.form && this.form.model_train_type || 'anima-lora');
-    }
     const applyValues = () => {
-      if (!canApply() || (fileImport && this.form.model_train_type !== importedType)) return false;
+      if (!canApply() || (this.form.model_train_type || 'anima-lora') !== importedType) return false;
       const defaults = this._buildFormDefaults(importedType);
       const validKeys = new Set(['model_train_type']);
       window.getVisibleSections(importedType).forEach(section => {
@@ -211,13 +206,9 @@ window.trainingConfigIoMixin = {
   handleConfigFileImport(event) {
     const file = event.target.files[0];
     if (!file) return;
-    const requestSeq = ++this._configImportRequestSeq;
-    const form = this.form, route = this.currentRoute, routeSeq = this._routeTransitionSeq;
+    const { isCurrent, sourceIsCurrent, ready } = this._beginConfigImport();
+    const form = this.form;
     const modelTrainType = this.form?.model_train_type || 'anima-lora';
-    const isCurrent = () => requestSeq === this._configImportRequestSeq
-      && this.currentRoute === route && this._routeTransitionSeq === routeSeq;
-    const sourceIsCurrent = () => isCurrent() && this.form === form
-      && (this.form?.model_train_type || 'anima-lora') === modelTrainType;
     const reader = new FileReader();
     reader.onload = async (e) => {
       if (!sourceIsCurrent()) return;
@@ -235,6 +226,7 @@ window.trainingConfigIoMixin = {
         }
         const parsed = d.data.data || {};
         if (Object.keys(parsed).length === 0) throw new Error(this.t('common.invalidToml'));
+        if (!await ready() || !sourceIsCurrent()) return;
         let applying;
         try { applying = this._applyImportedFlatConfig(parsed, isCurrent); }
         finally { importForm = this.form; importProfile = this.form?.model_train_type; }

@@ -418,6 +418,7 @@ window.trainingFieldRelations = {
       return;
     }
     if (key === 'model_train_type' && !this._switchInProgress) {
+      this._configImportRequestSeq++;
       this._scheduleTrainTypeSwitch(value);
       return;
     }
@@ -516,10 +517,9 @@ window.trainingFieldRelations = {
     }
     if ((key === 'compile' || key === 'torch_compile') && value === true) {
       const st = this._envComponentState?.('triton');
-      if (st && !st.installed && !st.canInstall) {
+      if (st?.blocked && this._compileUsesInductor(key)) {
         const backendKey = key === 'torch_compile' ? 'dynamo_backend' : 'compile_backend';
-        if (Object.prototype.hasOwnProperty.call(this.form, backendKey)
-            && String(this.form[backendKey] || 'inductor').trim().toLowerCase() === 'inductor') {
+        if (Object.hasOwn(this.form, backendKey)) {
           this.form[backendKey] = 'eager';
           this._setFieldSource?.(backendKey, 'auto');
         }

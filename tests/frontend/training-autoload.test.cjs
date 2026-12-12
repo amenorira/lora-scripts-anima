@@ -34,6 +34,7 @@ function application(entries, autoLoadHistory) {
   const app = composeMixins(context.window.trainingCoreMixin, context.window.datasetRepeatMixin,
     context.window.trainingConfigIoMixin, context.window.monitorHistoryRenderMixin, {
     currentRoute: route, locale: 'en-US', autoLoadHistory,
+    systemCapabilities: {backend: 'cuda', capabilities: {}},
     _resumeTrainForm: () => false,
     _invalidateTrainingPickers() {}, _disposeKreaDitFormatWatcher() {},
     _cancelScheduledTrainTypeSwitch() {}, _cancelProfileFieldWatcherSetup() {},
@@ -116,6 +117,31 @@ test('history reuse before the first training visit is applied, and undo restore
   assert.deepEqual(Object.fromEntries(h.storage), entries);
   h.app.suspendTrainForm(route);
   assert.deepEqual(Object.fromEntries(h.storage), entries);
+});
+
+test('leaving during a cross-profile history commit preserves the copy and undo without redirecting', async () => {
+  const {app, storage} = application({}, true);
+  const ticks = [];
+  app.currentRoute = 'history';
+  app._routeTransitionSeq = 1;
+  app.$nextTick = callback => ticks.push(callback);
+  const pending = app.reuseConfig('run', {reuse_params: {model_train_type: 'sdxl-lora', learning_rate: 'copied'}});
+  await new Promise(setImmediate);
+  assert.equal(app._historyReuseApplying, true);
+  assert.equal(app.form.model_train_type, 'sdxl-lora');
+  app.cancelHistoryInteractions();
+  app._routeTransitionSeq++;
+  app.currentRoute = 'environment';
+  while (ticks.length) ticks.shift()();
+  await pending;
+  assert.equal(app.currentRoute, 'environment');
+  assert.equal(app.form.learning_rate, 'copied');
+  assert.equal(JSON.parse(storage.get(activeKey)).learning_rate, 'copied');
+  assert.equal(app._historyReuseUndo.form.model_train_type, 'anima-lora');
+  app.$nextTick = callback => callback();
+  await app.undoHistoryReuse();
+  assert.equal(app.form.model_train_type, 'anima-lora');
+  assert.equal(app.form.learning_rate, 'default-rate');
 });
 
 test('history undo keeps renamed offsets when startup restore is enabled', async () => {

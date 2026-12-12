@@ -5,7 +5,9 @@ import os
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
 from backend.training.config.storage_paths import resolve_training_path
-from backend.training.execution.preparation import training_error as _training_error
+from backend.training.execution.preparation import (
+    compile_capability_error, optimizer_capability_error, training_error as _training_error, triton_available,
+)
 from backend.training.datasets.sd_dataset_config import (
     SUBSET_TIMESTEP_OFFSETS_KEY, normalize_subset_timestep_offsets, parse_dreambooth_folder,
 )
@@ -13,23 +15,6 @@ from backend.training.datasets.step_estimator import StepEstimateError, _registe
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
 from backend.utils import train_utils
 from backend.utils.accelerator import get_accelerator_capabilities
-
-_BNB_8BIT_OPTIMIZERS = frozenset({
-    "adamw8bit",
-    "pagedadamw8bit",
-    "lion8bit",
-    "pagedlion8bit",
-})
-
-
-def _is_bitsandbytes_8bit_optimizer(optimizer_type: object) -> bool:
-    norm = str(optimizer_type or "").strip().lower()
-    if not norm:
-        return False
-    if norm in _BNB_8BIT_OPTIMIZERS or norm.startswith("bitsandbytes."):
-        return True
-    tail = norm.rsplit(".", 1)[-1]
-    return tail in _BNB_8BIT_OPTIMIZERS
 
 
 @dataclass
@@ -64,7 +49,6 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     _ui_config = dict(config)
     accel_caps = get_accelerator_capabilities()
     backend = accel_caps.get("backend", "cpu")
-    backend_label = accel_caps.get("backend_label") or backend
     caps_map = accel_caps.get("capabilities") or {}
 
     if len(gpu_ids or []) > 1 and backend == "rocm" and not caps_map.get("multi_gpu", True):
@@ -76,49 +60,9 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
             code="multiGpuUnsupported",
         )
 
-    if _is_bitsandbytes_8bit_optimizer(config.get("optimizer_type")):
-        bnb_cap = caps_map.get("bitsandbytes_8bit") or {}
-        if backend != "cpu" and not bnb_cap.get("available", False):
-            opt_name = str(config.get("optimizer_type") or "")
-            return None, _training_error(
-                message=(
-                    f"Optimizer '{opt_name}' requires bitsandbytes 8-bit, which is unavailable on {backend_label}; "
-                    f"please switch to AdamW or AdaFactor / "
-                    f"优化器 {opt_name} 需要 bitsandbytes 8-bit，在当前后端（{backend_label}）不可用，建议改用 AdamW 或 AdaFactor"
-                ),
-                code="optimizerUnavailable",
-                params={"optimizer": opt_name, "backend": backend},
-            )
-
-    inductor_compile = (
-        bool(config.get("compile"))
-        and str(config.get("compile_backend") or "inductor").strip().lower() == "inductor"
-    ) or (
-        bool(config.get("torch_compile"))
-        and str(config.get("dynamo_backend") or "inductor").strip().lower() == "inductor"
-    )
-    if inductor_compile and backend != "cpu":
-        triton_cap = caps_map.get("triton") or {}
-        if not triton_cap.get("installed", False):
-            if triton_cap.get("can_install", False):
-                return None, _training_error(
-                    message=(
-                        "torch.compile (inductor) requires Triton, which is not installed; "
-                        "please install Triton in Environment or disable compile / "
-                        "torch.compile（inductor）需要 Triton，当前环境未安装，请前往“环境管理”安装或关闭该选项"
-                    ),
-                    code="compileTritonNotInstalled",
-                    params={"backend": backend_label},
-                )
-            return None, _training_error(
-                message=(
-                    f"torch.compile (inductor) requires Triton, which is not supported on {backend_label}; "
-                    f"please disable compile / "
-                    f"当前后端（{backend_label}）暂不支持 Triton 动态编译（torch.compile），请关闭此选项（不影响内置 SDPA 加速）"
-                ),
-                code="compileTritonUnsupported",
-                params={"backend": backend_label},
-            )
+    error = optimizer_capability_error(config, accel_caps) or compile_capability_error(config, accel_caps)
+    if error:
+        return None, error
 
     # ── LyCORIS 融合内核后端：进程级环境变量，不进 TOML ──────────
     # vendor 经 LYCORIS_KERNEL_BACKEND 读取（kernels/dispatch.py:58 / select.py:78）。
@@ -287,10 +231,8 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
         if caption_errors:
             return None, _training_error(message="\n".join(caption_errors), code="captionsInvalid", details=caption_errors)
         if config.get("convrot_int8_bwd") == "int8":
-            triton_installed = bool(
-                get_accelerator_capabilities().get("capabilities", {}).get("triton", {}).get("installed")
-            )
-            has_triton = triton_installed
+            capabilities = get_accelerator_capabilities().get("capabilities") or {}
+            has_triton = triton_available(capabilities.get("triton") or {})
             if has_triton:
                 try:
                     from library.convrot_int8_kernels import HAS_TRITON

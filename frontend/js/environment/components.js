@@ -1,14 +1,18 @@
 /* 运行组件状态刷新与安装操作；由 environment-core.js 装配，共享该工作区的状态。 */
 window.environmentComponentsMixin = {
-  async faRefresh(silent) {
+  async _refreshComponentStatus(slot, silent) {
+    const loader = this._componentStatusLoader(slot);
     try {
-      const response = await fetch(window.animaUrl('/api/flash-attn/status'));
-      if (!response.ok) throw new Error(this.t('environment.loadFailed'));
-      this.faStatus = await response.json();
-      this.faError = null;
-    } catch (error) { this.faError = String(error); }
-    if (silent) this.scheduleEnvironmentRender(); else this.renderEnvironment();
+      loader.apply(await loader.load());
+    } catch (error) { loader.fail(error); }
+    if (silent) this.scheduleEnvironmentRender();
+    else {
+      this.renderEnvironment();
+      if (slot === 'xf' || slot === 'triton') this.finishProgress();
+    }
   },
+
+  faRefresh(silent) { return this._refreshComponentStatus('fa', silent); },
 
   async faInstall() {
     if (this.faBusy) return;
@@ -27,10 +31,7 @@ window.environmentComponentsMixin = {
   },
 
   // ── xformers Methods ────────────────────────────────
-  async xfRefresh(silent) { this.xfError = null;
-    try { const r = await fetch(window.animaUrl('/api/xformers/status')); if (!r.ok) throw new Error('HTTP ' + r.status); this.xfStatus = await r.json(); } catch (e) { this.xfError = String(e); this.xfStatus = null; }
-    if (silent) this.scheduleEnvironmentRender(); else { this.renderEnvironment(); this.finishProgress(); }
-  },
+  xfRefresh(silent) { return this._refreshComponentStatus('xf', silent); },
 
   async xfInstall() {
     if (this.xfBusy || this.xfStatus?.can_install === false) return;
@@ -42,11 +43,7 @@ window.environmentComponentsMixin = {
   },
 
   // ── Triton Methods ──────────────────────────────────
-  async tritonRefresh(silent) {
-    this.tritonError = null;
-    try { const r = await fetch(window.animaUrl('/api/triton/status')); if (!r.ok) throw new Error('HTTP ' + r.status); this.tritonStatus = await r.json(); } catch (e) { this.tritonError = String(e); this.tritonStatus = null; }
-    if (silent) this.scheduleEnvironmentRender(); else { this.renderEnvironment(); this.finishProgress(); }
-  },
+  tritonRefresh(silent) { return this._refreshComponentStatus('triton', silent); },
 
   async tritonInstall() {
     if (this.tritonBusy || this.tritonStatus?.can_install === false) return;
@@ -59,15 +56,7 @@ window.environmentComponentsMixin = {
     } catch (e) { this.tritonBusy = false; this.tritonError = String(e); this.toast(this.tritonError, 'error'); this.finishProgress(); this.renderEnvironment(); }
   },
 
-  async mossAccelRefresh(silent) {
-    this.mossAccelError = null;
-    try {
-      const response = await fetch(window.animaUrl('/api/moss-acceleration/status'));
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      this.mossAccelStatus = await response.json();
-    } catch (error) { this.mossAccelStatus = null; this.mossAccelError = String(error); }
-    if (silent) this.scheduleEnvironmentRender(); else this.renderEnvironment();
-  },
+  mossAccelRefresh(silent) { return this._refreshComponentStatus('mossAccel', silent); },
 
   async mossAccelInstall() {
     this.mossAccelBusy = true; this.mossAccelError = null;
@@ -86,6 +75,8 @@ window.environmentComponentsMixin = {
   },
 
   async mossAccelSetEnabled(enabled) {
+    if (this._mossAccelToggling || this.mossAccelBusy) return;
+    this._mossAccelToggling = true;
     this.mossAccelError = null;
     try {
       const response = await fetch(window.animaUrl('/api/moss-acceleration/enabled'), {
@@ -93,11 +84,15 @@ window.environmentComponentsMixin = {
       });
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(this.localizeApiError(result, 'environment.operationFailed'));
+      // A read started while the write was pending can still contain the old setting.
+      this.mossAccelStatusRequest = null;
       this.mossAccelStatus = result.data;
+      this.mossAccelError = null;
       if (typeof this.loadSystemCapabilities === 'function') {
         await this.loadSystemCapabilities(true).catch(() => {});
       }
     } catch (error) { this.mossAccelError = error.message || String(error); }
+    finally { this._mossAccelToggling = false; }
     this.renderEnvironment();
   },
 };

@@ -145,8 +145,8 @@ window.trainingFieldRenderer = {
     const envStatusBadge = comp => {
       const st = this._envComponentState?.(comp);
       if (!st) return null;
+      if (st.supported === false) return mk('unsupported', '');
       if (st.installed) return mk('installed', 'ok');
-      if (st.canInstall === false) return mk('unsupported', '');
       return mk('notInstalled', 'warn');
     };
     const v = String(value ?? '');
@@ -162,13 +162,10 @@ window.trainingFieldRenderer = {
       return [];
     }
     if (fieldKey === 'lycoris_kernel_backend') {
+      if (disabledReason) return [mk('rocmUnsupported', '')];
       if (v === 'triton') {
         const st = envStatusBadge('triton');
         return st ? [st] : [mk('requiresTriton', 'warn')];
-      }
-      if (v === 'tilelang') {
-        if (disabledReason || this.systemCapabilities?.backend === 'rocm') return [mk('rocmUnsupported', '')];
-        return [];
       }
       if (v === 'compile') return [mk('slowFirstRun', 'warn')];
       return [];
@@ -821,20 +818,27 @@ window.trainingFieldRenderer = {
     const statusMap = { flash_attn: this.faStatus, xformers: this.xfStatus, triton: this.tritonStatus };
     const status = statusMap[kind] || null;
     const cap = this.systemCapabilities?.capabilities?.[kind] || null;
-    if (!status && !cap) return null;
-    const installed = status ? !!status.installed : !!cap?.installed;
-    let canInstall = true;
-    if (status && typeof status.can_install === 'boolean') canInstall = status.can_install;
-    else if (cap && typeof cap.can_install === 'boolean') canInstall = cap.can_install;
+    const rocmAttention = this.systemCapabilities?.backend === 'rocm' && kind !== 'triton';
+    if (!status && !cap && !rocmAttention) return null;
+    const supported = rocmAttention || status?.supported === false ? false : cap?.supported ?? status?.supported;
+    const installed = status?.installed ?? cap?.installed ?? false;
+    const canInstall = status?.can_install ?? cap?.can_install ?? true;
     const reason = status?.reason || cap?.reason || null;
-    return { installed, canInstall, reason };
+    const blocked = supported === false || (!installed && !canInstall);
+    return { supported, installed, canInstall, reason, blocked };
+  },
+
+  _lycorisKernelBlocked(value) {
+    const caps = this.systemCapabilities;
+    const torchOnly = caps?.capabilities?.lycoris_kernel_backend === 'torch' || caps?.backend === 'rocm';
+    return torchOnly && ['triton', 'tilelang', 'compile'].includes(value);
   },
 
   _isBitsandbytes8bitOptimizer(value = this.form?.optimizer_type) {
     const normalized = String(value || '').trim().toLowerCase();
     if (!normalized) return false;
-    return ['adamw8bit', 'pagedadamw8bit', 'lion8bit', 'pagedlion8bit'].includes(normalized)
-      || normalized.startsWith('bitsandbytes.optim.');
+    return normalized.startsWith('bitsandbytes.')
+      || ['adamw8bit', 'pagedadamw8bit', 'lion8bit', 'pagedlion8bit'].includes(normalized.split('.').pop());
   },
 
   _compileUsesInductor(key, values = this.form) {
@@ -844,152 +848,56 @@ window.trainingFieldRenderer = {
   },
 
   _capabilityOptionDisabledReason(key, value) {
-    switch (key) {
-      case 'attn_mode':
-        if (value === 'flash') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
-        }
-        if (value === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
-        }
-        return '';
-      case 'krea_attention_backend':
-        if (value === 'flash_attn') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
-        }
-        if (value === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
-        }
-        return '';
-      case 'optimizer_type':
-        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
-            && this._isBitsandbytes8bitOptimizer(value)) {
-          return this.t('environment.envHintBitsandbytesUnavailable');
-        }
-        return '';
-      case 'lycoris_kernel_backend':
-        if (this.systemCapabilities?.backend === 'rocm' && value === 'tilelang') {
-          return this.t('environment.envHintTilelangRocmUnsupported');
-        }
-        return '';
-      case 'convrot_int8_bwd':
-        if (value === 'int8') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintConvrotInt8BwdUnsupported');
-        }
-        return '';
-      case 'compile_backend':
-      case 'dynamo_backend':
-        if (value === 'inductor') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintTritonUnsupported');
-        }
-        return '';
-      default:
-        return '';
-    }
+    const hint = this._envHintKey(key, value, true);
+    return hint ? this.t(hint) : '';
   },
 
   _capabilityReadonlyReasonKey(key) {
-    if (!this.form) return '';
-    if (key === 'xformers') {
-      if (this.form.xformers === true) return '';
-      const st = this._envComponentState('xformers');
-      return st && !st.installed && !st.canInstall ? 'environment.envHintXformersUnsupported' : '';
-    }
-    return '';
+    // Allow a stale draft to turn the option off.
+    return key === 'xformers' && this.form && !this.form.xformers ? this._envHintKey(key, true, true) : '';
   },
 
-  _envHintKey(dataKey) {
-    const f = this.form || {};
+  _envHintKey(dataKey, value = this.form?.[dataKey], blockedOnly = false) {
+    const component = (kind, unsupported, missing) => {
+      const st = this._envComponentState(kind);
+      if (!st || (blockedOnly && !st.blocked)) return '';
+      if (st.supported === false) return unsupported;
+      if (st.installed) return '';
+      if (kind === 'triton' && st.reason === 'bundled_with_rocm') return 'environment.envHintTritonMissingBundled';
+      if (st.canInstall) return missing;
+      return st.supported ? 'environment.envHintMissingDependency' : unsupported;
+    };
     switch (dataKey) {
       case 'attn_mode':
-        if (f.attn_mode === 'flash') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
-          }
-        }
-        if (f.attn_mode === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
       case 'krea_attention_backend':
-        if (f.krea_attention_backend === 'flash_attn') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
-          }
+        if (value === 'flash' || value === 'flash_attn') {
+          return component('flash_attn', 'environment.envHintFlashUnsupported', 'environment.envHintFlashNotInstalled');
         }
-        if (f.krea_attention_backend === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
+        return value === 'xformers' ? this._envHintKey('xformers', true, blockedOnly) : '';
       case 'xformers':
-        if (f.xformers) {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
+        return value ? component('xformers', 'environment.envHintXformersUnsupported', 'environment.envHintXformersNotInstalled') : '';
       case 'compile':
       case 'torch_compile':
-        if (f[dataKey] && this._compileUsesInductor(dataKey, f)) {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintTritonNotInstalled' : 'environment.envHintTritonUnsupported';
-          }
-        }
-        return '';
+        return value && this._compileUsesInductor(dataKey) ? this._envHintKey('compile_backend', 'inductor', blockedOnly) : '';
+      case 'compile_backend':
+      case 'dynamo_backend':
+        return value === 'inductor' ? component('triton', 'environment.envHintTritonUnsupported', 'environment.envHintTritonNotInstalled') : '';
       case 'optimizer_type':
-        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
-            && this._isBitsandbytes8bitOptimizer(f.optimizer_type)) {
-          return 'environment.envHintBitsandbytesUnavailable';
-        }
-        return '';
+        return this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
+          && this._isBitsandbytes8bitOptimizer(value) ? 'environment.envHintBitsandbytesUnavailable' : '';
       case 'lycoris_kernel_backend':
-        if (this.systemCapabilities?.backend === 'rocm' && f.lycoris_kernel_backend === 'tilelang') {
-          return 'environment.envHintTilelangRocmUnsupported';
-        }
-        return '';
+        return this._lycorisKernelBlocked(value) ? 'environment.envHintLycorisRocm' : '';
       case 'convrot_int8_bwd':
-        if (f.convrot_int8_bwd === 'int8') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintConvrotInt8BwdTritonNotInstalled' : 'environment.envHintConvrotInt8BwdUnsupported';
-          }
-        }
-        return '';
+        return value === 'int8' ? component('triton', 'environment.envHintConvrotInt8BwdUnsupported',
+          'environment.envHintConvrotInt8BwdTritonNotInstalled') : '';
       default:
         return '';
     }
   },
 
   envHintText(dataKey) {
-    switch (this._envHintKey(dataKey)) {
-      case 'environment.envHintFlashNotInstalled': return this.t('environment.envHintFlashNotInstalled');
-      case 'environment.envHintFlashUnsupported': return this.t('environment.envHintFlashUnsupported');
-      case 'environment.envHintXformersNotInstalled': return this.t('environment.envHintXformersNotInstalled');
-      case 'environment.envHintXformersUnsupported': return this.t('environment.envHintXformersUnsupported');
-      case 'environment.envHintTritonNotInstalled': return this.t('environment.envHintTritonNotInstalled');
-      case 'environment.envHintTritonUnsupported': return this.t('environment.envHintTritonUnsupported');
-      case 'environment.envHintBitsandbytesUnavailable': return this.t('environment.envHintBitsandbytesUnavailable');
-      case 'environment.envHintTilelangRocmUnsupported': return this.t('environment.envHintTilelangRocmUnsupported');
-      case 'environment.envHintConvrotInt8BwdTritonNotInstalled': return this.t('environment.envHintConvrotInt8BwdTritonNotInstalled');
-      case 'environment.envHintConvrotInt8BwdUnsupported': return this.t('environment.envHintConvrotInt8BwdUnsupported');
-      default: return '';
-    }
+    const hint = this._envHintKey(dataKey);
+    return hint ? this.t(hint) : '';
   },
 
   // ── 环境联动提示：检查当前字段值依赖的后端是否已安装或受当前 GPU 后端支持（Alpine 响应式）──

@@ -257,6 +257,7 @@ def _xformers_status_sync() -> dict:
         "backend_label": backend_label,
     }
     return {
+        "supported": xf_cap.get("supported"),
         "installed": version is not None,
         "version": version,
         "backend": backend,
@@ -344,7 +345,7 @@ def _triton_status_sync() -> dict:
     reason = triton_cap.get("reason")
 
     if backend == "rocm" and sys.platform == "linux":
-        candidates = ("pytorch-triton-rocm", "triton", "triton-windows")
+        candidates = ("pytorch-triton-rocm", "triton")
     elif sys.platform == "win32":
         candidates = ("triton-windows", "triton", "pytorch-triton-rocm")
     else:
@@ -354,6 +355,7 @@ def _triton_status_sync() -> dict:
         version = package_version(package)
         if version is not None:
             return {
+                "supported": triton_cap.get("supported"),
                 "installed": True,
                 "version": version,
                 "package": package,
@@ -392,6 +394,7 @@ def _triton_status_sync() -> dict:
     else:
         platform_note = "Triton 未安装。Linux 用户: pip install triton / Triton not installed. Linux: pip install triton"
     return {
+        "supported": triton_cap.get("supported"),
         "installed": False,
         "version": None,
         "package": None,

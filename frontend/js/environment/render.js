@@ -311,15 +311,14 @@ window.environmentRenderMixin = {
   //  Hero 总览面板
   // ═══════════════════════════════════════════════════════
   _renderOverview(T) {
-    const accelReady = !!(this.xfStatus && this.tritonStatus && this.faStatus && this.mossAccelStatus);
     const accelItems = [
-      { active: !!this.xfStatus?.installed, applicable: !!(this.xfStatus && (this.xfStatus.installed || this.xfStatus.can_install !== false)) },
-      { active: !!this.faStatus?.installed, applicable: !!(this.faStatus && (this.faStatus.installed || this.faStatus.can_install !== false)) },
-      { active: !!this.tritonStatus?.installed, applicable: !!(this.tritonStatus && (this.tritonStatus.installed || this.tritonStatus.can_install !== false)) },
-      { active: !!this.mossAccelStatus?.enabled, applicable: !!(this.mossAccelStatus && (this.mossAccelStatus.installed || this.mossAccelStatus.available || this.mossAccelStatus.enabled || this.mossAccelStatus.can_install !== false)) },
+      ['xformers', this.xfStatus], ['flash_attn', this.faStatus],
+      ['triton', this.tritonStatus], ['moss_accel', this.mossAccelStatus],
     ];
-    const applicableAccel = accelItems.filter(item => item.applicable);
-    const accelDone = applicableAccel.filter(item => item.active).length;
+    const accelReady = accelItems.every(([, status]) => status);
+    const applicableAccel = accelItems.filter(([kind, status]) => status && !this._envComponentUnsupported(kind, status)
+      && (status.installed || status.available || status.enabled || status.can_install !== false));
+    const accelDone = applicableAccel.filter(([kind, status]) => kind === 'moss_accel' ? status.enabled : status.installed).length;
     const accelTotal = applicableAccel.length;
 
     const sdEngine = this.trainingCores?.engines?.find(i => i.id === 'sd_scripts');

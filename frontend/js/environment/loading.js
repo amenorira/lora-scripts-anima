@@ -60,6 +60,19 @@ window.environmentLoadingMixin = {
     };
   },
 
+  // Queue commits may run after a manual refresh or an install has finished.
+  _componentStatusLoader(slot) {
+    const endpoint = { fa: 'flash-attn', xf: 'xformers', triton: 'triton', mossAccel: 'moss-acceleration' }[slot];
+    const key = slot + 'StatusRequest';
+    const request = this[key] = Symbol(slot);
+    const commit = (data, error = null) => {
+      if (request !== this[key]) return;
+      this[slot + 'Status'] = data;
+      this[slot + 'Error'] = error;
+    };
+    return this._environmentJsonLoader('/api/' + endpoint + '/status', commit, error => commit(null, String(error)));
+  },
+
   async buildEnvironmentPage() {
     const el = document.getElementById('environmentPage');
     if (!el) { this.finishProgress(); return; }
@@ -85,29 +98,10 @@ window.environmentLoadingMixin = {
       // Render the full skeleton immediately, then load in a small queue.
       // This avoids stacking cold imports and disk scans while telemetry is active.
       const loaders = [];
-      if (needsFa) loaders.push(this._environmentJsonLoader(
-        '/api/flash-attn/status',
-        data => { this.faStatus = data; this.faError = null; },
-        error => { this.faStatus = null; this.faError = String(error); },
-      ));
-      if (needsXf) {
-        this.xfError = null;
-        loaders.push(this._environmentJsonLoader(
-          '/api/xformers/status',
-          data => { this.xfStatus = data; },
-          error => { this.xfError = String(error); this.xfStatus = null; },
-        ));
-      }
-      if (needsTriton) loaders.push(this._environmentJsonLoader(
-        '/api/triton/status',
-        data => { this.tritonStatus = data; this.tritonError = null; },
-        error => { this.tritonStatus = null; this.tritonError = String(error); },
-      ));
-      if (needsMossAccel) loaders.push(this._environmentJsonLoader(
-        '/api/moss-acceleration/status',
-        data => { this.mossAccelStatus = data; this.mossAccelError = null; },
-        error => { this.mossAccelStatus = null; this.mossAccelError = String(error); },
-      ));
+      if (needsFa) loaders.push(this._componentStatusLoader('fa'));
+      if (needsXf) loaders.push(this._componentStatusLoader('xf'));
+      if (needsTriton) loaders.push(this._componentStatusLoader('triton'));
+      if (needsMossAccel) loaders.push(this._componentStatusLoader('mossAccel'));
       if (needsSd) loaders.push(this._environmentJsonLoader(
         '/api/sd-scripts/status',
         data => { this.sdStatus = data; this.sdError = null; },
@@ -174,10 +168,14 @@ window.environmentLoadingMixin = {
         if (status && ['downloading', 'building'].includes(status.status)) this._tdPollInstall();
         else if (status?.installed) return this.tagDictionaryCheckUpdate(true);
       }),
-      this.xfRefresh(true).catch(() => {}),
-      this.faRefresh(true),
-      this.tritonRefresh(true).catch(() => {}),
-      this.mossAccelRefresh(true),
+      (async () => {
+        // Component endpoints also consult the server's accelerator cache.
+        const caps = await this.loadSystemCapabilities(true);
+        await Promise.all([this.xfRefresh(true), this.faRefresh(true), this.tritonRefresh(true), this.mossAccelRefresh(true)]);
+        if (caps) this._applyLateCapabilityDefaults?.();
+        else this.toast(this.t('environment.capabilitiesRefreshFailed'), 'warning');
+        this.updateReadonlyStates?.(true);
+      })(),
       this.animaModelRefresh(true).catch(() => {}),
       (async () => {
         try { const r = await fetch(window.animaUrl('/api/sd-scripts/status')); if (!r.ok) throw new Error('HTTP ' + r.status); this.sdStatus = await r.json(); this.sdError = null; }

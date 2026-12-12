@@ -690,11 +690,11 @@ async def list_available_cards() -> APIResponse:
 
 
 @router.get("/system/capabilities")
-async def system_capabilities() -> dict:
+async def system_capabilities(force_refresh: bool = False) -> dict:
     """返回当前加速后端（CUDA / ROCm / CPU）、显卡列表与运行时能力快照。"""
     from backend.utils.accelerator import get_accelerator_capabilities
 
-    return await asyncio.to_thread(get_accelerator_capabilities)
+    return await asyncio.to_thread(get_accelerator_capabilities, force_refresh=force_refresh)
 
 
 _sd_scripts_version_cache: dict | None = None

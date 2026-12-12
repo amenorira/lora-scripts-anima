@@ -840,20 +840,20 @@ window.monitorHistoryRenderMixin = {
     if (this.historyReuseBusy || !runDir) return;
     const t = (k, fb) => this.tMonitor(k, fb);
     const seq = ++this._reuseRequestSeq;
-    const routeSeq = this._routeTransitionSeq;
+    const request = this._beginConfigImport();
     this.historyReuseBusy = runDir;
     this._reuseAbort = new AbortController();
     let errorDetails = '';
     try {
       this.startProgress();
       const j = snapshot ? { status: 'success', data: snapshot } : await this._fetchConfigSnapshot(runDir, this._reuseAbort.signal);
-      if (seq !== this._reuseRequestSeq) return;
+      if (seq !== this._reuseRequestSeq || !request.sourceIsCurrent()) return;
       if (j.status !== 'success' || !j.data?.reuse_params) {
         errorDetails = this.apiErrorDetails(j);
         throw new Error(j.data?.reuse_error || this.localizeApiError(j, 'monitor.configLoadError'));
       }
-      await window.loadTrainingFields();
-      if (seq !== this._reuseRequestSeq) return;
+      const [, ready] = await Promise.all([window.loadTrainingFields(), request.ready()]);
+      if (!ready || seq !== this._reuseRequestSeq || !request.sourceIsCurrent()) return;
       this._ensureTrainingSession?.('train-basic');
       // When startup restore is disabled, some saved profiles are intentionally
       // absent from the in-memory undo snapshot. Keep their original storage
@@ -876,7 +876,9 @@ window.monitorHistoryRenderMixin = {
         storedDrafts, preserveUnloaded, editedProfiles: Array.from(this._sessionEditedProfiles || []),
       }));
       this._historyReuseApplying = true;
-      await this._applyConfigToTraining(j.data.reuse_params);
+      // After a profile switch, navigation cancels only the redirect, not the pending form write.
+      const applied = await this._applyImportedFlatConfig(j.data.reuse_params, request.isLatest);
+      if (applied === false || !request.isLatest() || (applied && this.form !== applied)) return;
       if (resumeState) this.form.resume = resumeState;
       this._trainingDocumentId = null;
       this._historyReuseUndo = undo;
@@ -892,12 +894,12 @@ window.monitorHistoryRenderMixin = {
       ].filter(Boolean).join('\n');
       if (this.historyReuseWarning) this.toast(this.historyReuseWarning, 'warning');
       else if (!resumeState) this.toast(t('configLoaded'), 'success');
-      if (routeSeq === this._routeTransitionSeq) {
+      if (request.isCurrent()) {
         if (this._routeScrollPositions) this._routeScrollPositions['train-basic'] = 0;
         this.navigate('train-basic');
       }
     } catch (e) {
-      if (seq === this._reuseRequestSeq && e.name !== 'AbortError') this.toast(e.message || t('configLoadError'), 'error', { details: errorDetails });
+      if (seq === this._reuseRequestSeq && request.isCurrent() && e.name !== 'AbortError') this.toast(e.message || t('configLoadError'), 'error', { details: errorDetails });
     } finally {
       if (seq === this._reuseRequestSeq) {
         this.historyReuseBusy = '';
@@ -928,7 +930,7 @@ window.monitorHistoryRenderMixin = {
     this.historyReuseBusy = 'undo';
     this._historyReuseApplying = true;
     try {
-      await this._applyConfigToTraining(undo.form, { skipCapabilityAdjust: true });
+      if (await this._applyImportedFlatConfig(undo.form, undefined, { skipCapabilityAdjust: true }) === false) return;
       this._profileFormDrafts = undo.drafts || {};
       this._profileFieldSources = undo.sources || {};
       this._fieldSources = undo.fieldSources || {};
@@ -957,7 +959,4 @@ window.monitorHistoryRenderMixin = {
     }
   },
 
-  async _applyConfigToTraining(params, options = {}) {
-    await this._applyImportedFlatConfig(params, undefined, options);
-  },
 };

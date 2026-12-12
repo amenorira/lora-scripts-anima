@@ -110,6 +110,7 @@ def current_status() -> dict:
     }
     if backend == "rocm":
         return {
+            "supported": False,
             "installed": bool(version),
             "version": version,
             "env": env_summary,
@@ -122,7 +123,8 @@ def current_status() -> dict:
             ),
         }
     wheel = bundled_wheel(env)
-    eligible = bool(wheel and backend == "cuda" and env.get("cuda") and env.get("supported_gpu"))
+    supported = bool(backend == "cuda" and env.get("cuda") and env.get("supported_gpu"))
+    eligible = supported and bool(wheel)
     reason: str | None = None
     if not eligible:
         if backend != "cuda" or not env.get("cuda"):
@@ -132,6 +134,7 @@ def current_status() -> dict:
         elif not wheel:
             reason = "no_matching_wheel"
     return {
+        "supported": supported,
         "installed": bool(version),
         "version": version,
         "env": env_summary,

@@ -43,31 +43,27 @@ window.trainingCoreMixin = {
   _systemCapabilitiesSeq: 0,
 
   async loadSystemCapabilities(force = false) {
+    if (!force && this._systemCapabilitiesPromise) return (await this._systemCapabilitiesPromise) || this.systemCapabilities;
     if (!force && this.systemCapabilities) return this.systemCapabilities;
-    if (!force && this._systemCapabilitiesPromise) return this._systemCapabilitiesPromise;
     if (typeof fetch !== 'function') return null;
-    const url = typeof window !== 'undefined' && typeof window.animaUrl === 'function'
-      ? window.animaUrl('/api/system/capabilities')
-      : '/api/system/capabilities';
+    const url = window.animaUrl('/api/system/capabilities' + (force ? '?force_refresh=true' : ''));
     const seq = ++this._systemCapabilitiesSeq;
     const request = (async () => {
+      let data;
       try {
-        const response = await fetch(url);
-        if (!response || !response.ok) return this.systemCapabilities;
-        const payload = await response.json();
-        const data = payload && typeof payload === 'object'
-          ? (payload.capabilities ? payload : (payload.data && payload.data.capabilities ? payload.data : null))
-          : null;
-        if (data && seq === this._systemCapabilitiesSeq) this.systemCapabilities = data;
-        return this.systemCapabilities;
-      } catch (_) {
-        return this.systemCapabilities;
-      } finally {
-        if (this._systemCapabilitiesPromise === request) this._systemCapabilitiesPromise = null;
-      }
+        const response = await fetch(url, { signal: globalThis.AbortSignal?.timeout?.(15000) });
+        const payload = response.ok ? await response.json() : null;
+        data = payload?.capabilities ? payload : payload?.data;
+      } catch (_) { /* Keep the last verified snapshot on transient failures. */ }
+      // If an installation superseded this request, wait for its snapshot.
+      if (seq !== this._systemCapabilitiesSeq) return this._systemCapabilitiesPromise || this.systemCapabilities;
+      if (!data?.backend || !data.capabilities || typeof data.capabilities !== 'object' || Array.isArray(data.capabilities)) return null;
+      this.systemCapabilities = data;
+      return this.systemCapabilities;
     })();
     this._systemCapabilitiesPromise = request;
-    return request;
+    try { return await request; }
+    finally { if (seq === this._systemCapabilitiesSeq) this._systemCapabilitiesPromise = null; }
   },
 
   trainTypes: [

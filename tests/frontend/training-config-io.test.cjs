@@ -21,6 +21,7 @@ function importApplication(fields = [{ key: 'learning_rate' }], dictionary = nul
     trainTypes: ['anima-lora', 'sdxl-lora'].map(v => ({ v })),
     form: { model_train_type: 'anima-lora', learning_rate: 'original' },
     currentRoute: 'train-basic', _routeTransitionSeq: 0, _optimizerDrafts: {},
+    loadSystemCapabilities: async () => ({backend: 'cuda', capabilities: {}}),
     _buildFormDefaults: type => ({ model_train_type: type, learning_rate: 'default' }),
     _replaceProfileFieldSources() {}, _normalizeProfileSelectValues() {}, _captureProfileDraft() {},
     _persistProfileDrafts() {}, _persistProfileFieldSources() {}, updateToml() {}, rebuildForm() {},
@@ -107,6 +108,26 @@ test('replaced forms and route transitions invalidate pending imports, including
       assert.equal(h.toasts.length, 0);
       assert.equal(h.persisted.length, 0);
     }
+  }
+});
+
+test('pending capability checks cannot overwrite edits, reset, navigation or newer imports', async () => {
+  for (const interrupt of [
+    a => { a.form.learning_rate = 'edited'; a._setFieldSource('learning_rate', 'user'); },
+    a => { a.form = {...a.form}; }, a => { a._routeTransitionSeq++; },
+    a => { a.form.model_train_type = 'sdxl-lora'; }, a => a._beginConfigImport(),
+  ]) {
+    const h = importApplication(), probe = deferred();
+    h.app.loadSystemCapabilities = () => probe.promise;
+    h.select('first');
+    const pending = h.read(0);
+    h.respond(0, 'obsolete', 'sdxl-lora');
+    await new Promise(setImmediate);
+    interrupt(h.app);
+    probe.resolve({backend: 'rocm', capabilities: {}});
+    await pending;
+    assert.equal(h.ticks.length + h.persisted.length + h.toasts.length, 0);
+    assert.equal(h.app._trainingDocumentId, null);
   }
 });
 

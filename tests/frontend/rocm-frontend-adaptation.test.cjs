@@ -6,6 +6,8 @@ const {
   readRepo,
   trainingFieldSections,
   composeMixins,
+  deferred,
+  createMemoryStorage,
 } = require('./helpers.cjs');
 
 function makeTranslator(locale = 'zh-CN') {
@@ -16,8 +18,8 @@ function makeTranslator(locale = 'zh-CN') {
   };
 }
 
-function makeTrainingApp(profile, { capabilities = null, locale = 'zh-CN', values = {} } = {}) {
-  const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/config-io'], {
+function makeTrainingApp(profile, { capabilities = null, locale = 'zh-CN', values = {}, globals = {} } = {}) {
+  const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/config-io', 'monitor/history-render'], {
     window: { TRAIN_SECTIONS: trainingFieldSections() },
     document: { getElementById: () => null, querySelectorAll: () => [] },
     btoa,
@@ -25,12 +27,14 @@ function makeTrainingApp(profile, { capabilities = null, locale = 'zh-CN', value
     clearTimeout,
     requestAnimationFrame: callback => setTimeout(callback, 0),
     cancelAnimationFrame: clearTimeout,
+    AbortController, AbortSignal, ...globals,
   });
   const w = context.window;
   context.ROUTE_CONFIG = w.ROUTE_CONFIG;
   const t = makeTranslator(locale);
   w.t = t;
-  const app = Object.assign({}, w.utilsMixin, w.trainingCoreMixin, w.trainingConfigIoMixin, {
+  const app = Object.assign({}, w.utilsMixin, w.trainingCoreMixin, w.trainingConfigIoMixin, w.monitorHistoryRenderMixin, {
+    _reuseRequestSeq: 0, startProgress() {}, finishProgress() {}, navigate() {}, tMonitor: t,
     t,
     toast() {},
     pushHistory() {},
@@ -252,17 +256,139 @@ test('single-field reset and reset-all respect GPU backend capabilities across C
   assert.equal(cpuAnima.form.optimizer_type, 'AdamW');
 });
 
-test('UI foolproofing disables unsupported select options and one-way locks toggles without trapping imported configs', () => {
-  const winRocmCaps = {
-    vendor: 'amd',
-    backend: 'rocm',
-    capabilities: {
-      flash_attn: { supported: false, installed: false, can_install: false, reason: 'rocm_use_sdpa' },
-      xformers: { supported: false, installed: false, can_install: false, reason: 'rocm_unsupported' },
-      triton: { supported: false, installed: false, can_install: false, reason: 'rocm_windows_unsupported' },
-      bitsandbytes_8bit: { supported: false, available: false, reason: 'rocm_windows_unsupported' },
+const winRocmCaps = {
+  vendor: 'amd',
+  backend: 'rocm',
+  capabilities: {
+    flash_attn: { supported: false, installed: false, can_install: false, reason: 'rocm_use_sdpa' },
+    xformers: { supported: false, installed: false, can_install: false, reason: 'rocm_unsupported' },
+    triton: { supported: false, installed: false, can_install: false, reason: 'rocm_windows_unsupported' },
+    bitsandbytes_8bit: { supported: false, available: false, reason: 'rocm_windows_unsupported' },
+  },
+};
+
+test('file and history wait for the same capability snapshot before replacing a draft', async () => {
+  for (const history of [false, true]) for (const explicit of [false, true]) {
+    const data = { model_train_type: 'anima-lora', attn_mode: 'flash', optimizer_type: 'AdamW8bit',
+      compile: true, cuda_allow_tf32: true, cuda_cudnn_benchmark: true };
+    if (explicit) data.compile_backend = 'inductor';
+    const probe = deferred(), storage = createMemoryStorage(), messages = [];
+    let read;
+    const app = makeTrainingApp('anima-lora', { globals: {
+      localStorage: storage,
+      FileReader: class { readAsText() { read = this.onload({target: {result: 'config'}}); } },
+      fetch: url => url.endsWith('/parse-config')
+        ? {json: async () => ({status: 'success', data: {data}})} : probe.promise,
+    }});
+    const original = app.form;
+    app.toast = (...args) => messages.push(args);
+    const startup = app.loadSystemCapabilities().then(() => app._applyLateCapabilityDefaults());
+    if (history) {
+      app.currentRoute = 'history';
+      read = app.reuseConfig('run', {reuse_params: data});
+    } else app.handleConfigFileImport({target: {files: [{}]}});
+    await new Promise(setImmediate);
+    assert.equal(app.form, original);
+    assert.equal(messages.length, 0);
+    probe.resolve({ok: true, json: async () => winRocmCaps});
+    await Promise.all([startup, read]);
+    const expected = makeTrainingApp('anima-lora', {capabilities: winRocmCaps});
+    await expected._applyImportedFlatConfig(data);
+    assert.deepEqual(JSON.parse(storage.getItem('anima-form-train-basic')), JSON.parse(JSON.stringify(expected.form)));
+    assert.equal(app.form.compile, false);
+    assert.equal(app._lastConfigImportAdjustedFields.length, 5);
+    assert.equal(app._fieldSources.optimizer_type, 'default');
+    assert.equal(messages[0][1], 'warning');
+  }
+});
+
+test('history can retry a failed probe, undo preserves the draft and cancellation discards the result', async () => {
+  let response = {ok:false};
+  const a = makeTrainingApp('anima-lora', {globals: {fetch: async () => response}, values: {attn_mode:'flash'}});
+  a._trainingSessionRoute = 'train-basic';
+  const messages = [];
+  a.toast = (...args) => messages.push(args);
+  const snapshot = {reuse_params: {attn_mode:'flash'}}, original = a.form;
+  await a.reuseConfig('run', snapshot);
+  assert.equal(a.form, original);
+  assert.equal(messages[0][1], 'error');
+  const probe = deferred();
+  response = probe.promise;
+  const pending = a.reuseConfig('run', snapshot);
+  a.cancelHistoryInteractions();
+  probe.resolve({ok:true, json: async () => winRocmCaps});
+  await pending;
+  assert.equal(a.form, original);
+  assert.equal(messages.length, 1);
+  await a.reuseConfig('run', snapshot);
+  assert.equal(a.form.attn_mode, 'torch');
+  assert.equal(a._historyReuseUndo.form.attn_mode, 'flash');
+  await a.undoHistoryReuse();
+  assert.equal(a.form.attn_mode, 'flash');
+});
+
+test('failed refresh reports failure but preserves the last verified snapshot for UI and imports', async () => {
+  let response;
+  const a = makeTrainingApp('anima-lora', {capabilities:winRocmCaps, globals:{fetch:async () => response}});
+  for (response of [{ok:false}, {ok:true, json:async () => ({})}, {ok:true, json:async () => {throw new Error('timeout');}}]) {
+    const refresh = a.loadSystemCapabilities(true);
+    const importing = a._beginConfigImport().ready();
+    assert.equal(await refresh, null);
+    assert.equal(await importing, true);
+    assert.equal(a.systemCapabilities, winRocmCaps);
+    assert.ok(a._capabilityOptionDisabledReason('optimizer_type','AdamW8bit'));
+  }
+  response = {ok:true, json:async () => ({backend:'cuda', capabilities:{bitsandbytes_8bit:{available:true}}})};
+  assert.equal((await a.loadSystemCapabilities(true)).backend, 'cuda');
+  assert.equal(a._capabilityOptionDisabledReason('optimizer_type','AdamW8bit'), '');
+});
+
+test('installation wins over late component refresh and queued initialization', async () => {
+  const requests = [];
+  const {window:w} = loadFrontend(['environment/core', ...TRAINING_CORE_SCRIPTS], {
+    window:{}, fetch: url => {
+      if (url.includes('/capabilities')) return {ok:true, json:async () => ({backend:'cuda', capabilities:{}})};
+      const d = deferred();
+      requests.push(d);
+      return d.promise;
     },
-  };
+  });
+  const app = Object.assign(composeMixins(w.trainingCoreMixin, w.environmentCoreMixin), {
+    t:k=>k, scheduleEnvironmentRender(){}, finishProgress(){}, updateReadonlyStates(){}, _setEnvironmentRealtimeTask(){},
+  });
+  for (const slot of ['fa','xf','triton','mossAccel']) {
+    const queued = app._componentStatusLoader(slot);
+    const old = app[slot+'Refresh'](true);
+    const install = app._finalizeEnvironmentRealtimeTask(slot, {}, false);
+    const [first, second] = requests.splice(0);
+    second.resolve({ok:true, json:async () => ({installed:true})});
+    await install;
+    first.resolve({ok:true, json:async () => ({installed:false})});
+    await old;
+    queued.fail(new Error('old'));
+    assert.equal(app[slot+'Status'].installed, true);
+    assert.equal(app[slot+'Error'], null);
+  }
+});
+
+test('unsupported packages cannot enable compile, attention or ROCm LyCORIS kernels', async () => {
+  const caps = structuredClone(winRocmCaps);
+  for (const name of ['triton', 'flash_attn', 'xformers']) caps.capabilities[name].installed = true;
+  const a = makeTrainingApp('anima-lora', {capabilities: caps});
+  a.tritonStatus = {installed:true, can_install:false};
+  for (const [key, value] of [['compile_backend','inductor'], ['attn_mode','flash'], ['attn_mode','xformers'],
+    ['convrot_int8_bwd','int8'], ['lycoris_kernel_backend','compile'], ['lycoris_kernel_backend','triton']]) {
+    assert.ok(a._capabilityOptionDisabledReason(key, value), value);
+  }
+  await a._applyImportedFlatConfig({compile:true, compile_backend:'inductor', lycoris_kernel_backend:'triton'});
+  assert.equal(a.form.compile, false);
+  assert.equal(a.form.lycoris_kernel_backend, 'auto');
+  await a._applyImportedFlatConfig({compile:true, compile_backend:'eager', lycoris_kernel_backend:'compile'});
+  assert.equal(a.form.compile, true);
+  assert.equal(a.form.lycoris_kernel_backend, 'auto');
+});
+
+test('UI foolproofing disables unsupported select options and one-way locks toggles without trapping imported configs', () => {
   const linuxRocmCaps = {
     vendor: 'amd',
     backend: 'rocm',

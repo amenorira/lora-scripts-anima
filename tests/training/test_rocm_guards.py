@@ -126,6 +126,15 @@ class SystemAndEnvironmentApiTests(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
+    def test_manual_refresh_reprobes_and_replaces_cached_snapshot(self) -> None:
+        with patch("backend.utils.accelerator._cached_capabilities", _rocm_win_caps()), \
+             patch("backend.utils.accelerator._probe_capabilities", return_value=_rocm_linux_caps()) as probe:
+            url = "/api/system/capabilities"
+            self.assertEqual(self.client.get(url).json()["platform"], "win32")
+            self.assertEqual(self.client.get(url + "?force_refresh=true").json()["platform"], "linux")
+            self.assertEqual(self.client.get(url).json()["platform"], "linux")
+            probe.assert_called_once()
+
     def test_xformers_and_triton_routes_block_install_on_rocm(self) -> None:
         win_rocm = _rocm_win_caps()
         with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=win_rocm), \
@@ -191,6 +200,13 @@ class MusubiRuntimeRocmTests(unittest.TestCase):
 
 
 class SupervisorRocmGuardsTests(unittest.TestCase):
+    def test_xformers_install_after_failed_probe(self) -> None:
+        with patch.object(supervisor, "is_rocm_backend", return_value=False):
+            with patch.dict("sys.modules", {"xformers": None}):
+                self.assertEqual(supervisor.detect_attention_backend("xformers")[0], "torch")
+            with patch.dict("sys.modules", {"xformers": MagicMock()}):
+                self.assertEqual(supervisor.detect_attention_backend("xformers")[0], "xformers")
+
     def test_lycoris_kernel_backend_forced_to_torch_on_rocm(self) -> None:
         with patch.object(supervisor, "is_rocm_backend", return_value=True):
             self.assertEqual(supervisor.detect_lycoris_kernel_backend("auto"), ("torch", ""))
@@ -455,6 +471,7 @@ class PreflightRocmGuardsTests(unittest.TestCase):
 
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
         linux_rocm = _rocm_linux_caps(triton_installed=True)
+        residual = _rocm_win_caps(triton_installed=True)
         cuda_no_triton = _cuda_caps()
         cuda_no_triton["capabilities"]["triton"]["installed"] = False
 
@@ -471,6 +488,13 @@ class PreflightRocmGuardsTests(unittest.TestCase):
             self.assertIsNone(settings_sdxl)
             self.assertIsNotNone(err_sdxl)
             self.assertEqual(err_sdxl["data"]["errorCode"], "compileTritonUnsupported")
+
+        for caps, code in [(residual, "compileTritonUnsupported"),
+                           (_rocm_linux_caps(triton_installed=False), "compileTritonMissingBundled")]:
+            with self.subTest(code=code), patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
+                cfg = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True)
+                _, error = _run_inline(sd_scripts_preflight.prepare_settings(cfg, [0], get_profile("anima-lora")))
+                self.assertEqual(error["data"]["errorCode"], code)
 
         # 2. NVIDIA CUDA without Triton installed: blocked with compileTritonNotInstalled.
         with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=cuda_no_triton):
@@ -520,6 +544,10 @@ class PreflightRocmGuardsTests(unittest.TestCase):
                 with patch.object(krea2_preflight, "get_accelerator_capabilities", return_value=linux_rocm):
                     res_linux = krea2_preflight.krea2_preflight(krea_cfg, require_cache=True)
                     self.assertTrue(res_linux["ok"], res_linux["errors"])
+                with patch.object(krea2_preflight, "get_accelerator_capabilities", return_value=residual):
+                    result = krea2_preflight.krea2_preflight(dict(krea_cfg, convrot_int8=True, convrot_int8_bwd="int8"))
+                    self.assertEqual(len(result["errors"]), 2)
+                    self.assertTrue(all("Triton" in e for e in result["errors"]))
 
 
 if __name__ == "__main__":

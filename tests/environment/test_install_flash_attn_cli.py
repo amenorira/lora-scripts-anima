@@ -22,6 +22,17 @@ class FlashAttentionCLITests(unittest.TestCase):
 
 
 class FlashAttentionRocmTests(unittest.TestCase):
+    def test_supported_gpu_is_independent_of_installed_package_and_wheel(self):
+        for backend, supported in (("cpu", False), ("cuda", False), ("cuda", True)):
+            env = {"backend": backend, "cuda": "13.0" if backend == "cuda" else None, "supported_gpu": supported}
+            with self.subTest(env=env), patch.object(flash_attention, "detect_environment", return_value=env), \
+                 patch.object(flash_attention, "package_version", return_value="2.1"), \
+                 patch.object(flash_attention, "bundled_wheel", return_value=None):
+                status = flash_attention.current_status()
+                self.assertTrue(status["installed"])
+                self.assertEqual(status["supported"], supported)
+                self.assertFalse(status["can_install"])
+
     def test_rocm_environment_disables_install_and_does_not_misclassify_gfx_as_ampere(self):
         fake_torch = types.SimpleNamespace(
             __version__="2.9.1+rocm7.2.1",
@@ -44,6 +55,7 @@ class FlashAttentionRocmTests(unittest.TestCase):
         self.assertEqual(env["hip"], "7.2.53150")
         self.assertEqual(env["backend_label"], "ROCm 7.2.53150")
         self.assertFalse(env["supported_gpu"])
+        self.assertFalse(status["supported"])
 
         self.assertFalse(status["can_install"])
         self.assertFalse(status["has_wheel"])

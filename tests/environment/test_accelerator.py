@@ -1,5 +1,8 @@
+from importlib.machinery import PathFinder
+import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -311,6 +314,18 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
             bnb_cap = accel.get_accelerator_capabilities(force_refresh=True)["capabilities"]["bitsandbytes_8bit"]
         self.assertTrue(bnb_cap["available"])
         self.assertIsNone(bnb_cap["reason"])
+
+    def test_refresh_discovers_new_modules_even_with_unchanged_directory_mtime(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(accel, "_probe_capabilities", return_value={}):
+            root = Path(directory)
+            for name, refresh in (("after_install", accel.clear_accelerator_cache),
+                                  ("manual", lambda: accel.get_accelerator_capabilities(force_refresh=True))):
+                self.assertIsNone(PathFinder.find_spec(name, [directory]))
+                before = root.stat()
+                (root / f"{name}.py").touch()
+                os.utime(root, ns=(before.st_atime_ns, before.st_mtime_ns))
+                refresh()
+                self.assertIsNotNone(PathFinder.find_spec(name, [directory]))
 
     def test_install_job_completion_invalidates_cached_triton_capability(self):
         fake_torch = _make_fake_torch(

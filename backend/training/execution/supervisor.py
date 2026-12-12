@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
-from functools import lru_cache
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -30,41 +30,12 @@ from backend.utils.accelerator import (
 from backend.utils.file_io import read_log_tail
 
 
-_ATTN_CACHE: list[str] | None = None
-
-
-def _detect_available_attn() -> list[str]:
-    """检测可用的 attention backend（结果缓存，首次调用后复用）"""
-    global _ATTN_CACHE
-    if _ATTN_CACHE is not None:
-        return _ATTN_CACHE
-
-    available = ["torch"]  # torch SDPA 总是可用
-
-    # 检测 xformers
-    try:
-        import xformers  # noqa: F401
-        available.append("xformers")
-    except Exception:
-        pass
-
-    _ATTN_CACHE = available
-    return available
-
-
-@lru_cache(maxsize=1)
 def _available_lycoris_backends() -> tuple[str, ...]:
-    """探测 vendor lycoris 可用的融合内核后端（结果进程内缓存）。
-
-    首次探测会 import triton/tilelang，耗时数秒；只在用户在 LyCORIS 配置里
-    手动选了非 auto 后端时才触发，结果缓存一次。
-    """
-    vendor_root = REPO_ROOT / "vendor"
-    if str(vendor_root) not in sys.path:
-        sys.path.insert(0, str(vendor_root))
-    from lycoris.kernels import available_backends  # noqa: PLC0415
-
-    return tuple(available_backends())
+    """Mirror dispatch._installed for a fresh training process, without caching imports in the GUI."""
+    available = [name for name in ("triton", "tilelang") if PathFinder.find_spec(name) is not None]
+    if os.environ.get("TORCHDYNAMO_DISABLE", "0") in ("0", "", "false") and PathFinder.find_spec("torch"):
+        available.append("compile")
+    return (*available, "torch")
 
 
 def _lycoris_backend_message(requested: str, available: tuple[str, ...]) -> str:
@@ -531,12 +502,13 @@ def detect_attention_backend(requested: str) -> tuple[str, str]:
         log.warning(msg)
         return "torch", msg
 
-    available = _detect_available_attn()
-
-    if requested in available:
-        return requested, ""
-
-    if requested == "xformers" and "torch" in available:
+    if requested == "xformers":
+        # Python caches successful imports. Retry failures after an in-app install.
+        try:
+            import xformers  # noqa: F401
+            return requested, ""
+        except Exception:
+            pass
         msg = "xformers not available / xformers 不可用; falling back to torch SDPA / 降级为 torch SDPA"
         log.warning(msg)
         return "torch", msg
