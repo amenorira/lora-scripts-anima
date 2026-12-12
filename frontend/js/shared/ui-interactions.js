@@ -722,10 +722,8 @@
         const height = menu.scrollHeight;
         const width = menu.offsetWidth;
         const upward = window.innerHeight - rect.bottom - 8 < height && rect.top > window.innerHeight - rect.bottom;
-        menu.style.position = 'fixed';
-        menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
-        menu.style.top = upward ? 'auto' : rect.bottom + 4 + 'px';
-        menu.style.bottom = upward ? window.innerHeight - rect.top + 4 + 'px' : 'auto';
+        const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+        window.AnimaMenu.place(menu, rect, left, upward);
         menu.style.transformOrigin = (rect.right - width < 8 ? 'left ' : 'right ') + (upward ? 'bottom' : 'top');
         this.positioned = true;
       },

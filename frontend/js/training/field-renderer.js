@@ -35,7 +35,144 @@ window.trainingFieldDisplay = {
   },
 };
 
+const _SELECT_STATIC_BADGES = {
+  optimizer_type: {
+    adamw8bit: [['lowVram', 'ok']],
+    pagedadamw8bit: [['offloadRam', 'ok']],
+    came: [['lowVram', 'ok']],
+    adafactor: [['lowVram', 'ok']],
+    lion: [['lowLr', 'warn']],
+    lion8bit: [['lowVram', 'ok'], ['lowLr', 'warn']],
+    pagedlion8bit: [['offloadRam', 'ok'], ['lowLr', 'warn']],
+    prodigy: [['autoLr', 'accent']],
+    prodigyplusschedulefree: [['autoLr', 'accent'], ['noExtSched', 'warn']],
+    radamschedulefree: [['noExtSched', 'warn']],
+    adamwschedulefree: [['noExtSched', 'warn']],
+    automagic3: [['experimental', 'warn']],
+    automagic4: [['experimental', 'warn']],
+    emosens: [['autoLr', 'accent']],
+    lora_muon: [['tuneLr', 'warn']],
+    soap: [['highCompute', 'warn']],
+  },
+  timestep_sampling: {
+    sigma: [['usesWeighting', 'accent']],
+    flux_shift: [['autoByRes', 'accent']],
+    krea2_shift: [['autoByRes', 'accent']],
+  },
+  weighting_scheme: {
+    sigma_sqrt: [['lossWeight', 'accent']],
+    logit_normal: [['samplingDist', 'accent'], ['sigmaOnly', 'warn']],
+    mode: [['samplingDist', 'accent'], ['sigmaOnly', 'warn']],
+    cosmap: [['lossWeight', 'accent']],
+  },
+  huber_schedule: {
+    snr: [['noHuberScale', 'warn']],
+  },
+  lycoris_preset: {
+    'attn-only': [['notForAnima', 'warn']],
+    'unet-convblock-only': [['unetOnly', 'warn']],
+  },
+  save_precision: {
+    float: [['doubleSize', 'warn']],
+  },
+  foreach: {
+    true: [['higherPeakVram', 'warn']],
+  },
+  adamw_fused: {
+    true: [['noForeach', 'warn']],
+  },
+  krea_adamw_fused: {
+    true: [['noForeach', 'warn']],
+  },
+  compile_mode: {
+    'reduce-overhead': [['cudaGraph', 'accent']],
+    'max-autotune': [['cudaGraph', 'accent'], ['slowCompile', 'warn']],
+    'max-autotune-no-cudagraphs': [['slowCompile', 'warn']],
+  },
+  compile_dynamic: {
+    false: [['recompileOnResize', 'warn']],
+  },
+  mars_type: {
+    lion: [['lowLr', 'warn']],
+  },
+  krea_split_attn: {
+    false: [['noXformers', 'warn']],
+  },
+  preview_sampler: {
+    heun: [['secondOrder2x', 'warn']],
+  },
+  sample_sampler: {
+    heun: [['secondOrder2x', 'warn']],
+    dpm_2: [['secondOrder2x', 'warn']],
+    dpm_2_a: [['secondOrder2x', 'warn']],
+    lms: [['requiresScipy', 'warn']],
+  },
+};
+
 window.trainingFieldRenderer = {
+  _resolveSelectBadges(fieldKey, value, disabledReason) {
+    const mk = window.selectBadge;
+    const envStatusBadge = comp => {
+      const st = this._envComponentState?.(comp);
+      if (!st) return null;
+      if (st.installed) return mk('installed', 'ok');
+      if (st.canInstall === false) return mk('unsupported', '');
+      return mk('notInstalled', 'warn');
+    };
+    const v = String(value ?? '');
+    if (fieldKey === 'attn_mode' || fieldKey === 'krea_attention_backend') {
+      if (v === 'flash' || v === 'flash_attn') {
+        const st = envStatusBadge('flash_attn');
+        return st ? [st] : (disabledReason ? [mk('unsupported', '')] : []);
+      }
+      if (v === 'xformers') {
+        const st = envStatusBadge('xformers');
+        return st ? [st] : (disabledReason ? [mk('unsupported', '')] : []);
+      }
+      return [];
+    }
+    if (fieldKey === 'lycoris_kernel_backend') {
+      if (v === 'triton') {
+        const st = envStatusBadge('triton');
+        return st ? [st] : [mk('requiresTriton', 'warn')];
+      }
+      if (v === 'tilelang') {
+        if (disabledReason || this.systemCapabilities?.backend === 'rocm') return [mk('rocmUnsupported', '')];
+        return [];
+      }
+      if (v === 'compile') return [mk('slowFirstRun', 'warn')];
+      return [];
+    }
+    if (fieldKey === 'convrot_int8_bwd') {
+      if (v === 'int8') {
+        if (disabledReason) return [mk('requiresTriton', '')];
+        const st = this._envComponentState?.('triton');
+        if (st && st.installed) return [mk('quantNoise', 'warn')];
+        return [mk('quantNoise', 'warn'), mk('requiresTriton', 'warn')];
+      }
+      return [];
+    }
+    if ((fieldKey === 'compile_backend' || fieldKey === 'dynamo_backend') && v === 'inductor') {
+      if (disabledReason) return [mk('requiresTriton', '')];
+      const st = this._envComponentState?.('triton');
+      if (st && !st.installed) return [mk('requiresTriton', 'warn')];
+      return [];
+    }
+    if (disabledReason) {
+      return [mk('unavailable', '')];
+    }
+    const map = _SELECT_STATIC_BADGES[fieldKey];
+    if (!map) return [];
+    const lookupKey = fieldKey === 'optimizer_type' ? v.split('.').pop().toLowerCase() : v;
+    const specs = map[lookupKey] || map[v];
+    if (!specs || !specs.length) return [];
+    // attn-only warning only applies to Anima profile
+    if (fieldKey === 'lycoris_preset' && v === 'attn-only' && (this.form?.model_train_type || 'anima-lora') !== 'anima-lora') {
+      return [];
+    }
+    return specs.map(([k, tone]) => mk(k, tone));
+  },
+
   _trainingSelectConfig(field) {
     if (!field) return { options: [] };
     const options = items => (items || []).filter(option => window.trainingFieldDisplay.optionApplies(option, this.form.model_train_type || 'anima-lora'))
@@ -53,6 +190,9 @@ window.trainingFieldRenderer = {
           resolved.d = reason;
           delete resolved.dKey;
         }
+        const badges = this._resolveSelectBadges(field.key, option.v, reason);
+        if (badges.length) resolved.badges = badges;
+        else if (Array.isArray(option.badges) && option.badges.length) resolved.badges = option.badges;
         return resolved;
       });
     if (field.groups?.length) {
@@ -379,7 +519,6 @@ window.trainingFieldRenderer = {
         ? `; if ($event.target.checked) $nextTick(() => { if (form.enable_preview) scrollToSection('preview') })` : '';
       inputHtml = `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${dataKey}" @change="setField('${dataKey}', $event.target.checked)${previewScroll}"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`;
     } else if (field.type === 'select') {
-      const fc = this._trainingSelectConfig(field);
       const selectAlign = field.layout === 'stacked' ? 'left' : 'right';
       const dynamicSelectKeys = [
         'foreach', 'adamw_fused', 'krea_adamw_fused',
@@ -388,9 +527,9 @@ window.trainingFieldRenderer = {
         'compile_backend', 'dynamo_backend',
       ];
       const configExpression = dynamicSelectKeys.includes(dataKey)
-        ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(fc)}'`;
+        ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(this._trainingSelectConfig(field))}'`;
       const triggerHtml = `<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="${fieldAriaLabel}"${labelAttrs} aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'"><span class="anima-select-trigger-text" x-text="selectedLabel"></span><svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
-      const menuHtml = `<template x-if="open"><div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }"><div class="anima-select-menu-scroll"><template x-for="(group, gIdx) in displayGroups" :key="gIdx"><div class="anima-select-group"><div class="anima-select-group-label" x-show="group.label" x-text="group.label"></div><template x-for="opt in group.options" :key="opt.v"><div class="anima-select-option" :class="{ active: opt.v === value }" :aria-disabled="opt.disabled ? 'true' : null" @click="select(opt.v)"><span class="anima-select-option-content"><span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span><span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d"></span></span><svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></div></template></div></template><div x-show="displayGroups.length === 0" style="padding:8px 12px;font-size:12px;color:var(--text-tertiary)">—</div></div></div></template>`;
+      const menuHtml = '<template x-if="open" x-workspace-part="select-menu"></template>';
       inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @click.outside="close()" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
     } else if (field.type === 'textarea') {
       inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;

@@ -151,7 +151,7 @@
       const advancedFields = [
         field('svd_method', 'select', {
           options: [
-            { v: 'qr', l: this.loraResizeT('svdQr'), d: this.loraResizeT('svdQrDesc') },
+            { v: 'qr', l: this.loraResizeT('svdQr'), d: this.loraResizeT('svdQrDesc'), badges: [window.selectBadge('lowMemFast', 'ok')] },
             { v: 'merged', l: this.loraResizeT('svdMerged'), d: this.loraResizeT('svdMergedDesc') },
           ],
         }),
@@ -241,6 +241,7 @@
           v,
           l: this.loraResizeT('method_' + v),
           d: this.loraResizeT('methodDesc_' + v),
+          badges: v === 'sv_fro' ? [window.selectBadge('recommended', 'ok')] : [],
         })),
       };
     },
@@ -251,7 +252,7 @@
           { v: '', l: this.loraResizeT('precisionKeep'), d: this.loraResizeT('precisionKeepDesc') },
           { v: 'fp16', l: 'FP16', d: this.loraResizeT('precisionFp16Desc') },
           { v: 'bf16', l: 'BF16', d: this.loraResizeT('precisionBf16Desc') },
-          { v: 'float', l: 'FP32', d: this.loraResizeT('precisionFp32Desc') },
+          { v: 'float', l: 'FP32', d: this.loraResizeT('precisionFp32Desc'), badges: [window.selectBadge('doubleSize', 'warn')] },
         ],
       };
     },

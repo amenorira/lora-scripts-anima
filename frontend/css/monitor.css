@@ -382,7 +382,10 @@
 .m-diagnostic-body { display: flex; flex-direction: column; flex: 1; container-type: inline-size; }
 .m-diagnostic-verdict { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; min-width: 0; padding: 14px 18px 8px; }
 .m-diagnostic-copy { min-width: 0; flex: 1; }
-.m-gpu-select { max-width: 170px; padding: 3px 26px 3px 3px; color: var(--text-secondary); background: transparent; border: 1px solid var(--border-default); border-radius: var(--radius-control); font-size: 11px; }
+.m-gpu-select { max-width: 176px; flex-shrink: 1; min-width: 0; }
+.m-gpu-select .anima-select-trigger { min-height: 24px; padding: 2px 6px 2px 7px; color: var(--text-secondary); background: transparent; border: 1px solid var(--border-default); border-radius: var(--radius-control); font-size: 11px; line-height: 1.3; }
+.m-gpu-select .anima-select-trigger:hover { color: var(--text-primary); border-color: var(--text-tertiary); background: var(--hover-overlay); }
+select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); background: transparent; border: 1px solid var(--border-default); border-radius: var(--radius-control); font-size: 11px; }
 .m-diagnostic-state { display: flex; align-items: center; gap: 8px; }
 .m-diagnostic-state i { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--text-tertiary); }
 .m-diagnostic-state strong { min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); font-size: 17px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }

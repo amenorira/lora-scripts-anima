@@ -42,6 +42,15 @@ window.syncTabIndicator = (bar, active, indicator, previous, first = !bar.classL
 };
 
 window.AnimaMenu = {
+  place(menu, rect, left, upward) {
+    // 分数缩放时，整 CSS 像素仍可能落在半个物理像素上，动画结束重绘时文字会跳动。
+    const dpr = window.devicePixelRatio || 1;
+    const px = value => Math.round(value * dpr) / dpr + 'px';
+    menu.style.position = 'fixed';
+    menu.style.left = px(left);
+    menu.style.top = upward ? 'auto' : px(rect.bottom + 4);
+    menu.style.bottom = upward ? px(window.innerHeight - rect.top + 4) : 'auto';
+  },
   fit(menu, state) {
     const rect = menu.getBoundingClientRect();
     state.x = Math.max(4, Math.min(state.x, window.innerWidth - rect.width - 4));
@@ -100,6 +109,9 @@ window.formatBytes = function formatBytes(bytes) {
   if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
   return Math.round(n) + ' B';
 };
+
+// Static fields resolve these keys per locale. Dynamic menus resolve them on display.
+window.selectBadge = (key, tone = '') => ({ textKey: `selectBadge.${key}`, tone });
 
 window.utilsMixin = {
   // Canonical HTML escape for text and quoted attributes.

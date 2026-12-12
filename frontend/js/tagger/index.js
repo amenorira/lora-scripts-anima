@@ -192,16 +192,24 @@ window.taggerMixin = {
   },
 
   taggerModelSelectConfig() {
-    const separator = this.t('tagger.factSeparator');
     const groups = [['tagger', this.t('tagger.dedicatedModels')]];
     return {
       groups: groups.map(([family, label]) => ({
         label,
         options: this.taggerModels.filter(model => model.family === family).map(model => {
+          const badges = [];
+          if (typeof model.installed === 'boolean') {
+            badges.push(model.installed
+              ? window.selectBadge('downloaded', 'ok')
+              : window.selectBadge('downloadOnUse'));
+          }
+          const engineBadge = { onnx: 'ONNX', pytorch: 'PyTorch' }[model.engine];
+          if (engineBadge) badges.push({ text: engineBadge, tone: '' });
           return {
             v: model.id,
             l: model.name,
-            d: [this.taggerModelPurpose(model.id)].filter(Boolean).join(separator),
+            d: this.taggerModelPurpose(model.id),
+            badges,
           };
         }),
       })).filter(group => group.options.length),

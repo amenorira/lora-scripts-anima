@@ -27,11 +27,10 @@
 .te-menu[open] > summary { border-color: var(--border-focus); background: var(--hover-overlay); color: var(--text-primary); }
 .te-menu-items { position: absolute; top: calc(100% + 4px); left: 0; z-index: 1100; min-width: 160px; padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-control); box-shadow: var(--shadow-lg); }
 .te-menu-end { left: auto; right: 0; }
-.te-choice-menu > summary { min-width: 68px; justify-content: space-between; }
-.te-choice-menu .te-menu-items { min-width: 160px; left: auto; right: 0; }
+.te-choice-select { flex-shrink: 0; }
+.te-choice-select .anima-select-trigger { min-width: 68px; height: 28px; min-height: 28px; padding: 0 7px 0 8px; font-size: 11px; color: var(--text-secondary); background: var(--bg-input); border-color: var(--border-default); }
+.te-choice-select .anima-select-trigger:hover { border-color: var(--accent); color: var(--accent); background: var(--bg-input); }
 .te-menu-check { margin-left: auto; }
-.te-batch-stats-head .te-menu-items { left: auto; right: 0; }
-.te-page-size-menu .te-menu-items { top: auto; bottom: calc(100% + 4px); left: auto; right: 0; }
 
 .te-menu-items .te-topbar-btn { width: 100%; min-height: 30px; padding: 0 10px; border: 0; background: transparent; color: var(--text-primary); justify-content: flex-start; white-space: nowrap; font-weight: 400; transition: none; }
 .te-menu-items .te-topbar-btn:hover:not(:disabled), .te-menu-items .te-topbar-btn:focus-visible { background: var(--hover-overlay); color: var(--text-primary); }
@@ -432,9 +431,10 @@ body.te-lightbox-open { overflow: hidden; }
 /* ===== Pager ===== */
 .te-pager { display: flex; align-items: center; gap: 4px; }
 .te-pager-item { display: contents; }
-.te-pager > button, .te-pager-item > button, .te-pager .te-page-size-menu > summary { min-width: 28px; height: 26px; padding: 0 6px; border: 1px solid var(--border-input); border-radius: var(--radius-control); background: var(--bg-surface-raised); color: var(--text-primary); cursor: pointer; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; transition: background-color 0.1s, border-color 0.1s, color 0.1s; }
-.te-pager > button:not(:disabled):hover, .te-pager-item > button:not(:disabled):hover, .te-pager .te-page-size-menu > summary:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.te-pager > button:focus-visible, .te-pager-item > button:focus-visible, .te-pager .te-page-size-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.te-pager > button, .te-pager-item > button, .te-pager .te-page-size-select .anima-select-trigger { min-width: 28px; height: 26px; min-height: 26px; padding: 0 6px; border: 1px solid var(--border-input); border-radius: var(--radius-control); background: var(--bg-surface-raised); color: var(--text-primary); cursor: pointer; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; transition: background-color 0.1s, border-color 0.1s, color 0.1s; }
+.te-pager .te-page-size-select .anima-select-trigger { min-width: 56px; justify-content: space-between; gap: 4px; font-variant-numeric: tabular-nums; }
+.te-pager > button:not(:disabled):hover, .te-pager-item > button:not(:disabled):hover, .te-pager .te-page-size-select .anima-select-trigger:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.te-pager > button:focus-visible, .te-pager-item > button:focus-visible, .te-pager .te-page-size-select .anima-select-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .te-pager > button:disabled, .te-pager-item > button:disabled { opacity: 0.45; cursor: not-allowed; }
 .te-pager > button.active, .te-pager-item > button.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 700; }
 .te-pager-ellipsis { padding: 0 2px; color: var(--text-tertiary); font-size: 10px; }

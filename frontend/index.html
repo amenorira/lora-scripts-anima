@@ -731,23 +731,7 @@
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
               </button>
-              <template x-if="open">
-                <div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }">
-                  <div class="anima-select-menu-scroll">
-                    <template x-for="opt in flatOptions" :key="opt.v">
-                      <div class="anima-select-option" :class="{ active: opt.v === value }" @click="select(opt.v)">
-                        <span class="anima-select-option-content">
-                          <span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span>
-                          <span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d"></span>
-                        </span>
-                        <svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                          <polyline points="20 6 9 17 4 12"/>
-                        </svg>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-              </template>
+              <template x-if="open" x-workspace-part="select-menu"></template>
             </div>
             <span class="train-type-hint" x-text="t('common.trainTypeHint')"></span>
           </div>
@@ -1075,14 +1059,17 @@
               </button>
             </div>
             <div class="te-sort-wrap">
-              <details class="te-menu te-choice-menu" @click.outside="$el.open = false" @keydown.escape.stop="$el.open = false">
-                  <summary class="te-topbar-btn" :aria-label="t('tagEditor.sort')"><span x-text="([{v: 'name', l: t('tagEditor.sortName')}, {v: 'tagCount', l: t('tagEditor.sortTagCount')}, {v: 'modified', l: t('tagEditor.modified')}]).find(opt => opt.v === String(tagEditorSortBy))?.l"></span></summary>
-                  <div class="te-menu-items" @click="$el.parentElement.open = false">
-                    <template x-for="opt in [{v: 'name', l: t('tagEditor.sortName')}, {v: 'tagCount', l: t('tagEditor.sortTagCount')}, {v: 'modified', l: t('tagEditor.modified')}]" :key="opt.v">
-                      <button type="button" class="te-topbar-btn" x-show="tagEditorAllowsTagOps() || opt.v !== 'tagCount'" @click="tagEditorSortBy = opt.v; tagEditorSchedulePageFetch(true)" :aria-current="String(tagEditorSortBy) === opt.v ? 'true' : null"><span x-text="opt.l"></span><span class="te-menu-check" aria-hidden="true" x-text="String(tagEditorSortBy) === opt.v ? '✓' : ''"></span></button>
-                    </template>
-                  </div>
-                </details>
+              <div class="anima-select anima-select--compact te-choice-select"
+                   x-data="animaSelect(() => ({ options: [{v: 'name', l: t('tagEditor.sortName')}, ...(tagEditorAllowsTagOps() ? [{v: 'tagCount', l: t('tagEditor.sortTagCount')}] : []), {v: 'modified', l: t('tagEditor.modified')}] }), String(tagEditorSortBy), { align: 'right', compact: true, minWidth: 140 })"
+                   x-effect="value = String(tagEditorSortBy)"
+                   @click.outside="close()"
+                   @anima-select-change="tagEditorSortBy = $event.detail.value; tagEditorSchedulePageFetch(true)">
+                <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.sort') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+                  <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                  <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <template x-if="open" x-workspace-part="select-menu"></template>
+              </div>
               <button class="te-topbar-btn te-sort-dir"
                 @click="tagEditorSortAsc = !tagEditorSortAsc; tagEditorSchedulePageFetch(true)"
                 :title="tagEditorSortAsc ? t('tagEditor.sortAsc') : t('tagEditor.sortDesc')"
@@ -1664,14 +1651,17 @@
                     <div class="te-batch-stats">
                       <div class="te-batch-stats-head">
                         <span x-text="t('tagEditor.selectedTags')"></span>
-                        <details class="te-menu te-choice-menu" @click.outside="$el.open = false" @keydown.escape.stop="$el.open = false">
-                  <summary class="te-topbar-btn" :aria-label="t('tagEditor.selectedTags')"><span x-text="([{v: 'all', l: t('tagEditor.allSelectedTags')}, {v: 'shared', l: t('tagEditor.sharedTags')}, {v: 'partial', l: t('tagEditor.partialTags')}]).find(opt => opt.v === String(tagEditorBatchTagFilter))?.l"></span></summary>
-                  <div class="te-menu-items" @click="$el.parentElement.open = false">
-                    <template x-for="opt in [{v: 'all', l: t('tagEditor.allSelectedTags')}, {v: 'shared', l: t('tagEditor.sharedTags')}, {v: 'partial', l: t('tagEditor.partialTags')}]" :key="opt.v">
-                      <button type="button" class="te-topbar-btn" @click="tagEditorBatchTagFilter = opt.v" :aria-current="String(tagEditorBatchTagFilter) === opt.v ? 'true' : null"><span x-text="opt.l"></span><span class="te-menu-check" aria-hidden="true" x-text="String(tagEditorBatchTagFilter) === opt.v ? '✓' : ''"></span></button>
-                    </template>
-                  </div>
-                </details>
+                        <div class="anima-select anima-select--compact te-choice-select"
+                             x-data="animaSelect(() => ({ options: [{v: 'all', l: t('tagEditor.allSelectedTags')}, {v: 'shared', l: t('tagEditor.sharedTags')}, {v: 'partial', l: t('tagEditor.partialTags')}] }), String(tagEditorBatchTagFilter), { align: 'right', compact: true, minWidth: 160 })"
+                             x-effect="value = String(tagEditorBatchTagFilter)"
+                             @click.outside="close()"
+                             @anima-select-change="tagEditorBatchTagFilter = $event.detail.value">
+                          <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.selectedTags') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+                            <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                            <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <template x-if="open" x-workspace-part="select-menu"></template>
+                        </div>
                       </div>
                       <div class="te-selected-tags">
                       <div class="te-tagcloud-empty" x-show="tagEditorGetVisibleSelectedStats().length === 0" x-text="t('common.noResults')"></div>
@@ -1745,14 +1735,17 @@
               </template>
               <button @click="tagEditorFetchPage(tagEditorPage + 1)" :disabled="tagEditorPage >= tagEditorTotalPages()">&rsaquo;</button>
               <button @click="tagEditorFetchPage(tagEditorTotalPages())" :disabled="tagEditorPage >= tagEditorTotalPages()">&raquo;</button>
-              <details class="te-menu te-choice-menu te-page-size-menu" @click.outside="$el.open = false" @keydown.escape.stop="$el.open = false">
-                  <summary class="te-topbar-btn" :aria-label="t('tagEditor.perPage')"><span x-text="([{v: '30', l: '30'}, {v: '60', l: '60'}, {v: '120', l: '120'}, {v: '240', l: '240'}]).find(opt => opt.v === String(tagEditorPageSize))?.l"></span></summary>
-                  <div class="te-menu-items" @click="$el.parentElement.open = false">
-                    <template x-for="opt in [{v: '30', l: '30'}, {v: '60', l: '60'}, {v: '120', l: '120'}, {v: '240', l: '240'}]" :key="opt.v">
-                      <button type="button" class="te-topbar-btn" @click="tagEditorPageSize = opt.v; tagEditorSchedulePageFetch(true)" :aria-current="String(tagEditorPageSize) === opt.v ? 'true' : null"><span x-text="opt.l"></span><span class="te-menu-check" aria-hidden="true" x-text="String(tagEditorPageSize) === opt.v ? '✓' : ''"></span></button>
-                    </template>
-                  </div>
-                </details>
+              <div class="anima-select anima-select--compact te-choice-select te-page-size-select"
+                   x-data="animaSelect({ options: [{v: '30', l: '30'}, {v: '60', l: '60'}, {v: '120', l: '120'}, {v: '240', l: '240'}] }, String(tagEditorPageSize), { align: 'right', compact: true, minWidth: 96 })"
+                   x-effect="value = String(tagEditorPageSize)"
+                   @click.outside="close()"
+                   @anima-select-change="tagEditorPageSize = $event.detail.value; tagEditorSchedulePageFetch(true)">
+                <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.perPage') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+                  <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                  <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <template x-if="open" x-workspace-part="select-menu"></template>
+              </div>
               <span class="te-pager-label" x-text="t('tagEditor.perPage')"></span>
             </div>
             <div class="te-status-save">
@@ -1995,23 +1988,7 @@
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
               </button>
-              <template x-if="open">
-                <div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }">
-                  <div class="anima-select-menu-scroll">
-                    <template x-for="opt in flatOptions" :key="opt.v">
-                      <div class="anima-select-option" :class="{ active: opt.v === value }" @click="select(opt.v)">
-                        <span class="anima-select-option-content">
-                          <span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span>
-                          <span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d" :title="opt.d"></span>
-                        </span>
-                        <svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                          <polyline points="20 6 9 17 4 12"/>
-                        </svg>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-              </template>
+              <template x-if="open" x-workspace-part="select-menu"></template>
             </div>
           </div>
           <div class="control-field">
@@ -2746,20 +2723,29 @@
 </template>
 
 <template id="tool-part-select-menu">
-  <div class="anima-select-menu" :class="{'anima-select-menu-positioned':positioned, 'anima-select-menu-described':hasDescriptions}">
+  <div class="anima-select-menu" :class="{'anima-select-menu-positioned':positioned, 'anima-select-menu-grouped':hasGroups}">
     <div class="anima-select-menu-scroll">
       <template x-for="(group, index) in displayGroups" :key="index">
         <div class="anima-select-group">
           <div class="anima-select-group-label" x-show="group.label" x-text="group.label"></div>
-          <template x-for="option in group.options" :key="option.v">
-            <div class="anima-select-option" :class="{active:option.v === value}" @click="select(option.v)">
-              <span class="anima-select-option-content">
-                <span class="anima-select-option-label" :title="option.l" x-text="option.l"></span>
-                <span class="anima-select-option-desc" x-show="option.d" x-text="option.d"></span>
-              </span>
-              <svg class="anima-select-check" x-show="option.v === value" aria-hidden="true"><use href="#ti-check"></use></svg>
-            </div>
-          </template>
+          <div class="anima-select-group-items">
+            <template x-for="option in group.options" :key="option.v">
+              <div class="anima-select-option" :class="{active:String(option.v) === String(value)}" :aria-disabled="option.disabled ? 'true' : null" @click="select(option.v)">
+                <span class="anima-select-option-content">
+                  <span class="anima-select-option-head">
+                    <span class="anima-select-option-label" :title="option.l" x-text="option.l"></span>
+                    <template x-for="(badge, bIdx) in (option.badges || [])" :key="bIdx">
+                      <span class="anima-select-badge" :class="badge.tone ? 'is-' + badge.tone : ''" x-text="badge.text ?? t(badge.textKey)"></span>
+                    </template>
+                  </span>
+                  <span class="anima-select-option-desc" x-show="option.d" x-text="option.d"></span>
+                </span>
+                <span class="anima-select-check-slot" aria-hidden="true">
+                  <svg class="anima-select-check" x-show="String(option.v) === String(value)" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><use href="#ti-check"></use></svg>
+                </span>
+              </div>
+            </template>
+          </div>
         </div>
       </template>
     </div>
