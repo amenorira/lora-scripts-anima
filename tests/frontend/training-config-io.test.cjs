@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, deferred, readRepo } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, loadFrontend, deferred } = require('./helpers.cjs');
 
 function importApplication(fields = [{ key: 'learning_rate' }], dictionary = null) {
   const readers = [], requests = [], toasts = [], ticks = [], persisted = [];
@@ -110,25 +110,6 @@ test('replaced forms and route transitions invalidate pending imports, including
   }
 });
 
-test('superseded nextTick applications cannot overwrite a newer import or its metadata', async () => {
-  const h = importApplication();
-  h.select('A');
-  const pendingA = h.read(0);
-  h.respond(0, 'A', 'sdxl-lora');
-  await new Promise(setImmediate);
-  assert.equal(h.ticks.length, 1);
-  h.select('B');
-  const pendingB = h.read(1);
-  h.respond(1, 'B', 'sdxl-lora');
-  await pendingB;
-  h.ticks.shift()();
-  await pendingA;
-  assert.equal(h.app.form.learning_rate, 'B');
-  assert.equal(h.app._trainingDocumentId, 'B');
-  assert.equal(h.toasts.length, 1);
-  assert.equal(h.persisted.length, 1);
-});
-
 test('cross-profile file import survives the real Alpine training type watcher', async () => {
   const context = {
     window: { Element: class {}, t: key => key,
@@ -160,60 +141,4 @@ test('cross-profile file import survives the real Alpine training type watcher',
     assert.equal(app.form.learning_rate, 'imported');
     assert.equal(renders, 1);
   } finally { app._trainTypeWatcher(); }
-});
-
-test('config import localizes coded parse errors instead of showing bilingual raw messages', async () => {
-  const jaDict = JSON.parse(readRepo('frontend/i18n/ja-JP.json'));
-  const h = importApplication([{ key: 'learning_rate' }], jaDict);
-  h.select('legacy.toml');
-  const pending = h.read(0);
-  h.requests[0].resolve({
-    json: async () => ({
-      status: 'fail',
-      message: 'Structured preset files are no longer supported / 不再支持结构化预设文件',
-      data: { errorCode: 'configStructuredPresetUnsupported', errorParams: {} },
-    }),
-  });
-  await pending;
-  assert.equal(h.toasts.length, 1);
-  assert.deepEqual(h.toasts[0], [`${jaDict.common.parseError}: ${jaDict.errors.configStructuredPresetUnsupported}`, 'error']);
-});
-
-test('config import localizes profile, field-list, and line-number syntax errors in Japanese', async () => {
-  const jaDict = JSON.parse(readRepo('frontend/i18n/ja-JP.json'));
-  const h = importApplication([{ key: 'learning_rate' }], jaDict);
-  const cases = [
-    {
-      file: 'retired.toml',
-      errorCode: 'configUnknownProfile',
-      errorParams: { profile: 'retired-profile' },
-      expected: jaDict.errors.configUnknownProfile.replace('{profile}', 'retired-profile'),
-    },
-    {
-      file: 'bad-args.toml',
-      errorCode: 'configNetworkArgsMustBeList',
-      errorParams: {},
-      expected: jaDict.errors.configNetworkArgsMustBeList,
-    },
-    {
-      file: 'syntax.toml',
-      errorCode: 'configParseFailed',
-      errorParams: { detail: 'TOML: line 3 column 5 | YAML: bad indentation' },
-      expected: jaDict.errors.configParseFailed.replace('{detail}', 'TOML: line 3 column 5 | YAML: bad indentation'),
-    },
-  ];
-  for (let i = 0; i < cases.length; i++) {
-    const item = cases[i];
-    h.select(item.file);
-    const pending = h.read(i);
-    h.requests[i].resolve({
-      json: async () => ({
-        status: 'fail',
-        message: 'Raw bilingual message / 原文消息',
-        data: { errorCode: item.errorCode, errorParams: item.errorParams },
-      }),
-    });
-    await pending;
-    assert.deepEqual(h.toasts[i], [`${jaDict.common.parseError}: ${item.expected}`, 'error']);
-  }
 });

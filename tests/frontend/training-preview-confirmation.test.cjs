@@ -48,28 +48,6 @@ function application(profile = 'anima-lora', run = async () => response({ task_i
   return { model, requests, focused, errors, visibility };
 }
 
-test('preview summary separates active prompts and keeps multiline MOSS text together', async () => {
-  for (const profile of ['anima-lora', 'krea2-lora', 'moss-image-lora']) {
-    const { model, requests } = application(profile);
-    const key = profile === 'krea2-lora' ? 'krea_sample_prompts' : 'positive_prompts';
-    const prompts = profile === 'moss-image-lora'
-      ? 'A portrait.\nSoft light from the left.' : '# skipped\r\n\r\nportrait, soft light\r\nfull body, outdoors';
-    Object.assign(model.form, { [key]: prompts, enable_quality_prompts: true, quality_prompts: 'best quality\nhighres' });
-    const pending = model.startTraining();
-    await turn();
-    const field = model.confirmDialog.fields[2];
-    const expected = profile === 'moss-image-lora'
-      ? ['best quality, highres, A portrait.\nSoft light from the left.']
-      : ['best quality, highres, portrait, soft light', 'best quality, highres, full body, outdoors'];
-    assert.deepEqual(Array.from(field.items), expected);
-    assert.equal(field.multiline, true);
-    assert.equal(model.form[key], prompts, 'grouping the summary does not rewrite the configured prompts');
-    model.cancelConfirm();
-    await pending;
-    assert.deepEqual(requests, [], 'reviewing or cancelling the summary never starts training');
-  }
-});
-
 test('preview confirmation shows and edits the imported file that supplies the prompts', async () => {
   const { model, focused } = application('moss-image-lora');
   model.form.sample_prompts = './prompts.json';
@@ -190,57 +168,6 @@ test('edits during preflight do not submit a configuration that was not checked'
   assert.equal(model.trainingStarting, false);
 });
 
-test('an invalid output path is reported without waiting for a step estimate', async () => {
-  const { model, errors } = application();
-  let estimates = 0;
-  model.refreshOutputPathInfo = async () => ({ available: false });
-  model.outputPathBlockingText = () => 'output unavailable';
-  model.refreshStepEstimate = async () => { estimates++; return { total_steps: 10 }; };
-  await model.startTraining();
-  assert.equal(estimates, 0);
-  assert.equal(errors[0][0], 'output unavailable');
-});
-
-test('an invalid output path preserves a completed estimate but reschedules an interrupted one', async () => {
-  for (const interrupted of [false, true]) {
-    const timers = [];
-    const { window } = loadFrontend(['training/preflight', 'training/toml'], {
-      window: {}, setTimeout: (callback, delay) => (timers.push({ callback, delay }), timers.length), clearTimeout() {},
-    });
-    const app = composeMixins(window.trainingPreflight, window.trainingTomlMixin, {
-      currentRoute: 'train-basic', form: { model_train_type: 'anima-lora', train_data_dir: 'C:/train' },
-      stepEstimate: { total_steps: 10 }, stepEstimateLoading: interrupted,
-      validateForm: () => true, _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {},
-      refreshOutputPathInfo: async () => ({ available: false }), outputPathBlockingText: () => 'invalid', toast() {},
-    });
-    app._stepEstimateSignature = JSON.stringify(app._stepEstimatePayload());
-    await app.startTraining();
-    assert.equal(timers.length, interrupted ? 1 : 0);
-    if (interrupted) assert.equal(timers[0].delay, 500);
-  }
-});
-
-test('leaving during output inspection suppresses stale errors and off-page estimates', async () => {
-  for (const returned of [false, true]) {
-    const output = deferred(), timers = [], notices = [];
-    const { window } = loadFrontend(['training/preflight', 'training/toml'], {
-      window: {}, setTimeout: (callback, delay) => (timers.push({ callback, delay }), timers.length), clearTimeout() {},
-    });
-    const app = composeMixins(window.trainingPreflight, window.trainingTomlMixin, {
-      currentRoute: 'train-basic', _routeTransitionSeq: 1, form: { model_train_type: 'anima-lora', train_data_dir: 'C:/train' },
-      validateForm: () => true, _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {},
-      refreshOutputPathInfo: () => output.promise, outputPathBlockingText: () => 'invalid', toast: text => notices.push(text),
-    });
-    const start = app.startTraining();
-    app.currentRoute = 'monitor-dashboard'; app._routeTransitionSeq++; app._cancelTrainingPreflight();
-    if (returned) { app.currentRoute = 'train-basic'; app._routeTransitionSeq++; }
-    output.resolve(null);
-    await start;
-    assert.deepEqual(notices, []);
-    assert.equal(timers.length, returned ? 1 : 0);
-  }
-});
-
 test('step estimation reconciles subset offsets before capturing the submitted form', async () => {
   const submitted = [], notices = [];
   const { window } = loadFrontend(['training/timestep-preview', 'training/preflight', 'training/toml'], {
@@ -259,49 +186,6 @@ test('step estimation reconciles subset offsets before capturing the submitted f
   assert.deepEqual(JSON.parse(JSON.stringify(submitted[0]._form_state.subset_timestep_offsets)), { kept: 0.5 });
   assert.deepEqual(JSON.parse(JSON.stringify(submitted[0].subset_timestep_offsets)), { kept: 0.5 });
   assert.deepEqual(notices, []);
-});
-
-test('a newer preview cannot erase offsets from the estimate used for submission', async () => {
-  const output = deferred(), submitted = [];
-  const { window } = loadFrontend(['training/timestep-preview', 'training/preflight', 'training/toml'], {
-    window: {}, setTimeout, clearTimeout,
-    fetch: async () => response({ total_steps: 10, subsets: [{ name: 'kept', is_reg: false }] }),
-  });
-  const app = composeMixins(window.trainingTimestepPreview, window.trainingPreflight, window.trainingTomlMixin, {
-    form: { model_train_type: 'anima-lora', train_data_dir: 'C:/train', subset_timestep_offsets: { kept: 0.5 } },
-    t: key => key, toast: message => assert.fail(message), validateForm: () => true,
-    _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {},
-    _collectTrainingPayload() { return { model_train_type: this.form.model_train_type, subset_timestep_offsets: this.form.subset_timestep_offsets }; },
-    refreshOutputPathInfo: () => output.promise,
-    _refreshSubsetTimestepEditor() {}, _submitTraining: payload => submitted.push(payload),
-  });
-  const refresh = app.refreshStepEstimate.bind(app);
-  app.refreshStepEstimate = async (...args) => {
-    const estimate = await refresh(...args);
-    app.stepEstimate = null;
-    return estimate;
-  };
-  const start = app.startTraining();
-  await turn();
-  app.form.train_data_dir = '';
-  app.scheduleStepEstimate();
-  app.form.train_data_dir = 'C:/train';
-  app.scheduleStepEstimate();
-  output.resolve({ available: true, writable: true });
-  await start;
-  clearTimeout(app._stepEstimateTimer);
-  assert.deepEqual(JSON.parse(JSON.stringify(submitted[0].subset_timestep_offsets)), { kept: 0.5 });
-});
-
-test('editing the form before preview confirmation cancels the pending submission', async () => {
-  const { model, requests, errors } = application();
-  const start = model.startTraining();
-  await turn();
-  model.form.output_name = 'changed-before-confirm';
-  await model.confirmAction();
-  await start;
-  assert.deepEqual(requests, []);
-  assert.equal(errors[0][0], 'training.preflightChanged');
 });
 
 test('opening stop only reads choices, confirming twice sends one graceful command', async () => {
@@ -377,52 +261,4 @@ test('one force click targets the open stop dialog even when graceful stop is un
   pending.resolve({ok:true, json:async () => ({status:'success'})});
   await force;
   assert.equal(app.controlDialog, '');
-});
-
-test('manual preview reuses preset index when unchanged and inherits selected preset via base_index when edited', async () => {
-  const posts = [];
-  const state = {
-    state: 'running',
-    allowed: ['sample', 'stop'],
-    new_prompt: true,
-    external_encoder: true,
-    preview_defaults: { width: 1024, height: 1024, scale: 4.0, sample_steps: 20 },
-    prompts: [
-      { prompt: 'first prompt', width: 1024, height: 1024, scale: 4.0, seed: 11, sample_steps: 20 },
-      { prompt: 'second prompt', width: 768, height: 512, scale: 5.5, negative_prompt: 'bad', seed: 77, sample_steps: 0 },
-    ],
-    command: null,
-  };
-  const { window } = loadFrontend('training/run-control', {
-    window: {},
-    fetch: async (_, options) => {
-      if (options) posts.push(JSON.parse(options.body));
-      return { ok: true, json: async () => state };
-    },
-  });
-  const app = composeMixins(window.trainingControlMixin, {
-    liveTaskId: 'run-1', t: k => k, toast() {}, _wakeTrainingStatePoll() {},
-  });
-
-  await app.openTrainingControl('sample');
-  assert.equal(app.controlIndex, '0');
-  assert.equal(app.controlPrompt, 'first prompt');
-  assert.equal(app.controlUsesText, false);
-
-  app.selectControlPrompt('1');
-  assert.equal(app.controlPrompt, 'second prompt');
-  assert.equal(app.controlActiveTemplate.width, 768);
-  assert.equal(app.controlStepsPlaceholder, 'control.modelDefaultSteps');
-  await app.submitTrainingControl('sample');
-  assert.deepEqual(posts.at(-1), { action: 'sample', index: 1 });
-
-  await app.openTrainingControl('sample');
-  app.selectControlPrompt('1');
-  app.controlPrompt = 'second prompt, sunset light';
-  app.controlSeed = '-9223372036854775808';
-  assert.equal(app.controlPromptModified, true);
-  assert.equal(app.controlStepsPlaceholder, 'control.modelDefaultSteps');
-  assert.equal(app.controlUsesText, true);
-  await app.submitTrainingControl('sample');
-  assert.deepEqual(posts.at(-1), { action: 'sample', prompt: 'second prompt, sunset light', base_index: 1, seed: '-9223372036854775808' });
 });

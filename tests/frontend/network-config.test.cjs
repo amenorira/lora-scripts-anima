@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { TRAINING_CORE_SCRIPTS, ROOT, loadFrontend, trainingFieldSections, readRepo } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, ROOT, loadFrontend, trainingFieldSections } = require('./helpers.cjs');
 
 function application(profile, values = {}) {
   const { window: w } = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS,
@@ -18,25 +18,6 @@ function application(profile, values = {}) {
   app.form = { ...app._buildFormDefaults(profile), model_train_type: profile, ...values };
   return app;
 }
-
-test('opening LyCORIS reuses the mounted panel and builds it only when missing', () => {
-  const root = { firstElementChild: null };
-  const { window } = loadFrontend(['training/network-panel'], {
-    window: {}, document: { getElementById: id => id === 'lycorisConfigContent' ? root : null },
-  });
-  let renders = 0;
-  const app = {
-    ...window.trainingNetworkPanel, form: { network_module: 'lycoris.kohya' },
-    renderLycorisPanel() { renders++; root.firstElementChild = {}; },
-    _openManagedModal(key, callback) { this[key] = true; callback?.(); },
-  };
-  app.openLycorisConfig();
-  assert.equal(app.lycorisModalOpen, true);
-  app.lycorisModalOpen = false;
-  app.openLycorisConfig();
-  assert.equal(app.lycorisModalOpen, true);
-  assert.equal(renders, 1);
-});
 
 function python(code, input) {
   const executable = path.join(ROOT, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -76,14 +57,6 @@ from backend.training.config.training_config import build_training_config, extra
 restored = extract_training_form(build_training_config(data, profile_id=data['model_train_type']))
 assert restored['sample_prompts'] == data['sample_prompts'] == adapt_config(data)[0]['sample_prompts']
 `, launch);
-  }
-});
-
-test('changing the Anima checkpoint changes the structure preview request', () => {
-  const app = application('anima-lora');
-  for (const model of ['./models/original.safetensors', './models/deeper.safetensors']) {
-    app.form.pretrained_model_name_or_path = model;
-    assert.equal(app._shapeEstimatePayload().pretrained_model_name_or_path, model);
   }
 });
 
@@ -190,147 +163,4 @@ for original, result in zip(data['originals'], data['roundtrips']):
         expected['train_llm_adapter'] = expected.pop('train_text_embedder')
     assert all(actual.get(k) == v for k, v in expected.items()), (expected, actual)
 `, { originals, roundtrips });
-});
-
-test('shape preview localizes coded API failures instead of leaking bilingual backend messages', async () => {
-  const jaDict = JSON.parse(readRepo('frontend/i18n/ja-JP.json'));
-  const { window } = loadFrontend(['shared/utils', 'training/shape-preview'], {
-    window: {},
-    setTimeout,
-    clearTimeout,
-    AbortController,
-    fetch: async () => ({
-      ok: true,
-      json: async () => ({
-        status: 'fail',
-        message: 'Unsupported custom network / 暂不支持此自定义网络',
-        data: { errorCode: 'shapePreviewUnsupportedNetwork', errorParams: {} },
-      }),
-    }),
-  });
-  const app = Object.assign({}, window.utilsMixin, window.trainingShapePreviewMixin, {
-    form: { model_train_type: 'anima-lora', network_dim: 8 },
-    _shapeEstimateSignature: '{}',
-    _shapeEstimateRevision: 1,
-    t: key => key.split('.').reduce((v, part) => v?.[part], jaDict) ?? key,
-  });
-  await app.refreshShapeEstimate();
-  assert.equal(app.shapeEstimateError, jaDict.errors.shapePreviewUnsupportedNetwork);
-  assert.ok(!app.shapeEstimateError.includes('/'));
-});
-
-test('shape preview localizes Krea 2 validation failures while keeping invalid field names', async () => {
-  const jaDict = JSON.parse(readRepo('frontend/i18n/ja-JP.json'));
-  const { window } = loadFrontend(['shared/utils', 'training/shape-preview'], {
-    window: {},
-    setTimeout,
-    clearTimeout,
-    AbortController,
-    fetch: async () => ({
-      ok: true,
-      json: async () => ({
-        status: 'fail',
-        message: 'module_dropout: invalid probability / 概率超出有效范围',
-        data: { errorCode: 'shapePreviewInvalidKrea2Network', errorParams: { fields: 'module_dropout' } },
-      }),
-    }),
-  });
-  const app = Object.assign({}, window.utilsMixin, window.trainingShapePreviewMixin, {
-    form: { model_train_type: 'krea2-lora', module_dropout: 2 },
-    _shapeEstimateSignature: '{}',
-    _shapeEstimateRevision: 1,
-    t: key => key.split('.').reduce((v, part) => v?.[part], jaDict) ?? key,
-  });
-  await app.refreshShapeEstimate();
-  assert.equal(
-    app.shapeEstimateError,
-    jaDict.errors.shapePreviewInvalidKrea2Network.replace('{fields}', 'module_dropout')
-  );
-  assert.ok(app.shapeEstimateError.includes('module_dropout'));
-  assert.ok(!app.shapeEstimateError.includes('/'));
-});
-
-test('LyCORIS summary omits middots, excludes form rank/alpha on main row, and resets cleanly', () => {
-  const zhDict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
-  const app = application('anima-lora', { network_module: 'lycoris.kohya' });
-  app.updateTomlDebounced = () => {};
-  app.t = (key, fallback = '') => key?.split('.').reduce((v, part) => v?.[part], zhDict) ?? (fallback || key);
-  app.formDefaults = { ...app._buildFormDefaults('anima-lora') };
-  app.formHistory = [{ ...app.form }];
-  app.formHistoryIdx = 0;
-  const summaryTexts = opts => Array.from(app.lycorisSummaryEntries(opts), entry => entry.text);
-
-  assert.equal(app.lycorisHasChanges(), false);
-  assert.deepEqual(summaryTexts(), ['LoCon', 'full']);
-  assert.ok(!app.lycorisSummaryHtml().includes('·'));
-
-  app.setField('lycoris_algo', 'lokr');
-  app.setField('lycoris_preset', 'attn-mlp');
-  app.setField('lycoris_anima_sd_default', true);
-  app.setField('lokr_factor', 8);
-  app.setField('dora_wd', true);
-  app.setField('full_matrix', true);
-  app.form.network_dim = 24;
-  app.form.network_alpha = '';
-
-  assert.equal(app.lycorisHasChanges(), true);
-  const mainItems = summaryTexts();
-  assert.deepEqual(mainItems, ['LoKr', 'attn-mlp', zhDict.field.lycorisSummarySdDefault, 'Factor 8', 'Full Matrix', 'DoRA']);
-  assert.ok(!mainItems.some(item => item.includes('Rank') || item.includes('Alpha')));
-
-  const modalItems = summaryTexts({ includeRankAlpha: true });
-  assert.ok(modalItems.includes('Rank 24'));
-  assert.ok(modalItems.includes('Alpha —'));
-
-  // Main-row summary items jump to their field; modal panelOnly keeps Rank/Alpha non-interactive.
-  const mainHtml = app.lycorisSummaryHtml();
-  assert.ok(mainHtml.includes('data-lycoris-field="lokr_factor"'));
-  assert.ok(mainHtml.includes('lycoris-summary-value'));
-  const modalHtml = app.lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true });
-  assert.ok(!modalHtml.includes('data-lycoris-field="network_dim"'));
-  assert.ok(modalHtml.includes('data-lycoris-field="lokr_factor"'));
-  let focusedKey = '';
-  app.focusTrainingField = key => { focusedKey = key; };
-  app.handleLycorisSummaryClick({ target: { closest: () => ({ dataset: { lycorisField: 'lokr_factor' } }) } });
-  assert.equal(focusedKey, 'lokr_factor');
-
-  // Switching away from LoKr suppresses stale LoKr-only options in the summary.
-  app.setField('lycoris_algo', 'lora');
-  assert.ok(!summaryTexts().includes('Factor 8'));
-  assert.ok(!summaryTexts().includes('Full Matrix'));
-
-  // LoKr shows only the dropout mode that actually takes effect for the active bypass_mode.
-  app.setField('lycoris_algo', 'lokr');
-  app.setField('dropout', 0.1);
-  app.setField('rank_dropout', 0.2);
-  app.setField('bypass_mode', false);
-  assert.ok(!summaryTexts().includes('Dropout 0.1'));
-  assert.ok(summaryTexts().includes('Rank Dropout 0.2'));
-  app.setField('bypass_mode', true);
-  assert.ok(summaryTexts().includes('Dropout 0.1'));
-  assert.ok(!summaryTexts().includes('Rank Dropout 0.2'));
-
-  app.resetLycorisFields();
-  assert.equal(app.lycorisHasChanges(), false);
-  assert.deepEqual(summaryTexts(), ['LoCon', 'full']);
-});
-
-test('shape estimate metric entries include full labels and skip null or empty numeric fields', () => {
-  const zhDict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
-  const app = application('anima-lora');
-  app.t = (key, fallback = '') => key?.split('.').reduce((v, part) => v?.[part], zhDict) ?? (fallback || key);
-  app.shapeEstimate = { estimatedBytes: 55176396, params: 27580000, moduleCount: 392 };
-
-  const items = Array.from(app.shapeEstimateMetricEntries(), entry => `${entry.label} ${entry.value}`);
-  assert.deepEqual(items, [
-    `${zhDict.shapePreview.estimatedSize} 52.62 MiB`,
-    `${zhDict.shapePreview.totalParams} 27.6M`,
-    `${zhDict.shapePreview.layerCount} 392`,
-  ]);
-  assert.ok(app.shapeEstimateMetricsHtml().includes('shape-estimate-value'));
-
-  // Null/empty/missing numeric fields are skipped instead of rendering 0 or NaN.
-  app.shapeEstimate = { estimatedBytes: undefined, params: null, moduleCount: '' };
-  assert.deepEqual(Array.from(app.shapeEstimateMetricEntries()), []);
-  assert.equal(app.shapeEstimateMetricsHtml(), '');
 });

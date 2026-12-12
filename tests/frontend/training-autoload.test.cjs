@@ -29,7 +29,7 @@ function application(entries, autoLoadHistory) {
     'monitor/history-render'], {
     window, localStorage, setTimeout, clearTimeout, AbortController,
     ROUTE_CONFIG: { [route]: { trainType: 'anima-lora' } },
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, querySelector: () => null },
   });
   const app = composeMixins(context.window.trainingCoreMixin, context.window.datasetRepeatMixin,
     context.window.trainingConfigIoMixin, context.window.monitorHistoryRenderMixin, {

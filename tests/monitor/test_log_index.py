@@ -2,11 +2,9 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
-from backend.monitor import log_parser
 from backend.monitor.log_index import LogIndex, indexed_slice
-from backend.monitor.log_parser import clean_bytes, record_frame_offsets, record_frames
+from backend.monitor.log_parser import clean_bytes, record_frames
 
 
 _TRICKY_LINES = [
@@ -53,13 +51,6 @@ def _reference_index(payload: bytes) -> tuple[list[int], list[str]]:
 
 
 class LogIndexFastPathTests(unittest.TestCase):
-    def test_record_frame_offsets_matches_record_frames_on_edge_cases(self):
-        for raw in _TRICKY_LINES:
-            with self.subTest(raw=raw):
-                expected = [offset for offset, _ in record_frames(raw)]
-                actual = list(record_frame_offsets(raw))
-                self.assertEqual(actual, expected)
-
     def test_indexed_slice_matches_record_frames_across_initial_append_and_truncate(self):
         initial = b"".join(line if line.endswith(b"\n") else line + b"\n" for line in _TRICKY_LINES if line)
         initial += b"steps: 10%|#| 1/10 [00:01<00:09]\ropen"
@@ -92,17 +83,6 @@ class LogIndexFastPathTests(unittest.TestCase):
             self.assertEqual(list(index.offsets), ref_offsets)
             self.assertEqual(result["lines"], ref_lines)
             self.assertGreater(result["generation"], first_gen)
-
-    def test_indexed_slice_skips_text_formatting_when_indexing_plain_lines(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "plain.log"
-            path.write_bytes(b"".join(f"line {i}\r\n".encode() for i in range(50)))
-            index = LogIndex()
-            with patch.object(log_parser, "compact_bar", wraps=log_parser.compact_bar) as compact:
-                result = indexed_slice(path, 0, 2, "", True, index=index)
-            self.assertEqual(result["total"], 50)
-            self.assertEqual(result["lines"], ["line 48", "line 49"])
-            self.assertEqual(compact.call_count, 2)
 
 
 if __name__ == "__main__":

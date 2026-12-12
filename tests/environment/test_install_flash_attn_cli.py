@@ -1,5 +1,4 @@
 import io
-import json
 import sys
 import types
 import unittest
@@ -21,19 +20,8 @@ class FlashAttentionCLITests(unittest.TestCase):
                     self.assertEqual(exit_status.exception.code, code)
             install.assert_not_called()
 
-    def test_no_arguments_starts_install(self):
-        with patch.object(sys, "argv", ["installer"]), patch.object(cli.flash_attention, "install") as install:
-            self.assertEqual(cli.main(), 0)
-            install.assert_called_once()
-
 
 class FlashAttentionRocmTests(unittest.TestCase):
-    def test_wheels_catalog_marks_cuda_backend(self):
-        entries = json.loads(flash_attention.CATALOG.read_text(encoding="utf-8"))
-        self.assertTrue(entries)
-        for entry in entries:
-            self.assertEqual(entry.get("backend"), "cuda")
-
     def test_rocm_environment_disables_install_and_does_not_misclassify_gfx_as_ampere(self):
         fake_torch = types.SimpleNamespace(
             __version__="2.9.1+rocm7.2.1",

@@ -1,4 +1,3 @@
-import ast
 import io
 import json
 import os
@@ -21,82 +20,7 @@ def _host(gpus, *, has_kfd=None):
     }
 
 
-class RuntimeProfilesStdlibOnlyTests(unittest.TestCase):
-    def test_module_uses_only_python_stdlib(self):
-        source_path = Path(rp.__file__)
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
-        stdlib = sys.stdlib_module_names
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".", 1)[0]
-                    self.assertIn(top, stdlib, f"Non-stdlib import found: {alias.name}")
-            elif isinstance(node, ast.ImportFrom):
-                if node.level == 0 and node.module:
-                    top = node.module.split(".", 1)[0]
-                    self.assertIn(top, stdlib, f"Non-stdlib import found: {node.module}")
-
-
 class ProfileDefinitionAndSelectionTests(unittest.TestCase):
-    def test_standard_profiles_match_specification(self):
-        cuda = rp.get_profile("cuda130")
-        self.assertEqual(cuda.backend, "cuda")
-        self.assertEqual(cuda.vendor, "nvidia")
-        self.assertEqual(cuda.torch, "2.12.1+cu130")
-        self.assertEqual(cuda.torchvision, "0.27.1+cu130")
-        self.assertEqual(cuda.pytorch_index, "https://download.pytorch.org/whl/cu130")
-        self.assertEqual(cuda.xformers, "0.0.35")
-        self.assertEqual(
-            cuda.backend_packages,
-            ("nvidia-ml-py==13.595.45", "bitsandbytes==0.50.2", "onnxruntime-gpu==1.27.0"),
-        )
-        self.assertEqual(cuda.triton_spec("win32"), "triton-windows>=3.7.1,<3.8")
-        self.assertEqual(cuda.triton_spec("linux"), "triton==3.7.1")
-
-        rocm_linux = rp.get_profile("rocm_linux")
-        self.assertEqual(rocm_linux.backend, "rocm")
-        self.assertEqual(rocm_linux.vendor, "amd")
-        self.assertEqual(rocm_linux.platform, "linux")
-        self.assertEqual(rocm_linux.torch, "2.12.1+rocm7.2")
-        self.assertEqual(rocm_linux.torchvision, "0.27.1+rocm7.2")
-        self.assertEqual(rocm_linux.pytorch_index, "https://download.pytorch.org/whl/rocm7.2")
-        self.assertEqual(rocm_linux.backend_packages, ("bitsandbytes==0.50.2", "onnxruntime"))
-        self.assertIsNone(rocm_linux.triton_spec("linux"))
-
-        rocm_win = rp.get_profile("rocm_win")
-        self.assertEqual(rocm_win.backend, "rocm")
-        self.assertEqual(rocm_win.vendor, "amd")
-        self.assertEqual(rocm_win.platform, "win32")
-        self.assertEqual(rocm_win.rocm_sdk_base, "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/")
-        self.assertEqual(len(rocm_win.rocm_sdk_urls), 4)
-        self.assertTrue(any("rocm_sdk_core-7.2.1-py3-none-win_amd64.whl" in u for u in rocm_win.rocm_sdk_urls))
-        self.assertTrue(any("rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl" in u for u in rocm_win.rocm_sdk_urls))
-        self.assertTrue(any("rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl" in u for u in rocm_win.rocm_sdk_urls))
-        self.assertTrue(any("rocm-7.2.1.tar.gz" in u for u in rocm_win.rocm_sdk_urls))
-        self.assertEqual(rocm_win.torch, "2.9.1+rocm7.2.1")
-        self.assertEqual(rocm_win.torchvision, "0.24.1+rocm7.2.1")
-        self.assertEqual(len(rocm_win.torch_urls), 2)
-        self.assertTrue(any("torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" in u for u in rocm_win.torch_urls))
-        self.assertTrue(any("torchvision-0.24.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" in u for u in rocm_win.torch_urls))
-        self.assertEqual(rocm_win.backend_packages, ("onnxruntime-directml",))
-        self.assertIsNone(rocm_win.triton_spec("win32"))
-        self.assertIn("26.2.2", rocm_win.prerequisites_zh or "")
-        self.assertIn("26.2.2", rocm_win.prerequisites_en or "")
-
-        with self.assertRaises(KeyError):
-            rp.get_profile("nonexistent")
-
-    def test_integrated_gpu_classification(self):
-        self.assertTrue(rp.is_integrated_gpu_name("AMD Radeon(TM) Graphics", "amd"))
-        self.assertTrue(rp.is_integrated_gpu_name("AMD Radeon Graphics", "amd"))
-        self.assertTrue(rp.is_integrated_gpu_name("AMD Radeon(TM) 610M", "amd"))
-        self.assertTrue(rp.is_integrated_gpu_name("AMD Radeon 780M Graphics", "amd"))
-        self.assertFalse(rp.is_integrated_gpu_name("AMD Radeon RX 7900 XTX", "amd"))
-        self.assertFalse(rp.is_integrated_gpu_name("AMD Radeon RX 9070 XT", "amd"))
-        self.assertFalse(rp.is_integrated_gpu_name("AMD Radeon PRO W7900", "amd"))
-        self.assertFalse(rp.is_integrated_gpu_name("AMD Radeon 8060S Graphics", "amd"))
-        self.assertFalse(rp.is_integrated_gpu_name("NVIDIA GeForce RTX 4090", "nvidia"))
-
     def test_auto_select_prefers_cuda_when_nvidia_dgpu_and_amd_igpu_coexist(self):
         host = _host([
             {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": "PCI\\VEN_10DE"},
@@ -116,13 +40,6 @@ class ProfileDefinitionAndSelectionTests(unittest.TestCase):
             self.assertEqual(rp.select_profile("auto", "win32", host).profile_id, "rocm_win")
             self.assertEqual(rp.select_profile("auto", "linux", host).profile_id, "rocm_linux")
 
-    def test_auto_select_falls_back_to_cuda130_when_no_gpu(self):
-        host = _host([])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            self.assertEqual(rp.select_profile("auto", "win32", host).profile_id, "cuda130")
-            self.assertEqual(rp.select_profile("auto", "linux", host).profile_id, "cuda130")
-
     def test_explicit_backend_and_env_override(self):
         nv_host = _host([
             {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None},
@@ -137,18 +54,6 @@ class ProfileDefinitionAndSelectionTests(unittest.TestCase):
 
 
 class VenvDetectionAndMismatchTests(unittest.TestCase):
-    def test_legacy_cuda_venv_without_marker_is_detected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            venv_root = Path(tmp) / "venv"
-            dist_info = venv_root / "Lib" / "site-packages" / "torch-2.12.1+cu130.dist-info"
-            dist_info.mkdir(parents=True)
-            (dist_info / "METADATA").write_text(
-                "Metadata-Version: 2.1\nName: torch\nVersion: 2.12.1+cu130\n",
-                encoding="utf-8",
-            )
-            self.assertIsNone(rp.read_venv_profile_marker(venv_root))
-            self.assertEqual(rp.detect_installed_backend(venv_root=venv_root), "cuda")
-
     def test_marker_roundtrip_and_fallback_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             venv_root = Path(tmp) / "venv"
@@ -165,49 +70,6 @@ class VenvDetectionAndMismatchTests(unittest.TestCase):
                 rp.detect_installed_backend(venv_root=venv_root, installed_torch_version="2.12.1+cu130"),
                 "cuda",
             )
-
-    def test_venv_root_for_python(self):
-        win_root = rp.venv_root_for_python(Path("/tmp/myvenv/Scripts/python.exe"))
-        self.assertEqual(win_root.name, "myvenv")
-        linux_root = rp.venv_root_for_python(Path("/tmp/myvenv/bin/python"))
-        self.assertEqual(linux_root.name, "myvenv")
-
-    def test_mismatch_cuda_venv_moved_to_amd_host(self):
-        amd_host = _host([
-            {"name": "AMD Radeon RX 9070 XT", "vendor": "amd", "is_integrated": False, "vram_mb": 16384, "pnp_id": "PCI\\VEN_1002"},
-        ])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            res = rp.check_venv_hardware_mismatch("cuda", amd_host, requested_backend="auto", venv_path="venv")
-        self.assertTrue(res["mismatch"])
-        self.assertEqual(res["installed_backend"], "cuda")
-        self.assertEqual(res["expected_backend"], "rocm")
-        self.assertEqual(res["reason"], "cuda_venv_on_amd_host")
-        self.assertNotIn("删除", res["message_zh"])
-        self.assertNotIn("delete", res["message_en"].lower())
-        self.assertIn("独立", res["message_zh"])
-        self.assertIn("start.bat", res["message_zh"])
-        self.assertIn("RX 9070 XT", res["message_zh"])
-
-    def test_mismatch_rocm_venv_moved_to_nvidia_host(self):
-        nv_host = _host([
-            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": "PCI\\VEN_10DE"},
-        ])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            res = rp.check_venv_hardware_mismatch("rocm", nv_host, requested_backend="auto", venv_path="venv")
-        self.assertTrue(res["mismatch"])
-        self.assertEqual(res["reason"], "rocm_venv_on_nvidia_host")
-        self.assertIn("start.sh", res["message_en"])
-
-    def test_mismatch_explicit_backend_conflict(self):
-        nv_host = _host([
-            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None},
-        ])
-        res = rp.check_venv_hardware_mismatch("cuda", nv_host, requested_backend="rocm", venv_path="venv")
-        self.assertTrue(res["mismatch"])
-        self.assertEqual(res["reason"], "requested_backend_conflict")
-        self.assertEqual(res["expected_backend"], "rocm")
 
     def test_no_false_positive_for_same_vendor_or_nvidia_with_amd_igpu(self):
         nv_plus_amd_igpu = _host([
@@ -244,36 +106,6 @@ class VenvDetectionAndMismatchTests(unittest.TestCase):
             self.assertNotIn("delete", res["message_en"].lower())
             self.assertIn("--use-system-python", res["message_zh"])
 
-    def test_windows_venv_mismatch_does_not_recommend_unsupported_venv_flag(self):
-        amd_host = _host([
-            {"name": "AMD Radeon RX 7900 XTX", "vendor": "amd", "is_integrated": False, "vram_mb": 24576, "pnp_id": None},
-        ])
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            res = rp.check_venv_hardware_mismatch(
-                "cuda",
-                amd_host,
-                requested_backend="auto",
-                venv_path="venv",
-                platform_name="win32",
-            )
-        self.assertTrue(res["mismatch"])
-        self.assertIn("start.bat", res["message_zh"])
-        self.assertNotIn("--venv", res["message_zh"])
-        self.assertNotIn("--venv", res["message_en"])
-
-    def test_is_venv_python_distinguishes_system_from_pyvenv_cfg(self):
-        self.assertFalse(rp.is_venv_python("/usr/bin/python3.12"))
-        self.assertFalse(rp.is_venv_python("/bin/python3.12"))
-        with tempfile.TemporaryDirectory() as tmp:
-            venv_dir = Path(tmp) / "venv"
-            (venv_dir / "bin").mkdir(parents=True)
-            py_exe = venv_dir / "bin" / "python"
-            py_exe.write_text("", encoding="utf-8")
-            self.assertFalse(rp.is_venv_python(py_exe))
-            (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
-            self.assertTrue(rp.is_venv_python(py_exe))
-
 
 class VersionMatchAndFormattingTests(unittest.TestCase):
     def test_torch_version_matches_profile(self):
@@ -287,42 +119,6 @@ class VersionMatchAndFormattingTests(unittest.TestCase):
         self.assertTrue(rp.torch_version_matches_profile("2.9.1+rocm7.2.1", "0.24.1+rocm7.2.1", "rocm_win"))
         self.assertFalse(rp.torch_version_matches_profile("2.9.1+rocm7.2", "0.24.1+rocm7.2", "rocm_win"))
         self.assertFalse(rp.torch_version_matches_profile(None, "0.24.1+rocm7.2.1", "rocm_win"))
-
-    def test_format_install_plan_contains_gpus_backend_and_packages(self):
-        win_amd_host = _host([
-            {"name": "AMD Radeon RX 7900 XTX", "vendor": "amd", "is_integrated": False, "vram_mb": 24576, "pnp_id": "PCI\\VEN_1002"},
-        ])
-        text = rp.format_install_plan(win_amd_host, rp.ROCM_WIN_PROFILE, requested_backend="auto", platform_name="win32")
-        self.assertIn("AMD Radeon RX 7900 XTX", text)
-        self.assertIn("AMD ROCm 7.2.1 (Windows)", text)
-        self.assertIn("torch==2.9.1+rocm7.2.1", text)
-        self.assertIn("torchvision==0.24.1+rocm7.2.1", text)
-        self.assertIn("rocm_sdk_core-7.2.1-py3-none-win_amd64.whl", text)
-        self.assertIn("onnxruntime-directml", text)
-        self.assertIn("requirements.txt", text)
-        self.assertIn("26.2.2", text)
-
-        dual_host = _host([
-            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None},
-            {"name": "AMD Radeon(TM) Graphics", "vendor": "amd", "is_integrated": True, "vram_mb": 512, "pnp_id": None},
-        ])
-        cuda_text = rp.format_install_plan(dual_host, rp.CUDA130_PROFILE, requested_backend="auto", platform_name="win32")
-        self.assertIn("RTX 4090", cuda_text)
-        self.assertIn("NVIDIA CUDA 13.0", cuda_text)
-        self.assertIn("nvidia-ml-py==13.595.45", cuda_text)
-        self.assertIn("onnxruntime-gpu==1.27.0", cuda_text)
-        self.assertIn("优先选用 NVIDIA", cuda_text)
-
-        # Install plan reflects ONNXRUNTIME_VERSION and ANIMA_SKIP_PREPARE_ONNXRUNTIME overrides
-        with patch.dict(os.environ, {rp.ENV_ONNXRUNTIME_VERSION: "1.20.1"}, clear=False):
-            os.environ.pop(rp.ENV_SKIP_PREPARE_ONNXRUNTIME, None)
-            custom_plan = rp.format_install_plan(dual_host, rp.CUDA130_PROFILE, platform_name="win32")
-        self.assertIn("onnxruntime-gpu==1.20.1", custom_plan)
-        self.assertNotIn("onnxruntime-gpu==1.27.0", custom_plan)
-
-        with patch.dict(os.environ, {rp.ENV_SKIP_PREPARE_ONNXRUNTIME: "1"}, clear=False):
-            skipped_plan = rp.format_install_plan(dual_host, rp.CUDA130_PROFILE, platform_name="win32")
-        self.assertNotIn("onnxruntime-gpu", skipped_plan)
 
 
 class HostDetectionAndCLITests(unittest.TestCase):

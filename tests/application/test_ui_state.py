@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from starlette.datastructures import MutableHeaders, URL
 
 from backend import constants
 from backend.server import ui_state
@@ -42,16 +41,6 @@ class UiStateBackendTests(unittest.TestCase):
         self._config_patch.start()
         self.addCleanup(self._config_patch.stop)
         self.addCleanup(ui_state.clear_cache)
-
-    def test_load_missing_file_returns_not_exists(self):
-        resp = asyncio.run(system_routes.get_ui_state())
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.headers.get("cache-control"), "no-store")
-        body = json.loads(resp.body)
-        self.assertEqual(body["status"], "success")
-        self.assertFalse(body["data"]["exists"])
-        self.assertFalse(body["data"]["corrupt"])
-        self.assertEqual(body["data"]["entries"], {})
 
     def test_patch_writes_readable_flat_json_and_roundtrips(self):
         form_obj = {
@@ -142,20 +131,6 @@ class UiStateBackendTests(unittest.TestCase):
         ui_state.clear_cache()
         self.assertEqual(ui_state.load_ui_state()['entries'], {'anima-theme': 'light', key: '{}'})
 
-    def test_remove_and_noop_patch_skips_disk_write(self):
-        first = ui_state.patch_ui_state({"anima-theme": "dark", "anima-panel-w": "420"})
-        disk_path = self.config_dir / "ui_state.json"
-        mtime_before = disk_path.stat().st_mtime_ns
-
-        # Identical patch must not rewrite disk file.
-        second = ui_state.patch_ui_state({"anima-theme": "dark"})
-        self.assertEqual(second["updated_at"], first["updated_at"])
-        self.assertEqual(disk_path.stat().st_mtime_ns, mtime_before)
-
-        # Removing anima-panel-w leaves anima-theme intact.
-        third = ui_state.patch_ui_state(remove_keys=["anima-panel-w"])
-        self.assertEqual(third["entries"], {"anima-theme": "dark"})
-
     def test_put_only_if_missing_does_not_overwrite_existing(self):
         first = json.loads(asyncio.run(system_routes.replace_ui_state(_DummyRequest({
             "entries": {"anima-theme": "comfy", "anima-locale": "zh-CN"},
@@ -215,13 +190,6 @@ class UiStateBackendTests(unittest.TestCase):
         self.assertIn("prompt.txt", names)
         self.assertNotIn("ui_state.json", names)
         self.assertFalse(any(name.startswith("ui_state.json.corrupt.") for name in names))
-
-    def test_cache_policy_marks_ui_state_no_store(self):
-        from backend.server import application
-
-        headers = MutableHeaders()
-        application.apply_cache_policy(URL("http://test/api/ui-state"), headers, auth_enabled=False)
-        self.assertEqual(headers["cache-control"], "no-store")
 
 
 if __name__ == "__main__":

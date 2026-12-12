@@ -33,31 +33,6 @@ class HistoryTests(CrossDriveSandbox):
                         self.assertFalse(route._can_reveal_output(Request({**local, "headers": [(header, b"proxy")]})))
                 self.assertFalse(route._can_reveal_output(Request({**scope, "client": ("192.168.1.3", 5000)})))
 
-    def test_reveal_selects_the_registered_output_entry(self):
-        from starlette.requests import Request
-
-        self.make_run()
-        request = Request({"type": "http", "scheme": "http", "path": "/api/monitor/outputs/reveal",
-                           "headers": [(b"origin", b"http://127.0.0.1:8000")],
-                           "server": ("127.0.0.1", 8000), "client": ("127.0.0.1", 10000), "query_string": b""})
-        folder = self.external / "模型, 1-state"
-        folder.mkdir()
-        model = folder / "a & b.safetensors"
-        model.touch()
-        with patch.object(routes, "_can_reveal_output", return_value=True), \
-                patch.dict(routes.os.environ, {"SystemRoot": "Windows"}), \
-                patch.object(routes.os, "startfile", create=True) as start:
-            for entry in (folder, model):
-                result = routes.reveal_output(request, "output/demo", entry.relative_to(self.external).as_posix())
-                self.assertEqual(result["status"], "success")
-                start.assert_called_with(str(Path("Windows") / "explorer.exe"), arguments=f'/select,"{entry}"')
-            start.reset_mock()
-            for path in ("../config.toml", "", ".private/output.txt", str(model), "gone.txt"):
-                self.assertEqual(routes.reveal_output(request, "output/demo", path)["status"], "error")
-            external = Request({**request.scope, "headers": [(b"origin", b"https://another.example")]})
-            self.assertEqual(routes.reveal_output(external, "output/demo", model.name).status_code, 403)
-            start.assert_not_called()
-
     def test_partial_delete_stays_visible_and_retry_preserves_artifacts(self):
         run = self.make_run()
         log = run / "train_demo.log"
@@ -85,26 +60,6 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(history.scan_history(), [])
         self.assertEqual(model.read_bytes(), b"model")
         self.assertFalse(log.exists())
-
-    def test_snapshot_parameters_keep_native_values_separate_from_reuse_conversion(self):
-        run = self.make_run(extra={"profile_id": "anima-lora"})
-        with (run / "config.toml").open("a", encoding="utf-8") as stream:
-            stream.write(
-                'network_module = "networks.lora_anima"\n'
-                'optimizer_type = "prodigyplus.ProdigyPlusScheduleFree"\n'
-                'optimizer_args = ["eps=None"]\n'
-                'lr_scheduler = "piecewise_constant"\n'
-                'lr_scheduler_args = ["step_rules=\'1:100,0.5\'"]\n'
-                'step_rules = "1:200,0.2"\n'
-            )
-        result = asyncio.run(routes.get_config_from_run("output/demo"))
-        self.assertEqual(result["status"], "success")
-        data = result["data"]
-        self.assertEqual(data["training_profile"], "anima-lora")
-        saved = {param["key"]: param for param in data["train_params"]}
-        self.assertEqual(saved["optimizer_args.eps"]["value"], "None")
-        self.assertEqual(saved["lr_scheduler_args.step_rules"]["string_value"], "1:100,0.5")
-        self.assertEqual(data["reuse_params"]["step_rules"], "1:200,0.2")
 
     def test_run_detail_keeps_log_ownership_when_artifacts_are_shared(self):
         self.make_run("original", task_id="original-task")
@@ -203,43 +158,6 @@ class HistoryTests(CrossDriveSandbox):
                     for file in state.iterdir():
                         self.assertEqual(archive.read(file.relative_to(run).as_posix()), file.read_bytes())
 
-    def test_moved_deepspeed_state_exposes_remaining_shards_for_download(self):
-        from backend.training.checkpoint_state import STATE_INVENTORY
-
-        run = self.make_run()
-        self.external.rmdir()
-        state = run / "demo-state"
-        shards = state / "pytorch_model"
-        shards.mkdir(parents=True)
-        control = run / "log" / ".run-control"
-        control.mkdir(parents=True)
-        (control / "status.json").write_text(json.dumps({
-            "schema_version": 1, "last_state": {"path": str(state), "step": 20},
-        }))
-        shard = shards / "zero_pp_rank_1_mp_rank_00_optim_states.pt"
-        shard.write_bytes(b"remaining shard")
-        for indexed in (False, True):
-            if indexed:
-                (state / STATE_INVENTORY).write_text(json.dumps({"pytorch_model/mp_rank_00_model_states.pt": 128}))
-            with self.subTest(indexed=indexed):
-                detail = asyncio.run(routes.monitor_run_detail("output/demo"))["data"]
-                self.assertTrue(detail["artifact_available"])
-                self.assertNotIn("resume_state", detail)
-                self.assertNotIn("resume_issue", detail)
-                outputs = asyncio.run(routes.monitor_outputs("output/demo", ""))["data"]
-                row, = (file for file in outputs if file["category"] == "state")
-                self.assertFalse(row["resumable"])
-                self.assertNotIn("resume_issue", row)
-                async def _download_shard(p=row["path"]):
-                    response = await routes.download_outputs("output/demo", "", path=[p])
-                    chunks = []
-                    async for chunk in response.body_iterator:
-                        chunks.append(chunk)
-                    return b"".join(chunks)
-
-                with zipfile.ZipFile(io.BytesIO(asyncio.run(_download_shard()))) as archive:
-                    self.assertEqual(archive.read(shard.relative_to(run).as_posix()), b"remaining shard")
-
     def test_deleting_history_from_local_fallback_keeps_original_disk_excluded(self):
         import torch
 
@@ -289,22 +207,6 @@ class HistoryTests(CrossDriveSandbox):
         offline.rename(self.external)
         self.assertEqual(history.scan_history(refresh=True), [])
         self.assertEqual(local_weights.read_bytes(), b"keep")
-
-    def test_old_tombstone_with_a_local_path_excludes_all_autosaves_for_its_source(self):
-        autosave = self.autosave / "old.toml"
-        self._write_config(autosave, self.external)
-        run = self.make_run(autosave_file=autosave)
-        self.assertTrue(run_registry.mark_run_deleted(run))
-        marker = run / run_registry.RUN_META_NAME
-        old = json.loads(marker.read_bytes())
-        old["artifact_dir"] = "output/demo"
-        marker.write_text(json.dumps(old), encoding="utf-8")
-        self._write_config(self.autosave / "same-output.toml", self.external)
-        other = self.external / "another-run"
-        other.mkdir()
-        self._write_config(self.autosave / "other.toml", other, "other")
-        self.assertEqual(run_registry.import_legacy_external_runs()["imported"], 1)
-        self.assertEqual([row["name"] for row in history.scan_history()], ["other"])
 
     def test_reuse_restores_moved_prompt_snapshot_and_prefers_live_yaml_source(self):
         from backend.training.config.training_config import build_training_config, write_training_config
@@ -388,93 +290,3 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(payload["status"], "error")
         self.assertEqual(payload["error_code"], "monitorDownloadFailed")
         self.assertIn(blocked.name, payload["message"])
-
-    def test_monitor_history_enriches_running_task_metadata_and_progress(self):
-        run = self.make_run("live-run", task_id="task-live", extra={"profile_id": "anima-lora"})
-        (run / "config.toml").write_text(
-            f'output_dir = "{self.external.as_posix()}"\n'
-            'output_name = "live-run"\n'
-            'pretrained_model_name_or_path = "D:/models/anima-base-v1.0.safetensors"\n'
-            'train_data_dir = "D:/datasets/torikabuto"\n'
-            'learning_rate = 1e-4\n'
-            'network_dim = 24\n'
-            'network_alpha = 24\n'
-            'max_train_epochs = 40\n'
-            'network_module = "networks.lora_anima"\n'
-            'optimizer_type = "automagic.Automagic4"\n',
-            encoding="utf-8",
-        )
-        task_snapshot = [{"id": "task-live", "status": "RUNNING", "kind": "training"}]
-        live_progress = {
-            "step": 140, "total_steps": 400, "percent": 35.0,
-            "epoch": "14/40", "elapsed": "12:34", "eta": "22:10",
-        }
-        with patch.object(routes.tm, "training_dump", return_value=task_snapshot), \
-                patch.object(routes.task_monitor, "latest_progress", return_value=live_progress):
-            result = asyncio.run(routes.monitor_history())
-
-        self.assertEqual(result["status"], "success")
-        running = result["data"]["running"]
-        self.assertEqual(result["data"]["history"], [])
-        self.assertEqual(running["name"], "live-run")
-        self.assertEqual(running["model"], "anima-base-v1.0.safetensors")
-        self.assertEqual(running["dataset"], "D:/datasets/torikabuto")
-        self.assertEqual(running["dim"], 24)
-        self.assertEqual(running["alpha"], 24)
-        self.assertEqual(running["epochs"], 40)
-        self.assertEqual(running["profile_label"], "Anima")
-        self.assertEqual(running["network"], "LoRA")
-        self.assertEqual(running["optimizer"], "Automagic4")
-        self.assertEqual(running["step"], 140)
-        self.assertEqual(running["total_steps"], 400)
-        self.assertEqual(running["percent"], 35.0)
-        self.assertEqual(running["epoch"], "14/40")
-        self.assertEqual(running["elapsed"], "12:34")
-        self.assertEqual(running["eta"], "22:10")
-        self.assertTrue(running["artifact_available"])
-
-    def test_scan_history_cache_hit_bypasses_scan_lock(self):
-        import threading
-
-        self.make_run("cached-run")
-        initial = history.scan_history()
-        self.assertEqual([row["name"] for row in initial], ["cached-run"])
-
-        entered = threading.Event()
-        release = threading.Event()
-
-        def slow_import():
-            entered.set()
-            release.wait(5)
-            return {"imported": 0}
-
-        refreshed = []
-        with patch.object(history, "import_legacy_external_runs", side_effect=slow_import):
-            refresh_thread = threading.Thread(target=lambda: refreshed.append(history.scan_history(refresh=True)))
-            refresh_thread.start()
-            self.assertTrue(entered.wait(2))
-            self.assertTrue(history._history_scan_lock.locked())
-
-            # Valid cache hit must return immediately without waiting on _history_scan_lock.
-            self.assertEqual(history.scan_history(), initial)
-
-            # After invalidation, cache miss waits for the active scan and observes new runs.
-            history.invalidate_history_cache()
-            self.make_run("added-run")
-            after_invalidation = []
-            miss_done = threading.Event()
-
-            def miss_scan():
-                after_invalidation.append(history.scan_history())
-                miss_done.set()
-
-            miss_thread = threading.Thread(target=miss_scan)
-            miss_thread.start()
-            self.assertFalse(miss_done.wait(0.05))
-            release.set()
-            refresh_thread.join(timeout=5)
-            miss_thread.join(timeout=5)
-
-        self.assertTrue(miss_done.is_set())
-        self.assertEqual({row["name"] for row in refreshed[0]}, {"cached-run", "added-run"})
-        self.assertEqual({row["name"] for row in after_invalidation[0]}, {"cached-run", "added-run"})

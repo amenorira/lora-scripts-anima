@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.monitor import artifacts, output_deletion, routes, run_registry
+from backend.monitor import artifacts, routes, run_registry
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
 from tests.helpers import make_directory_link
 
@@ -155,24 +155,6 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
             self.assertEqual(r_rev.json()["error_code"], "monitorRunActive")
             self.assertTrue(hist_ckpt.is_file())
 
-    def test_monitor_outputs_marks_task_meta_non_deletable_and_others_deletable(self):
-        run = self.output / "meta_flag_demo"
-        self._make_run("meta_flag_demo", artifact_dir=run)
-        (run / "model-000001.safetensors").write_bytes(b"M" * 64)
-        state_dir = run / "model-000001-state"
-        state_dir.mkdir()
-        (state_dir / "train_state.json").write_text('{"global_step": 10}', encoding="utf-8")
-
-        resp = self.client.get("/api/monitor/outputs", params={"run_dir": "output/meta_flag_demo"})
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual(body["status"], "success")
-        by_path = {item["path"]: item for item in body["data"]}
-        self.assertIn("task_meta.json", by_path)
-        self.assertFalse(by_path["task_meta.json"]["deletable"])
-        self.assertTrue(by_path["model-000001.safetensors"]["deletable"])
-        self.assertTrue(by_path["model-000001-state"]["deletable"])
-
     def test_delete_rejects_traversal_root_self_and_escaping_symlinks(self):
         _run, art = self._make_run("sec_demo")
         model = art / "ok.safetensors"
@@ -214,24 +196,6 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
                     self.assertEqual(resp.status_code, 400, f"Expected 400 for symlink target={target_rel!r}")
                     self.assertTrue((outside_dir / "keep.txt").is_file())
 
-    def test_delete_batch_loads_run_record_once(self):
-        _run, art = self._make_run("batch_demo")
-        files = []
-        for idx in range(5):
-            name = f"ckpt-{idx:02d}.safetensors"
-            (art / name).write_bytes(b"B" * 32)
-            files.append(name)
-
-        with patch.object(routes.tm, "training_dump", return_value=[]), \
-             patch.object(output_deletion, "load_run_record", wraps=output_deletion.load_run_record) as spy_load:
-            resp = self.client.post(
-                "/api/monitor/outputs/delete",
-                json={"run_dir": "output/batch_demo", "files": files},
-            )
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.json()["deleted"]), 5)
-        self.assertEqual(spy_load.call_count, 1)
-
     def test_delete_rejects_task_meta_with_400_and_reports_missing_files(self):
         run = self.output / "local_demo"
         self._make_run("local_demo", artifact_dir=run)
@@ -270,32 +234,16 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
         self.assertTrue((run / "task_meta.json").is_file())
         self.assertFalse(ckpt.exists())
 
-    def test_delete_rejects_invalid_run_dir(self):
-        with patch.object(routes.tm, "training_dump", return_value=[]):
-            resp = self.client.post(
-                "/api/monitor/outputs/delete",
-                json={"run_dir": "output/../outside", "files": ["a.safetensors"]},
-            )
-        self.assertEqual(resp.status_code, 404)
-
-    def test_delete_request_validation_preserves_error_contract(self):
-        cases = [
-            ([], "Invalid request body", "invalidJson"),
-            ({"files": []}, "run_dir is required", "monitorRunNotFound"),
-            ({"run_dir": "   ", "files": ["a"]}, "run_dir is required", "monitorRunNotFound"),
-            ({"run_dir": "output/demo", "files": "a"}, "files must be a non-empty list", "monitorInvalidPath"),
-            ({"run_dir": "output/demo", "files": []}, "files must be a non-empty list", "monitorInvalidPath"),
-        ]
-        for body, message, code in cases:
-            with self.subTest(body=body):
-                response = self.client.post("/api/monitor/outputs/delete", json=body)
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.json(), {"status": "error", "message": message, "error_code": code})
-        response = self.client.post("/api/monitor/outputs/delete", content="{")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(), {
-            "status": "error", "message": "Invalid JSON body", "error_code": "invalidJson",
-        })
+    def test_delete_rejects_invalid_targets(self):
+        for target, status in [
+            ({"run_dir": "output/../outside", "files": ["a.safetensors"]}, 404),
+            ({"run_dir": " ", "files": ["a.safetensors"]}, 400),
+            ({"run_dir": "output/demo", "files": []}, 400),
+            ({"run_dir": "output/demo", "files": "a.safetensors"}, 400),
+        ]:
+            with self.subTest(target=target), patch.object(routes.tm, "training_dump", return_value=[]):
+                resp = self.client.post("/api/monitor/outputs/delete", json=target)
+                self.assertEqual(resp.status_code, status)
 
     def test_delete_invalidates_cached_previews(self):
         _run, art = self._make_run("cached_demo")

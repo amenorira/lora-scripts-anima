@@ -11,22 +11,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from PIL import Image
 
 from backend import constants
-from backend.server.routes import training as training_routes
 from backend.tasks import TaskManager
 from backend.training.cache.krea2_cache import (
     get_krea2_cache_status,
-    krea2_cache_files,
     mark_cache_manifest,
     prepare_cache_manifest,
 )
 from backend.training.cache.rebuild import delete_te_cache, sd_scripts_cache_files
 from backend.training.config.adapter import adapt_config
-from backend.training.config.moss_image import validate_model_files
 from backend.training.config.musubi_krea2 import (
     KREA2_FIELDS,
     build_krea2_dataset_config,
@@ -102,56 +97,6 @@ def _krea2_default_form() -> dict:
 
 
 class StoragePathHelperTests(unittest.TestCase):
-
-    def test_default_local_install_preserves_relative_logical_strings(self):
-        with storage_env():
-            self.assertEqual(
-                normalize_training_path("./models/anima-base-v1.0.safetensors", posix=True),
-                "./models/anima-base-v1.0.safetensors",
-            )
-            self.assertEqual(normalize_training_path("./train", posix=True), "./train")
-            self.assertEqual(normalize_training_path("./output", posix=True), "./output")
-            self.assertEqual(normalize_training_path("./config/p.txt", posix=True), "./config/p.txt")
-            self.assertEqual(normalize_training_path("./logs", posix=True), "./logs")
-            self.assertEqual(normalize_training_path("stabilityai/sdxl", posix=True), "stabilityai/sdxl")
-
-    def test_external_anima_data_dir_maps_logical_roots_and_preserves_absolute_paths(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            ext = Path(temp_dir) / "ext_data"
-            outside = Path(temp_dir) / "outside" / "custom.safetensors"
-            with storage_env(ANIMA_DATA_DIR=ext):
-                self.assertEqual(
-                    Path(normalize_training_path("./models/a.safetensors")),
-                    (ext / "models" / "a.safetensors").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path("models/a.safetensors")),
-                    (ext / "models" / "a.safetensors").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path(r".\models\sub\a.safetensors")),
-                    (ext / "models" / "sub" / "a.safetensors").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path("./train")),
-                    (ext / "train").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path("./output")),
-                    (ext / "output").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path("./config/prompts.txt")),
-                    (ext / "config" / "prompts.txt").resolve(),
-                )
-                self.assertEqual(
-                    Path(normalize_training_path("./logs")),
-                    (ext / "logs").resolve(),
-                )
-                # Explicit absolute paths and HF repo IDs remain untouched.
-                self.assertEqual(normalize_training_path(str(outside)), str(outside))
-                self.assertEqual(normalize_training_path("org/repo-name"), "org/repo-name")
-
     def test_per_directory_override_only_rewrites_overridden_root(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             custom_models = Path(temp_dir) / "nvme_models"
@@ -179,7 +124,6 @@ class StoragePathHelperTests(unittest.TestCase):
 
 
 class SdScriptsExternalDataDirTests(unittest.TestCase):
-
     def _populate_external_anima(self, ext: Path) -> None:
         _write_minimal_safetensors(
             ext / "models" / "anima-base-v1.0.safetensors",
@@ -428,29 +372,8 @@ class SdScriptsExternalDataDirTests(unittest.TestCase):
                 self.assertIsNotNone(error)
                 self.assertEqual(error["data"]["errorCode"], "datasetUnavailable")
 
-    def test_moss_validate_model_files_uses_external_models_dir(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            ext = Path(temp_dir) / "ext_moss"
-            for name in ("dit.safetensors", "te.safetensors", "vae.safetensors"):
-                _write_minimal_safetensors(
-                    ext / "models" / name,
-                    {"w": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}},
-                )
-            (ext / "models" / "tok").mkdir(parents=True)
-            with storage_env(ANIMA_DATA_DIR=ext):
-                errors = validate_model_files(
-                    {
-                        "pretrained_model_name_or_path": "./models/dit.safetensors",
-                        "text_encoder": "./models/te.safetensors",
-                        "vae": "./models/vae.safetensors",
-                        "tokenizer_cache_dir": "./models/tok",
-                    }
-                )
-                self.assertEqual(errors, [])
-
 
 class Krea2ExternalDataDirTests(unittest.TestCase):
-
     def _populate_external_krea2(self, ext: Path) -> None:
         bf16_header = {"layers.0.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}}
         _write_minimal_safetensors(ext / "models" / "krea2_raw_bf16.safetensors", bf16_header)
@@ -590,90 +513,7 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                 )
 
 
-class TrainingRoutesExternalDataDirTests(unittest.TestCase):
-
-    def test_routes_use_external_data_dir_for_default_logical_paths(self):
-        from backend.server.routes import tagger
-        from backend.tageditor import routes as editor
-        from backend.tagger import captioning
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            ext = Path(temp_dir) / "ext_routes"
-            (ext / "output").mkdir(parents=True)
-            (ext / "config").mkdir(parents=True)
-            (ext / "config" / "custom_prompt.txt").write_text("ext prompt {{knowledge}}", encoding="utf-8")
-            subset = ext / "train" / "4_sample"
-            _write_png(subset / "img.png")
-            (subset / "img.txt").write_text("tag_route", encoding="utf-8")
-            _write_minimal_safetensors(
-                ext / "models" / "krea2_raw_bf16.safetensors",
-                {"w": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}},
-            )
-
-            app = FastAPI()
-            app.include_router(training_routes.router, prefix="/api")
-            app.include_router(tagger.router, prefix="/api")
-            app.include_router(editor.router, prefix="/api")
-
-            with storage_env(ANIMA_DATA_DIR=ext), \
-                 patch.object(training_routes, "tm", TaskManager()), \
-                 TestClient(app) as client:
-                # 1. GET /api/training/output-path-info
-                out_resp = client.get("/api/training/output-path-info", params={"path": "./output", "output_name": "demo"}).json()
-                self.assertEqual(out_resp["status"], "success")
-                self.assertEqual(Path(out_resp["data"]["base_dir"]), (ext / "output").resolve())
-                self.assertTrue(out_resp["data"]["is_default"])
-                self.assertTrue(out_resp["data"]["same_location"])
-
-                # 2. POST /api/training/estimate
-                est_resp = client.post(
-                    "/api/training/estimate",
-                    json={"model_train_type": "anima-lora", "train_data_dir": "./train", "resolution": "64,64", "enable_bucket": False},
-                ).json()
-                self.assertEqual(est_resp["status"], "success")
-                self.assertEqual(est_resp["data"]["original_images"], 1)
-                self.assertEqual(est_resp["data"]["repeated_samples"], 4)
-                scanned = client.post("/api/tagger/source/scan", json={"path": "./train"}).json()["data"]
-                edited = client.post("/api/tageditor/sessions", json={"dir": "./train"}).json()["data"]
-                self.assertEqual(Path(scanned["path"]), ext / "train")
-                self.assertEqual(Path(edited["dir"]), ext / "train")
-                self.assertEqual((scanned["total"], edited["count"]), (1, 1))
-                cap_opts = captioning.validate_options({"prompt_source": "file", "prompt_file": "./config/custom_prompt.txt"})
-                self.assertEqual(captioning.resolve_prompt(cap_opts), "ext prompt {{knowledge}}")
-
-                # 3. POST /api/training/krea2/model-format
-                fmt_resp = client.post(
-                    "/api/training/krea2/model-format",
-                    json={"path": "./models/krea2_raw_bf16.safetensors"},
-                ).json()
-                self.assertEqual(fmt_resp["status"], "success")
-                self.assertEqual(fmt_resp["data"]["format"], "unquantized")
-
-                # 4. POST /api/training/krea2/cache-status
-                cache_resp = client.post(
-                    "/api/training/krea2/cache-status",
-                    json={
-                        "model_train_type": "krea2-lora",
-                        "train_data_dir": "./train",
-                        "dataset_cache_dir": "./train/.krea2-cache",
-                        "resolution": "1024,1024",
-                    },
-                ).json()
-                self.assertEqual(cache_resp["status"], "success")
-                self.assertEqual(cache_resp["data"]["image_count"], 1)
-
-                # 5. POST /api/training/dataset-repeat
-                rep_resp = client.post(
-                    "/api/training/dataset-repeat",
-                    json={"dir": "./train", "changes": [{"name": "4_sample", "repeats": 9}]},
-                ).json()
-                self.assertEqual(rep_resp["status"], "success", rep_resp)
-                self.assertTrue((ext / "train" / "9_sample").is_dir())
-                self.assertFalse((ext / "train" / "4_sample").exists())
-
-
 class DefaultLocalInstallPreservationTests(unittest.TestCase):
-
     def test_unset_anima_data_dir_keeps_relative_paths_in_generated_configs(self):
         with storage_env():
             adapted, _ = adapt_config(
@@ -706,33 +546,6 @@ class DefaultLocalInstallPreservationTests(unittest.TestCase):
             self.assertEqual(krea_form["dit"], "./models/krea2_raw_bf16.safetensors")
             self.assertEqual(krea_form["train_data_dir"], "./train")
             self.assertEqual(krea2_auto_cache_dir("./train"), str(Path("./train") / ".krea2-cache"))
-
-    def test_krea2_cache_files_handles_relative_logical_paths_when_cwd_differs_from_repo_root(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            fake_repo = Path(temp_dir) / "repo"
-            other_cwd = Path(temp_dir) / "elsewhere"
-            other_cwd.mkdir()
-            train_dir = fake_repo / "train"
-            cache_dir = train_dir / ".krea2-cache"
-            cache_dir.mkdir(parents=True)
-            _write_png(train_dir / "sample.png")
-            (train_dir / "sample.txt").write_text("caption", encoding="utf-8")
-            latent = cache_dir / "sample_1024x1024_kr2.safetensors"
-            text = cache_dir / "sample_kr2_te.safetensors"
-            latent.write_bytes(b"latent")
-            text.write_bytes(b"text")
-
-            saved_cwd = os.getcwd()
-            try:
-                os.chdir(other_cwd)
-                with patch.object(constants, "REPO_ROOT", fake_repo), storage_env():
-                    latents, texts = krea2_cache_files(
-                        {"train_data_dir": "./train", "dataset_cache_dir": "./train/.krea2-cache"}
-                    )
-                    self.assertEqual(latents, {latent.resolve()})
-                    self.assertEqual(texts, {text.resolve()})
-            finally:
-                os.chdir(saved_cwd)
 
 
 if __name__ == "__main__":

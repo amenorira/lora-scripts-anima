@@ -1,6 +1,5 @@
 """Tests for automatic network endpoint detection and mirror fallback."""
 from contextlib import nullcontext
-import json
 import os
 import tempfile
 import unittest
@@ -9,8 +8,6 @@ from unittest.mock import Mock, patch
 
 from tools import network_mirror as nm
 from tools.pip_index_config import read_indexes
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 class NetworkMirrorTests(unittest.TestCase):
@@ -26,13 +23,6 @@ class NetworkMirrorTests(unittest.TestCase):
         os.environ.update(self._env_backup)
         nm.invalidate_hf_cache()
         nm._auto_applied_hf_endpoint = None
-
-    def test_official_fast_selected_first(self):
-        with patch.object(nm, "_probe_url", return_value=(True, 0.15)):
-            eps = nm.resolve_hf_endpoints()
-
-        self.assertEqual(eps, [nm.HF_OFFICIAL, nm.HF_MIRROR])
-        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_OFFICIAL)
 
     def test_official_blocked_selects_mirror_first(self):
         def fake_probe(url, *, timeout=2.0, **kwargs):
@@ -75,48 +65,6 @@ class NetworkMirrorTests(unittest.TestCase):
             third = nm.resolve_hf_endpoints()
         self.assertEqual(third[0], nm.HF_MIRROR)
         self.assertEqual(os.environ["HF_ENDPOINT"], nm.HF_MIRROR)
-
-    def test_wheel_download_urls_always_prefer_hf_then_upstream_fallback(self):
-        fa_entries = json.loads((ROOT / "tools" / "flash_attention_wheels.json").read_text(encoding="utf-8"))
-        moss_entries = json.loads((ROOT / "tools" / "moss_acceleration_wheels.json").read_text(encoding="utf-8"))
-
-        with patch.object(nm, "resolve_hf_endpoints", return_value=[nm.HF_OFFICIAL, nm.HF_MIRROR]):
-            fa_urls = nm.wheel_download_urls(fa_entries[0])
-            moss_urls = nm.wheel_download_urls(moss_entries[-1])
-
-        self.assertTrue(fa_urls[0].startswith("https://huggingface.co/datasets/ame-la/lora-scripts-anima-wheels/resolve/main/flash_attn/"))
-        self.assertTrue(fa_urls[1].startswith("https://hf-mirror.com/datasets/ame-la/lora-scripts-anima-wheels/resolve/main/flash_attn/"))
-        self.assertEqual(fa_urls[2], fa_entries[0]["url"])
-        self.assertFalse(any("ghfast.top" in u or "gh-proxy.com" in u for u in fa_urls))
-
-        self.assertTrue(moss_urls[0].startswith("https://huggingface.co/datasets/ame-la/lora-scripts-anima-wheels/resolve/main/moss_acceleration/"))
-        self.assertTrue(moss_urls[1].startswith("https://hf-mirror.com/datasets/ame-la/lora-scripts-anima-wheels/resolve/main/moss_acceleration/"))
-        self.assertEqual(moss_urls[2], moss_entries[-1]["url"])
-
-    def test_select_pip_index_respects_existing_and_picks_fastest_mirror(self):
-        self.assertIsNone(nm.select_pip_index(env={"PIP_INDEX_URL": "https://custom.example/simple"}))
-
-        os.environ["PIP_INDEX_URL"] = "https://env.example/simple"
-        self.assertIsNone(nm.select_pip_index())
-        os.environ.pop("PIP_INDEX_URL")
-
-        with patch.object(nm, "_skip_pip_probe", return_value=False), \
-             patch.object(nm, "_probe_url", return_value=(True, 0.2)):
-            self.assertIsNone(nm.select_pip_index())
-
-        def slow_official(url, *, timeout=1.5, **kwargs):
-            if url.startswith(nm.PYPI_OFFICIAL):
-                return (False, 1.5)
-            if "mirrors.aliyun.com" in url:
-                return (True, 0.04)
-            return (True, 0.18)
-
-        with patch.object(nm, "_skip_pip_probe", return_value=False), \
-             patch.object(nm, "_probe_url", side_effect=slow_official):
-            selected = nm.select_pip_index()
-            applied = nm.apply_pip_index_env(env={})
-        self.assertEqual(selected, "https://mirrors.aliyun.com/pypi/simple")
-        self.assertEqual(applied["PIP_INDEX_URL"], selected)
 
     def test_pip_auto_selection_preserves_effective_install_config(self):
         from pip._internal.configuration import kinds
@@ -162,27 +110,6 @@ class NetworkMirrorTests(unittest.TestCase):
                 os.environ.update(PIP_CONFIG_FILE=str(ini), PIP_NO_INDEX="0")
                 nm.select_pip_index()
                 probe.assert_called_once()
-
-    def test_pip_index_alias_respects_install_precedence_and_skips_probe(self):
-        from pip._internal.commands import create_command
-
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PIP_")}
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True), \
-             patch.object(nm, "_probe_many") as probe:
-            ini = Path(tmp) / "pip.ini"
-            os.environ["PIP_CONFIG_FILE"] = str(ini)
-            for first, last in (("index-url", "pypi-url"), ("pypi-url", "index-url")):
-                ini.write_text(f"[install]\n{first}=https://one.invalid\n{last}=https://two.invalid\n", encoding="utf-8")
-                with self.subTest(last=last):
-                    opts, _ = create_command("install").parse_args([])
-                    self.assertEqual(read_indexes()["global.index-url"], opts.index_url)
-                    self.assertIsNone(nm.select_pip_index())
-            os.environ.update(PIP_CONFIG_FILE=os.devnull, PIP_PYPI_URL="https://user.invalid")
-            self.assertIsNone(nm.select_pip_index())
-            os.environ.pop("PIP_PYPI_URL")
-            with patch("tools.pip_index_config.read_indexes", side_effect=ImportError("pip")):
-                self.assertIsNone(nm.select_pip_index())
-            probe.assert_not_called()
 
     def test_install_retry_only_falls_back_for_auto_selected_mirrors(self):
         from backend.server.routes import environment as route

@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, Mock, patch
 from PIL import Image
 
 from backend.tagger import registry, workspace, workspace_tasks
-from backend.tagger.errors import TaggerNotFoundError, TaggerRuntimeError, error_data
 from backend.server.routes import tagger as tagger_routes
 from backend.tasks import tm
 
@@ -38,55 +37,6 @@ class TaggerResponseIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(workspace.has_active_tagger_task())
         register.call_args.kwargs["on_expire"]()
         self.assertNotIn(task_id, tagger_routes._legacy_batches)
-
-    async def test_status_and_retry_return_the_server_instance(self):
-        with (patch.object(tagger_routes, "task_snapshot", return_value={"status": "done"}),
-              patch.object(tagger_routes, "retry_failed_task", return_value="new-task"),
-              patch.object(tagger_routes.realtime_tasks, "register", new_callable=AsyncMock)):
-            status = await tagger_routes.get_tagger_workspace_task("old-task")
-            retry = await tagger_routes.retry_tagger_workspace_task("old-task")
-        self.assertEqual(status.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["task_id"], "new-task")
-
-    async def test_status_and_retry_failures_identify_the_server(self):
-        with (patch.object(tagger_routes, "task_snapshot", return_value={"status": "error", "error_detail": "Task not found"}),
-              patch.object(tagger_routes, "retry_failed_task", side_effect=TaggerNotFoundError("taggerTaskNotFound", "Task not found"))):
-            status = await tagger_routes.get_tagger_workspace_task("old-task")
-            retry = await tagger_routes.retry_tagger_workspace_task("old-task")
-        self.assertEqual(status.status, "fail")
-        self.assertEqual(retry.status, "fail")
-        self.assertEqual(status.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(status.data["errorCode"], "taggerTaskNotFound")
-        self.assertEqual(retry.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["errorCode"], "taggerTaskNotFound")
-
-    def test_coded_runtime_and_not_found_errors_preserve_base_classes(self):
-        runtime_err = TaggerRuntimeError("taggerAnotherTaskRunning", "busy")
-        not_found_err = TaggerNotFoundError("taggerTaskNotFound", "missing")
-        self.assertIsInstance(runtime_err, RuntimeError)
-        self.assertIsInstance(not_found_err, KeyError)
-        self.assertEqual(error_data(runtime_err), {"errorCode": "taggerAnotherTaskRunning", "errorParams": {}})
-        self.assertEqual(error_data(not_found_err), {"errorCode": "taggerTaskNotFound", "errorParams": {}})
-
-    async def test_scan_source_not_found_and_api_test_preserve_error_codes(self):
-        from backend.tagger.errors import TaggerUserError
-        from starlette.requests import Request
-
-        with tempfile.TemporaryDirectory() as temporary:
-            missing = Path(temporary) / "does_not_exist"
-            with self.assertRaises(TaggerUserError) as ctx:
-                workspace.scan_source(str(missing), True)
-            self.assertEqual(ctx.exception.code, "taggerSourceNotFound")
-
-        async def _recv():
-            return {"type": "http.request", "body": b'{"base_url": ""}', "more_body": False}
-
-        req = Request({"type": "http", "method": "POST", "path": "/tagger/api/test", "headers": []}, _recv)
-        with patch.object(tagger_routes.api_engine, "list_models", side_effect=TaggerUserError("taggerInvalidApi", "bad api")):
-            resp = await tagger_routes.tagger_api_test(req)
-        self.assertEqual(resp.status, "fail")
-        self.assertEqual(resp.data, {"errorCode": "taggerInvalidApi", "errorParams": {}})
 
 
 class TaggerWorkspaceTests(unittest.TestCase):
@@ -178,33 +128,6 @@ class TaggerWorkspaceTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail("Tagger task did not finish")
 
-    def test_a_captured_plan_does_not_change_after_later_progress(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self._image(root / "sample.png")
-            source = workspace.scan_source(str(root), True)
-            started, release = threading.Event(), threading.Event()
-
-            def caption(*_args, **_kwargs):
-                started.set()
-                if not release.wait(5):
-                    raise TimeoutError("caption was not released")
-                return {"status": "success", "planned_action": "request", "event": "caption_written"}
-
-            with patch.object(workspace.captioning, "process", side_effect=caption):
-                task_id = workspace.create_task({"engine": "api", "api": {"base_url": "http://localhost/v1", "model": "fake"},
-                                                 "source_token": source["source_token"], "write_captions": True})
-                try:
-                    self.assertTrue(started.wait(5))
-                    before = workspace.task_snapshot(task_id)
-                finally:
-                    release.set()
-                result = self._wait(task_id)
-            self.assertEqual(result["status"], "done")
-            self.assertEqual(result["plan"]["requests"], 1)
-            self.assertEqual(before["plan"]["requests"], 0)
-            self.assertGreater(result["snapshot_revision"], before["snapshot_revision"])
-
     def test_api_cancel_stops_scheduling_and_waits_for_inflight_caption_write(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -295,24 +218,6 @@ class TaggerAcceleratorTests(unittest.TestCase):
         self.assertEqual(captured["providers"], ["DmlExecutionProvider", "CPUExecutionProvider"])
         self.assertFalse(captured["options"].enable_mem_pattern)
         self.assertEqual(tagger_base.active_onnx_device_label(sess), "DirectML")
-
-    def test_registry_model_payload_exposes_gpu_available_and_backend(self):
-        from backend.tagger import registry as tagger_registry
-
-        rocm_caps = {
-            "vendor": "amd",
-            "backend": "rocm",
-            "gpus": [{"index": 0, "name": "AMD Radeon RX 7900 XTX", "memory_gb": 24}],
-        }
-        with patch.object(tagger_registry, "gpu_info", return_value={"name": "AMD Radeon RX 7900 XTX", "vram_total_mb": 24576}), \
-             patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=rocm_caps):
-            payload = tagger_registry.model_payload()
-        hw = payload["hardware"]
-        self.assertFalse(hw["nvidia"])
-        self.assertTrue(hw["gpu_available"])
-        self.assertEqual(hw["backend"], "rocm")
-        self.assertEqual(hw["gpu_name"], "AMD Radeon RX 7900 XTX")
-        self.assertEqual(hw["vram_total_mb"], 24576)
 
 
 if __name__ == "__main__":

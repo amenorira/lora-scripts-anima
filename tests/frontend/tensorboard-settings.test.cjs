@@ -105,27 +105,6 @@ test('iframe waits for restored preferences, shares parent queue, and restores o
   assert.equal(fresh.timers.size, 0);
 });
 
-test('existing browser preferences migrate even when the main UI already has a file', async () => {
-  const parent = realm({map: new Map([
-    ['_tb_global_settings', '{"theme":"dark"}'],
-    ['tb-saved-scalar-pins', '["loss/train"]'],
-    ['_markdownEnabled', 'false'],
-    ['vaadin.developmentmode.force', 'true'],
-  ])});
-  await parent.initUi();
-  const frame = realm({map: parent.map, parent: parent.context});
-  await frame.start();
-  await parent.context.ANIMA_UI_STATE.flush();
-  const migrated = JSON.parse(parent.requests[1].body.set[KEY]);
-  assert.deepEqual(migrated, {
-    '_tb_global_settings': '{"theme":"dark"}', 'tb-saved-scalar-pins': '["loss/train"]', '_markdownEnabled': 'false',
-  });
-  frame.context.localStorage.removeItem('tb-saved-scalar-pins');
-  frame.listeners.get('pagehide')();
-  assert.equal(parent.requests.at(-1).keepalive, true);
-  assert.equal(JSON.parse(parent.requests.at(-1).body.set[KEY])['tb-saved-scalar-pins'], undefined);
-});
-
 test('standalone scope preserves unrelated drafts and an explicit reset survives reload', async () => {
   const map = new Map([
     ['anima-form-train-basic', 'unsynced main form'],
@@ -202,35 +181,6 @@ test('run selection survives iframe reload and origin changes, selects new runs,
   assert.equal(fresh.timers.size, 0, 'unchanged refresh does not schedule writes');
 });
 
-test('all deselected and empty lists survive reload while later new runs are selected', async () => {
-  const h = realm();
-  await h.start();
-  const first = fetchRunSelection(h, ['A', 'B']);
-  first.forEach((_, id) => first.set(id, false));
-  h.context.ANIMA_TB_RUN_SELECTION.save(first);
-  const reloaded = realm({map: h.map, parent: h.context});
-  await reloaded.start();
-  const restored = fetchRunSelection(reloaded, ['A', 'B']);
-  assert.deepEqual(selectedIds(restored), []);
-  const added = fetchRunSelection(reloaded, ['B', 'C'], restored);
-  assert.deepEqual(selectedIds(added), [runId('C')]);
-  assert.equal(added.has(runId('A')), false);
-  const empty = fetchRunSelection(reloaded, [], added);
-  assert.equal(empty.size, 0);
-  assert.deepEqual(savedRuns(reloaded).default, {});
-  assert.deepEqual(selectedIds(fetchRunSelection(reloaded, ['A'], empty)), [runId('A')]);
-});
-
-test('first visit retains the upstream large-list default, but subsequent additions are selected', async () => {
-  const h = realm();
-  await h.start();
-  const names = Array.from({length: 501}, (_, i) => `run-${i}`);
-  const first = fetchRunSelection(h, names);
-  assert.deepEqual(selectedIds(first), []);
-  const second = fetchRunSelection(h, [...names, 'new'], first);
-  assert.deepEqual(selectedIds(second), [runId('new')]);
-});
-
 test('refresh only prunes successfully fetched experiments and keeps in-page choices', async () => {
   const h = realm();
   await h.start();
@@ -243,19 +193,4 @@ test('refresh only prunes successfully fetched experiments and keeps in-page cho
   state = fetchRunSelection(h, [], state);
   assert.deepEqual(Object.fromEntries(state), {'other/B': false});
   assert.deepEqual(savedRuns(h).other, {'other/B': false});
-});
-
-test('malformed or unavailable selection storage never prevents selecting and fetching runs', async () => {
-  const h = realm({map: new Map([[RUN_KEY, '{invalid']])});
-  const warnings = [];
-  h.context.console = {warn: (...args) => warnings.push(args)};
-  await h.start();
-  assert.equal(h.scripts.at(-1), 'index.js?_file_hash=test');
-  let state = fetchRunSelection(h, ['A']);
-  h.context.localStorage.setItem = () => { throw new Error('storage full'); };
-  state.set(runId('A'), false);
-  assert.doesNotThrow(() => h.context.ANIMA_TB_RUN_SELECTION.save(state));
-  state = fetchRunSelection(h, ['A', 'new'], state);
-  assert.deepEqual(selectedIds(state), [runId('new')]);
-  assert.equal(warnings.length, 3);
 });

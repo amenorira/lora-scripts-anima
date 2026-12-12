@@ -24,18 +24,12 @@ function preview(profile, overrides = {}) {
 }
 
 for (const profile of ['anima-lora', 'krea2-lora']) {
-  test(`${profile}: omitted or empty inverse sqrt timescale matches training without warmup`, () => {
-    for (const fields of [{}, { lr_scheduler_timescale: '' }, { lr_scheduler_timescale: null }]) {
-      const data = preview(profile, fields);
+  test(`${profile}: inverse sqrt decay without warmup uses the default or explicit timescale`, () => {
+    for (const timescale of [undefined, '', null, 100]) {
+      const data = preview(profile, timescale === undefined ? {} : { lr_scheduler_timescale: timescale });
       assert.equal(data.unavailable, '');
-      assert.equal(data.milestoneRates.at(-1), '1.907e-5');
+      assert.equal(data.milestoneRates.at(-1), timescale === 100 ? '6.03e-6' : '1.907e-5', String(timescale));
     }
-  });
-
-  test(`${profile}: explicit inverse sqrt timescale preserves the short-run decay`, () => {
-    const data = preview(profile, { lr_scheduler_timescale: 100 });
-    assert.equal(data.unavailable, '');
-    assert.equal(data.milestoneRates.at(-1), '6.03e-6');
   });
 
   test(`${profile}: empty inverse sqrt timescale follows absolute or fractional warmup`, () => {

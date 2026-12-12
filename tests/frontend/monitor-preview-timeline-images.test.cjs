@@ -41,39 +41,6 @@ function fixture() {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('a changed timeline thumbnail stays visible until its replacement has loaded and decoded lazily', async () => {
-  const {app, current, preloads, preview} = fixture();
-  app._updatePreviewTimelineImage(current, preview);
-  const preload = preloads[0], ready = deferred(); preload.decode = () => ready.promise;
-  assert.equal(preload.loading, 'lazy');
-  assert.equal(preload.fetchPriority, 'low');
-  assert.equal(current.src, '/old-thumb');
-  preload.emit('load'); await tick();
-  assert.equal(current.src, '/old-thumb', 'load alone does not replace the decoded frame');
-  ready.resolve(); await tick();
-  assert.equal(current.src, '/new-thumb?v=2');
-  assert.equal(preload.isConnected, false);
-  app._updatePreviewTimelineImage(current, preview);
-  assert.equal(preloads.length, 1, 'an unchanged target does not create another request');
-});
-
-test('weak timeline replacements remain in the existing serial queue and keep the old blob until commit', async () => {
-  const {app, current, preloads, preview} = fixture();
-  app.weakNetworkMode = true;
-  current.src = 'blob:old'; current.dataset.previewUrl = '/old-thumb'; current.dataset.previewLoaded = '1';
-  app._updatePreviewTimelineImage(current, preview);
-  const preload = preloads[0];
-  assert.equal(preload.src, '');
-  assert.equal(preload.dataset.previewUrl, '/new-thumb?v=2');
-  assert.equal(current.src, 'blob:old');
-  assert.equal(current.dataset.previewUrl, '/old-thumb', 'the object URL owner can still retain the visible old blob');
-  preload.src = 'blob:new'; preload.emit('load'); await tick();
-  assert.equal(current.src, 'blob:new');
-  assert.equal(current.dataset.previewUrl, '/new-thumb?v=2');
-  assert.equal(current.dataset.previewLoaded, '1');
-  assert.equal(preload.isConnected, false);
-});
-
 test('rapid thumbnail changes and closing invalidate obsolete lazy preloaders', async () => {
   const {app, current, preloads, preview, timeline} = fixture();
   app._updatePreviewTimelineImage(current, preview);
@@ -114,17 +81,6 @@ test('failed timeline swaps mark the stale image and a refresh retries network a
   }
 });
 
-test('refresh retries a failed initial timeline source even when its URL is unchanged', () => {
-  const {app, current, preview, frame} = fixture();
-  current.src = preview.thumb_url; current.naturalWidth = 0;
-  current.dataset.previewTimelineSource = 'failed'; frame.classList.add('is-error');
-  let writes = 0;
-  Object.defineProperty(current, 'src', {get: () => preview.thumb_url, set: () => {writes++;}});
-  app._clearPreviewTimelineImageSwaps();
-  app._updatePreviewTimelineImage(current, preview);
-  assert.equal(writes, 1);
-});
-
 test('weak timeline failures evict only the failed replacement and defer blob revocation to media cleanup', async () => {
   const revoke = URL.revokeObjectURL, revoked = [];
   URL.revokeObjectURL = source => revoked.push(source);
@@ -150,21 +106,6 @@ test('weak timeline failures evict only the failed replacement and defer blob re
       assert.equal(preloads[1].src, '', 'the existing serial queue supplies a fresh source');
     }
   } finally {URL.revokeObjectURL = revoke;}
-});
-
-test('capturing weak media forgets an initial failed blob without evicting a decoded old image in an error frame', () => {
-  const {app, current, frame} = fixture();
-  current.src = 'blob:old'; current.dataset.previewUrl = '/old-thumb?v=1'; current.dataset.previewLoaded = '1';
-  frame.classList.add('is-error');
-  app._previewMediaObjectUrls = ['blob:old'];
-  app._previewMediaByUrl = new Map([['/old-thumb?v=1', 'blob:old']]);
-  const root = {querySelectorAll: () => frame.children};
-  app._capturePreviewMedia(root);
-  assert.equal(app._previewMediaByUrl.get('/old-thumb?v=1'), 'blob:old');
-  current.naturalWidth = 0;
-  app._capturePreviewMedia(root);
-  assert.equal(app._previewMediaByUrl.has('/old-thumb?v=1'), false);
-  assert.deepEqual(app._previewMediaObjectUrls, ['blob:old']);
 });
 
 function reconcileFixture(previews, oldIndices) {

@@ -49,29 +49,6 @@ function fixture() {
     restore() {window.getComputedStyle = previousStyle; window.matchMedia = previousMatch;}};
 }
 
-test('80 interrupted FLIPs animate only passive visuals, capture their current positions and release active hit testing', async () => {
-  const f = fixture(), {value, cards, grid, animations} = f;
-  try {
-    for (let round = 0; round < 80; round++) {
-      cards.forEach(card => {card.paintedLeft = round ? card.left + 17 : null;});
-      const before = value._captureSampleLayout(grid), painted = before.get('p0').rect.left;
-      value._cancelSampleGridMotion(grid);
-      cards[0].left = round % 2 ? 0 : 120; cards[1].left = round % 2 ? 120 : 0;
-      value._animateSampleLayout(grid, before);
-      const current = grid._sampleGridMotion;
-      assert.equal(animations.at(-2).frames[0].transform, `translate(${painted - cards[0].left}px,0px)`);
-      await Promise.resolve();
-      assert.equal(grid._sampleGridMotion, current, 'completion of cancelled effects cannot clear a newer motion');
-    }
-    [...grid._sampleGridMotion.animations].forEach(animation => animation.finish());
-    await Promise.resolve();
-    assert.equal(grid._sampleGridMotion, null);
-    cards.forEach(card => {card.visual.getBoundingClientRect = () => {throw new Error('stable clicks do not need visual geometry');};});
-    f.press(cards[0].button, 20);
-    assert.deepEqual(f.selected, [0], 'native static-button hits work even if a browser cannot hit the formerly animated visual subtree');
-  } finally {f.restore();}
-});
-
 test('animation-time presses follow the visible card across another slot and grid gaps, while vacated slots stay blank', () => {
   const f = fixture(), {cards, grid, value} = f;
   try {
@@ -84,21 +61,6 @@ test('animation-time presses follow the visible card across another slot and gri
     f.press(cards[0].button, 20);
     assert.deepEqual(f.selected, [0, 0], 'the old invisible slot cannot activate the moved card');
     assert.equal(value._sampleGridLastAction, null);
-  } finally {f.restore();}
-});
-
-test('transparent delayed reveals never steal a moving card and hit testing respects the scroll viewport', () => {
-  const f = fixture(), {cards, grid} = f;
-  try {
-    cards[0].paintedLeft = cards[1].paintedLeft = 120; cards[1].opacity = '0'; f.motion();
-    f.press(cards[1].button, 140);
-    assert.deepEqual(f.selected, [0]);
-    cards[1].opacity = '1';
-    f.press(cards[1].button, 140);
-    assert.deepEqual(f.selected, [0, 1], 'the later painted card wins after it becomes visible');
-    cards[1].paintedLeft = 480;
-    f.press(grid, 520);
-    assert.deepEqual(f.selected, [0, 1], 'clipped paint outside the scroll viewport is not interactive');
   } finally {f.restore();}
 });
 

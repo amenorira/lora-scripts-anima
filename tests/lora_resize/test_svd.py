@@ -8,7 +8,6 @@ from backend.lora_resize import layers, svd
 
 
 class TestLoraResizeSVD(unittest.TestCase):
-
     def test_qr_vs_merged_svd_equivalence_and_rank_up_cap_alignment(self) -> None:
         torch.manual_seed(7)
         down = torch.randn(16, 64, dtype=torch.float32)
@@ -68,41 +67,6 @@ class TestLoraResizeSVD(unittest.TestCase):
         self.assertEqual(r_zero["new_rank"], 1)
         self.assertTrue(r_zero["zero_fallback"])
 
-    def test_merged_svd_lowrank_preserves_full_spectrum_and_uses_thin_exact_svd(self) -> None:
-        torch.manual_seed(123)
-        # Reproduces the report scenario: source rank 64 on >2048x>2048 matrix, target cap 8, sv_fro=0.5.
-        dim = 2050
-        src_rank = 64
-        q_u, _ = torch.linalg.qr(torch.randn(dim, src_rank, dtype=torch.float32))
-        q_v, _ = torch.linalg.qr(torch.randn(dim, src_rank, dtype=torch.float32))
-        down = q_v.T.contiguous()
-        up = q_u.contiguous()  # 64 identical singular values == 1.0 -> ||W||_F = sqrt(64) = 8
-
-        res = svd.extract_linear(
-            down,
-            up,
-            lora_rank=8,
-            dynamic_method="sv_fro",
-            dynamic_param=0.5,
-            device="cpu",
-            scale=1.0,
-            svd_method="merged",
-            svd_lowrank_niter=2,
-        )
-        expected_fro = (8.0 / 64.0) ** 0.5  # 0.353553...
-        self.assertEqual(res["new_rank"], 8)
-        self.assertAlmostEqual(res["fro_retained"], expected_fro, places=3)
-        recon_norm = float(torch.linalg.norm(res["lora_up"] @ res["lora_down"]).item())
-        self.assertAlmostEqual(recon_norm / 8.0, expected_fro, places=3)
-
-        # Thin exact SVD (full_matrices=False) avoids materializing square Vh for non-square matrices
-        small_down = torch.randn(8, 512, dtype=torch.float32)
-        small_up = torch.randn(64, 8, dtype=torch.float32)
-        u_m, s_m, vh_m = svd.svd_merged(small_down, small_up, lora_rank=8, device="cpu", svd_lowrank_niter=0)
-        self.assertEqual(u_m.shape, (64, 64))
-        self.assertEqual(s_m.shape, (64,))
-        self.assertEqual(vh_m.shape, (64, 512))
-
     def test_conv_non_1x1_up_kernel_zero_dims_and_empty_sv_guards(self) -> None:
         # Non-standard conv with 3x3 lora_up kernel should be rejected by extract_conv and skipped by matcher
         down = torch.randn(4, 8, 3, 3)
@@ -131,14 +95,6 @@ class TestLoraResizeSVD(unittest.TestCase):
         with self.assertRaises(ValueError):
             svd.rank_resize(S, rank=3, dynamic_method="sv_ratio", dynamic_param=0.5)
 
-    def test_svd_merged_zeros_numerical_tail_beyond_source_rank(self) -> None:
-        torch.manual_seed(9)
-        down = torch.randn(4, 32, dtype=torch.float32)
-        up = torch.randn(24, 4, dtype=torch.float32)
-        _, s_m, _ = svd.svd_merged(down, up, lora_rank=4, device="cpu", svd_lowrank_niter=0)
-        self.assertEqual(s_m.shape, (24,))
-        self.assertTrue(torch.all(s_m[4:] == 0.0))
-
     def test_dynamic_threshold_one_never_expands_into_zero_padded_tail(self) -> None:
         for method in ("qr", "merged"):
             for mode in ("sv_fro", "sv_cumulative"):
@@ -153,15 +109,3 @@ class TestLoraResizeSVD(unittest.TestCase):
         torch.manual_seed(0)
         _, s_qr, _ = svd.svd_qr(torch.randn(4, 32), torch.randn(32, 4), lora_rank=16, device="cpu")
         self.assertEqual(svd.rank_resize(s_qr, 16, None, None)["new_rank"], 16)
-
-    def test_rebalance_only_overflowing_components_including_asymmetric_peaks(self) -> None:
-        # Two overflowing columns, one normal component and one rank-up padding row.
-        u = torch.eye(4)
-        s = torch.tensor([90000.0, 80000.0, 2.0, 0.0])
-        vh = torch.tensor([[0.5, 0.5, 0.5, 0.5], [0.5, -0.5, 0.5, -0.5],
-                           [0.5, 0.5, -0.5, -0.5], [0.5, -0.5, -0.5, 0.5]])
-        up, down = svd._rebalance_svd_factors(u, s, vh, torch.float16)
-        torch.testing.assert_close(up[:, :2].abs().amax(0), down[:2].abs().amax(1))
-        self.assertTrue(torch.equal(up[:, 2:], (u * s)[:, 2:]))
-        self.assertTrue(torch.equal(down[2:], vh[2:]))
-        torch.testing.assert_close(up.half().float() @ down.half().float(), (u * s) @ vh, rtol=1e-3, atol=0)

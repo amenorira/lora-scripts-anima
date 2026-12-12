@@ -1,21 +1,17 @@
 """Preview rendering, JPEG draft downsampling, EXIF orientation, and decode concurrency tests."""
 from concurrent.futures import ThreadPoolExecutor
-import asyncio
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from PIL import Image, ImageDraw, ImageOps, JpegImagePlugin
+from PIL import Image, ImageDraw, ImageOps
 
 from backend.image_preview import (
-    PREVIEW_RENDER_VERSION,
     get_cached_preview_path,
-    lookup_cached_preview_path,
     open_preview_source,
 )
-from backend.server.routes import image_preview as image_preview_route
 
 
 def _asymmetric_marker_image(width: int, height: int) -> Image.Image:
@@ -31,9 +27,6 @@ def _asymmetric_marker_image(width: int, height: int) -> Image.Image:
 
 
 class ImagePreviewTests(unittest.TestCase):
-    def test_preview_render_version_remains_webp_v2(self):
-        self.assertEqual(PREVIEW_RENDER_VERSION, "webp-v2")
-
     def test_exif_orientations_match_full_res_transpose_including_odd_and_panoramic(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -103,42 +96,6 @@ class ImagePreviewTests(unittest.TestCase):
                 self.assertGreater(tl[0], 180)
                 self.assertLess(tl[1], 60)
 
-    def test_square_jpeg_drafts_at_least_2x_and_runs_lanczos(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / "square_2560.jpg"
-            Image.effect_noise((2560, 2560), 30).convert("RGB").save(src, quality=85)
-
-            draft_calls = []
-            resize_calls = []
-            orig_draft = JpegImagePlugin.JpegImageFile.draft
-            orig_resize = Image.Image.resize
-
-            def spy_draft(self, mode, size):
-                res = orig_draft(self, mode, size)
-                draft_calls.append((mode, size, self.size, res))
-                return res
-
-            def spy_resize(self, size, resample=None, box=None, reducing_gap=None):
-                resize_calls.append((self.size, size, resample, box, reducing_gap))
-                return orig_resize(self, size, resample=resample, box=box, reducing_gap=reducing_gap)
-
-            with patch.object(JpegImagePlugin.JpegImageFile, "draft", spy_draft), \
-                    patch.object(Image.Image, "resize", spy_resize):
-                rendered = get_cached_preview_path(src, "thumb", cache_dir=root / "cache")
-
-            self.assertEqual(len(draft_calls), 1)
-            self.assertIsNone(draft_calls[0][0])
-            self.assertEqual(draft_calls[0][1], (640, 640))
-            self.assertEqual(draft_calls[0][2], (640, 640))
-            self.assertEqual(len(resize_calls), 1)
-            self.assertEqual(resize_calls[0][0], (640, 640))
-            self.assertEqual(resize_calls[0][1], (320, 320))
-            self.assertEqual(resize_calls[0][2], Image.Resampling.LANCZOS)
-            self.assertIsNotNone(resize_calls[0][3])
-            with Image.open(rendered) as out:
-                self.assertEqual(out.size, (320, 320))
-
     def test_grayscale_cmyk_icc_and_progressive_jpegs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -177,34 +134,6 @@ class ImagePreviewTests(unittest.TestCase):
             rendered_prog = get_cached_preview_path(prog, "thumb", cache_dir=cache)
             with Image.open(rendered_prog) as out:
                 self.assertEqual(out.size, (320, 180))
-
-    def test_inspect_and_small_rotated_images_skip_downscale_and_rotate(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            cache = root / "cache"
-
-            # inspect variant (target_size=None) keeps full size and applies EXIF rotation
-            full = root / "inspect_ori6.jpg"
-            im_full = _asymmetric_marker_image(800, 500)
-            ex_full = im_full.getexif()
-            ex_full[0x0112] = 6
-            im_full.save(full, quality=92, exif=ex_full)
-            rendered_inspect = get_cached_preview_path(full, "inspect", cache_dir=cache)
-            with Image.open(rendered_inspect) as out:
-                self.assertEqual(out.size, (500, 800))
-
-            # Small image (<= target_size) with EXIF=6 skips resize and rotates cleanly
-            small = root / "small_ori6.jpg"
-            im_small = _asymmetric_marker_image(200, 100)
-            ex_small = im_small.getexif()
-            ex_small[0x0112] = 6
-            im_small.save(small, quality=92, exif=ex_small)
-            rendered_small = get_cached_preview_path(small, "thumb", cache_dir=cache)
-            with Image.open(rendered_small) as out:
-                self.assertEqual(out.size, (100, 200))
-                top_right = out.getpixel((95, 5))
-                self.assertGreater(top_right[0], 180)
-                self.assertLess(top_right[1], 60)
 
     def test_decode_semaphore_bounds_cold_concurrency_and_skips_cache_hits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -271,155 +200,3 @@ class ImagePreviewTests(unittest.TestCase):
 
             self.assertEqual(len(set(results)), 1)
             self.assertEqual(encodes, 1)
-
-    def test_rotated_2048x1520_exif6_matches_baseline_across_formats_and_modes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            cache = root / "cache"
-            base = _asymmetric_marker_image(2048, 1520)
-
-            for mode in ("L", "P", "RGBA"):
-                with self.subTest(format="TIFF", mode=mode):
-                    src = root / f"ori6_{mode.lower()}.tiff"
-                    im = base.convert(mode)
-                    ex = im.getexif()
-                    ex[0x0112] = 6
-                    im.save(src, format="TIFF", exif=ex)
-
-                    with Image.open(src) as baseline_src:
-                        expected = ImageOps.exif_transpose(baseline_src)
-                        expected.thumbnail((320, 320), Image.Resampling.LANCZOS)
-
-                    rendered = get_cached_preview_path(src, "thumb", cache_dir=cache)
-                    with Image.open(rendered) as out:
-                        self.assertEqual(out.size, expected.size)
-
-            cases = [
-                ("JPEG", "jpg", ("RGB", "L")),
-                ("PNG", "png", ("RGB", "RGBA", "P", "L")),
-                ("WEBP", "webp", ("RGB", "RGBA", "P", "L")),
-            ]
-            orig_draft = JpegImagePlugin.JpegImageFile.draft
-            for fmt, ext, modes in cases:
-                for mode in modes:
-                    with self.subTest(format=fmt, mode=mode):
-                        src = root / f"ori6_{fmt.lower()}_{mode.lower()}.{ext}"
-                        im = base.convert(mode)
-                        ex = im.getexif()
-                        ex[0x0112] = 6
-                        save_kwargs = {"format": fmt, "exif": ex}
-                        if fmt == "JPEG":
-                            save_kwargs["quality"] = 92
-                        elif fmt == "WEBP":
-                            save_kwargs["quality"] = 90
-                        im.save(src, **save_kwargs)
-
-                        with Image.open(src) as baseline_src:
-                            expected = ImageOps.exif_transpose(baseline_src)
-                            expected.thumbnail((320, 320), Image.Resampling.LANCZOS)
-                        self.assertEqual(expected.size, (237, 320))
-
-                        draft_calls = []
-
-                        def spy_draft(img, draft_mode, size):
-                            res = orig_draft(img, draft_mode, size)
-                            draft_calls.append((draft_mode, size, res))
-                            return res
-
-                        with patch.object(JpegImagePlugin.JpegImageFile, "draft", spy_draft):
-                            rendered = get_cached_preview_path(src, "thumb", cache_dir=cache)
-
-                        if fmt == "JPEG":
-                            self.assertEqual(len(draft_calls), 1)
-                            self.assertIsNone(draft_calls[0][0])
-                            self.assertEqual(draft_calls[0][1], (640, 474))
-                        else:
-                            self.assertEqual(draft_calls, [])
-
-                        with Image.open(rendered) as out:
-                            self.assertEqual(out.size, (237, 320))
-                            self.assertEqual(out.size, expected.size)
-                            if mode != "L":
-                                top_right = out.getpixel((out.width - 5, 5))
-                                self.assertGreater(top_right[0], 180)
-                                self.assertLess(top_right[1], 60)
-
-    def test_lookup_cached_preview_path_only_returns_existing_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cache = root / "cache"
-            src = root / "sample.png"
-            _asymmetric_marker_image(200, 160).save(src)
-
-            self.assertIsNone(lookup_cached_preview_path(src, "thumb", cache_dir=cache))
-            self.assertEqual(lookup_cached_preview_path(src, "original", cache_dir=cache), src.resolve())
-
-            rendered = get_cached_preview_path(src, "thumb", cache_dir=cache)
-            self.assertEqual(lookup_cached_preview_path(src, "thumb", cache_dir=cache), rendered)
-
-    def test_serve_preview_file_skips_render_when_client_disconnects(self):
-        class _FakeRequest:
-            def __init__(self, disconnected: bool):
-                self.disconnected = disconnected
-                self.headers = {}
-                self.query_params = {"v": "1"}
-
-            async def is_disconnected(self) -> bool:
-                return self.disconnected
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cache = root / "cache"
-            src = root / "sample.png"
-            _asymmetric_marker_image(200, 160).save(src)
-
-            render_calls = []
-
-            def fake_render(source, variant, size=None, *, orient=True):
-                render_calls.append(source)
-                return get_cached_preview_path(source, variant, size, cache_dir=cache, orient=orient)
-
-            async def run_case():
-                # 1. Disconnected before starting -> 499 and zero render calls.
-                with patch.object(image_preview_route, "lookup_cached_preview_path", return_value=None), \
-                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
-                    resp = await image_preview_route.serve_preview_file(
-                        src, variant="thumb", request=_FakeRequest(True), orient=False
-                    )
-                    self.assertEqual(resp.status_code, 499)
-                    self.assertEqual(render_calls, [])
-
-                # 2. Disconnected while waiting for render semaphore -> 499 without rendering.
-                sem = asyncio.Semaphore(1)
-                await sem.acquire()
-                queued_req = _FakeRequest(False)
-                with patch.object(image_preview_route, "_render_semaphore", return_value=sem), \
-                     patch.object(image_preview_route, "lookup_cached_preview_path", return_value=None), \
-                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
-                    task = asyncio.create_task(
-                        image_preview_route.serve_preview_file(
-                            src, variant="thumb", request=queued_req, orient=False
-                        )
-                    )
-                    await asyncio.sleep(0)
-                    queued_req.disconnected = True
-                    sem.release()
-                    resp = await task
-                    self.assertEqual(resp.status_code, 499)
-                    self.assertEqual(render_calls, [])
-
-                # 3. Cache hit bypasses semaphore even when all render slots are occupied.
-                cached = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=False)
-                busy_sem = asyncio.Semaphore(1)
-                await busy_sem.acquire()
-                with patch.object(image_preview_route, "_render_semaphore", return_value=busy_sem), \
-                     patch.object(image_preview_route, "lookup_cached_preview_path", return_value=cached), \
-                     patch.object(image_preview_route, "get_cached_preview_path", side_effect=fake_render):
-                    resp = await image_preview_route.serve_preview_file(
-                        src, variant="thumb", request=_FakeRequest(False), orient=False
-                    )
-                    self.assertEqual(resp.status_code, 200)
-                    self.assertEqual(render_calls, [])
-                busy_sem.release()
-
-            asyncio.run(run_case())

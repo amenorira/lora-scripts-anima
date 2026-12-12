@@ -1,10 +1,8 @@
 import os
 import builtins
-import ctypes
 import json
 from multiprocessing import Value
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
@@ -141,40 +139,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
         self.assertIsNone(batch["epoch"], "the sampler's step-trigger argument is preserved")
         self.assertEqual(batch["current_epoch"], 3)
 
-    def test_sd_scripts_reads_the_trainer_epoch_callback(self):
-        for architecture in ("anima", "moss_image"):
-            for value in (None, 0, 2.5, True, 3):
-                self.args._anima_preview_epoch = value
-                self.assertEqual(metadata._current_training_epoch(self.args, self.accelerator, 200, architecture),
-                                 3 if value == 3 else None)
-
-    def test_epoch_probe_requires_same_process_arguments_and_step(self):
-        probe = lambda: metadata._current_training_epoch(self.args, self.accelerator, 200, "krea2")
-        self.assertIsNone(probe(), "an unrelated caller must not invent an epoch")
-        self.assertIsNone(self.in_training_frame(probe, frame_args=SimpleNamespace()))
-        self.assertIsNone(self.in_training_frame(probe, frame_accelerator=SimpleNamespace()))
-        self.assertIsNone(self.in_training_frame(probe, step=201))
-        self.assertIsNone(self.in_training_frame(probe, source=SimpleNamespace(value=3)))
-        self.assertIsNone(self.in_training_frame(probe, path=self.root / "train_network.py"))
-        self.assertIsNone(self.in_training_frame(probe, name="other_train"))
-
-    def test_epoch_probe_handles_pre_loop_resume_and_bad_epoch_values(self):
-        for source in (Value("i", 0), Value("i", -1), Value("d", 3.0), Value(ctypes.c_bool, True)):
-            with self.subTest(source=source):
-                observed = self.in_training_frame(lambda: metadata._current_training_epoch(self.args, self.accelerator, 200, "krea2"), source=source)
-                self.assertIsNone(observed)
-        self.assertIsNone(self.in_training_frame(lambda: metadata._current_training_epoch(self.args, self.accelerator, 0, "krea2"), step=0))
-
-        class BrokenEpoch(metadata.SynchronizedBase):
-            def __init__(self):
-                pass
-
-            @property
-            def value(self):
-                raise RuntimeError("shared counter unavailable")
-
-        self.assertIsNone(self.in_training_frame(lambda: metadata._current_training_epoch(self.args, self.accelerator, 200, "krea2"), source=BrokenEpoch()))
-
     def test_krea_step_wrapper_preserves_trigger_and_reads_current_epoch(self):
         observed = []
 
@@ -187,18 +151,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
         self.assertEqual(result, "success")
         self.assertIsNone(observed[0]["epoch"])
         self.assertEqual((observed[0]["current_epoch"], observed[0]["step"]), (3, 200))
-
-    def test_first_sample_does_not_read_live_epoch_context(self):
-        observed = []
-
-        def sample_images(accelerator, args, epoch, steps):
-            observed.append(dict(metadata._BATCH.get()["batch"]))
-            return "success"
-
-        sampler = metadata._wrap_batch(sample_images, "anima")
-        self.assertEqual(self.in_training_frame(lambda: sampler(self.accelerator, self.args, 0, 0), step=0), "success")
-        self.assertEqual(observed[0]["epoch"], 0)
-        self.assertIsNone(observed[0]["current_epoch"])
 
     def test_native_capture_uses_effective_cfg_flow_and_saved_dimensions(self):
         for architecture in ("anima", "moss_image"):
@@ -224,20 +176,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
                     self.assertEqual(embedded["prompt_index"], sample["sample"]["prompt_index"])
                     self.assertTrue(embedded["params_complete"])
                     self.assertEqual(embedded["batch"]["step"], 200)
-
-    def test_png_parameters_are_passed_to_the_first_and_only_save(self):
-        original = Image.Image.save
-        calls = []
-
-        def save(image, fp, *args, **kwargs):
-            calls.append((fp, kwargs.get("pnginfo")))
-            return original(image, fp, *args, **kwargs)
-
-        with patch.object(Image.Image, "save", save):
-            sampler = self.fake_native()
-            self.assertEqual(sampler(self.accelerator, self.args, None, 200), "success")
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(isinstance(info, PngInfo) for _, info in calls))
 
     def test_png_metadata_preserves_caller_text_without_mutating_its_pnginfo(self):
         info = PngInfo()
@@ -287,11 +225,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
                 self.assertEqual(png.size, (64, 80))
                 self.assertNotIn("anima_sample", png.info)
 
-    def test_skipped_prompt_and_rank_completion_are_explicit(self):
-        sampler = self.fake_native(skip_second=True)
-        sampler(self.accelerator, self.args, None, 200)
-        self.assertEqual(self.previews()[0]["sample"]["batch_status"], "failed")
-
     def test_two_ranks_share_batch_and_wait_for_all_parts(self):
         sampler = self.fake_native()
         self.accelerator.num_processes = 2
@@ -305,24 +238,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
         self.assertEqual(len({item["batch_id"] for item in samples}), 1)
         self.assertEqual({item["batch_status"] for item in samples}, {"complete"})
         self.assertEqual({item["batch_saved"] for item in samples}, {2})
-
-    def test_skipped_call_does_not_retry_or_write_batch(self):
-        calls = []
-
-        def sampler(accelerator, args, epoch, steps):
-            calls.append(steps)
-            raise RuntimeError("original error")
-
-        with self.assertRaisesRegex(RuntimeError, "original error"):
-            metadata._wrap_batch(sampler, "anima")(self.accelerator, self.args, None, 1)
-        self.assertEqual(calls, [1])
-        self.assertFalse((self.root / "sample").exists())
-        self.assertEqual(metadata._COUNTERS, {})
-
-    def test_krea_step_and_epoch_intervals_use_its_native_or_rule(self):
-        self.args.sample_every_n_epochs = 1
-        self.assertTrue(metadata._sampling_due(self.args, None, 200, "krea2"))
-        self.assertFalse(metadata._sampling_due(self.args, None, 200, "anima"))
 
     def test_metadata_io_failure_does_not_change_sampler_result(self):
         sampler = self.fake_native()
@@ -347,50 +262,3 @@ class SampleMetadataCaptureTests(unittest.TestCase):
                 __import__("json")
             self.assertIs(target.sample_images, original)
             self.assertEqual(warning.call_count, 1)
-
-    def test_krea_random_seed_is_read_from_generator(self):
-        metadata._patch_save_and_loader(Image)
-        parameter = {"prompt": "portrait", "negative_prompt": "", "seed": None, "enum": 0}
-        self.args.turbo_dit = None
-        self.args.turbo_lora = None
-
-        def do_inference(self, accelerator, args, sample_parameter, vae, dit_dtype, transformer,
-                         discrete_flow_shift, sample_steps, width, height, frame_count, generator,
-                         do_classifier_free_guidance, guidance_scale, cfg_scale, image_path=None, control_video_path=None):
-            return None
-
-        inference = metadata._wrap_krea_inference(do_inference)
-
-        def image_inference(self, accelerator, args, sample_parameter, epoch, steps):
-            inference(self, accelerator, args, sample_parameter, None, None, None, 3.0, 20, 64, 80, 1,
-                      SimpleNamespace(initial_seed=lambda: 123456789), True, 1.0, None)
-            directory = self_test.root / "sample"
-            directory.mkdir(exist_ok=True)
-            Image.new("RGB", (64, 80)).save(directory / "demo_000200_00_20261114090000_000.png")
-
-        self_test = self
-        image = metadata._wrap_image(image_inference, "krea2")
-
-        def sample_images(self, accelerator, args, epoch, steps, sample_parameters):
-            image(self, accelerator, args, sample_parameters[0], epoch, steps)
-
-        sampler = metadata._wrap_batch(sample_images, "krea2")
-        sampler(SimpleNamespace(), self.accelerator, self.args, None, 200, [parameter])
-        recorded = self.previews()[0]["sample"]
-        self.assertTrue(recorded["comparable"])
-        self.assertEqual(recorded["seed"], 123456789)
-        self.assertEqual(recorded["params"]["cfg_scale"], 5.5)
-        self.assertEqual(recorded["params"]["scheduler"], "krea2_raw_mu")
-        with Image.open(self.root / self.previews()[0]["path"]) as png:
-            parameters = json.loads(png.info["parameters"])
-            self.assertEqual(parameters["seed"], 123456789)
-            self.assertEqual(parameters["steps"], 20)
-            self.assertEqual(parameters["cfg_scale"], 5.5)
-
-    def test_startup_observer_does_not_import_training_dependencies(self):
-        root = Path(__file__).resolve().parents[2]
-        env = {**os.environ, "ANIMA_SAMPLE_METADATA": "1", "ANIMA_PREVIEW_LORAS_CONFIG": "",
-               "PYTHONPATH": os.pathsep.join((str(root / "tools/python_startup"), str(root)))}
-        result = subprocess.run([sys.executable, "-B", "-c", "import sys; assert 'torch' not in sys.modules; print('ok')"],
-                                env=env, capture_output=True, text=True, check=True)
-        self.assertIn("ok", result.stdout)

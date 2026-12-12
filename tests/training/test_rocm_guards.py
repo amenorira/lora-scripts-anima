@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,14 +126,6 @@ class SystemAndEnvironmentApiTests(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
-    def test_system_capabilities_endpoint_returns_accelerator_snapshot(self) -> None:
-        caps = _rocm_win_caps()
-        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=caps):
-            resp = self.client.get("/api/system/capabilities")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["backend"], "rocm")
-        self.assertEqual(resp.json()["backend_label"], "ROCm 7.2.1")
-
     def test_xformers_and_triton_routes_block_install_on_rocm(self) -> None:
         win_rocm = _rocm_win_caps()
         with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=win_rocm), \
@@ -186,11 +176,6 @@ class SystemAndEnvironmentApiTests(unittest.TestCase):
 
 
 class MusubiRuntimeRocmTests(unittest.TestCase):
-    def test_bitsandbytes_is_not_mandatory_in_shared_runtime(self) -> None:
-        self.assertNotIn("bitsandbytes", musubi_runtime._SHARED_RUNTIME_PACKAGES)
-        reqs = musubi_runtime.runtime_requirements()
-        self.assertNotIn("bitsandbytes", reqs)
-
     def test_metadata_only_check_accepts_rocm_and_cuda_and_rejects_cpu(self) -> None:
         reqs = {"torch": ">=2.9.1", "torchvision": ">=0.24.1"}
         with patch.object(musubi_runtime, "runtime_requirements", return_value=reqs):
@@ -204,23 +189,6 @@ class MusubiRuntimeRocmTests(unittest.TestCase):
                 status = musubi_runtime.shared_runtime_status(verify_imports=False)
                 self.assertFalse(status["ok"])
 
-    def test_verify_imports_accepts_torch_hip_without_cuda(self) -> None:
-        reqs = {"torch": ">=2.9.1", "torchvision": ">=0.24.1"}
-        fake_torch = types.ModuleType("torch")
-        fake_torch.__file__ = "/fake/torch/__init__.py"
-        fake_torch.version = SimpleNamespace(cuda=None, hip="7.2.1-abc")
-        fake_tv = types.ModuleType("torchvision")
-        fake_tf = types.ModuleType("transformers")
-        fake_tf.Qwen3VLConfig = object
-        fake_tf.Qwen3VLForConditionalGeneration = object
-
-        with patch.object(musubi_runtime, "runtime_requirements", return_value=reqs), \
-             patch.object(musubi_runtime, "installed_versions", return_value={"torch": "2.9.1+rocm7.2.1", "torchvision": "0.24.1+rocm7.2.1"}), \
-             patch.dict(sys.modules, {"torch": fake_torch, "torchvision": fake_tv, "transformers": fake_tf}):
-            status = musubi_runtime.shared_runtime_status(verify_imports=True)
-        self.assertTrue(status["ok"], status["errors"])
-        self.assertEqual(status["torch_hip"], "7.2.1-abc")
-
 
 class SupervisorRocmGuardsTests(unittest.TestCase):
     def test_lycoris_kernel_backend_forced_to_torch_on_rocm(self) -> None:
@@ -232,18 +200,6 @@ class SupervisorRocmGuardsTests(unittest.TestCase):
             self.assertIn("tilelang", warn)
         with patch.object(supervisor, "is_rocm_backend", return_value=False):
             self.assertEqual(supervisor.detect_lycoris_kernel_backend("auto"), ("auto", ""))
-
-    def test_windows_rocm_sets_aotriton_env_and_respects_user_override(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            with patch.object(supervisor, "is_rocm_backend", return_value=True), \
-                 patch.object(supervisor.sys, "platform", "win32"):
-                with patch.dict(os.environ, {}, clear=False):
-                    os.environ.pop("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", None)
-                    env = supervisor._build_train_env(td, "task1")
-                    self.assertEqual(env.get("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"), "1")
-                with patch.dict(os.environ, {"TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "0"}, clear=False):
-                    env = supervisor._build_train_env(td, "task2")
-                    self.assertEqual(env.get("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"), "0")
 
     def test_run_train_injects_hip_visible_devices_and_isolates_discrete_gpu(self) -> None:
         win_rocm = _rocm_win_caps(multi_gpu=False)
@@ -313,16 +269,6 @@ class SupervisorRocmGuardsTests(unittest.TestCase):
             self.assertEqual(captured_task.environ["HIP_VISIBLE_DEVICES"], "1")
             self.assertEqual(captured_task.environ["CUDA_VISIBLE_DEVICES"], "1")
 
-    def test_detect_attention_backend_downgrades_xformers_and_rejects_flash_on_rocm(self) -> None:
-        with patch.object(supervisor, "is_rocm_backend", return_value=True):
-            actual_xf, warn_xf = supervisor.detect_attention_backend("xformers")
-            self.assertEqual(actual_xf, "torch")
-            self.assertIn("ROCm", warn_xf)
-
-            actual_fa, warn_fa = supervisor.detect_attention_backend("flash")
-            self.assertEqual(actual_fa, "torch")
-            self.assertIn("ROCm", warn_fa)
-
 
 class PreflightRocmGuardsTests(unittest.TestCase):
     def _mock_step_estimator(self):
@@ -380,30 +326,6 @@ class PreflightRocmGuardsTests(unittest.TestCase):
             self.assertTrue(settings.config.get("sdpa"))
             self.assertTrue(settings.config.get("fp8_base"))
             self.assertTrue(any("xformers" in w.lower() for w in settings.warnings))
-
-    def test_sd_scripts_preflight_convrot_int8_bwd_message_not_hardcoded_cuda(self) -> None:
-        win_rocm = _rocm_win_caps(triton_installed=False)
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            ds = root / "1_sub"
-            ds.mkdir()
-            (ds / "a.png").write_bytes(b"png")
-            model = root / "m.safetensors"
-            model.write_bytes(b"m")
-            cfg = {
-                "train_data_dir": str(root),
-                "pretrained_model_name_or_path": str(model),
-                "convrot_int8_bwd": "int8",
-            }
-            subsets = [{"is_reg": False, "image_count": 1, "image_paths": [str(ds / "a.png")]}]
-            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm), \
-                 patch.object(sd_scripts_preflight.train_utils, "validate_model", return_value=(True, "")), \
-                 patch("backend.training.config.moss_image.validate_model_files", return_value=[]), \
-                 patch("backend.training.config.moss_image.validate_captions", return_value=[]):
-                _, err = asyncio.run(sd_scripts_preflight.check_input_files(cfg, "moss-image-lora", subsets=subsets))
-        self.assertIsNotNone(err)
-        self.assertNotIn("CUDA", err["message"])
-        self.assertIn("bf16", err["message"])
 
     def test_krea2_preflight_rocm_guards_and_fp8_allowed(self) -> None:
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)

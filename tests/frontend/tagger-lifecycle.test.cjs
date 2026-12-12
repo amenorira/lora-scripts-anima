@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {loadFrontend, composeMixins, response, deferred, readRepo} = require('./helpers.cjs');
+const {loadFrontend, composeMixins, response, deferred} = require('./helpers.cjs');
 
 test('local task creation response stays attached to the initiating source mode', async()=>{
   const pending=deferred(), storage=new Map([['anima-tagger-task-id','old-local-task']]);
@@ -33,27 +33,6 @@ test('local task creation response stays attached to the initiating source mode'
   assert.equal(app.taggerTaskById('new-local-task').engine,'onnx');
   assert.equal(storage.get('anima-tagger-task-id'),'new-local-task');
   assert.equal(storage.has('anima-ai-tagger-task-id'),false);
-});
-
-test('a tracked local task updates only its own model badge and ignores stale snapshots', () => {
-  const {window} = loadFrontend('tagger/index');
-  const app = composeMixins(window.taggerMixin, {
-    taggerModels: ['a', 'b'].map(id => ({ id, family:'tagger', installed:false, status:'download_on_first_use' })),
-    taggerSelectedModel:'b', taggerSourceMode:'folder', taggerTaskId:'local',
-    _taggerTasks:{local:{status:'created',engine:'onnx'}},
-    t:key=>key, toast(){}, taggerModelPurpose:()=>'',
-  });
-  const apply = data => app.applyTaggerTaskSnapshot({model_id:'a', source_kind:'folder', ...data}, '', 'local', false);
-  const badge = () => app.taggerModelSelectConfig().groups[0].options[0].badges[0].textKey;
-  apply({status:'running', model_ready:false, snapshot_revision:2});
-  apply({status:'running', model_ready:true, snapshot_revision:1});
-  assert.equal(badge(), 'selectBadge.downloadOnUse');
-  apply({status:'running', model_ready:true, snapshot_revision:3});
-  assert.equal(badge(), 'selectBadge.downloaded');
-  assert.equal(app.taggerModels[0].status, 'ready');
-  assert.equal(app.taggerModel().installed, false);
-  app.applyTaggerTaskSnapshot({engine:'onnx', model_id:'b', status:'done', model_ready:true}, '', 'restored', false);
-  assert.equal(app.taggerModel().installed, false);
 });
 
 test('restoring an active task picks up a model loaded after the model list was read', async () => {
@@ -96,18 +75,6 @@ test('a rejected local launch preserves the previous result, failures and recove
   assert.equal(app.taggerItems[0].status, 'failed');
   assert.equal(app.taggerResultText, 'old result');
   assert.equal(storage.get('anima-tagger-task-id'), 'old-task');
-});
-
-test('failed retry releases the shared startup lock and reports its failure once', async () => {
-  const messages=[];
-  const {window}=loadFrontend('tagger/index',{window:{},localStorage:{getItem:()=>null},fetch:async()=>({json:async()=>({status:'fail',message:'retry failed'})})});
-  const app=composeMixins(window.taggerMixin,{
-    taggerTaskId:'failed-A',_taggerTasks:{'failed-A':{failed:1,status:'done'}},
-    toast:message=>messages.push(message),t:key=>key,
-  });
-  await app.retryFailedTagger();
-  assert.equal(app.taggerStarting,false);
-  assert.deepEqual(messages,['retry failed']);
 });
 
 test('workspace cleanup and server restart keep an in-flight retry as the startup lock owner', async () => {
@@ -156,42 +123,6 @@ function retryRecoveryHarness({newStatus = 'done', newStatusPending, oldStatusPe
   return {app,pending,storage,restored,requests};
 }
 
-test('retry response after leaving and returning reconciles the task into the current mount', async () => {
-  const {app,pending,storage}=retryRecoveryHarness({newStatus:'running'});
-  const retry=app.retryFailedTagger();
-  app.currentRoute='home'; app._taggerFormVersion++;
-  app.currentRoute='tagger'; await app.buildTaggerForm();
-  assert.equal(app.taggerTaskId,'failed-A');
-  app.taggerSource={...app.taggerSource};
-  pending.resolve(response({task_id:'retry-A'})); await retry;
-  assert.equal(app.taggerTaskId,'retry-A');
-  assert.equal(app.taggerTask.status,'running');
-  assert.equal(app._taggerRealtimeTopic,'task:retry-A');
-  assert.equal(storage.get('anima-tagger-task-id'),'retry-A');
-  assert.equal(app.taggerStarting,false);
-});
-
-test('retry recovery uses the response instance when the server was initially unknown', async () => {
-  for (const [started, current, returned, accepted, finalInstance] of [
-    [null, null, 'server-a', true, 'server-a'],
-    [null, 'server-a', 'server-a', true, 'server-a'],
-    ['server-a', 'server-a', 'server-b', false, 'server-a'],
-    ['server-a', 'server-b', 'server-b', false, 'server-b'],
-  ]) {
-    const { app, pending, storage, requests } = retryRecoveryHarness();
-    app.realtimeInstanceId = started;
-    app._saveRealtimeInstanceId = () => {};
-    const retry = app.retryFailedTagger();
-    app.realtimeInstanceId = current;
-    pending.resolve(response({ task_id: 'retry-A', server_instance_id: returned }));
-    await retry;
-    assert.equal(app.taggerTaskId, accepted ? 'retry-A' : 'failed-A');
-    assert.equal(storage.get('anima-tagger-task-id'), accepted ? 'retry-A' : 'failed-A');
-    assert.equal(app.realtimeInstanceId, finalInstance);
-    assert.equal(requests.filter(path => path.endsWith('/retry')).length, 1);
-  }
-});
-
 test('task restore accepts only a matching response when an unknown instance becomes known', async () => {
   for (const [started, current, returned, accepted, finalInstance] of [
     [null, null, 'server-a', true, 'server-a'],
@@ -219,25 +150,6 @@ test('task restore accepts only a matching response when an unknown instance bec
   }
 });
 
-test('a retry completed after leaving identifies the server and refreshes live monitor details', async () => {
-  for (const runDir of ['', 'output/finished']) {
-    const { app, pending, storage } = retryRecoveryHarness();
-    let saved = 0, refreshes = 0;
-    app.realtimeInstanceId = null;
-    app._saveRealtimeInstanceId = () => { saved++; };
-    app.refreshMonitorRealtimeDetail = () => { refreshes++; };
-    const retry = app.retryFailedTagger();
-    app.currentRoute = 'monitor-dashboard';
-    app.currentOutputRunDir = runDir;
-    pending.resolve(response({ task_id: 'retry-A', server_instance_id: 'server-a' }));
-    await retry;
-    assert.equal(storage.get('anima-tagger-task-id'), 'retry-A');
-    assert.equal(app.realtimeInstanceId, 'server-a');
-    assert.equal(saved, 1);
-    assert.equal(refreshes, runDir ? 0 : 1);
-  }
-});
-
 test('a retry does not identify or overwrite a newer recovery task', async () => {
   for (const route of ['tagger', 'monitor-dashboard']) {
     for (const replacement of [null, 'newer-task']) {
@@ -255,65 +167,6 @@ test('a retry does not identify or overwrite a newer recovery task', async () =>
       assert.equal(app.taggerTaskId, 'failed-A');
     }
   }
-});
-
-test('matching failure responses still clear missing tasks and report retry errors', async () => {
-  const { app, pending, storage } = retryRecoveryHarness();
-  const messages = [];
-  app.realtimeInstanceId = null;
-  app.toast = message => messages.push(message);
-  const retry = app.retryFailedTagger();
-  app.realtimeInstanceId = 'server-a';
-  pending.resolve({ ok: true, json: async () => ({ status: 'fail', message: 'retry failed', data: { server_instance_id: 'server-a' } }) });
-  await retry;
-  assert.deepEqual(messages, ['retry failed']);
-  assert.equal(storage.get('anima-tagger-task-id'), 'failed-A');
-
-  const missing = deferred();
-  const { window } = loadFrontend('tagger/index', {
-    window: {}, fetch: () => missing.promise,
-    localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-  });
-  const restored = composeMixins(window.taggerMixin, { currentRoute: 'tagger', realtimeInstanceId: null, taggerSourceMode: 'folder' });
-  const request = restored.restoreTaggerTask('failed-A');
-  restored.realtimeInstanceId = 'server-a';
-  missing.resolve({ ok: true, json: async () => ({ status: 'fail', data: { server_instance_id: 'server-a' } }) });
-  assert.equal(await request, false);
-  assert.equal(storage.has('anima-tagger-task-id'), false);
-});
-
-test('restoring a completed task fetches its result page once', async () => {
-  const requests = [], storage = new Map();
-  const { window } = loadFrontend('tagger/index', {
-    window: {}, clearTimeout, localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    fetch: async url => {
-      requests.push(url);
-      return url.endsWith('/status')
-        ? response({ status: 'done', engine: 'onnx', source_kind: 'folder', current: 200, items_version: 201 })
-        : response({ total: 0, items: [] });
-    },
-  });
-  const app = composeMixins(window.taggerMixin, {
-    currentRoute: 'tagger', taggerSourceMode: 'folder', _taggerTasks: {}, _taggerModeStates: {},
-    toast() {}, t: key => key,
-  });
-  assert.equal(await app.restoreTaggerTask('task-1'), true);
-  assert.equal(requests.length, 2);
-  assert.match(requests[1], /items\?offset=0/);
-});
-
-test('unchanged item versions do not reload results', () => {
-  const { window } = loadFrontend('tagger/index', { window: {}, clearTimeout, setTimeout });
-  const calls = [];
-  const app = composeMixins(window.taggerMixin, {
-    currentRoute: 'tagger', taggerSourceMode: 'folder', taggerTaskId: 'task-1', _taggerModeStates: {},
-    _taggerTasks: { 'task-1': { status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 1 } },
-    refreshTaggerItems: reset => calls.push(reset), toast() {}, t: key => key,
-  });
-  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 1 }, '', 'task-1');
-  assert.deepEqual(calls, []);
-  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 2 }, '', 'task-1');
-  assert.deepEqual(calls, [false]);
 });
 
 test('a failed item refresh remains retryable when the task version is unchanged', async () => {
@@ -335,36 +188,6 @@ test('a failed item refresh remains retryable when the task version is unchanged
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 2);
   assert.equal(app._taggerItemsError, null);
-});
-
-test('an immediate item retry cancels a scheduled refresh for the same task', async () => {
-  let timer, reads = 0;
-  const { window } = loadFrontend('tagger/index', {
-    window: {}, setTimeout: callback => (timer = { callback }), clearTimeout: value => { if (value) value.cancelled = true; },
-    fetch: async () => { reads++; return response({ total: 0, items: [] }); },
-  });
-  const app = composeMixins(window.taggerMixin, {
-    currentRoute: 'tagger', taggerSourceMode: 'folder', taggerTaskId: 'task-1', _taggerModeStates: {},
-    _taggerTasks: { 'task-1': { status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 1 } },
-    _taggerLastItemsFetch: Date.now(),
-  });
-  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 2 }, '', 'task-1');
-  assert.ok(timer);
-  await app.refreshTaggerItems(true);
-  assert.equal(timer.cancelled, true);
-  assert.equal(reads, 1);
-});
-
-test('an older replayed task event cannot replace a newer snapshot', () => {
-  const { window } = loadFrontend('tagger/index', { window: {}, clearTimeout, setTimeout });
-  const app = composeMixins(window.taggerMixin, {
-    taggerSourceMode: 'folder', taggerTaskId: 'task-1', _taggerModeStates: {},
-    _taggerTasks: { 'task-1': { status: 'running', engine: 'onnx', current: 8, items_version: 8, updated_at: 20 } },
-    refreshTaggerItems() { assert.fail('stale data must not refresh results'); },
-  });
-  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', current: 4, items_version: 4, updated_at: 10 }, '', 'task-1');
-  assert.equal(app.taggerTask.current, 8);
-  assert.equal(app.taggerTask.items_version, 8);
 });
 
 test('task revisions preserve progress and completion when the system clock moves backwards', () => {

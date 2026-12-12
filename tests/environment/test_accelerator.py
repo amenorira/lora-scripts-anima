@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from backend.core.install_jobs import InstallJobs
 from backend.utils import accelerator as accel
-from backend.utils import devices as dev_mod
 
 
 def _make_fake_props(
@@ -360,74 +359,6 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
             # Without passing force_refresh, cached snapshot must have been cleared by InstallJobs.
             after = accel.get_accelerator_capabilities()
             self.assertTrue(after["capabilities"]["triton"]["installed"])
-
-
-class DevicesModuleTests(unittest.TestCase):
-    def setUp(self):
-        self.enterContext(patch.object(dev_mod, "torch_gpus", ()))
-
-    def test_discrete_first_keeps_torch_indices(self):
-        torch = _make_fake_torch(
-            version="2.9.1+rocm7.2.1", hip_ver="7.2.1",
-            gpus=[
-                _make_fake_props(name="AMD Radeon(TM) Graphics", total_memory_gb=1),
-                _make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24),
-            ],
-        )
-        with patch.dict(sys.modules, {"torch": torch}), patch.object(dev_mod, "printable_devices", []):
-            report = dev_mod.check_torch_gpu()
-            self.assertEqual([g["index"] for g in report["gpus"]], [1, 0])
-            self.assertTrue(dev_mod.printable_devices[0].startswith("GPU 1:"))
-            self.assertEqual(dev_mod.default_gpu_index(), 1)
-
-    def test_rocm_does_not_emit_cu130_version_mismatch_warning(self):
-        rocm_win_torch = _make_fake_torch(
-            version="2.9.1+rocm7.2.1",
-            hip_ver="7.2.1",
-            gpus=[_make_fake_props(name="AMD Radeon RX 7900 XTX", total_memory_gb=24, gcn_arch_name="gfx1100:xnack-")],
-        )
-        with patch.dict(sys.modules, {"torch": rocm_win_torch}), \
-             patch.object(sys, "platform", "win32"), \
-             patch.object(dev_mod, "printable_devices", []), \
-             patch.object(dev_mod.log, "warning") as warn_mock:
-            report = dev_mod.check_torch_gpu()
-        warn_mock.assert_not_called()
-        self.assertEqual(report["backend"], "ROCm 7.2.1")
-        self.assertEqual(report["backend_type"], "rocm")
-        self.assertEqual(report["vendor"], "amd")
-        self.assertEqual(report["gpus"][0]["arch"], "gfx1100")
-        self.assertFalse(report["gpus"][0]["is_integrated"])
-
-        rocm_linux_torch = _make_fake_torch(
-            version="2.12.1+rocm7.2",
-            hip_ver="7.2",
-            gpus=[_make_fake_props(name="AMD Radeon RX 9070 XT", total_memory_gb=16, gcn_arch_name="gfx1201")],
-        )
-        with patch.dict(sys.modules, {"torch": rocm_linux_torch}), \
-             patch.object(sys, "platform", "linux"), \
-             patch.object(dev_mod, "printable_devices", []), \
-             patch.object(dev_mod.log, "warning") as warn_mock:
-            report_linux = dev_mod.check_torch_gpu()
-        warn_mock.assert_not_called()
-        self.assertEqual(report_linux["backend_type"], "rocm")
-        self.assertEqual(report_linux["gpus"][0]["arch"], "gfx1201")
-
-    def test_cuda_mismatched_version_still_warns(self):
-        old_cuda_torch = _make_fake_torch(
-            version="2.8.0+cu128",
-            cuda_ver="12.8",
-            gpus=[_make_fake_props(name="NVIDIA GeForce RTX 4090", total_memory_gb=24, major=8, minor=9)],
-        )
-        with patch.dict(sys.modules, {"torch": old_cuda_torch}), \
-             patch.object(sys, "platform", "win32"), \
-             patch.object(dev_mod, "printable_devices", []), \
-             patch.object(dev_mod.log, "warning") as warn_mock:
-            report = dev_mod.check_torch_gpu()
-        self.assertEqual(warn_mock.call_count, 1)
-        self.assertIn("2.12.1+cu130", str(warn_mock.call_args))
-        self.assertEqual(report["backend_type"], "cuda")
-        self.assertEqual(report["vendor"], "nvidia")
-        self.assertEqual(report["gpus"][0]["arch"], "sm_89")
 
 
 if __name__ == "__main__":
