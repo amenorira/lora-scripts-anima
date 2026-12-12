@@ -138,17 +138,19 @@
 .m-sample-manual-btn svg { flex-shrink: 0; }
 .m-summary-notice { padding: 7px 14px; border-bottom: 1px solid var(--monitor-card-border); color: var(--danger); font-size: 11.5px; line-height: 1.35; }
 .m-summary-progress { padding: 17px 18px 16px; }
-.m-summary-progress-top, .m-summary-progress-bottom { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; }
-.m-summary-progress-top { margin-bottom: 10px; color: var(--text-secondary); font-size: 12px; line-height: 1.2; flex-wrap: wrap; }
-.m-summary-progress-label-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
-.m-summary-progress-figures { display: flex; align-items: baseline; gap: 14px; margin-left: auto; font: 600 13px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-summary-progress-top, .m-summary-progress-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.m-summary-progress-top { min-height: 20px; margin-bottom: 10px; color: var(--text-secondary); font-size: 12px; line-height: 1.2; flex-wrap: nowrap; min-width: 0; }
+.m-summary-progress-label-row { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.m-summary-progress-label-row > span:first-child { flex: none; white-space: nowrap; }
+.m-summary-progress-figures { display: flex; align-items: baseline; gap: 14px; flex: none; white-space: nowrap; font: 600 13px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
 .m-summary-progress-top b { min-inline-size: 6ch; text-align: end; color: var(--text-primary); font-size: 15px; }
 .m-sampling-inline {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 2px 7px 2px 5px;
+  height: 20px; padding: 0 7px 0 4px;
+  min-width: 0; max-width: 100%; overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--accent-muted);
-  font: 500 12px/1.2 var(--font-sans);
+  font: 500 12px/20px var(--font-sans);
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
@@ -159,9 +161,9 @@
 }
 .m-sampling-inline-text {
   color: color-mix(in srgb, var(--accent) 52%, var(--text-primary));
-  font-weight: 550; white-space: nowrap;
+  font-weight: 550; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
-.m-sampling-inline-num { color: var(--text-tertiary); font-weight: 450; white-space: nowrap; }
+.m-sampling-inline-num { color: var(--text-tertiary); font-weight: 450; white-space: nowrap; flex: none; }
 .m-sampling-inline-num[hidden] { display: none; }
 .m-sampling-ring { display: block; width: 14px; height: 14px; }
 .m-sampling-ring-track { fill: none; stroke: color-mix(in srgb, var(--accent) 22%, var(--bg-sunken)); stroke-width: 2; }
