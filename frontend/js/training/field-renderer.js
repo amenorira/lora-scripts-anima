@@ -109,6 +109,36 @@ const _SELECT_STATIC_BADGES = {
   },
 };
 
+if (typeof document !== 'undefined') document.addEventListener?.('alpine:init', () => {
+  Alpine.directive('path-label', (label, { expression }, { effect, evaluate, cleanup }) => {
+    const input = label.previousElementSibling;
+    const measure = () => window.trainingFieldRenderer.syncTrainingPathLabel(label);
+    const observer = new ResizeObserver(measure);
+    observer.observe(input, { box: 'border-box' });
+    const reveal = event => {
+      if (event.button !== 0 || !input.classList.contains('path-truncated') ||
+          input.matches(':focus, :disabled, .field-readonly *')) return;
+      // 先对齐点击的一端，再由浏览器按鼠标位置放置光标。
+      const atEnd = event.clientX >= label.getBoundingClientRect().left;
+      input.focus({ preventScroll: true });
+      input.scrollLeft = atEnd ? input.scrollWidth : 0;
+    };
+    input.addEventListener('mousedown', reveal);
+    let frame;
+    effect(() => {
+      // 跟踪路径变更，等同一轮 :value 写回后再测量实际输入框。
+      evaluate(expression);
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    cleanup(() => {
+      cancelAnimationFrame(frame);
+      input.removeEventListener('mousedown', reveal);
+      observer.disconnect();
+    });
+  });
+});
+
 window.trainingFieldRenderer = {
   _resolveSelectBadges(fieldKey, value, disabledReason) {
     const mk = window.selectBadge;
@@ -478,6 +508,28 @@ window.trainingFieldRenderer = {
     return `<div class="field-quick-actions">${buttons}</div>`;
   },
 
+  syncTrainingPathLabel(label) {
+    const input = label.previousElementSibling;
+    const path = input.value;
+    // 恢复可用宽度再测量，避免把为文件名预留的空间算作溢出。
+    input.style.removeProperty('--path-tail');
+    const truncated = !!path && input.clientWidth > 0 && input.scrollWidth > input.clientWidth;
+    input.classList.toggle('path-truncated', truncated);
+    input.title = truncated ? path : '';
+    if (!truncated) return;
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const last = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1;
+    // 截取末级名称时避免拆开代理对，长名称优先保留末尾版本号和扩展名。
+    const filename = Array.from(path.slice(last));
+    const suffix = (filename.length > 32 ? filename.slice(-24) : filename).join('');
+    label.firstElementChild.textContent = suffix;
+    // 开头放不下约两个字时，整行从左侧省略，避免挤出半个字符。
+    const style = getComputedStyle(input);
+    const prefixWidth = label.offsetLeft - input.clientLeft - parseFloat(style.paddingLeft);
+    if (prefixWidth < 2 * parseFloat(style.fontSize)) label.firstElementChild.textContent = path;
+    input.style.setProperty('--path-tail', label.offsetWidth + 'px');
+  },
+
   renderField(field) {
     const val = this.form[field.key];
     const trainType = this.form.model_train_type || 'anima-lora';
@@ -570,6 +622,7 @@ window.trainingFieldRenderer = {
     // ── Embed file picker buttons inside input ──
     let controlHtml = '';
     if (field.role && field.role.startsWith('file-') && !isStaticReadonly) {
+      inputHtml += `<span class="field-path-label" aria-hidden="true" x-path-label="form.${dataKey}"><bdi></bdi></span>`;
       const localBtnHtml = `<button type="button" class="btn-icon" x-show="localPickerAvailable" @click="localFilePicker('${dataKey}','${field.role}')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>`;
       controlHtml = `<div class="field-input-wrap">${inputHtml}<div class="field-input-actions">${localBtnHtml}<button type="button" class="btn-icon" @click="builtinFilePicker('${dataKey}','${field.role}')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button></div></div>`;
     } else {

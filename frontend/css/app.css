@@ -1211,6 +1211,26 @@ button.btn-menu svg { width: 14px; height: 14px; stroke-width: 2; }
 .field-input-wrap input[type="number"] {
   padding-right: 60px;
 }
+/* 路径开头始终由原生输入框绘制，末尾与其共享文字基线。 */
+.field-input-wrap:has(> .field-path-label) {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-items: baseline;
+  --path-actions: 60px;
+}
+.field-input-wrap input:has(+ .field-path-label) { grid-area: 1 / 1; min-width: 0; }
+input:not(.path-truncated) + .field-path-label { display: none; }
+.field-path-label {
+  grid-area: 1 / 1; justify-self: end; min-width: 0;
+  margin-right: calc(var(--path-actions) + 1px);
+  max-width: calc(100% - var(--path-actions) - var(--control-padding-x) - 2px);
+  pointer-events: none; user-select: none; visibility: hidden;
+  font-size: 13px; line-height: normal; color: var(--text-primary);
+  white-space: pre; overflow: hidden; text-overflow: ellipsis; direction: rtl;
+}
+.field-input-wrap input.path-truncated:not(:focus, :disabled, .field-readonly *) {
+  padding-right: calc(var(--path-actions) + var(--path-tail, 0px));
+  text-overflow: ellipsis;
+}
+input.path-truncated:not(:focus, :disabled, .field-readonly *) + .field-path-label { visibility: visible; }
 .field-input-wrap .field-input-actions {
   position: absolute;
   right: 2px; top: 50%;
