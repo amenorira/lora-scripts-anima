@@ -41,8 +41,8 @@ document.addEventListener('alpine:init', () => {
 
       // ── State ──────────────────────────────────────────────
       version: '...',
-    theme: 'auto',
-    resolvedTheme: 'light',
+    theme: 'dark',
+    resolvedTheme: 'dark',
     currentRoute: 'home',
     pageTitle: 'lora-scripts-anima',
     locale: 'en-US',
@@ -139,7 +139,7 @@ document.addEventListener('alpine:init', () => {
       }).catch(() => {});
       if (typeof this.loadSystemCapabilities === 'function') void this.loadSystemCapabilities();
 
-      this.theme = localStorage.getItem('anima-theme') || 'auto';
+      this.theme = localStorage.getItem('anima-theme') || this.theme;
       this.resolveTheme();
 
       this.loadUISettings();

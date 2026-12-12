@@ -11,7 +11,7 @@
   <!-- Blocking script: set theme BEFORE any rendering to avoid flash -->
   <script>
     (function(){
-      var t = localStorage.getItem('anima-theme') || 'auto';
+      var t = localStorage.getItem('anima-theme') || 'dark';
       // 具名主题直通；auto 跟随系统
       if (t === 'vscode') { t = 'dark'; localStorage.setItem('anima-theme', t); }
       var resolved = (t === 'light' || t === 'dark' || t === 'comfy') ? t
