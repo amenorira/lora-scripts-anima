@@ -1358,7 +1358,7 @@ select:hover:not(:disabled):not(:focus) { background-color: var(--bg-input-hover
 select:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--accent-soft); }
 select option { background: var(--bg-surface); color: var(--text-primary); padding: 8px; }
 
-textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 13px; line-height: 1.55; }
+textarea { resize: vertical; scrollbar-gutter: stable; min-height: 56px; font-family: inherit; font-size: 13px; line-height: 1.55; }
 textarea::-webkit-scrollbar-corner { background: transparent; }
 textarea::-webkit-resizer { color: var(--text-tertiary); background: var(--resize-grip); }
 textarea:is(:hover, :focus):not(:disabled)::-webkit-resizer { color: var(--accent); }

@@ -170,7 +170,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .parameter-doc-modal { --modal-workbench-width: 56rem; }
 .parameter-doc-modal .modal-header { flex-shrink: 0; }
 .parameter-doc-modal .modal-header .btn-icon { flex-shrink: 0; width: 32px; height: 32px; }
-.parameter-doc-modal .modal-body { min-height: 0; overscroll-behavior: contain; }
+.parameter-doc-modal .modal-body { min-height: 0; scrollbar-gutter: stable; overscroll-behavior: contain; }
 
 /* LyCORIS near-fullscreen editor. Uses viewport bounds so browser/Windows
    scaling and desktop window resizing never push controls off-screen. */
@@ -353,7 +353,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
 }
 .control-sample-header { gap: 12px; }
 .control-sample-header .confirm-title { flex: 0 1 auto; }
-.control-sample-body { padding: 18px 22px 20px; }
+.control-sample-body { padding: 18px 22px 20px; scrollbar-gutter: stable; }
 .control-context {
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
   margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle);
@@ -431,7 +431,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
   opacity: 1;
 }
 .btn-stop-confirm:disabled { opacity: 0.42; pointer-events: none; }
-.modal-confirm .confirm-body { min-height: 0; padding-top: 14px; padding-bottom: 22px; overscroll-behavior: contain; }
+.modal-confirm .confirm-body { min-height: 0; padding-top: 14px; padding-bottom: 22px; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .confirm-context {
   margin: 0 0 10px;
   font-size: 13px; color: var(--text-primary); line-height: 1.6;
@@ -457,7 +457,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .confirm-field-multiline dd.confirm-items {
   padding: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
   white-space: normal; font: 12px/1.7 var(--font-mono);
-  max-height: 240px; overflow-y: auto; overscroll-behavior: contain;
+  max-height: 240px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain;
 }
 .confirm-items ol { margin: 0; padding: 0; list-style: none; }
 .confirm-items li { padding: 12px 14px; }
@@ -475,6 +475,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
   margin-top: 14px;
   max-height: 220px;
   overflow: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);

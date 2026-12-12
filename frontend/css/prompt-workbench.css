@@ -28,7 +28,7 @@ body.pw-prompt-sorting, body.pw-prompt-sorting * { cursor:grabbing!important; us
 .pw-tag-controls .tagger-compact-option { cursor:default; }
 .pw-tag-add.te-editor-add { flex:0 1 340px; width:340px; max-width:100%; min-width:160px; padding:0; border:0; }
 .pw-tag-add button:disabled { opacity:var(--disabled-opacity); cursor:default; }
-.pw-prompt-chips { display:flex; flex-wrap:wrap; align-items:flex-start; align-content:flex-start; gap:4px; min-height:30px; max-height:24dvh; overflow-y:auto; overflow-x:hidden; padding:2px 0; border:0; background:transparent; }
+.pw-prompt-chips { display:flex; flex-wrap:wrap; align-items:flex-start; align-content:flex-start; gap:4px; min-height:30px; max-height:24dvh; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; padding:2px 0; border:0; background:transparent; }
 .pw-prompt-chips:focus-visible { outline:var(--focus-ring-width) solid var(--focus-ring-color); outline-offset:var(--focus-ring-offset); }
 .te-editor-tag.pw-selected-tag { max-width:100%; flex-direction:row; align-items:flex-start; gap:3px; touch-action:none; }
 .pw-chip-body { display:flex; flex-direction:column; min-width:0; }
@@ -42,7 +42,7 @@ body.pw-prompt-sorting, body.pw-prompt-sorting * { cursor:grabbing!important; us
 body.pw-tag-sorting, body.pw-tag-sorting * { cursor:grabbing!important; user-select:none; }
 .pw-divider { border:0; border-top:1px solid var(--border-default); margin:0; flex-shrink:0; }
 .pw-candidates { display:flex; flex-direction:column; flex:1; min-height:0; }
-.pw-subsets { flex-wrap:wrap; align-content:flex-start; padding:12px 18px 8px; max-height:120px; overflow:auto; flex:0 0 auto; }
+.pw-subsets { flex-wrap:wrap; align-content:flex-start; padding:12px 18px 8px; max-height:120px; overflow:auto; scrollbar-gutter:stable; flex:0 0 auto; }
 .pw-subset { display:inline-flex; align-items:center; gap:6px; max-width:100%; }
 .pw-subset > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pw-subset-count { flex-shrink:0; font-variant-numeric:tabular-nums; }
@@ -64,7 +64,7 @@ body.pw-tag-sorting, body.pw-tag-sorting * { cursor:grabbing!important; user-sel
 .pw-exclusion-row input, .pw-exclusion-row input:focus { display:block; width:100%; min-width:0; height:22px; padding:0; border:0; border-radius:0; background:transparent; color:inherit; font:inherit; outline:none; box-shadow:none; }
 .pw-exclusion-empty { padding:12px 8px; color:var(--text-tertiary); font-size:12px; }
 .pw-exclusions-footer { justify-content:space-between; align-items:center; }
-.pw-tag-area { flex:1; min-height:0; overflow:auto; padding:2px 18px 18px; }
+.pw-tag-area { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; padding:2px 18px 18px; }
 .pw-tagcloud.te-tagcloud { overflow:visible; flex:none; }
 .pw-tagcloud .te-tag-row { align-self:flex-start; flex:none; }
 .pw-tagcloud .te-tag-name:disabled { opacity:.55; cursor:default; }
@@ -79,6 +79,6 @@ body.pw-tag-sorting, body.pw-tag-sorting * { cursor:grabbing!important; user-sel
   .pw-subsets { padding-top:8px; }
 }
 @media (max-height:680px) {
-  .pw-prompts { max-height:52%; overflow-y:auto; overscroll-behavior:contain; }
+  .pw-prompts { max-height:52%; overflow-y:auto; scrollbar-gutter:stable; overscroll-behavior:contain; }
 }
 @media (prefers-reduced-motion:reduce) { .pw-prompt-row.pw-sort-shift { transition:none; } }
