@@ -49,9 +49,9 @@ window.trainingNetworkPanel = {
 
   openLycorisConfig() {
     if (this.form.network_module !== 'lycoris.kohya') return;
-    this._openManagedModal('lycorisModalOpen', () => {
-      this.renderLycorisPanel();
-    });
+    // 训练表单已在构建和切换类型时挂载面板，打开时保留绑定和滚动位置。
+    if (!document.getElementById('lycorisConfigContent')?.firstElementChild) this.renderLycorisPanel();
+    this._openManagedModal('lycorisModalOpen');
   },
 
   closeLycorisConfig(afterClose) {

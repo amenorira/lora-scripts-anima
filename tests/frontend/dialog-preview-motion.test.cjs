@@ -208,13 +208,16 @@ function makeClassList(initial = []) {
   };
 }
 
-function setupMorph({reduced = false} = {}) {
+function setupMorph({reduced = false, requestAnimationFrame} = {}) {
+  const components = {};
+  let initAlpine;
   const animations = [];
   const computedMap = new Map();
   const styleReads = new Map();
   const document = {
     activeElement: null, body: {},
-    addEventListener() {}, querySelector() {return null;}, getElementById() {return null;},
+    addEventListener(name, callback) {if (name === 'alpine:init') initAlpine = callback;},
+    querySelector() {return null;}, getElementById() {return null;},
     querySelectorAll() {return [];},
     createElement(tag) {
       const attrs = new Set();
@@ -237,6 +240,9 @@ function setupMorph({reduced = false} = {}) {
   };
   const context = loadFrontend(['shared/ui-interactions'], {
     window: {innerWidth: 1280, innerHeight: 800, matchMedia: () => ({matches: reduced})},
+    Alpine: {data(name, factory) {components[name] = factory;}, directive() {}},
+    clearTimeout,
+    requestAnimationFrame,
     document,
     getComputedStyle(node) {
       styleReads.set(node, (styleReads.get(node) || 0) + 1);
@@ -279,6 +285,8 @@ function setupMorph({reduced = false} = {}) {
       targetName: resolvedName, effect: {target: node}, frames: JSON.parse(JSON.stringify(frames)), options: {...options},
       playState: 'running', finished: pending.promise,
       cancelled: false, finishedCount: 0,
+      pause() {this.playState = 'paused';},
+      play() {this.playState = 'running';},
       finish() {this.playState = 'finished'; this.finishedCount++; pending.resolve();},
       cancel() {this.playState = 'idle'; this.cancelled = true; pending.reject(new Error('cancelled'));},
     };
@@ -386,6 +394,11 @@ function setupMorph({reduced = false} = {}) {
 
     element.animate = makeAnimator(element, 'dialog', () => failTarget === 'dialog');
     modal.animate = makeAnimator(modal, 'modal', () => failTarget === 'modal');
+    modal.children = ['header', 'body', 'footer'].map(name => {
+      const node = {};
+      node.animate = makeAnimator(node, name);
+      return node;
+    });
     if (media) media.animate = makeAnimator(media, 'media', () => failTarget === 'media');
     if (surface) surface.animate = makeAnimator(surface, 'surface', () => failTarget === 'surface');
     if (header) header.animate = makeAnimator(header, 'header', () => failTarget === 'header');
@@ -402,7 +415,8 @@ function setupMorph({reduced = false} = {}) {
     return {element, modal, media, surface, header, details, autofocus, controller, events, appended};
   };
 
-  return {AnimaUI: context.window.AnimaUI, document, animations, computedMap, styleReads, createOpener, createDialog};
+  initAlpine();
+  return {AnimaUI: context.window.AnimaUI, document, animations, computedMap, styleReads, createOpener, createDialog, components};
 }
 
 function parseTranslateScale(transform) {
@@ -410,6 +424,46 @@ function parseTranslateScale(transform) {
   assert.ok(match, `unexpected transform format: ${transform}`);
   return {dx: Number(match[1]), dy: Number(match[2]), scale: Number(match[3])};
 }
+
+test('large dialog keeps its real panel painted from the first frame through cleanup', async () => {
+  const frames = [];
+  const env = setupMorph({ requestAnimationFrame: callback => frames.push(callback) });
+  const opener = env.createOpener({id: 'openBtn', rect: makeRect(40, 20, 200, 34)});
+  const dialog = env.createDialog({modalRect: makeRect(16, 16, 1248, 688)});
+  dialog.element.setAttribute('data-dialog-scale-panel', '');
+  env.AnimaUI.setDialogOrigin(dialog.element, opener);
+  for (const opening of [true, false]) {
+    const start = env.animations.length;
+    dialog.controller.setOpen(opening);
+    const group = env.animations.slice(start);
+    assert.deepEqual(group.map(a => a.targetName), ['modal', 'copy', 'header', 'body', 'footer']);
+    assert.equal(dialog.element.hasAttribute('data-dialog-button-flight'), false);
+    assert.equal(dialog.appended.length, 1);
+    assert.equal(group[1].options.fill, 'both');
+    assert.ok(group.filter(a => a.targetName !== 'copy').every(a =>
+      a.options.fill === (opening ? 'backwards' : 'both')));
+    assert.equal(group[0].frames[opening ? 1 : 0].transform, 'none');
+    assert.ok(group[0].frames.every(frame => !('opacity' in frame)));
+    frames.shift()(100);
+    assert.ok(group.every(a => a.playState === 'paused' && a.currentTime === 0));
+    frames.shift()(240);
+    assert.ok(group.every(a => a.playState === 'running' && a.currentTime === 0));
+    group.forEach(a => a.finish());
+    await tick();
+    assert.equal(dialog.element.open, opening);
+    assert.equal(dialog.appended.length, 0);
+  }
+  env.AnimaUI.setDialogOrigin(dialog.element, opener);
+  dialog.controller.setOpen(true);
+  const interrupted = env.animations.slice(-5);
+  frames.shift()(300);
+  dialog.controller.setOpen(false);
+  frames.shift()(320);
+  assert.ok(interrupted.every(a => a.playState === 'idle'));
+  assert.ok(env.animations.slice(-5).every(a => a.playState === 'running'));
+  dialog.controller.destroy();
+  await tick();
+});
 
 test('morph button-to-modal performs iOS container transform from button to window and back', async () => {
   const env = setupMorph();
@@ -792,6 +846,33 @@ test('mid-flight open-close-open interruption retargets both morph paths without
     assert.equal(errBtnDialog.element.hasAttribute('data-dialog-button-flight'), false);
     assert.deepEqual(errBtnDialog.events, ['dialog-after-open']);
   }
+});
+
+test('a menu crossing the pointer cannot settle the dialog, but an explicit click still can', async () => {
+  const env = setupMorph();
+  const dialog = env.createDialog();
+  const opener = env.createOpener({id: 'openBtn', rect: makeRect(40, 20, 200, 34)});
+  const menu = env.components.actionMenu();
+  menu.$el = {closest: selector => selector === 'dialog' ? dialog.element : null};
+  let shows = 0;
+  menu.show = () => { shows++; env.AnimaUI.settleDialog(dialog.autofocus); };
+  env.AnimaUI.setDialogOrigin(dialog.element, opener);
+  dialog.controller.setOpen(true);
+  menu.hoverEnter({pointerType: 'mouse'});
+  assert.equal(menu._hovered, false);
+  assert.equal(shows, 0);
+  assert.ok(env.animations.every(a => a.playState === 'running'));
+  menu.toggle();
+  assert.equal(shows, 1);
+  assert.ok(env.animations.every(a => a.finishedCount === 1));
+  await tick();
+  menu.hoverEnter({pointerType: 'mouse'});
+  assert.equal(shows, 2, 'normal hover resumes once the panel is stationary');
+  dialog.controller.setOpen(false);
+  menu.hoverEnter({pointerType: 'mouse'});
+  assert.equal(shows, 2, 'exit must not spawn a menu');
+  dialog.controller.destroy();
+  await tick();
 });
 
 test('settleDialog finishes running morph animations synchronously and reduced motion skips hiding/animations cleanly', async () => {

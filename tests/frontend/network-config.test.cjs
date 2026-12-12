@@ -19,6 +19,25 @@ function application(profile, values = {}) {
   return app;
 }
 
+test('opening LyCORIS reuses the mounted panel and builds it only when missing', () => {
+  const root = { firstElementChild: null };
+  const { window } = loadFrontend(['training/network-panel'], {
+    window: {}, document: { getElementById: id => id === 'lycorisConfigContent' ? root : null },
+  });
+  let renders = 0;
+  const app = {
+    ...window.trainingNetworkPanel, form: { network_module: 'lycoris.kohya' },
+    renderLycorisPanel() { renders++; root.firstElementChild = {}; },
+    _openManagedModal(key, callback) { this[key] = true; callback?.(); },
+  };
+  app.openLycorisConfig();
+  assert.equal(app.lycorisModalOpen, true);
+  app.lycorisModalOpen = false;
+  app.openLycorisConfig();
+  assert.equal(app.lycorisModalOpen, true);
+  assert.equal(renders, 1);
+});
+
 function python(code, input) {
   const executable = path.join(ROOT, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const result = spawnSync(executable, ['-B', '-X', 'utf8', '-c', `

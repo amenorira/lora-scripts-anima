@@ -144,7 +144,7 @@
     animate(surface, start.surface, end.surface);
   }
 
-  function buttonFlight(element, { source, panel, bounds, dest, opening, animate, reuse, previous, options, animations, flight }) {
+  function buttonFlight(element, { source, panel, bounds, dest, opening, animate, reuse, previous, options, animations, flight, scalePanel }) {
     const { anchor, rect, paint, visible } = source;
     const copy = anchor.cloneNode(true);
     for (const node of [copy, ...(copy.querySelectorAll?.('[id]') || [])]) node.removeAttribute('id');
@@ -163,23 +163,28 @@
     reuse(copy, 'copy');
     const dx = (visible.left + visible.right - dest.left - dest.right) / 2;
     const dy = (visible.top + visible.bottom - dest.top - dest.bottom) / 2;
-    const btnScale = Math.max((visible.right - visible.left) / dest.width, (visible.bottom - visible.top) / dest.height);
-    const startScale = Math.min(1, Math.max(0.22, btnScale));
-    animate(panel, { transform: `translate(${dx}px, ${dy}px) scale(${startScale})` },
-      { transform: 'translate(0px, 0px) scale(1)' });
+    const sx = (visible.right - visible.left) / dest.width;
+    const sy = (visible.bottom - visible.top) / dest.height;
+    const scale = scalePanel ? `${sx}, ${sy}` : Math.min(1, Math.max(0.22, sx, sy));
+    animate(panel, { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
+      { transform: scalePanel ? 'none' : 'translate(0px, 0px) scale(1)' });
     const copyStart = previous.get(copy);
     const copyOpacity = opening
       ? [{ opacity: copyStart?.opacity ?? 1 }, { opacity: 0, offset: 0.18 }, { opacity: 0 }]
       : [{ opacity: copyStart?.opacity ?? 0 }, { opacity: copyStart?.opacity ?? 0, offset: 0.72 }, { opacity: 1 }];
-    animations.push(copy.animate(copyOpacity, { ...options, easing: 'linear' }));
-    const panelStart = previous.get(panel);
-    const panelOpacity = opening
-      ? (panelStart
-        ? [{ opacity: panelStart.opacity, easing: 'ease-out' }, { opacity: 1, offset: 0.56 }, { opacity: 1 }]
-        : [{ opacity: 0 }, { opacity: 0, offset: 0.08, easing: 'ease-out' }, { opacity: 1, offset: 0.56 }, { opacity: 1 }])
-      : [{ opacity: panelStart?.opacity ?? 1 }, { opacity: panelStart?.opacity ?? 1, offset: 0.04, easing: 'ease-in-out' }, { opacity: 0, offset: 0.38 }, { opacity: 0 }];
-    animations.push(panel.animate(panelOpacity, { ...options, easing: 'linear' }));
-    element.setAttribute('data-dialog-button-flight', '');
+    animations.push(copy.animate(copyOpacity, { ...options, easing: 'linear', fill: 'both' }));
+    // With a live panel the background, border and shadow stay painted throughout.
+    // Only its contents fade, so finishing the animation never swaps surfaces.
+    for (const part of scalePanel ? panel.children : [panel]) {
+      const start = previous.get(part);
+      const opacity = opening
+        ? (start
+          ? [{ opacity: start.opacity, easing: 'ease-out' }, { opacity: 1, offset: 0.56 }, { opacity: 1 }]
+          : [{ opacity: 0 }, { opacity: 0, offset: 0.08, easing: 'ease-out' }, { opacity: 1, offset: 0.56 }, { opacity: 1 }])
+        : [{ opacity: start?.opacity ?? 1 }, { opacity: start?.opacity ?? 1, offset: 0.04, easing: 'ease-in-out' }, { opacity: 0, offset: 0.38 }, { opacity: 0 }];
+      animations.push(part.animate(opacity, { ...options, easing: 'linear' }));
+    }
+    if (!scalePanel) element.setAttribute('data-dialog-button-flight', '');
   }
 
   function stopDialogMotion(element) {
@@ -224,7 +229,9 @@
     const duration = parseDurationMs(style, opening ? '--duration-dialog-enter' : '--duration-dialog-exit', opening ? 280 : 240);
     if (duration <= 0) return [];
     const easing = style.getPropertyValue('--ease-disclosure').trim() || 'ease-out';
-    const options = { duration, easing, fill: 'both' };
+    const scalePanel = !media && !!source?.paint && element.hasAttribute('data-dialog-scale-panel');
+    // The final open frame should already use resting styles before cancel().
+    const options = { duration, easing, fill: scalePanel && opening ? 'backwards' : 'both' };
     const animations = [];
     const animate = (node, hidden, shown) => {
       const start = previous.get(node);
@@ -259,24 +266,32 @@
         setHiddenDialogOrigin(element, source.anchor);
       } else if (panelRect?.width && panelRect?.height) {
         const bounds = element.getBoundingClientRect();
-        const modalStyle = getComputedStyle(modal);
-        const panel = {
-          borderRadius: modalStyle.borderRadius,
-          borderTopWidth: modalStyle.borderTopWidth,
-          borderTopColor: modalStyle.borderTopColor,
-          backgroundColor: modalStyle.backgroundColor,
-        };
         const reuse = (node, key) => {
           const prev = oldFlight?.[key] && previous.get(oldFlight[key]);
           if (prev) previous.set(node, prev);
         };
         const flight = {};
         dialogFlights.set(element, flight);
-        animateButtonSurface(element, { bounds, source, panelRect, panel, animate, reuse, flight });
+        if (!scalePanel) {
+          animateButtonSurface(element, { bounds, source, panelRect, panel: getComputedStyle(modal), animate, reuse, flight });
+        }
         buttonFlight(element, {
-          source, panel: modal, bounds, dest: panelRect, opening, animate, reuse, previous, options, animations, flight,
+          source, panel: modal, bounds, dest: panelRect, opening, animate, reuse, previous, options, animations, flight, scalePanel,
         });
         setHiddenDialogOrigin(element, source.anchor);
+        // Large panels can spend the first frame on layout and rasterization.
+        // Paint the starting geometry before charging time to the transition.
+        if (scalePanel && !oldFlight) {
+          for (const animation of animations) {
+            animation.pause();
+            animation.currentTime = 0;
+          }
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            // A reversal, menu open or teardown may have replaced this flight.
+            if (dialogMotions.get(element) !== animations) return;
+            for (const animation of animations) animation.play();
+          }));
+        }
       } else {
         setHiddenDialogOrigin(element);
         animate(modal,
@@ -673,6 +688,9 @@
       },
       hoverEnter(event) {
         if (event.pointerType && event.pointerType !== 'mouse') return;
+        // Moving controls can cross a stationary pointer. Only an explicit
+        // click or key press should let show() finish the dialog animation.
+        if (dialogMotions.has(this.$el.closest('dialog'))) return;
         this._hovered = true;
         clearTimeout(this._hoverTimer);
         if (!this.open) this.show();

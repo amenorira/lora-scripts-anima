@@ -176,6 +176,9 @@ dialog.modal-overlay::backdrop { background: transparent; }
    scaling and desktop window resizing never push controls off-screen. */
 .lycoris-modal-overlay { padding: 16px; align-items: center; justify-content: center; }
 .modal-workbench--lycoris {
+  /* Keep the panel composited when the scale finishes. A permanent transform
+     would change the containing block of fixed menus inside the editor. */
+  will-change: opacity;
   --modal-workbench-width: 1280px;
   --modal-workbench-margin-x: 32px;
   --modal-workbench-margin-y: 32px;

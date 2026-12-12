@@ -1896,7 +1896,8 @@
 <input type="file" id="configFileInput" accept=".toml,.yaml,.yml" style="display:none" @change="handleConfigFileImport($event)">
 
 <!-- Near-fullscreen LyCORIS configuration panel. Fields bind directly to form. -->
-<dialog id="lycorisDialog" class="modal-overlay modal-overlay--morph lycoris-modal-overlay" x-dialog="lycorisModalOpen" @click.self="closeLycorisConfig()"
+<dialog id="lycorisDialog" class="modal-overlay modal-overlay--morph lycoris-modal-overlay" data-dialog-fast-open data-dialog-scale-panel
+        x-dialog="lycorisModalOpen" @click.self="closeLycorisConfig()"
         @dialog-close="closeLycorisConfig()" :aria-label="t('field.lycorisConfigTitle')" x-cloak>
   <div class="modal lycoris-modal modal-workbench modal-workbench--lycoris">
     <div class="modal-header lycoris-modal-header">
