@@ -15,21 +15,23 @@ window.trainingSections = {
   sectionRailTop: 16,
   _sectionScrollHandler: null,
 
-  focusTrainingField(key) {
+  focusTrainingField(key, { highlight = true } = {}) {
     const field = this._allSections().flatMap(section => section.fields || []).find(field => field.key === key);
     const inPanel = field?.lycorisGroup && this.form.network_module === 'lycoris.kohya';
     if (inPanel && !this.lycorisModalOpen) {
       this.openLycorisConfig();
-      this.$nextTick(() => this.focusTrainingField(key));
+      this.$nextTick(() => this.focusTrainingField(key, { highlight }));
       return;
     }
     if (!inPanel && this.lycorisModalOpen) {
-      this.closeLycorisConfig(() => this.focusTrainingField(key));
+      this.closeLycorisConfig(() => this.focusTrainingField(key, { highlight }));
       return;
     }
     const root = inPanel ? '#lycorisConfigContent' : '#trainFormContent';
-    const row = Array.from(document.querySelectorAll(root + ' [data-field-row]'))
-      .find(item => item.dataset.fieldRow === key);
+    const row = key === 'model_train_type'
+      ? document.querySelector('.train-type-select-wrap')
+      : Array.from(document.querySelectorAll(root + ' [data-field-row]'))
+        .find(item => item.dataset.fieldRow === key);
     if (!row) return;
     const card = row.closest('.card[data-section]');
     if (card && this._sectionCollapsed[card.dataset.section]) {
@@ -49,7 +51,7 @@ window.trainingSections = {
       if (input) input.focus({ preventScroll: true });
       else { row.tabIndex = -1; row.focus({ preventScroll: true }); }
       document.querySelectorAll('.field-located').forEach(item => item.classList.remove('field-located'));
-      if (!reduced) {
+      if (highlight && !reduced) {
         row.classList.add('field-located');
         row.addEventListener('animationend', () => row.classList.remove('field-located'), { once: true });
       }

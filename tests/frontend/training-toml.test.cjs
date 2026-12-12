@@ -20,6 +20,28 @@ function preview(profile, module, overrides = {}) {
 }
 
 
+test('only preview keys navigate and selecting TOML text does not move form focus', () => {
+  const { app, context } = preview('anima-lora', 'networks.lora_anima');
+  const events = {}, jumps = [];
+  const panel = { addEventListener(type, callback) { events[type] = callback; } };
+  app.focusTrainingField = (key, options) => jumps.push([key, options.highlight]);
+  const lines = ['# training', 'max_train_epochs = 20'];
+  assert.doesNotMatch(app._highlightToml(lines), /<button/);
+  assert.match(app._highlightToml(lines, true), /<button [^>]+aria-label="max_train_epochs"/);
+  app._bindTomlPreviewInteraction(panel);
+  let selection = '';
+  context.window.getSelection = () => selection;
+  const click = paramKey => events.click({ target: {
+    closest: () => paramKey && { closest: () => ({ dataset: { paramKey } }) },
+  } });
+  click(null);
+  click('max_train_epochs');
+  click('network_args');
+  selection = 'learning_rate = 1e-4';
+  click('learning_rate');
+  assert.deepEqual(jumps, [['max_train_epochs', false], ['network_module', false]]);
+});
+
 test('AdaLN preview merges the registry rule with custom patterns once', () => {
   const { context, args } = preview('anima-lora', 'networks.lora_anima', {
     train_adaln: true, network_args_custom: "include_patterns=['custom']",

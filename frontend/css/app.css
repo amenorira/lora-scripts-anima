@@ -2062,6 +2062,14 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
   color: var(--text-secondary);
 }
 .panel-preview .toml-key { color: var(--text-preview-key); }
+#tomlPreview button.toml-key {
+  background: none; border: 0; padding: 0; margin: 0; max-width: 100%;
+  font: inherit; text-align: left; text-indent: 0; vertical-align: baseline;
+  overflow-wrap: anywhere; user-select: text; cursor: pointer;
+}
+#tomlPreview button.toml-key:is(:hover, :focus-visible) {
+  text-decoration: underline; text-underline-offset: 3px;
+}
 .panel-preview .toml-eq { color: var(--text-preview-eq); }
 .panel-preview .toml-num { color: var(--text-preview-num); }
 .panel-preview .toml-str { color: var(--text-preview-str); }
