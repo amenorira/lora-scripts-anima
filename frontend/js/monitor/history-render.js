@@ -297,7 +297,8 @@ window.monitorHistoryRenderMixin = {
         }
         html += '>';
         html += '<div class="hist-card-head">';
-        html += '<h2 class="hist-name" title="' + this.esc(h.name || '') + '">' + this.esc(h.name || '') + '</h2>';
+        const name = this.esc(h.name || '');
+        html += '<h2 class="hist-name" title="' + name + '">' + name.replace(/_/g, '_<wbr>') + '</h2>';
         const statusColors = { completed: 'ok', failed: 'danger', terminated: 'muted', stopped: 'muted' };
         const statusLabels = { completed: t('statusCompleted'), failed: t('statusFailed'), terminated: t('statusTerminated'), stopped: t('statusStopped') };
         html += '<span class="m-badge m-badge-' + (statusColors[h.status] || 'muted') + '"><i aria-hidden="true"></i>' + this.esc(statusLabels[h.status] || t('statusUnknown')) + '</span>';

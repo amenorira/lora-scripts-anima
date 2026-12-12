@@ -1490,7 +1490,18 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 .hist-card-content { flex: 1; min-width: 0; margin: -18px -18px 0; padding: 18px 18px 0; }
 .hist-card-content.is-clickable { cursor: pointer; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .hist-card-content.is-clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.hist-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.hist-card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.hist-card-head .hist-name { text-wrap: balance; }
+/* 同排记录共享标题、正文和操作区高度，单行名称无需预留第二行。 */
+@supports (grid-template-rows: subgrid) {
+  .history-grid > .history-card,
+  .history-grid .hist-card-content {
+    display: grid; grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: subgrid; row-gap: 0;
+  }
+  .history-grid > .history-card { grid-row: span 3; }
+  .history-grid .hist-card-content { grid-row: span 2; }
+}
 .hist-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .hist-time, .hist-duration { font-size: 12px; }
 .hist-card-body { padding-bottom: 16px; }
