@@ -25,6 +25,10 @@
   --control-h-icon: 30px;
   --control-padding-y: 7px;
   --control-padding-x: 11px;
+  /* 滚动条出现时，原生手柄只剩 8px 宽。 */
+  --resize-grip: linear-gradient(135deg,
+    transparent 6px, currentColor 6px 7px, transparent 7px 9px, currentColor 9px 10px, transparent 10px
+  ) right 2px bottom 2px / 8px 8px no-repeat;
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
   --focus-ring-color: var(--accent);
@@ -1355,6 +1359,9 @@ select:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--ac
 select option { background: var(--bg-surface); color: var(--text-primary); padding: 8px; }
 
 textarea { resize: vertical; min-height: 56px; font-family: inherit; font-size: 13px; line-height: 1.55; }
+textarea::-webkit-scrollbar-corner { background: transparent; }
+textarea::-webkit-resizer { color: var(--text-tertiary); background: var(--resize-grip); }
+textarea:is(:hover, :focus):not(:disabled)::-webkit-resizer { color: var(--accent); }
 input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; background: var(--bg-surface-raised); }
 
 /* ── Number Stepper ──────────────────────────────────────── */
