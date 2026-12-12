@@ -17,6 +17,28 @@ function fixture() {
   return { app, context, pending, reply };
 }
 
+test('multi-selection filters the complete tag list before limiting the display', () => {
+  const {app} = fixture();
+  const tags = Array.from({length: 255}, (_, i) => 'tag_' + i);
+  app._teMergeSessionItems([
+    {path: '/a', tags: ['shared', ...tags].join(', ')},
+    {path: '/b', tags: 'shared, shared'},
+    {path: '/c', tags: 'other'},
+  ], true);
+  app.tagEditorSelected = ['/a', '/b'];
+  assert.equal(app.tagEditorGetDisplaySelectedStats().length, 200);
+  assert.equal(app.tagEditorGetSelectedStats().length, 256);
+  app.tagEditorBatchTagFilter = 'partial';
+  app.tagEditorSelectedTagLimit += 200;
+  assert.deepEqual(Array.from(app.tagEditorGetDisplaySelectedStats(), item => item.tag), tags);
+  app.tagEditorBatchTagFilter = 'shared';
+  assert.deepEqual(Array.from(app.tagEditorGetDisplaySelectedStats(), item => item.tag), ['shared']);
+  app.tagEditorToggleSelect('/b');
+  app.tagEditorToggleSelect('/c');
+  assert.equal(app.tagEditorGetDisplaySelectedStats().length, 0);
+  assert.deepEqual(Array.from(app.tagEditorGetBatchTargets(), item => item.path), ['/a', '/c']);
+});
+
 test('external refresh keeps a pending draft and its save revision while updating clean selections', async () => {
   const { app, pending, reply } = fixture();
   app.currentRoute = 'tagEditor';
@@ -121,6 +143,22 @@ test('dataset selection fetches every page without active filters and preserves 
   assert.deepEqual(app.tagEditorTagSelection, ['blue']);
 });
 
+test('selection bounds parallel page requests and preserves order for out-of-order replies', async () => {
+  const {app, pending, reply} = fixture();
+  const select = app.tagEditorSelectDataset();
+  const send = index => reply(index, {generation:1, total_pages:6, items:[{path:'/' + index, tags:'a'}]});
+  assert.equal(pending.length, 1);
+  send(0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(pending.map(req => new URL('http://localhost' + req.url).searchParams.get('page')), ['1','2','3','4','5']);
+  [4, 2, 3, 1].forEach(send);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.tagEditorImages.length, 0);
+  send(5);
+  await select;
+  assert.deepEqual(Array.from(app.tagEditorSelected), ['/0','/1','/2','/3','/4','/5']);
+});
+
 test('a changing dataset during multi-page selection is reported before applying selection', async () => {
   const {app, pending, reply}=fixture();
   const notices=[];
@@ -129,10 +167,11 @@ test('a changing dataset during multi-page selection is reported before applying
   app._teMergeSessionItems([{path:'/a', tags:'old'}], true);
   app.tagEditorSelected=['/a'];
   const selecting=app.tagEditorSelectDataset();
-  reply(0, {generation:1, total_pages:2, items:[{path:'/a', tags:'old'}]});
+  reply(0, {generation:1, total_pages:3, items:[{path:'/a', tags:'old'}]});
   await new Promise(resolve=>setImmediate(resolve));
-  reply(1, {generation:2, total_pages:2, items:[{path:'/b', tags:'new'}]});
+  reply(1, {generation:2, total_pages:3, items:[{path:'/b', tags:'new'}]});
   await selecting;
+  assert.equal(pending[2].options.signal.aborted, true);
   assert.deepEqual(Array.from(app.tagEditorSelected), ['/a']);
   assert.deepEqual(notices, [['tagEditor.selectDatasetChanged','warning']]);
 });

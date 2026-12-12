@@ -53,6 +53,7 @@ window.taggerTasksMixin = {
         conflict: this.taggerSettings.conflict,
         write_captions: this.taggerSourceMode === 'folder',
         options: {
+          include_categories: mode === 'single',
           precision: this.taggerSettings.precision,
           threshold: Number(this.taggerSettings.threshold),
           character_threshold: Number(this.taggerSettings.characterThreshold),

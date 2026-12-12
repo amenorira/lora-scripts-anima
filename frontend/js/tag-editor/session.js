@@ -540,6 +540,7 @@ window.tagEditorSession = {
         this.tagEditorSelected = [];
         this.tagEditorBatchMode = 'add';
         this.tagEditorBatchTagFilter = 'all';
+        this.tagEditorTagCloudLimit = 500;
         this.tagEditorPage = Number(loadOptions.targetPage || 1);
         this.tagEditorHistory = [];
         this.tagEditorHistoryIdx = -1;
@@ -815,6 +816,7 @@ window.tagEditorSession = {
     var assertCurrent = () => {
       if (controller.signal.aborted || epoch !== this._teLoadEpoch || sessionId !== this.tagEditorSessionId ||
           (useCurrentFilters && queryKey !== this._teSessionQueryKey(1))) {
+        controller.abort();
         var error = new Error('Dataset request cancelled');
         error.name = 'AbortError';
         throw error;
@@ -832,22 +834,30 @@ window.tagEditorSession = {
       error.code = 'dataset_changed';
       return error;
     };
-    try {
-      for (var page = 1; page <= totalPages; page++) {
-        assertCurrent();
-        base.set('page', String(page));
-        var imagesUrl = '/api/tageditor/sessions/' + encodeURIComponent(sessionId) + '/images?' + base.toString();
-        var response = await fetch(window.animaUrl(imagesUrl), requestOptions);
-        var payload = await response.json();
-        assertCurrent();
-        if (payload.status !== 'success') throw new Error(payload.message || this.t('common.error'));
-        var data = payload.data || {};
-        if (page === 1) generation = data.generation;
-        else if (generation !== data.generation) throw datasetChanged();
-        if (generation < this.tagEditorSessionGeneration) throw datasetChanged();
+    const fetchPage = async page => {
+      assertCurrent();
+      base.set('page', String(page));
+      const imagesUrl = '/api/tageditor/sessions/' + encodeURIComponent(sessionId) + '/images?' + base.toString();
+      const response = await fetch(window.animaUrl(imagesUrl), requestOptions);
+      const payload = await response.json();
+      assertCurrent();
+      if (payload.status !== 'success') throw new Error(payload.message || this.t('common.error'));
+      const data = payload.data || {};
+      if (page === 1) {
+        generation = data.generation;
         totalPages = Number(data.total_pages || 1);
-        for (var item of data.items || []) all.push(item);
+      } else if (generation !== data.generation) throw datasetChanged();
+      if (generation < this.tagEditorSessionGeneration) throw datasetChanged();
+      return data.items || [];
+    };
+    try {
+      // Page one establishes the snapshot. Keep later requests bounded and in page order.
+      for (let page = 1; page <= totalPages;) {
+        const batch = [];
+        while (page <= totalPages && batch.length < 4) batch.push(fetchPage(page++));
+        for (const items of await Promise.all(batch)) all.push(...items);
       }
+      assertCurrent();
       var currentItems = this.tagEditorPageItems.slice();
       this.tagEditorSessionGeneration = Math.max(this.tagEditorSessionGeneration, generation || 0);
       this._teMergeSessionItems(all, false, generation > this._teExternalGeneration);
@@ -856,6 +866,7 @@ window.tagEditorSession = {
       return all.map(function(item) { return this._teFindByPath(item.path); }, this).filter(Boolean);
     } catch (error) {
       assertCurrent();
+      controller.abort();
       throw error;
     } finally {
       if (this._teAllAbort === controller && controller._teSelectionRequest == null) this._teAllAbort = null;

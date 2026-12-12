@@ -121,6 +121,20 @@ def create_onnx_session(model_path: str | Path):
     )
 
 
+def ranked_tags(names, scores, min_score: float | None = None, *, indices=None) -> list[tuple[str, float]]:
+    """Keep model order for ties and compare with the same precision as Python floats."""
+    if min_score is not None:
+        import numpy as np
+
+        keep = np.flatnonzero(scores.astype(np.float64, copy=False) >= min_score)
+        scores = scores[keep]
+        indices = keep if indices is None else indices[keep]
+    if indices is not None:
+        names = map(names.__getitem__, indices.tolist())
+    return sorted(((name, score) for name, score in zip(names, scores.tolist()) if name is not None),
+                  key=lambda item: item[1], reverse=True)
+
+
 class Interrogator:
     """单个打标模型：惰性加载、可卸载、可对单图推理。"""
 

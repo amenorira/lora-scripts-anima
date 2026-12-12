@@ -61,6 +61,7 @@ window.tagEditorPersistence = {
     var saveDir = this.tagEditorLoadedDir || this.tagEditorDir;
     var processedCount = 0;
     var writtenCount = 0;
+    var sessionUpdate = null;
     var failedItems = [];
     var saveErrorMessage = '';
     var timelineWarning = '';
@@ -78,7 +79,8 @@ window.tagEditorPersistence = {
       var r = await fetch(window.animaUrl('/api/tageditor/save-all'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dir: saveDir, images: payload })
+        body: JSON.stringify({ dir: saveDir, images: payload,
+          session_id: this.tagEditorSessionId, since_generation: this._teExternalGeneration })
       });
       var j = await r.json();
       if (saveEpoch !== self._teSaveEpoch || loadEpoch !== self._teLoadEpoch || saveDir !== (self.tagEditorLoadedDir || self.tagEditorDir)) return;
@@ -87,6 +89,10 @@ window.tagEditorPersistence = {
         failedItems = modified.map(function(img) { return { path: img.path, reason: saveErrorMessage }; });
       } else {
         var data = j.data || {};
+        if (data.session_update && data.session_update.session_id === this.tagEditorSessionId &&
+            data.session_update.generation >= this.tagEditorSessionGeneration) {
+          sessionUpdate = data.session_update;
+        }
         timelineWarning = data.timeline_warning || '';
         rollbackFailed = data.rollback_failed || [];
         if (timelineWarning) {
@@ -118,7 +124,7 @@ window.tagEditorPersistence = {
           if (successfulLookup[img.path] && savedPayload) {
             var baseline = self.tagEditorOriginal[img.path] || '';
             self.tagEditorNoTagCount += Number(!savedPayload.tags.trim()) - Number(!baseline.trim());
-            if (self._teSessionTags && baseline !== savedPayload.tags) {
+            if (!sessionUpdate && self._teSessionTags && baseline !== savedPayload.tags) {
               self._teAccumulateTagFreqDelta(sessionTagDeltas, baseline, savedPayload.tags);
             }
             self.tagEditorOriginal[img.path] = savedPayload.tags;
@@ -193,7 +199,8 @@ window.tagEditorPersistence = {
     }
     if (writtenCount > 0) {
       self.tagEditorLoadSnapshots(loadEpoch);
-      if (this._teModifiedCount === 0) await this.tagEditorReloadSessionPage(this.tagEditorPage);
+      if (sessionUpdate) this._teApplyExternalChanges(sessionUpdate);
+      else if (this._teModifiedCount === 0) await this.tagEditorReloadSessionPage(this.tagEditorPage);
     }
   },
 

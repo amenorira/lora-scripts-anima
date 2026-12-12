@@ -1,8 +1,11 @@
 """Run Kohya's MOSS caption workflow through the existing task system."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import datetime
+from functools import cache
+from itertools import chain
 import json
 import os
 import stat
@@ -137,19 +140,19 @@ def plan_options(value: dict) -> dict:
     return settings
 
 
-def related_file(path: Path, target: Path, *, parent: Path | None = None) -> Path:
-    if target.resolve().parent != (parent if parent is not None else path.resolve().parent):
+def related_file(path: Path, target: Path, *, parent: Path | None = None, resolve=Path.resolve) -> Path:
+    if resolve(target).parent != (parent if parent is not None else resolve(path).parent):
         raise ValueError("Annotation escaped source scope / 标注文件超出输入源范围")
     return target
 
 
-def output_files(path: Path, options: dict, *, check_scope: bool = True) -> tuple[Path, Path, Path | None]:
+def output_files(path: Path, options: dict, *, check_scope: bool = True, resolve=Path.resolve) -> tuple[Path, Path, Path | None]:
     files = (path.with_suffix(options["caption_extension"]), path.with_name(path.stem + options["sidecar_suffix"]),
              path.with_suffix(options["reference_extension"]) if options["reference_extension"] else None)
     if not check_scope:
         return files
-    parent = path.resolve().parent
-    return tuple(related_file(path, file, parent=parent) if file else None for file in files)
+    parent = resolve(path).parent
+    return tuple(related_file(path, file, parent=parent, resolve=resolve) if file else None for file in files)
 
 
 def parse_caption_text(text: str, separator: str = "---===---") -> dict[str, str]:
@@ -221,7 +224,10 @@ def _output_state_with_sidecar(path: Path, options: dict, cached: dict | None = 
         except (OSError, ValueError) as exc:
             errors.append(str(exc))
             return False
-    fingerprint = (stamp(output), stamp(sidecar), stamp(reference), tuple(options[key] for key in ("caption_extension", "sidecar_suffix", "reference_extension", "separator")))
+    output_stamp = stamp(output)
+    reference_stamp = output_stamp if options["reference_extension"] == options["caption_extension"] else stamp(reference)
+    fingerprint = (output_stamp, stamp(sidecar), reference_stamp,
+                   tuple(options[key] for key in ("caption_extension", "sidecar_suffix", "reference_extension", "separator")))
     if cached and not cached.get("read_error") and cached.get("fingerprint") == fingerprint:
         return cached, {}
     kind = "unreadable" if fingerprint[0] is False else "missing"
@@ -299,18 +305,44 @@ def planned_action(state: dict, options: dict) -> str:
     return "request"
 
 
-def validate_write_targets(paths: list[Path], targets: list[Path], protected: list[Path] = ()) -> None:
+def batch_resolver() -> Callable[[Path], Path]:
+    """Reuse canonical paths only within one preflight. Execution checks files afresh."""
+    # WindowsPath equality folds some names that NTFS keeps distinct (e.g. K and K).
+    @cache
+    def resolve_parent(directory: str) -> Path:
+        return Path(directory).resolve()
+
+    @cache
+    def resolve(filename: str) -> Path:
+        path = Path(filename)
+        try:
+            linked = is_reparse(path.lstat())
+        except FileNotFoundError:
+            linked = False
+        except OSError:
+            return path.resolve()
+        if linked or (os.name == "nt" and "~" in path.name):
+            return path.resolve()  # Links and Windows short names may alias other files.
+        return resolve_parent(str(path.parent)) / path.name
+
+    return lambda path: resolve(str(path))
+
+
+def validate_write_targets(
+    paths: list[Path], targets: list[Path], protected: Iterable[Path] = (), *, resolve=Path.resolve,
+) -> None:
     """Check the files this operation will actually write."""
-    protected = {os.path.normcase(str(path.resolve())) for path in [*paths, *protected]}
+    protected_paths = {os.path.normcase(str(resolve(path))) for path in chain(paths, protected)}
     seen = set()
     for target in targets:
-        key = os.path.normcase(str(target.resolve()))
-        if key in seen or key in protected:
+        key = os.path.normcase(str(resolve(target)))
+        if key in seen or key in protected_paths:
             raise TaggerUserError("caption_output_conflict", f"Conflicting output filenames: {target.name}", path=str(target))
         seen.add(key)
 
 
 def validate_output_targets(paths: list[Path], options: dict, states: list[dict]) -> None:
+    resolve = batch_resolver()
     targets = []
     requests = []
     for path, state in zip(paths, states):
@@ -319,7 +351,7 @@ def validate_output_targets(paths: list[Path], options: dict, states: list[dict]
         action = planned_action(state, options)
         if action in {"skip", "fail"}:
             continue
-        output, sidecar, _ = output_files(path, options)
+        output, sidecar, _ = output_files(path, options, resolve=resolve)
         targets.extend([output, sidecar] if action == "request" else [output])
         if action == "request":
             requests.append(path)
@@ -332,7 +364,7 @@ def validate_output_targets(paths: list[Path], options: dict, states: list[dict]
             for name in (options.get("dir_knowledge_name"), path.stem + options["knowledge_suffix"] if options.get("knowledge_suffix") else ""):
                 if name:
                     protected.append(path.with_name(name))
-    validate_write_targets(paths, targets, protected)
+    validate_write_targets(paths, targets, protected, resolve=resolve)
 
 
 def build_prompt(runtime: dict, path: Path, reference: str = "") -> tuple[str, str]:

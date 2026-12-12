@@ -1256,8 +1256,8 @@
                   </div>
                 </template>
                 </div>
-                <div class="te-tagcloud-more" x-show="tagEditorGetFilteredTagFreq().length > tagEditorTagCloudLimit && !_teCloudShowAll">
-                  <button @click="_teCloudShowAll = true"
+                <div class="te-tagcloud-more" x-show="tagEditorGetFilteredTagFreq().length > tagEditorTagCloudLimit">
+                  <button @click="tagEditorTagCloudLimit += 500; _tdRequestChips()"
                     x-text="t('tagEditor.showMore') + ' (' + tagEditorGetFilteredTagFreq().length + ')'"></button>
                 </div>
               </div>
@@ -1435,7 +1435,7 @@
                     </div>
                   </template>
                   <div class="te-card loop-marquee-host" :data-path="img.path"
-                    :class="{ selected: tagEditorSelected.includes(img.path), modified: img.tags !== tagEditorOriginal[img.path], 'te-card-no-cap': !img.has_caption }"
+                    :class="{ selected: _teSelectionSet().has(img.path), modified: img.tags !== tagEditorOriginal[img.path], 'te-card-no-cap': !img.has_caption }"
                     @click="tagEditorCardClick(img, idx, $event)"
                     @dblclick="tagEditorCardDblClick(img, idx, $event)"
                     @contextmenu.prevent.stop="tagEditorImageCtx($event, img)"
@@ -1450,7 +1450,7 @@
                         style="opacity:0; transition:opacity 0.2s;">
                     </div>
                     <div class="te-card-check" @click.stop>
-                      <input type="checkbox" :checked="tagEditorSelected.includes(img.path)"
+                      <input type="checkbox" :checked="_teSelectionSet().has(img.path)"
                         :aria-label="t('tagEditor.selectImage').replace('{name}', img.rel_path || img.name)"
                         @change="tagEditorToggleSelect(img.path, $event)">
                     </div>
@@ -1655,7 +1655,7 @@
                              x-data="animaSelect(() => ({ options: [{v: 'all', l: t('tagEditor.allSelectedTags')}, {v: 'shared', l: t('tagEditor.sharedTags')}, {v: 'partial', l: t('tagEditor.partialTags')}] }), String(tagEditorBatchTagFilter), { align: 'right', compact: true, minWidth: 160 })"
                              x-effect="value = String(tagEditorBatchTagFilter)"
                              @click.outside="close()"
-                             @anima-select-change="tagEditorBatchTagFilter = $event.detail.value">
+                             @anima-select-change="tagEditorBatchTagFilter = $event.detail.value; tagEditorSelectedTagLimit = 200; _tdRequestChips()">
                           <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.selectedTags') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                             <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
                             <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -1665,7 +1665,7 @@
                       </div>
                       <div class="te-selected-tags">
                       <div class="te-tagcloud-empty" x-show="tagEditorGetVisibleSelectedStats().length === 0" x-text="t('common.noResults')"></div>
-                      <template x-for="item in tagEditorGetVisibleSelectedStats()" :key="item.tag">
+                      <template x-for="item in tagEditorGetDisplaySelectedStats()" :key="item.tag">
                         <div class="te-selected-tag" :data-tag="item.tag" :style="tagEditorInlineEditStyle('selection', item.tag)" :class="Object.assign({ 'is-marked': tagEditorQuickRemove && tagEditorRemovalTags.includes(item.tag), 'has-context-menu': !!tagEditorPanelMenu && _tePanelMenuTrigger === $el, 'is-editing': tagEditorInlineEditMatches('selection', item.tag) }, tagDictionaryChipState(tagEditorInlineEditMatches('selection', item.tag) ? tagEditorInlineEdit.newTag.trim() : item.tag))" tabindex="0"
                           :role="tagEditorQuickRemove ? 'checkbox' : null" :aria-checked="tagEditorQuickRemove ? tagEditorRemovalTags.includes(item.tag) : null"
                           @click="tagEditorToggleRemoval(item.tag)" @keydown.space.prevent.stop="tagEditorToggleRemoval(item.tag)" @keydown.enter.prevent.stop="tagEditorQuickRemove ? tagEditorToggleRemoval(item.tag) : tagEditorStartInlineEdit(item.tag, $event, 'selection', null, $el)"
@@ -1690,6 +1690,10 @@
                           </span>
                         </div>
                       </template>
+                      </div>
+                      <div class="te-tagcloud-more" x-show="tagEditorGetVisibleSelectedStats().length > tagEditorSelectedTagLimit">
+                        <button @click="tagEditorSelectedTagLimit += 200; _tdRequestChips()"
+                          x-text="t('tagEditor.showMore') + ' (' + tagEditorGetVisibleSelectedStats().length + ')'"></button>
                       </div>
                     </div>
                   </template>

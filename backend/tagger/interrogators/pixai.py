@@ -4,7 +4,7 @@ from __future__ import annotations
 from PIL import Image
 
 from backend.log import log
-from backend.tagger.interrogators.base import Interrogator
+from backend.tagger.interrogators.base import Interrogator, ranked_tags
 from backend.tagger.tagger_download import tagger_hub_download
 
 REPO_ID = "pixai-labs/pixai-tagger-v1.0"
@@ -60,7 +60,8 @@ class PixAITaggerInterrogator(Interrogator):
         self._configure_precision(precision)
         log.info(f"Loaded {self.name} on {device} / 模型加载完成")
 
-    def interrogate(self, image: Image.Image, *, precision: str = "auto") -> dict[str, list[tuple[str, float]]]:
+    def interrogate(self, image: Image.Image, *, precision: str = "auto",
+                    min_score: float | None = None) -> dict[str, list[tuple[str, float]]]:
         import torch
 
         self.validate_precision(precision)
@@ -75,7 +76,7 @@ class PixAITaggerInterrogator(Interrogator):
             enabled=self.autocast_dtype != torch.float32,
         ):
             logits = model(inputs)
-        scores = logits.float().sigmoid()[0].cpu().tolist()
+        scores = logits.float().sigmoid()[0].cpu().numpy()
         tags = model.config.tags
         splits = model.config.tags_split
         if len(scores) != len(tags) or sum(count for _, count in splits) != len(tags):
@@ -84,8 +85,7 @@ class PixAITaggerInterrogator(Interrogator):
         offset = 0
         for category, count in splits:
             end = offset + count
-            result[category] = sorted(zip(tags[offset:end], scores[offset:end]),
-                                      key=lambda item: item[1], reverse=True)
+            result[category] = ranked_tags(tags[offset:end], scores[offset:end], min_score)
             offset = end
         return result
 

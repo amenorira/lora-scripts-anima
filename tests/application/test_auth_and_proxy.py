@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
+import re
 import runpy
 import tempfile
 import unittest
@@ -182,6 +183,64 @@ class AuthHealthzAndWsTokenTests(unittest.TestCase):
 
 
 class CachePolicyAndStaticRootTests(unittest.TestCase):
+    def test_only_content_matched_scripts_and_styles_are_cached_across_updates(self):
+        from fastapi import FastAPI
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(application, "FRONTEND_DIR", Path(directory)):
+            root = Path(directory)
+            (root / "js").mkdir()
+            (root / "css").mkdir()
+            script = root / "js" / "app.js"
+            script.write_bytes(b"one")
+            (root / "css" / "app.css").write_bytes(b"body{}")
+            html = b'<link rel="stylesheet" href="anima-ui/css/app.css"><script src="anima-ui/js/app.js" defer></script>'
+            (root / "index.html").write_bytes(html)
+            app = FastAPI()
+            app.add_middleware(application.CachePolicyMiddleware, auth_enabled=True)
+            app.get("/")(application.serve_index)
+            app.mount("/anima-ui", application.UIStaticFiles(directory=directory))
+            with closing(TestClient(app, root_path="/proxy", base_url="http://testserver/proxy/")) as client:
+                entry = client.get("./")
+                self.assertIn("no-cache", entry.headers["cache-control"])
+                self.assertEqual(re.sub(rb"\?v=[a-f0-9]+", b"", entry.content), html)
+                css_url, js_url = re.findall(r'"(anima-ui/.+?\?v=[a-f0-9]+)"', entry.text)
+                for url in (css_url, js_url):
+                    response = client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["cache-control"], "private, max-age=31536000, immutable")
+                self.assertEqual(client.get(js_url, headers={"Range": "bytes=0-1"}).content, b"on")
+                before = script.stat()
+                script.write_bytes(b"two")
+                os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
+                updated = client.get("./").text
+                self.assertIn(css_url, updated)
+                self.assertNotIn(js_url, updated)
+                for url in (js_url, "anima-ui/js/app.js", "anima-ui/js/app.js?v=other"):
+                    response = client.get(url)
+                    self.assertEqual(response.content, b"two")
+                    self.assertIn("no-cache", response.headers["cache-control"])
+
+    def test_gzip_keeps_binary_downloads_intact_and_compresses_text(self):
+        from fastapi import FastAPI, Response
+
+        middleware = next(m for m in application.app.user_middleware if m.cls is application.GZipMiddleware)
+        probe = FastAPI(middleware=[middleware])
+
+        @probe.get("/")
+        def data(media: str):
+            return Response(b"x" * 4096, media_type=media)
+
+        with closing(TestClient(probe)) as client:
+            for media in ("application/octet-stream", "image/jxl", "image/jpeg", "application/zip", "application/json"):
+                with self.subTest(media=media):
+                    response = client.get("/", params={"media": media}, headers={"Accept-Encoding": "gzip"})
+                    self.assertEqual(response.content, b"x" * 4096)
+                    if media == "application/json":
+                        self.assertEqual(response.headers["content-encoding"], "gzip")
+                    else:
+                        self.assertNotIn("content-encoding", response.headers)
+                        self.assertEqual(response.headers["content-length"], "4096")
+
     def test_static_cache_control_downgrades_public_to_private_when_auth_enabled(self):
         # Auth disabled: favicon uses public cache
         with patch.dict(os.environ, {}, clear=False):
@@ -201,6 +260,11 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertIn("private", resp.headers["cache-control"])
             self.assertNotIn("public", resp.headers["cache-control"])
+            entry = client.get("/", headers=_basic_headers("user:secret"))
+            url = re.search(r'href="(anima-ui/css/[^"]+\?v=[a-f0-9]+)"', entry.text)[1]
+            self.assertEqual(client.get(url).status_code, 401)
+            stylesheet = client.get(url, headers=_basic_headers("user:secret"))
+            self.assertEqual(stylesheet.headers["cache-control"], "private, max-age=31536000, immutable")
 
     def test_apply_cache_policy_downgrades_dictionary_and_preview_headers(self):
         dict_headers = MutableHeaders()

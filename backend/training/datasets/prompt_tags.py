@@ -78,10 +78,10 @@ def inspect_prompt_tags(config: dict) -> dict:
             totals["image_count"] += 1
             caption = image.with_suffix(extension)
             try:
-                stat = caption.stat()
                 # Keep a stable prefix: scanning a longer list through the LRU
                 # would evict each entry just before its next use.
                 if cache_slots:
+                    stat = caption.stat()
                     cache_slots -= 1
                     # stat follows links. Its file ID detects retargeting without
                     # resolving every path, including on a warm workbench refresh.

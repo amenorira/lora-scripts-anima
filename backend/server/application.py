@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import ipaddress
 import mimetypes
 import os
@@ -9,11 +10,11 @@ from contextlib import asynccontextmanager
 
 import fastapi.middleware.cors as fastapi_cors
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import MutableHeaders, URL
+from starlette.datastructures import Headers, MutableHeaders, URL
 from starlette.exceptions import HTTPException
-from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.server.api import router as api_router
@@ -39,6 +40,38 @@ mimetypes.add_type(ext=".css", type="text/css")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 _PUBLIC_CACHE_RE = re.compile(r"\bpublic\b", re.IGNORECASE)
+_INDEX_ASSET = re.compile(
+    rb'<(?:script src|link rel="stylesheet" href)="anima-ui/'
+    rb'((?:css|js)/(?:[\w-]+/)*[\w.-]+\.(?:js|css))(?=")'
+)
+_ASSET_CACHE = "private, max-age=31536000, immutable"
+
+
+def _asset_query(content: bytes) -> bytes:
+    return b"v=" + hashlib.sha256(content).hexdigest()[:24].encode("ascii")
+
+
+def _version_asset(match: re.Match[bytes]) -> bytes:
+    path = FRONTEND_DIR / match[1].decode("ascii")
+    try:
+        return match[0] + b"?" + _asset_query(path.read_bytes())
+    except OSError:
+        return match[0]
+
+
+class UIStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope):
+        response = await super().get_response(path, scope)
+        query = scope.get("query_string", b"")
+        if not (scope["method"] == "GET" and isinstance(response, FileResponse) and path.endswith((".css", ".js"))
+                and query.startswith(b"v=") and "range" not in Headers(scope=scope)):
+            return response
+        # Hash the actual response bytes. During an update the URL may refer to an older version.
+        content = await asyncio.to_thread(Path(response.path).read_bytes)
+        if query == _asset_query(content):
+            response.headers["Cache-Control"] = _ASSET_CACHE
+        response.headers["Content-Length"] = str(len(content))
+        return Response(content, headers=response.headers)
 
 
 class SPAStaticFiles(StaticFiles):
@@ -186,7 +219,10 @@ app.include_router(proxy_router)
 app.include_router(realtime_router)
 
 # 压缩文本型响应（静态 JS/CSS、字段注册表 JSON 等）；解压后字节不变
-app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
+app.add_middleware(
+    GZipMiddleware, minimum_size=1024, compresslevel=3,
+    exclude_content_types=DEFAULT_EXCLUDED_CONTENT_TYPES + ("application/octet-stream", "image/jxl"),
+)
 
 _IMMUTABLE_PREVIEW_PATHS = {"/api/image-preview", "/api/monitor/preview-metadata"}
 
@@ -201,7 +237,7 @@ def apply_cache_policy(url: URL, headers: MutableHeaders, *, auth_enabled: bool 
     - 健康检查与认证令牌响应一律禁止缓存（no-store）
     - 带内容哈希的词典内容文件长期缓存；manifest 保持 revalidate
     - /api/ 一律 revalidate（no-cache），稳定注册表靠各自 ETag 应答 304
-    - 前端资源与 HTML 入口每次重新校验，包括带版本查询串的资源
+    - 入口与普通前端资源每次重新校验，只有内容哈希匹配的脚本和样式可长期缓存
     - 图片/字体/图标短缓存；未版本化的 JS/CSS 不缓存
     - 启用认证时所有原本为 public 的静态资源缓存头降级为 private，防止共享代理缓存受保护内容
     """
@@ -221,6 +257,8 @@ def apply_cache_policy(url: URL, headers: MutableHeaders, *, auth_enabled: bool 
             headers["Cache-Control"] = "no-cache, max-age=0"
     elif path.startswith("/api/"):
         headers["Cache-Control"] = "no-cache, max-age=0"
+    elif path.startswith("/anima-ui/") and path.endswith((".js", ".css")) and headers.get("cache-control") == _ASSET_CACHE:
+        return
     elif path.startswith("/anima-ui/") or headers.get("content-type", "").startswith("text/html"):
         headers["Cache-Control"] = "no-cache, max-age=0"
     elif path.endswith((".png", ".ico", ".svg", ".woff2")):
@@ -314,12 +352,14 @@ async def redirect_anima_ui_entry(request: Request):
 
 
 # Anima UI（SPA 前端）：静态资源 + 回退（锚定到仓库根目录而非当前工作目录）
-app.mount("/anima-ui", StaticFiles(directory=str(FRONTEND_DIR), html=False), name="anima-ui")
+app.mount("/anima-ui", UIStaticFiles(directory=str(FRONTEND_DIR), html=False), name="anima-ui")
 
 
 @app.get("/")
-async def serve_index():
-    return FileResponse(FRONTEND_DIR / "index.html")
+@app.get("/index.html")
+def serve_index():
+    html = (FRONTEND_DIR / "index.html").read_bytes()
+    return HTMLResponse(_INDEX_ASSET.sub(_version_asset, html))
 
 
 async def serve_favicon():

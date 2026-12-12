@@ -187,10 +187,17 @@ def _thumbnail_target_size(src_size: tuple[int, int], max_size: int) -> tuple[in
 
 def _apply_preview_orientation(image: Image.Image, orient: bool) -> bool:
     """Return whether crop and EXIF-aware views can share these pixels."""
-    # PNG metadata may follow the pixel data. Check before transpose strips
-    # orientation, and don't require raw crop previews to parse EXIF.
+    # PNG metadata may follow the pixel data. Inspect it before transpose strips
+    # orientation. Malformed metadata must not prevent a raw crop preview.
     image.load()
-    shareable = image.format in {"JPEG", "PNG", "WEBP"} and _ORIENTATION_METADATA.isdisjoint(image.info)
+    shareable = image.format in {"JPEG", "PNG", "WEBP"}
+    if shareable and not _ORIENTATION_METADATA.isdisjoint(image.info):
+        try:
+            shareable = image.getexif().get(274, 1) == 1
+        except Exception:
+            if orient:
+                raise
+            shareable = False
     if orient:
         ImageOps.exif_transpose(image, in_place=True)
     else:

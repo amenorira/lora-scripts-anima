@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageOps
 
 from backend.image_preview import (
+    _apply_preview_orientation,
     get_cached_preview_path,
     lookup_cached_preview_path,
     open_preview_source,
@@ -28,6 +29,32 @@ def _asymmetric_marker_image(width: int, height: int) -> Image.Image:
 
 
 class ImagePreviewTests(unittest.TestCase):
+    def test_normal_orientation_or_unrelated_exif_allows_both_preview_orders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for ext in ("jpg", "png", "webp"):
+                for orientation in (None, 1):
+                    image = _asymmetric_marker_image(640, 400)
+                    exif = image.getexif()
+                    exif[315] = "test"
+                    if orientation:
+                        exif[274] = orientation
+                    src = root / f"{orientation}.{ext}"
+                    image.save(src, exif=exif)
+                    for first in (True, False):
+                        with self.subTest(ext=ext, orientation=orientation, first=first):
+                            cache = root / str(first)
+                            result = get_cached_preview_path(src, "thumb", cache_dir=cache, orient=first)
+                            self.assertEqual(lookup_cached_preview_path(src, "thumb", cache_dir=cache, orient=not first), result)
+
+    def test_malformed_metadata_still_allows_raw_preview_without_sharing(self):
+        image = _asymmetric_marker_image(64, 40)
+        image.format = "JPEG"
+        image.info["exif"] = b"broken"
+        with patch.object(image, "getexif", side_effect=ValueError("broken")):
+            self.assertFalse(_apply_preview_orientation(image, False))
+        self.assertNotIn("exif", image.info)
+
     def test_plain_previews_reuse_pixels_in_both_directions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

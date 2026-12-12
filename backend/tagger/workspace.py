@@ -36,7 +36,6 @@ from backend.tagger.workspace_sources import (
     scan_source,
     register_upload,
     source_item,
-    _source_path,
     _get_source,
     _annotation_states,
     annotations,
@@ -154,20 +153,6 @@ def _load_local_model(model_id: str, options: dict) -> None:
 
 def _local_tags(model_id: str, image: Image.Image, options: dict, *, full_categories: bool = False) -> tuple[list[str], dict]:
     interrogator = available_interrogators[model_id]
-    with gpu_inference_lock:
-        if model_id == "pixai-tagger-v1.0":
-            raw = interrogator.interrogate(image, precision=options.get("precision", "auto"))
-        else:
-            raw = interrogator.interrogate(image)
-    categories = {
-        key: {
-            "label": key,
-            "tags": [[name, float(score)] for name, score in (values if full_categories else values[:200])],
-            "total": len(values),
-            "truncated": not full_categories and len(values) > 200,
-        }
-        for key, values in raw.items() if values
-    }
     spec = MODEL_SPEC_BY_ID[model_id]
     # Explicit global thresholds retain the legacy API semantics. Otherwise
     # clients omitting UI presets still receive the model's recommended defaults.
@@ -178,17 +163,38 @@ def _local_tags(model_id: str, image: Image.Image, options: dict, *, full_catego
     for category, enabled in category_enabled.items():
         if enabled is False:
             category_thresholds[str(category)] = 1.01
-    threshold_categories = MODEL_SPEC_BY_ID[model_id].threshold_categories
+    threshold = float(options.get("threshold", 0.35))
+    character_threshold = float(options.get("character_threshold", 0.6))
+    include_categories = full_categories or options.get("include_categories", True)
+    inference = {}
+    if model_id == "pixai-tagger-v1.0":
+        inference["precision"] = options.get("precision", "auto")
+    if not include_categories and spec.threshold_categories:
+        # Prune only scores below every applicable floor. The final category
+        # rules, stable ordering and user additions still run in postprocess_tags.
+        floors = [threshold, character_threshold]
+        floors.extend(value for value in category_thresholds.values() if value is not None)
+        inference["min_score"] = min(floors)
+    with gpu_inference_lock:
+        raw = interrogator.interrogate(image, **inference)
+    categories = {
+        key: {
+            "label": key,
+            "tags": [[name, float(score)] for name, score in (values if full_categories else values[:200])],
+            "total": len(values),
+            "truncated": not full_categories and len(values) > 200,
+        }
+        for key, values in raw.items() if values
+    } if include_categories else {}
     add_rating_tag = (
         category_enabled.get("rating", True)
-        if "rating" in threshold_categories
+        if "rating" in spec.threshold_categories
         else bool(options.get("add_rating_tag", False))
     )
-    add_model_tag = MODEL_SPEC_BY_ID[model_id].supports_model_tag and bool(options.get("add_model_tag", False))
+    add_model_tag = spec.supports_model_tag and bool(options.get("add_model_tag", False))
     tags = Interrogator.postprocess_tags(
         raw,
-        float(options.get("threshold", 0.35)),
-        float(options.get("character_threshold", 0.6)),
+        threshold, character_threshold,
         category_thresholds,
         add_rating_tag,
         add_model_tag,
@@ -512,14 +518,14 @@ def create_task(payload: dict) -> str:
         if not paths:
             raise TaggerUserError("taggerNoSupportedImages", "No supported images found / 没有找到支持的图片")
         if engine == "api":
-            for index in range(len(paths)):
-                _source_path(source, index)
+            # The uncached scan checks every parent and follows reparse points.
             states, _ = _annotation_states(source, options["captioning"])
             captioning.validate_output_targets(paths, options["captioning"], states)
         elif bool(payload.get("write_captions", source_kind == "folder")):
             targets = []
+            resolve = captioning.batch_resolver()
             for path in paths:
-                target = captioning.related_file(path, path.with_suffix(".txt"))
+                target = captioning.related_file(path, path.with_suffix(".txt"), resolve=resolve)
                 if conflict == "ignore":
                     try:
                         if _existing_caption(target):
@@ -527,7 +533,7 @@ def create_task(payload: dict) -> str:
                     except OSError:
                         pass  # Inference records unreadable captions per image.
                 targets.append(target)
-            captioning.validate_write_targets(paths, targets)
+            captioning.validate_write_targets(paths, targets, resolve=resolve)
     if model_id == "pixai-tagger-v1.0":
         from backend.tagger.interrogators.pixai import PixAITaggerInterrogator
 

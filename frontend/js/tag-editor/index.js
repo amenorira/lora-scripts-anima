@@ -90,6 +90,9 @@ function _teInputText(raw) {
   return (raw || '').replace(/\r\n|\r/g, '\n');
 }
 
+// Selection changes replace the array. Cards and statistics can share one lookup.
+const teSelections = new WeakMap();
+
 window.tagEditorMixin = {
   // ===== Core State =====
   tagEditorDir: '',
@@ -130,7 +133,6 @@ window.tagEditorMixin = {
   tagEditorShortcutsOpen: false,
 
   // ===== Cache =====
-  _teCachedSelectedStatsKey: '',
   _teCachedSelectedStats: null,
   _teModifiedCount: 0,
   _tePathIndex: null,
@@ -145,7 +147,6 @@ window.tagEditorMixin = {
     this._teCachedDirCounts = null;
     this._teQuickCountNoTag = undefined;
     this._teQuickCountMod = undefined;
-    this._teCachedSelectedStatsKey = '';
     this._teCachedSelectedStats = null;
     if (this.tagEditorSessionId && this.tagEditorQuickFilter === 'modified' && !this._teModifiedRefreshPending) {
       // 合并同一次批量编辑中的刷新，避免每改一张都重新筛选整个集合。
@@ -364,26 +365,18 @@ window.tagEditorMixin = {
   },
 
   tagEditorCardClick(img, idx, e) {
+    if (e.ctrlKey || e.metaKey) return this.tagEditorToggleSelect(img.path, e);
     this._teFlushAllPendingTextEdits();
     var filtered = this.tagEditorGetPaged();
     var currentIdx = filtered.findIndex(item => item.path === img.path);
     var anchorIdx = filtered.findIndex(item => item.path === this._teLastSelected);
 
-    if (e.ctrlKey || e.metaKey) {
-      var existsIdx = this.tagEditorSelected.indexOf(img.path);
-      if (existsIdx === -1) {
-        this.tagEditorSelected.push(img.path);
-      } else {
-        this.tagEditorSelected.splice(existsIdx, 1);
-      }
-    } else if (e.shiftKey && anchorIdx >= 0 && currentIdx >= 0) {
+    if (e.shiftKey && anchorIdx >= 0 && currentIdx >= 0) {
       var start2 = Math.min(anchorIdx, currentIdx);
       var end2 = Math.max(anchorIdx, currentIdx);
       var visible = new Set(filtered.map(item => item.path));
-      this.tagEditorSelected = this.tagEditorSelected.filter(path => !visible.has(path));
-      for (var i = start2; i <= end2; i++) {
-        if (filtered[i]) this.tagEditorSelected.push(filtered[i].path);
-      }
+      this.tagEditorSelected = this.tagEditorSelected.filter(path => !visible.has(path))
+        .concat(filtered.slice(start2, end2 + 1).map(item => item.path));
     } else {
       if (this.tagEditorSelected.length === 1 && this.tagEditorSelected[0] === img.path) {
         this.tagEditorSelected = [];
@@ -423,14 +416,17 @@ window.tagEditorMixin = {
     this.tagEditorOpenLightbox(img, e?.currentTarget);
   },
 
+  _teSelectionSet() {
+    const paths = this.tagEditorSelected;
+    if (!teSelections.has(paths)) teSelections.set(paths, new Set(paths));
+    return teSelections.get(paths);
+  },
+
   tagEditorToggleSelect(path, e) {
     this._teFlushAllPendingTextEdits();
-    var idx = this.tagEditorSelected.indexOf(path);
-    if (idx === -1) {
-      this.tagEditorSelected.push(path);
-    } else {
-      this.tagEditorSelected.splice(idx, 1);
-    }
+    this.tagEditorSelected = this._teSelectionSet().has(path)
+      ? this.tagEditorSelected.filter(item => item !== path)
+      : this.tagEditorSelected.concat(path);
     this._teLastSelected = path;
     this._updateEditorPanel();
   },
@@ -468,8 +464,6 @@ window.tagEditorMixin = {
       if (fetchOptions.controller && this._teAllAbort === fetchOptions.controller) this._teAllAbort = null;
       this.tagEditorSelected = images.map(function(img) { return img.path; });
       this._teLastSelected = null;
-      this._teCachedSelectedStatsKey = '';
-      this._teCachedSelectedStats = null;
       this._updateEditorPanel();
     } catch (e) {
       if (epoch === this._teLoadEpoch && request === this._teNavRequest && e.name !== 'AbortError') {
@@ -485,13 +479,10 @@ window.tagEditorMixin = {
     this._teFlushAllPendingTextEdits();
     var filtered = this.tagEditorGetPaged();
     var sel = this.tagEditorSelected;
-    var selSet = new Set(sel);
+    var selSet = this._teSelectionSet();
     var visible = new Set(filtered.map(img => img.path));
-    this.tagEditorSelected = sel.filter(path => !visible.has(path));
-    for (var i = 0; i < filtered.length; i++) {
-      var p = filtered[i].path;
-      if (!selSet.has(p)) this.tagEditorSelected.push(p);
-    }
+    this.tagEditorSelected = sel.filter(path => !visible.has(path))
+      .concat(filtered.map(img => img.path).filter(path => !selSet.has(path)));
     this._teLastSelected = null;
     this._updateEditorPanel();
   },
@@ -514,6 +505,7 @@ window.tagEditorMixin = {
 
   _updateEditorPanel() {
     ++this._teNavRequest;
+    if (this._teCachedSelectedStats?.paths !== this.tagEditorSelected) this.tagEditorSelectedTagLimit = 200;
     if (this._teAllAbort?._teSelectionRequest != null) this._teAllAbort.abort();
     var edit = this.tagEditorInlineEdit;
     if (edit?.selected && (edit.selected.length !== this.tagEditorSelected.length ||

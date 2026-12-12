@@ -40,6 +40,52 @@ class TaggerResponseIdentityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TaggerWorkspaceTests(unittest.TestCase):
+    def test_compact_camie_keeps_all_passing_tags_and_single_mode_scores(self):
+        import numpy as np
+        from backend.tagger.interrogators.camie import CamieTaggerInterrogator
+
+        key = "camie-tagger-v2"
+        model = CamieTaggerInterrogator(key)
+        model.idx_to_tag = {i: f"tag_{i}" for i in range(205)}
+        model.idx_to_tag.update({"206": "low", 207: "disabled", 999: "outside"})
+        model.tag_to_category = {"low": "character", "disabled": "rating"}
+        logits = np.zeros((1, 208), dtype=np.float32)
+        logits[0, 206] = -2
+        model.preprocess_image = Mock()
+        model.model = Mock()
+        model.model.get_inputs.return_value = [SimpleNamespace(name="pixels")]
+        model.model.run.return_value = [logits]
+        options = {
+            "threshold": 0.5, "category_thresholds": {"character": 0.1}, "category_enabled": {"rating": False},
+            "additional_tags": "extra", "exclude_tags": "tag_0", "replace_underscore": False,
+        }
+        with patch.dict(workspace.available_interrogators, {key: model}):
+            legacy, categories = workspace._local_tags(key, None, options)
+            options["include_categories"] = False
+            compact, omitted = workspace._local_tags(key, None, options)
+            single, full = workspace._local_tags(key, None, options, full_categories=True)
+        self.assertEqual(compact, ["extra", *(f"tag_{i}" for i in range(1, 205)), "low"])
+        self.assertEqual(compact, legacy)
+        self.assertEqual(single, legacy)
+        self.assertEqual(omitted, {})
+        self.assertEqual(len(categories["general"]["tags"]), 200)
+        self.assertEqual(len(full["general"]["tags"]), 205)
+        self.assertIn("rating", full)
+
+    def test_compact_cl_preserves_sparse_indices_ties_and_python_threshold_precision(self):
+        import numpy as np
+        from backend.tagger.interrogators.cl import _collect_tags, _parse_tag_mapping
+
+        labels = _parse_tag_mapping({
+            "idx_to_tag": {2: "second", 0: "first", 3: "near", 4: "bad", 5: "good", 8: "outside"},
+            "tag_to_category": {"second": "General", "first": "General", "near": "General",
+                                "bad": "Quality", "good": "Quality", "outside": "General"},
+        })
+        scores = np.array([0.5, 0, 0.5, 0.35, 0.4, 0.8], dtype=np.float32)
+        result = _collect_tags(scores, labels, min_score=0.35)
+        self.assertEqual(result["general"], [("second", 0.5), ("first", 0.5)])
+        self.assertEqual(result["quality"], [("good", float(scores[5]))])
+
     def test_legacy_output_conflicts_and_raw_scores(self):
         with tempfile.TemporaryDirectory() as root:
             source, dest = Path(root) / "in", Path(root) / "out"
