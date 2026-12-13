@@ -6,7 +6,7 @@ from pathlib import Path
 
 from backend.monitor.artifacts import newest_previews, read_output_summary
 from backend.monitor.dataset_diagnostics import has_dataset_diagnostics
-from backend.monitor.log_files import LiveRunLog, find_run_log_path, read_log_slice
+from backend.monitor.log_files import LiveRunLog, extract_log_meta, find_run_log_path, read_log_slice
 from backend.monitor.monitor import task_monitor
 from backend.monitor.run_control import read_object, reported_progress
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
@@ -25,8 +25,12 @@ def read_run_log_progress(run_path: Path, limit: int, live: LiveRunLog | None = 
     """Share normalized tail rows and progress between live and historical detail."""
     page = read_log_slice(find_run_log_path(run_path), limit=limit, tail=True, live=live)
     native = reported_progress(read_object(run_path / "log" / ".run-control" / "status.json"))
-    return {"log_total": page["total"], "log_lines": page["lines"],
-            **parse_log_progress(page["lines"], native)}
+    return {
+        "log_total": page["total"],
+        "log_lines": page["lines"],
+        **extract_log_meta(page, prefix="log_"),
+        **parse_log_progress(page["lines"], native),
+    }
 
 
 async def build_live_monitor_snapshot(
@@ -69,7 +73,7 @@ async def build_live_monitor_snapshot(
             str(artifact_path) if record and record["artifact_available"] else None,
             effective_preview_limit, False, record["run_dir"] if record else "",
         ) if need_active_detail else _noop(None),
-        asyncio.to_thread(read_run_log_progress, run_path, 500, live_log) if live_log and run_path else _noop(None),
+        asyncio.to_thread(read_run_log_progress, run_path, 1000, live_log) if live_log and run_path else _noop(None),
     )
 
     result = {

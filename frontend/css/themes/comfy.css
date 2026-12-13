@@ -160,6 +160,12 @@
   --log-repeat-fg: #79c0ff;
   --log-repeat-bg: rgba(72, 160, 199, 0.16);
   --log-repeat-border: rgba(121, 192, 255, 0.3);
+  --log-warn-bg: rgba(248, 163, 27, 0.065);
+  --log-error-bg: rgba(245, 98, 91, 0.10);
+  --log-fold-bg: #202124;
+  --log-fold-hover: #27282c;
+  --log-bar-done: #4bbbf0;
+  --log-bar-rem: #4c505a;
 }
 
 /* ── 本主题专属组件规则 ───────────────────────────────────── */

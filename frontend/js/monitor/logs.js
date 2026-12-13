@@ -1,37 +1,155 @@
-/* Normalized log records, pagination and rendering. Loaded before monitor core/render. */
+/* Normalized log records, server-backed filtering/search, progress folding, and Option B follow controls.
+   Loaded before monitor core/render. */
 window.monitorLogCoreMixin = {
   // ── Log helpers ────────────────────────────────────────
   copyLogs() {
-    return this.copyWithToast((this.logFullLines || []).join('\n'));
+    const lines = this.logFullLines || [];
+    if (!lines.length) return;
+    return this.copyWithToast(lines.join('\n'));
+  },
+  copyLogErrorSummary() {
+    const lines = this.logFullLines || [];
+    const target = Number(this.logErrorLine);
+    if (target > 0 && lines.length) {
+      const idx = this._findIndexForOriginalLine(target);
+      if (idx >= 0) {
+        const snippet = lines.slice(Math.max(0, idx - 2), Math.min(lines.length, idx + 25)).join('\n');
+        return this.copyWithToast(snippet);
+      }
+    }
+    const fallback = this.logErrorHeadline || (this.monitorData && this.monitorData.error_msg) || lines.slice(-30).join('\n');
+    if (fallback) return this.copyWithToast(fallback);
   },
   _logPageSize() { return (window.UI_CONSTANTS && window.UI_CONSTANTS.LOG && window.UI_CONSTANTS.LOG.FULL_PAGE_SIZE) || 1000; },
+  _logMaxWindowSize() {
+    const foldActive = !!(this.logFoldProgress && this.logLevel === 'all' && !this.logOnlyMatches);
+    return foldActive ? 10000 : 4000;
+  },
 
   _resetLogPage() {
     if (this._logRefreshFeedbackTimer) clearTimeout(this._logRefreshFeedbackTimer);
+    if (this._logSearchTimer) clearTimeout(this._logSearchTimer);
+    if (this._logJumpFlashTimer) clearTimeout(this._logJumpFlashTimer);
+    if (this._logEdgeHintTimer) clearTimeout(this._logEdgeHintTimer);
+    if (this._logFloatIdleTimer) clearTimeout(this._logFloatIdleTimer);
     this._logRefreshFeedbackTimer = null;
+    this._logSearchTimer = null;
+    this._logJumpFlashTimer = null;
+    this._logEdgeHintTimer = null;
+    this._logFloatIdleTimer = null;
     this.logRefreshFeedback = false;
     this.logFullLines = [];
+    this.logLineNumbers = null;
     this.logFullOffset = 0;
     this.logTotal = 0;
+    this.logFilteredTotal = 0;
     this._liveLogEnd = 0;
     this.logFullMatches = [];
+    this.logFullMatchesTruncated = false;
     this._logFullResultQuery = '';
+    this.logLevel = 'all';
+    this.logOnlyMatches = false;
+    this.logWarnCount = 0;
+    this.logWarnLines = 0;
+    this.logErrorCount = 0;
+    this.logErrorLines = 0;
+    this.logErrorLine = null;
+    this.logErrorHeadline = '';
+    this.logFileSize = 0;
+    this.logFileName = '';
+    this.logUnreadCount = 0;
+    this._logPausedAtTotal = 0;
+    this.logAtTop = true;
+    this.logAtBottom = true;
+    this.logFloatTopVisible = false;
+    this.logFloatBotVisible = false;
+    this.logEdgeLoadingDir = '';
+    this.logGotoOpen = false;
+    this.logGotoValue = '';
+    this.logPinnedLine = null;
+    this._logJumpFlashLine = null;
+    this._logScrollTarget = null;
+    this._logScrollToBottomOnce = false;
+    this._logEdgeLoading = false;
+    this._logPendingScrollAnchor = null;
+    this._logScrollActive = false;
+    this._logHoverCorner = null;
+    this._logHoverPill = null;
+    this._logExpandedBursts = {};
+    this._logExpandedRepeats = {};
   },
 
-  _applyMonitorLogSnapshot(lines = [], total = 0, preserveFull = false) {
-    preserveFull = preserveFull && total >= this.logTotal
-      && !((this.logAutoScroll || this._logAtBottom) && this.logFullOffset + this.logFullLines.length >= this.logTotal);
+  _applyLogMetadata(meta) {
+    if (!meta || typeof meta !== 'object') return;
+    if (meta.warn_count !== undefined) this.logWarnCount = Number(meta.warn_count) || 0;
+    else if (meta.log_warn_count !== undefined) this.logWarnCount = Number(meta.log_warn_count) || 0;
+    if (meta.warn_lines !== undefined) this.logWarnLines = Number(meta.warn_lines) || 0;
+    else if (meta.log_warn_lines !== undefined) this.logWarnLines = Number(meta.log_warn_lines) || 0;
+    if (meta.error_count !== undefined) this.logErrorCount = Number(meta.error_count) || 0;
+    else if (meta.log_error_count !== undefined) this.logErrorCount = Number(meta.log_error_count) || 0;
+    if (meta.error_lines !== undefined) this.logErrorLines = Number(meta.error_lines) || 0;
+    else if (meta.log_error_lines !== undefined) this.logErrorLines = Number(meta.log_error_lines) || 0;
+    if (meta.error_line !== undefined) this.logErrorLine = meta.error_line || null;
+    else if (meta.log_error_line !== undefined) this.logErrorLine = meta.log_error_line || null;
+    if (meta.error_headline !== undefined) this.logErrorHeadline = meta.error_headline || '';
+    else if (meta.log_error_headline !== undefined) this.logErrorHeadline = meta.log_error_headline || '';
+    if (meta.file_size !== undefined) this.logFileSize = Number(meta.file_size) || 0;
+    else if (meta.log_file_size !== undefined) this.logFileSize = Number(meta.log_file_size) || 0;
+    if (meta.file_name !== undefined) this.logFileName = meta.file_name || '';
+    else if (meta.log_file_name !== undefined) this.logFileName = meta.log_file_name || '';
+  },
+
+  _applyMonitorLogSnapshot(lines = [], total = 0, preserveFull = false, meta = null) {
+    const isSparse = this.logLevel !== 'all' || this.logOnlyMatches;
+    const onTail = !this.logTotal || (this.logFullOffset + this.logFullLines.length >= this.logTotal);
+    const prevTotal = this.logTotal || 0;
+    const prevWarnLines = this.logWarnLines || 0;
+    const prevErrorLines = this.logErrorLines || 0;
+    const prevErrorHeadline = this.logErrorHeadline || '';
+    const canReuseWindow = !!(preserveFull && this._logFullLoaded && !isSparse && !this.logLineNumbers && this.logFullLines.length > 0 && total >= prevTotal);
+    preserveFull = (isSparse && this._logFullLoaded)
+      || (preserveFull && total >= this.logTotal
+        && (isSparse || !((this.logAutoScroll || this._logAtBottom) && onTail)));
+    this._applyLogMetadata(meta);
+    if (preserveFull && this.isLogLiveMode() && !this.logAutoScroll && total > prevTotal) {
+      this.logUnreadCount = Math.max(0, total - (this._logPausedAtTotal || prevTotal));
+    }
     this.logTotal = total;
+    if (!isSparse) this.logFilteredTotal = total;
     this._logObservationVersion = (this._logObservationVersion || 0) + 1;
     this._liveLogEnd = total;
-    if (!preserveFull) {
-      this.logFullLines = lines.slice(-this._logPageSize());
-      this.logFullOffset = Math.max(0, total - this.logFullLines.length);
-      this._logFullLoaded = true;
-      this._logFullNeedsResync = false;
-      this._logFullSlide = false;
-      this._forceLogRebuild = true;
+    if (preserveFull) {
+      if (isSparse && (this.logAutoScroll || this._logAtBottom)) {
+        const sparseChanged = (this.logLevel === 'warn' && this.logWarnLines !== prevWarnLines)
+          || (this.logLevel === 'error' && (this.logErrorLines !== prevErrorLines || this.logErrorHeadline !== prevErrorHeadline))
+          || (this.logOnlyMatches && total !== prevTotal);
+        if (sparseChanged) this._logFullNeedsResync = true;
+      }
+      return;
     }
+    const snapLines = lines.slice(-this._logPageSize());
+    const snapOffset = Math.max(0, total - snapLines.length);
+    let rebuilt = true;
+    if (canReuseWindow && snapOffset <= this.logFullOffset + this.logFullLines.length) {
+      const winCap = Math.max(this._logPageSize(), this._logMaxWindowSize());
+      const merged = this._mergeRealtimeLogPage(
+        this.logFullLines,
+        this.logFullOffset,
+        { lines: snapLines, offset: snapOffset, log_total: total, reset: false },
+        winCap,
+      );
+      this.logFullOffset = merged.offset;
+      rebuilt = merged.changed;
+    } else {
+      this.logFullLines = snapLines;
+      this.logLineNumbers = null;
+      this.logFullOffset = snapOffset;
+    }
+    this.logFilteredTotal = total;
+    this._logFullLoaded = true;
+    this._logFullNeedsResync = false;
+    this._logFullSlide = false;
+    if (rebuilt) this._forceLogRebuild = true;
   },
 
   // HTTP 尾页与 WS 重放可能交叠；按绝对行号替换/追加，文本相同的真实新行也保留。
@@ -44,21 +162,20 @@ window.monitorLogCoreMixin = {
     const skip = reset ? 0 : Math.max(0, offset - incomingOffset);
     const index = reset ? 0 : Math.max(0, incomingOffset - offset);
     const incoming = lines.slice(skip);
-    if (!reset && incomingOffset + lines.length <= offset) return { offset, trimmed: 0, changed: false, replaced: false };
+    if (!reset && incomingOffset + lines.length <= offset) return { offset, changed: false, gap: false };
     const replaced = reset || incoming.some((line, i) => index + i < target.length && target[index + i] !== line);
     const changed = replaced || index + incoming.length !== target.length;
     if (changed) target.splice(index, target.length - index, ...incoming);
     const trimmed = Math.max(0, target.length - cap);
     if (trimmed) target.splice(0, trimmed);
-    return { offset: (reset ? incomingOffset : offset) + trimmed, trimmed, changed, replaced, gap };
+    return { offset: (reset ? incomingOffset : offset) + trimmed, changed, gap };
   },
 
   _needsLogTailFetch() {
     return !this.logFullLoading && (!this._logFullLoaded || (this._logFullNeedsResync && (this.logAutoScroll || this._logAtBottom)));
   },
 
-  // ── 完整日志模式（后端分页）──────────────────────────────
-  /** 当前完整日志模式定位日志的 run_dir（历史）或 task_id（实时） */
+  // ── 日志源与模式判定 ────────────────────────────────────
   _logSliceRunDir() { return this.selectedRunDir || (!this.liveTaskId && this.currentOutputRunDir) || null; },
   _logSliceTaskId() {
     if (this.selectedRunDir) return null;
@@ -72,10 +189,89 @@ window.monitorLogCoreMixin = {
     const taskId = this._logSliceTaskId();
     return taskId ? 'task:' + taskId : '';
   },
-  /** 是否存在可拉取的实时/历史日志源（无训练且非历史模式时为 false） */
   _hasLogSource() { return !!this._currentLogSourceKey(); },
+  isLogLiveMode() {
+    if (this.selectedRunDir) return false;
+    const st = (this.monitorData && this.monitorData.state) || '';
+    return st === 'RUNNING' || st === 'CREATED';
+  },
+  logEffectiveTotal() {
+    if (this.logLevel !== 'all' || this.logOnlyMatches) return Number(this.logFilteredTotal) || 0;
+    return Number(this.logTotal) || 0;
+  },
+  isOnLogTailWindow() {
+    const eff = this.logEffectiveTotal();
+    if (!eff) return true;
+    return (this.logFullOffset + (this.logFullLines ? this.logFullLines.length : 0)) >= eff;
+  },
+  _logShowErrorStrip() {
+    if (!this.logErrorLine && !this.logErrorHeadline) return false;
+    if (this.selectedRunDir) {
+      const status = String(this.runDetailData?.train_result?.status || '').toLowerCase();
+      return status === 'failed' || status === 'error' || this.logErrorCount > 0;
+    }
+    const st = (this.monitorData && this.monitorData.state) || '';
+    return st === 'FAILED' || !!this.monitorData?.has_error || (this.logErrorCount > 0 && !this.isLogLiveMode());
+  },
+  logDownloadTitle() {
+    const base = this.t('monitor.downloadFullLog');
+    if (this.logFileName && this.logFileSize > 0 && typeof this._formatFileSize === 'function') {
+      return `${base} (${this.logFileName} ${this._formatFileSize(this.logFileSize)})`;
+    }
+    if (this.logFileName) return `${base} (${this.logFileName})`;
+    return base;
+  },
 
-  /** 回到完整日志末尾并恢复跟随（实时增量刷新）。浏览历史页后用它回到 live 末尾。 */
+  _findIndexForOriginalLine(lineNo) {
+    if (Array.isArray(this.logLineNumbers)) return this.logLineNumbers.indexOf(lineNo);
+    const idx = lineNo - 1 - (this.logFullOffset || 0);
+    return (idx >= 0 && idx < (this.logFullLines || []).length) ? idx : -1;
+  },
+
+  // ── 跟随与定位状态机（方案 B）────────────────────────────
+  _pauseLogFollow() {
+    if (!this.isLogLiveMode()) {
+      this.logAutoScroll = false;
+      this._logAtBottom = false;
+      return;
+    }
+    if (this.logAutoScroll) {
+      this._logPausedAtTotal = this.logTotal || 0;
+      this.logUnreadCount = 0;
+    }
+    this.logAutoScroll = false;
+    this._logAtBottom = false;
+  },
+
+  toggleLogFollow() {
+    if (!this.isLogLiveMode()) {
+      this.logJumpToBottom();
+      return;
+    }
+    if (this.logAutoScroll) {
+      this._pauseLogFollow();
+      this._refreshLogFloatVisibility?.();
+      return;
+    }
+    this.followFullTail({ fetchNow: !this.isOnLogTailWindow() || this._logFullNeedsResync || this.logUnreadCount > 0 });
+  },
+
+  logJumpToBottom() {
+    if (!this._hasLogSource()) return;
+    if (this.isLogLiveMode()) {
+      this.followFullTail({ fetchNow: !this.isOnLogTailWindow() || this._logFullNeedsResync || this.logUnreadCount > 0 });
+      return;
+    }
+    this._logScrollTarget = null;
+    this._logScrollToBottomOnce = true;
+    if (!this.isOnLogTailWindow()) {
+      this.fetchLogSlice({ tail: true, scrollToBottom: true });
+      return;
+    }
+    this._logScrollToBottomOnce = false;
+    this._scrollLogsToBottomSafe?.();
+  },
+
   followFullTail(opts) {
     opts = opts || {};
     if (!this._hasLogSource()) {
@@ -84,20 +280,53 @@ window.monitorLogCoreMixin = {
     }
     this.logAutoScroll = true;
     this._logAtBottom = true;
-    this._logFullNeedsResync = true;    // 触发 resync：重拉末页（补回浏览期间的新行）
+    this.logUnreadCount = 0;
+    this._logPausedAtTotal = this.logTotal || 0;
+    this._logScrollTarget = null;
+    this._logFullNeedsResync = true;
     if (opts.fetchNow) {
       this._logFullNeedsResync = false;
       this._logFullLoaded = true;
       this.fetchLogSlice({ tail: true, silent: !!opts.silent });
       return;
     }
+    this._scrollLogsToBottomSafe?.();
     this.renderDashboard();
   },
 
-  /** 拉取完整日志分页：offset/tail/q 三选一驱动。
-   *  opts.silent=true 时若无可拉取日志源则静默返回（不弹错误提示），
-   *  用于进入日志标签时的自动末页拉取。用户主动点击工具栏按钮
-   *  不传 silent，仍会在无源时给出 toast 反馈。 */
+  _onLogTaskCompleted(newState) {
+    if (this.selectedRunDir || !this._hasLogSource()) return;
+    if (this.logAutoScroll) {
+      this._logFullNeedsResync = false;
+      this.fetchLogSlice({ tail: true, silent: true });
+    } else {
+      this._refreshLogFloatVisibility?.();
+    }
+  },
+
+  // ── 后端分页 / 筛选 / 搜索请求 ─────────────────────────
+  async _requestLogSlice({ runDir, taskId, offset = 0, limit, q = '', level = 'all', onlyMatches = false, matchIdx = null, tail = false }) {
+    const params = new URLSearchParams();
+    if (runDir) params.set('run_dir', runDir);
+    else params.set('task_id', taskId);
+    params.set('offset', String(Math.max(0, offset)));
+    params.set('limit', String(limit));
+    params.set('q', q);
+    if (level !== 'all') params.set('level', level);
+    if (onlyMatches && q) params.set('only_matches', 'true');
+    if (matchIdx !== null && q) params.set('match_idx', String(matchIdx));
+    if (tail) params.set('tail', 'true');
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const r = await fetch(window.animaUrl('/api/monitor/log-slice?' + params.toString()), { signal: controller.signal });
+      return await r.json();
+    } finally {
+      clearTimeout(timeout);
+    }
+  },
+
   async fetchLogSlice(opts) {
     opts = opts || {};
     const limit = this._logPageSize();
@@ -113,87 +342,116 @@ window.monitorLogCoreMixin = {
     const sourceKey = runDir ? ('run:' + runDir) : ('task:' + taskId);
     const inputAtStart = opts._inputAtStart ?? this.logFullQuery;
     const q = (opts.q !== undefined) ? opts.q : this.logFullQuery;
+    const level = (opts.level !== undefined) ? opts.level : (this.logLevel || 'all');
+    const onlyMatches = (opts.onlyMatches !== undefined) ? !!opts.onlyMatches : !!this.logOnlyMatches;
+
     let offset = this.logFullOffset;
-    if (opts.offset !== undefined) offset = opts.offset;
-    else if (opts.matchIdx !== undefined && this.logFullMatches.length && q === this._logFullResultQuery) {
-      // 跳到指定匹配行所在页
-      const m = this.logFullMatches[opts.matchIdx];
-      offset = Math.floor(m / limit) * limit;
-      this.logFullMatchIdx = opts.matchIdx;
+    let sendMatchIdx = null;
+    if (opts.offset !== undefined) {
+      offset = opts.offset;
+    } else if (opts.matchIdx !== undefined) {
+      if (this.logFullMatches.length && q === this._logFullResultQuery && level === 'all' && (this._logFullResultLevel || 'all') === 'all' && !onlyMatches) {
+        const m = this.logFullMatches[opts.matchIdx];
+        offset = Math.max(0, m - Math.floor(limit / 3));
+        this.logFullMatchIdx = opts.matchIdx;
+      } else {
+        sendMatchIdx = opts.matchIdx;
+      }
     } else if (opts.tail) {
-      offset = 0; // tail 由后端计算
+      offset = 0;
     }
+
     this.logFullLoading = true;
     this.renderDashboard();
-    const params = new URLSearchParams();
-    if (runDir) params.set('run_dir', runDir);
-    else params.set('task_id', taskId);
-    params.set('offset', String(offset));
-    params.set('limit', String(limit));
-    params.set('q', q);
-    if (opts.tail) params.set('tail', 'true');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const logSliceUrl = '/api/monitor/log-slice?' + params.toString();
-      const r = await fetch(window.animaUrl(logSliceUrl), { signal: controller.signal });
-      const j = await r.json();
-      const currentRunDir = this._logSliceRunDir();
-      const currentTaskId = this._logSliceTaskId();
-      const currentSourceKey = currentRunDir ? ('run:' + currentRunDir) : (currentTaskId ? ('task:' + currentTaskId) : '');
-      if (requestSeq !== this._logSliceRequestSeq || sourceKey !== currentSourceKey) return;
+      const j = await this._requestLogSlice({
+        runDir, taskId, offset, limit, q, level, onlyMatches, matchIdx: sendMatchIdx, tail: !!opts.tail,
+      });
+      if (requestSeq !== this._logSliceRequestSeq || sourceKey !== this._currentLogSourceKey()) return;
       if (j.status === 'success' && j.data) {
         const d = j.data;
         const nextLines = d.lines || [];
+        const nextLineNumbers = Array.isArray(d.line_numbers) ? d.line_numbers : null;
         const nextMatches = d.match_indices || [];
-        if (opts.matchIdx !== undefined && nextMatches.length && !opts._matchJumpResolved) {
+
+        // 兼容旧后端或测试 mock（未处理 match_idx 参数时，回退至二次翻页）。
+        if (opts.matchIdx !== undefined && nextMatches.length && !onlyMatches) {
           const idx = Math.max(0, Math.min(opts.matchIdx, nextMatches.length - 1));
           const target = nextMatches[idx];
-          const pageEnd = d.offset + nextLines.length;
-          if (target < d.offset || target >= pageEnd) {
+          const inWindow = nextLineNumbers
+            ? nextLineNumbers.includes(target + 1)
+            : (target >= d.offset && target < d.offset + nextLines.length);
+          if (!inWindow) {
             await this.fetchLogSlice({
               offset: Math.floor(target / limit) * limit,
               q,
+              level,
+              onlyMatches,
               _inputAtStart: inputAtStart,
               _matchIdx: idx,
-              _matchJumpResolved: true,
             });
             return;
           }
         }
+
+        this._applyLogMetadata(d);
         this.logFullOffset = d.offset;
-        // 请求期间可能收到更晚的推送；分页响应不能把徽标总数倒退。
         const updatedDuringRequest = eventVersion !== (this._logObservationVersion || 0);
         this.logTotal = updatedDuringRequest && !this.selectedRunDir ? Math.max(this.logTotal, d.total) : d.total;
+        this.logFilteredTotal = (d.filtered_total !== undefined) ? d.filtered_total : this.logTotal;
         this.logFullLines = nextLines;
+        this.logLineNumbers = nextLineNumbers;
         this.logFullMatches = nextMatches;
         this.logFullMatchesTruncated = !!d.matches_truncated;
         this._logFullResultQuery = q;
+        this._logFullResultLevel = level;
+        this.logLevel = level;
+        this.logOnlyMatches = onlyMatches;
         if (this.logFullQuery === inputAtStart) this.logFullQuery = q;
         this._logFullSourceKey = sourceKey;
+
         if (opts._matchIdx !== undefined) {
           this.logFullMatchIdx = opts._matchIdx;
         } else if (opts.matchIdx === undefined) {
-          // 非「跳匹配」操作：若当前 offset 落在某匹配所在页，定位到该页首个匹配
-          const cur = this.logFullMatches.findIndex(mi => mi >= d.offset && mi < d.offset + this.logFullLines.length);
+          const cur = this.logFullMatches.findIndex(mi => (
+            nextLineNumbers ? nextLineNumbers.includes(mi + 1) : (mi >= d.offset && mi < d.offset + nextLines.length)
+          ));
           this.logFullMatchIdx = cur;
         } else {
-          this.logFullMatchIdx = Math.max(0, Math.min(opts.matchIdx, this.logFullMatches.length - 1));
+          this.logFullMatchIdx = this.logFullMatches.length
+            ? Math.max(0, Math.min(opts.matchIdx, this.logFullMatches.length - 1))
+            : -1;
         }
-        this._logScrollTarget = (opts.matchIdx !== undefined || opts._matchIdx !== undefined)
-          ? this.logFullMatches[this.logFullMatchIdx] : null;
+
+        if (opts.targetLineNo != null) {
+          this._logScrollTarget = opts.targetLineNo - 1;
+          this._logScrollToBottomOnce = false;
+          this._triggerLogJumpFlash?.(opts.targetLineNo);
+        } else if ((opts.matchIdx !== undefined || opts._matchIdx !== undefined) && this.logFullMatchIdx >= 0) {
+          this._logScrollTarget = this.logFullMatches[this.logFullMatchIdx];
+          this._logScrollToBottomOnce = false;
+        } else {
+          this._logScrollTarget = null;
+          if (opts.scrollToBottom) this._logScrollToBottomOnce = true;
+          else if (opts.offset !== undefined) this._logScrollToBottomOnce = false;
+        }
+
+        this._logPendingScrollAnchor = null;
         this._forceLogRebuild = true;
         this._logFullSlide = false;
-        if (opts.tail && updatedDuringRequest) this._logFullNeedsResync = true;
+        if (opts.tail) {
+          this.logUnreadCount = 0;
+          this._logPausedAtTotal = this.logTotal;
+          if (updatedDuringRequest) this._logFullNeedsResync = true;
+        }
         this._logObservationVersion = (this._logObservationVersion || 0) + 1;
-      } else {
+      } else if (!opts.silent) {
         this.toast(this.localizeApiError(j, 'monitor.logSliceError'), 'error', { details: this.apiErrorDetails(j) });
       }
     } catch (e) {
       if (requestSeq !== this._logSliceRequestSeq) return;
-      this.toast(this.t('monitor.logSliceError'), 'error');
+      if (!opts.silent) this.toast(this.t('monitor.logSliceError'), 'error');
     } finally {
-      clearTimeout(timeout);
       if (requestSeq === this._logSliceRequestSeq) {
         this.logFullLoading = false;
         this.renderDashboard();
@@ -201,108 +459,515 @@ window.monitorLogCoreMixin = {
     }
   },
 
-  /** 完整日志搜索（全文件） */
-  searchFullLog(q) {
-    const query = (q !== undefined ? String(q) : '').trim();
-    this.logAutoScroll = false;
-    this._logAtBottom = false;
-    if (!query) {
-      this.logFullQuery = '';
-      this.logFullMatches = [];
-      this._logFullResultQuery = '';
-      this.logFullMatchIdx = -1;
-      this.fetchLogSlice({ q: '' });
+  // ── 筛选、搜索、视图开关与跳行 ─────────────────────────
+  setLogLevel(level) {
+    const next = ['all', 'warn', 'error'].includes(level) ? level : 'all';
+    if (next === this.logLevel) return;
+    this.logLevel = next;
+    this.logGotoOpen = false;
+    this._logScrollTarget = null;
+    if (!this._hasLogSource()) {
+      this._forceLogRebuild = true;
+      this.renderDashboard();
       return;
     }
-    this.fetchLogSlice({ q: query, matchIdx: 0 });
+    this.fetchLogSlice({ level: next, tail: true, silent: true });
   },
 
-  /** 完整日志翻页 */
-  async logFullFirstPage() {
-    if (this.logFullLoading || this.logTotal <= 0) return;
-    this.logAutoScroll = false;
-    this._logAtBottom = false;
-    if (this.logFullOffset > 0) await this.fetchLogSlice({ offset: 0 });
-    requestAnimationFrame(() => this._scrollLogsToTop());
+  _preserveLogScroll() {
+    if (typeof document === 'undefined') return;
+    const container = document.getElementById('monitorDashboardLogs');
+    if (container) this._logRestoreScroll = container.scrollTop;
   },
-  logFullLastPage() { this.followFullTail({ fetchNow: true }); },
-  logFullPrevPage() { if (this.logFullOffset > 0) { this.logAutoScroll = false; this._logAtBottom = false; this.fetchLogSlice({ offset: Math.max(0, this.logFullOffset - this._logPageSize()) }); } },
-  logFullNextPage() { if (this.logFullOffset + this.logFullLines.length < this.logTotal) { this.logAutoScroll = false; this._logAtBottom = false; this.fetchLogSlice({ offset: this.logFullOffset + this._logPageSize() }); } },
-  /** 上一/下一匹配行 */
+
+  _loadLogViewPreferences() {
+    try {
+      const raw = globalThis.localStorage?.getItem('anima-log-view');
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (typeof saved?.foldProgress === 'boolean') this.logFoldProgress = saved.foldProgress;
+      if (typeof saved?.wordWrap === 'boolean') this.logWordWrap = saved.wordWrap;
+    } catch (_) { /* Keep defaults if storage is unavailable or invalid. */ }
+  },
+
+  _saveLogViewPreferences() {
+    try {
+      globalThis.localStorage?.setItem('anima-log-view', JSON.stringify({
+        foldProgress: !!this.logFoldProgress,
+        wordWrap: !!this.logWordWrap,
+      }));
+    } catch (_) { /* Controls remain usable without storage. */ }
+  },
+
+  setLogFoldProgress(enabled) {
+    if (this.logLevel !== 'all' || this.logOnlyMatches) return;
+    const next = !!enabled;
+    if (next === this.logFoldProgress) return;
+    if (!this.logAutoScroll) this._preserveLogScroll();
+    this.logFoldProgress = next;
+    this._saveLogViewPreferences();
+    this._forceLogRebuild = true;
+    this.renderDashboard();
+  },
+
+  setLogWordWrap(enabled) {
+    const next = !!enabled;
+    if (next === this.logWordWrap) return;
+    this.logWordWrap = next;
+    this._saveLogViewPreferences();
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById('monitorDashboardLogs');
+      if (container) container.classList.toggle('is-wrap', this.logWordWrap);
+    }
+    this._refreshLogFloatVisibility?.();
+  },
+
+  toggleLogOnlyMatches() {
+    if (!this.logFullQuery.trim()) return;
+    const next = !this.logOnlyMatches;
+    this.logOnlyMatches = next;
+    this._pauseLogFollow();
+    this.fetchLogSlice({ q: this.logFullQuery.trim(), onlyMatches: next, offset: 0, matchIdx: 0 });
+  },
+
+  onLogSearchInput(val) {
+    const prevQuery = this.logFullQuery;
+    this.logFullQuery = val;
+    if (this._logSearchTimer) clearTimeout(this._logSearchTimer);
+    const trimmed = String(val || '').trim();
+    if (!trimmed) {
+      this.clearLogSearch(prevQuery);
+      return;
+    }
+    this._logSearchTimer = setTimeout(() => {
+      this._logSearchTimer = null;
+      this.searchFullLog(this.logFullQuery);
+    }, 240);
+  },
+
+  onLogSearchEnter(shiftKey) {
+    if (this._logSearchTimer) { clearTimeout(this._logSearchTimer); this._logSearchTimer = null; }
+    const trimmed = String(this.logFullQuery || '').trim();
+    if (!trimmed) return;
+    if (trimmed === this._logFullResultQuery && this.logFullMatches.length) {
+      if (shiftKey) this.logFullPrevMatch();
+      else this.logFullNextMatch();
+    } else {
+      this.searchFullLog(trimmed);
+    }
+  },
+
+  clearLogSearch(prevQuery = '') {
+    if (this._logSearchTimer) { clearTimeout(this._logSearchTimer); this._logSearchTimer = null; }
+    const hadInFlight = !!this.logFullLoading;
+    const hadSearch = !!(prevQuery || this.logFullQuery || this._logFullResultQuery || this.logOnlyMatches || hadInFlight);
+    // Invalidate any in-flight search request immediately so late responses cannot re-apply highlights.
+    this._logSliceRequestSeq = (this._logSliceRequestSeq || 0) + 1;
+    this.logFullLoading = false;
+    this.logFullQuery = '';
+    this.logOnlyMatches = false;
+    this.logFullMatches = [];
+    this.logFullMatchesTruncated = false;
+    this._logFullResultQuery = '';
+    this.logFullMatchIdx = -1;
+    this._logScrollTarget = null;
+    if (hadSearch && this._hasLogSource()) {
+      this.fetchLogSlice({ q: '', onlyMatches: false, tail: this.isLogLiveMode() && this.logAutoScroll, silent: true });
+    } else {
+      this._forceLogRebuild = true;
+      this.renderDashboard();
+    }
+  },
+
+  searchFullLog(q) {
+    const query = (q !== undefined ? String(q) : '').trim();
+    this._pauseLogFollow();
+    if (!query) {
+      this.clearLogSearch();
+      return;
+    }
+    this.fetchLogSlice({ q: query, matchIdx: 0, onlyMatches: this.logOnlyMatches });
+  },
+
+  closeLogGoto(restoreFocus = false) {
+    if (!this.logGotoOpen) return;
+    this.logGotoOpen = false;
+    if (restoreFocus && typeof document !== 'undefined') {
+      document.getElementById('monitorLogGotoBtn')?.focus?.();
+    }
+  },
+
+  _focusLogGotoInput() {
+    const focusNow = () => {
+      if (!this.logGotoOpen || typeof document === 'undefined') return;
+      const inp = document.getElementById('monitorLogGotoInput');
+      if (inp) { inp.focus(); inp.select(); }
+    };
+    // Alpine x-show unhides on a macrotask (setTimeout) after initial hide; queue after it so focus always lands.
+    if (typeof this.$nextTick === 'function') {
+      this.$nextTick(() => setTimeout(focusNow, 0));
+    } else {
+      setTimeout(focusNow, 0);
+    }
+  },
+
+  toggleLogGoto() {
+    this.logGotoOpen = !this.logGotoOpen;
+    if (this.logGotoOpen) this._focusLogGotoInput();
+  },
+
+  async gotoLogLine(rawLineNo) {
+    const lineNo = Math.max(1, Math.min(this.logTotal || 1, Math.floor(Number(rawLineNo) || 0)));
+    if (!lineNo || this.logTotal <= 0) return;
+    this.logGotoOpen = false;
+    this.logGotoValue = '';
+    this._pauseLogFollow();
+    // Clear any manual collapse overrides so jumping into a folded burst always reveals the target line.
+    if (this._logExpandedBursts) {
+      for (const k of Object.keys(this._logExpandedBursts)) {
+        if (this._logExpandedBursts[k] === false) delete this._logExpandedBursts[k];
+      }
+    }
+    const needResetFilter = this.logLevel !== 'all' || this.logOnlyMatches;
+    if (!needResetFilter) {
+      const idx = this._findIndexForOriginalLine(lineNo);
+      if (idx >= 0) {
+        this._logScrollTarget = lineNo - 1;
+        this._logScrollToBottomOnce = false;
+        this._triggerLogJumpFlash?.(lineNo);
+        this._forceLogRebuild = true;
+        this.renderDashboard();
+        return;
+      }
+    }
+    const limit = this._logPageSize();
+    const offset = Math.max(0, (lineNo - 1) - Math.floor(limit / 3));
+    await this.fetchLogSlice({
+      offset,
+      level: 'all',
+      onlyMatches: false,
+      targetLineNo: lineNo,
+    });
+  },
+
+  jumpToLogError() {
+    if (this.logErrorLine) this.gotoLogLine(this.logErrorLine);
+  },
+
+  async logFullFirstPage() {
+    if (this.logFullLoading || this.logEffectiveTotal() <= 0) return;
+    this._pauseLogFollow();
+    this._logScrollTarget = null;
+    this._logScrollToBottomOnce = false;
+    if (this.logFullOffset > 0) await this.fetchLogSlice({ offset: 0 });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this._scrollLogsToTop?.());
+    else this._scrollLogsToTop?.();
+  },
+
+  _setLogEdgeHint(direction) {
+    this.logEdgeLoadingDir = direction || '';
+    if (typeof document === 'undefined') return;
+    const container = document.getElementById('monitorDashboardLogs');
+    const inner = container?.querySelector?.('.log-lines');
+    if (!inner) return;
+    const prevTop = container.scrollTop;
+    const prevHeight = container.scrollHeight;
+    inner.querySelectorAll?.('.log-edge-loading')?.forEach(el => {
+      if (typeof el.remove === 'function') el.remove();
+      else el.parentNode?.removeChild?.(el);
+    });
+    if (direction === 'up' && (this.logFullOffset || 0) > 0) {
+      const hint = document.createElement('div');
+      hint.className = 'log-edge-loading';
+      hint.textContent = this.t('monitor.logLoadingEarlier');
+      if (typeof inner.prepend === 'function') inner.prepend(hint);
+      else if (typeof inner.insertBefore === 'function') inner.insertBefore(hint, inner.firstChild);
+      else inner.appendChild(hint);
+    } else if (direction === 'down' && !this.isOnLogTailWindow()) {
+      const hint = document.createElement('div');
+      hint.className = 'log-edge-loading';
+      hint.textContent = this.t('monitor.logLoadingLater');
+      inner.appendChild(hint);
+    }
+    const delta = container.scrollHeight - prevHeight;
+    if (delta !== 0 && prevTop > 0) {
+      this._setLogScrollTop?.(container, Math.max(0, prevTop + delta));
+    }
+  },
+
+  async _loadAdjacentLogChunk(direction, opts = {}) {
+    if (this._logEdgeLoading || this.logFullLoading || !this._hasLogSource()) return;
+    const isUp = direction === 'up';
+    const preserveFollow = !!opts.preserveFollow;
+    if (isUp && this.logFullOffset <= 0) return;
+    if (!isUp && this.isOnLogTailWindow()) return;
+
+    const step = this._logPageSize();
+    const curStart = this.logFullOffset || 0;
+    const curLen = (this.logFullLines || []).length;
+    const reqOffset = isUp ? Math.max(0, curStart - step) : (curStart + curLen);
+    const reqLimit = isUp ? (curStart - reqOffset) : step;
+    if (reqLimit <= 0) return;
+
+    const runDir = this._logSliceRunDir();
+    const taskId = this._logSliceTaskId();
+    if (!runDir && !taskId) return;
+
+    const sourceKey = runDir ? ('run:' + runDir) : ('task:' + taskId);
+    const requestSeq = this._logSliceRequestSeq;
+    const q = this._logFullResultQuery || '';
+    const level = this.logLevel || 'all';
+    const onlyMatches = !!this.logOnlyMatches;
+
+    this._logEdgeLoading = true;
+    if (this._logEdgeHintTimer) clearTimeout(this._logEdgeHintTimer);
+    this._logEdgeHintTimer = setTimeout(() => {
+      if (this._logEdgeLoading && requestSeq === this._logSliceRequestSeq) {
+        this._setLogEdgeHint(direction);
+      }
+    }, 160);
+
+    let rebuilt = false;
+    try {
+      const j = await this._requestLogSlice({
+        runDir, taskId, offset: reqOffset, limit: reqLimit, q, level, onlyMatches,
+      });
+      if (requestSeq !== this._logSliceRequestSeq
+        || sourceKey !== this._currentLogSourceKey()
+        || level !== (this.logLevel || 'all')
+        || onlyMatches !== !!this.logOnlyMatches
+        || q !== (this._logFullResultQuery || '')) {
+        return;
+      }
+      if (j.status !== 'success' || !j.data) return;
+      const d = j.data;
+      const incoming = d.lines || [];
+      const incomingNums = Array.isArray(d.line_numbers) ? d.line_numbers : null;
+      if (!incoming.length) return;
+
+      const keepTailFollow = preserveFollow && this.isLogLiveMode() && this.logAutoScroll && this.isOnLogTailWindow();
+      const anchor = keepTailFollow ? null : (this._captureLogScrollAnchor?.(direction) || null);
+      const maxWin = this._logMaxWindowSize();
+      const curLines = this.logFullLines || [];
+      const curNums = Array.isArray(this.logLineNumbers) ? this.logLineNumbers : null;
+      // Re-read current window bounds after await: live WS updates may have shifted logFullOffset or length.
+      const liveStart = this.logFullOffset || 0;
+      const liveLen = curLines.length;
+
+      if (isUp) {
+        if (d.offset >= liveStart || (d.offset + incoming.length) < liveStart) return;
+        if (!preserveFollow) this._pauseLogFollow();
+        const take = liveStart - d.offset;
+        const merged = incoming.slice(0, take).concat(curLines);
+        let mergedNums = (curNums || incomingNums)
+          ? (incomingNums || []).slice(0, take).concat(curNums || [])
+          : null;
+        let nextOffset = d.offset;
+        if (merged.length > maxWin) {
+          if (keepTailFollow) {
+            const drop = merged.length - maxWin;
+            merged.splice(0, drop);
+            if (mergedNums) mergedNums.splice(0, drop);
+            nextOffset += drop;
+          } else {
+            merged.length = maxWin;
+            if (mergedNums) mergedNums.length = maxWin;
+          }
+        }
+        this.logFullOffset = nextOffset;
+        this.logFullLines = merged;
+        this.logLineNumbers = mergedNums;
+      } else {
+        const liveEnd = liveStart + liveLen;
+        if (d.offset > liveEnd || (d.offset + incoming.length) <= liveEnd) return;
+        const skip = liveEnd - d.offset;
+        const suffix = incoming.slice(skip);
+        const merged = curLines.concat(suffix);
+        let mergedNums = (curNums || incomingNums)
+          ? (curNums || []).concat((incomingNums || []).slice(skip))
+          : null;
+        let nextOffset = liveStart;
+        if (merged.length > maxWin) {
+          const drop = merged.length - maxWin;
+          merged.splice(0, drop);
+          if (mergedNums) mergedNums.splice(0, drop);
+          nextOffset += drop;
+        }
+        this.logFullOffset = nextOffset;
+        this.logFullLines = merged;
+        this.logLineNumbers = mergedNums;
+      }
+
+      this._applyLogMetadata(d);
+      this.logTotal = Math.max(this.logTotal || 0, d.total || 0);
+      this.logFilteredTotal = (d.filtered_total !== undefined) ? d.filtered_total : this.logTotal;
+      this._logPendingScrollAnchor = anchor;
+      this.logEdgeLoadingDir = '';
+      this._forceLogRebuild = true;
+      this._logFullSlide = false;
+      this._logObservationVersion = (this._logObservationVersion || 0) + 1;
+      rebuilt = true;
+    } catch (_) {
+      // Silent edge-fetch failure keeps current viewport untouched.
+    } finally {
+      if (this._logEdgeHintTimer) { clearTimeout(this._logEdgeHintTimer); this._logEdgeHintTimer = null; }
+      this._logEdgeLoading = false;
+      if (rebuilt) {
+        this.renderDashboard();
+      } else if (this.logEdgeLoadingDir) {
+        this._setLogEdgeHint('');
+      }
+    }
+  },
   logFullPrevMatch() {
     if (this.logFullLoading || this.logFullQuery.trim() !== this._logFullResultQuery || !this.logFullMatches.length) return;
     let idx = this.logFullMatchIdx;
-    // 在当前页之前的最近匹配
     if (idx < 0) idx = this.logFullMatches.length;
     idx = idx - 1;
     if (idx < 0) idx = this.logFullMatches.length - 1;
-    this.logAutoScroll = false; this._logAtBottom = false;
+    this._pauseLogFollow();
     this.fetchLogSlice({ matchIdx: idx });
   },
   logFullNextMatch() {
     if (this.logFullLoading || this.logFullQuery.trim() !== this._logFullResultQuery || !this.logFullMatches.length) return;
     let idx = this.logFullMatchIdx + 1;
     if (idx >= this.logFullMatches.length) idx = 0;
-    this.logAutoScroll = false; this._logAtBottom = false;
+    this._pauseLogFollow();
     this.fetchLogSlice({ matchIdx: idx });
   },
   refreshFullLog() {
     if (this.logFullLoading) return;
     if (this._hasLogSource()) this._showRefreshFeedback('log');
-    const container = document.getElementById('monitorDashboardLogs');
-    this._logRestoreScroll = container ? container.scrollTop : 0;
+    this._preserveLogScroll();
     return this.fetchLogSlice({});
   },
-
-
 };
 
 window.monitorLogRenderMixin = {
   // ═══════════════════════════════════════════════════════════
-  //  日志标签（增量追加 + 保留滚动位置）
+  //  日志标签外壳（与采样预览 / 输出文件同源 .m-view-header + 方案 B 贴底条）
   // ═══════════════════════════════════════════════════════════
   _logsTabShellHtml(t) {
     let html = '<div class="m-section m-logs-section">';
-    html += '<div class="m-view-header"><div class="m-view-heading"><span class="m-view-title">' + this.esc(t('logFullTitle')) + '</span><span class="m-logs-count" data-field="log-count">' + this._logDisplayCount() + '</span><span class="m-log-mode-indicator"><i></i>' + this.esc(this.selectedRunDir ? t('historyMode') : t('live')) + '</span></div>';
-    html += '<div class="m-view-actions m-logs-tools">';
-    html += this._logFullToolbarHtml(t);
-    html += '</div></div>';
-    html += '<div id="monitorDashboardLogs" class="monitor-logs-container log-lines"></div></div>';
-    return html;
-  },
 
-  // 完整日志工具栏：一层操作，按「翻页 → 全文件查找 → 当前页/整文件操作」从左到右排列。
-  // 翻页组按位置顺序 顶部 → 上一页 → 范围 → 下一页 → 底部，与分页控件的常规排列一致。
-  _logFullToolbarHtml(t) {
-    let html = '';
-    const tailLabel = this.selectedRunDir ? t('logBottom') : t('logLiveTail');
-    // 顶部：在有日志且非加载中时始终可用——offset 已为 0 时它仍负责把当前页滚回开头。
-    html += '<div class="m-log-toolgroup"><button type="button" class="btn btn-sm btn-secondary" @click="logFullFirstPage()" :disabled="logTotal<=0 || logFullLoading">' + this.esc(t('firstPage')) + '</button>';
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="logFullPrevPage()" :disabled="logFullOffset<=0">' + this.esc(t('prevPage')) + '</button>';
-    html += '<span class="m-logs-range" x-text="logFullRangeText()"></span>';
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="logFullNextPage()" :disabled="logFullOffset+logFullLines.length>=logTotal">' + this.esc(t('nextPage')) + '</button>';
-    html += '<button type="button" class="btn btn-sm log-follow-btn" :class="logAutoScroll ? \'btn-primary\' : \'btn-secondary\'" @click="logFullLastPage()" x-text="selectedRunDir ? t(\'monitor.logBottom\') : (logAutoScroll ? t(\'monitor.logLiveTail\') : t(\'monitor.followPaused\'))">' + this.esc(tailLabel) + '</button></div>';
-    html += '<div class="m-log-toolgroup m-log-searchgroup"><input type="text" class="m-logs-search m-logs-search-full" x-model="logFullQuery" placeholder="' + this.esc(t('searchFullLog')) + '" @keydown.enter="searchFullLog(logFullQuery)">';
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="searchFullLog(logFullQuery)">' + this.esc(t('search')) + '</button>';
-    html += '<span class="m-logs-match-nav" x-show="logFullQuery" :aria-busy="logFullLoading ? \'true\' : \'false\'">';
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="logFullPrevMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length">‹</button>';
-    html += '<span class="m-logs-match" :style="logFullLoading || logFullQuery.trim() !== _logFullResultQuery ? \'visibility:hidden\' : \'\'" x-text="logFullMatches.length ? logFullMatchText() : t(\'monitor.noResults\')"></span>';
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="logFullNextMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length">›</button>';
-    html += '</span></div><div class="m-log-toolgroup m-log-toolgroup-actions">';
-    // 当前页操作（复制、刷新）在前，整文件下载收尾：范围由小到大，下载保持最右的位置不变。
-    html += '<button type="button" class="btn btn-sm btn-secondary" :disabled="logTotal<=0 || logFullLoading" @click="copyLogs()">' + this.esc(t('copyPage')) + '</button>';
-    html += this._monitorRefreshButtonHtml(t, 'log');
-    html += '<button type="button" class="btn btn-sm btn-secondary" @click="downloadLogs()">' + this.esc(t('downloadFullLog')) + '</button></div>';
+    // 1. Native .m-view-header toolbar
+    html += '<div class="m-view-header m-logs-header">';
+
+    // Left: single segmented severity filter
+    html += '<div class="m-segmented" role="group" aria-label="' + this.esc(t('logLevelFilter')) + '">';
+    html += '<button type="button" class="m-segmented-btn" :class="{ active: logLevel === \'all\' }" @click="setLogLevel(\'all\')">' + this.esc(t('logLevelAll')) + '</button>';
+    html += '<button type="button" class="m-segmented-btn m-seg-warn" :class="{ active: logLevel === \'warn\' }" @click="setLogLevel(\'warn\')">' + this.esc(t('logLevelWarn'))
+      + '<span class="m-log-seg-cnt" :class="{ \'has-items\': logWarnCount > 0 }" x-show="logWarnCount > 0" x-text="logWarnCount"></span></button>';
+    html += '<button type="button" class="m-segmented-btn m-seg-error" :class="{ active: logLevel === \'error\' }" @click="setLogLevel(\'error\')">' + this.esc(t('logLevelError'))
+      + '<span class="m-log-seg-cnt" :class="{ \'has-items\': logErrorCount > 0 }" x-show="logErrorCount > 0" x-text="logErrorCount"></span></button>';
+    html += '</div>';
+
+    // Middle: native search box with inline match nav
+    html += '<div class="m-log-search" :class="{ \'has-query\': logFullQuery.trim() }">';
+    html += '<svg class="m-log-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>';
+    html += '<input id="monitorLogSearchInput" type="text" class="m-log-search-input" :value="logFullQuery" placeholder="' + this.esc(t('searchFullLog'))
+      + '" @input="onLogSearchInput($event.target.value)" @keydown.enter.prevent="onLogSearchEnter($event.shiftKey)" @keydown.escape.prevent="clearLogSearch()">';
+    html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="clearLogSearch()" title="' + this.esc(t('logClearSearch')) + '" aria-label="' + this.esc(t('logClearSearch')) + '">&times;</button>';
+    html += '<span class="m-log-match-badge" x-show="logFullQuery.trim()" :class="{ \'is-stale\': logFullLoading || logFullQuery.trim() !== _logFullResultQuery }" x-text="logFullMatches.length ? logFullMatchText() : t(\'monitor.noResults\')"></span>';
+    html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="logFullPrevMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length" title="' + this.esc(t('logPrevMatch')) + '">&#8249;</button>';
+    html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="logFullNextMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length" title="' + this.esc(t('logNextMatch')) + '">&#8250;</button>';
+    html += '<button type="button" class="m-log-search-mini m-log-only-match" x-show="logFullQuery.trim()" :class="{ active: logOnlyMatches }" @click="toggleLogOnlyMatches()" title="' + this.esc(t('logOnlyMatchesHint')) + '">' + this.esc(t('logOnlyMatches')) + '</button>';
+    html += '</div>';
+
+    // Right: 3 clearly separated control groups (native compact switches | Go to & Follow | Copy & Download)
+    html += '<div class="m-log-right-tools">';
+
+    // Group 1: Native compact switches (Auto fold / Auto wrap)
+    html += '<label class="m-log-switch" :class="{ \'is-disabled\': logLevel !== \'all\' || logOnlyMatches || logTotal <= 0 }" title="' + this.esc(t('logFoldProgressHint')) + '">';
+    html += '<span>' + this.esc(t('logFoldProgress')) + '</span>';
+    html += '<span class="toggle"><input type="checkbox" role="switch" :checked="logFoldProgress && logLevel === \'all\' && !logOnlyMatches" :disabled="logLevel !== \'all\' || logOnlyMatches || logTotal <= 0" @change="setLogFoldProgress($event.target.checked)"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>';
+    html += '</label>';
+
+    html += '<label class="m-log-switch" title="' + this.esc(t('logWordWrapHint')) + '">';
+    html += '<span>' + this.esc(t('logWordWrap')) + '</span>';
+    html += '<span class="toggle"><input type="checkbox" role="switch" :checked="logWordWrap" @change="setLogWordWrap($event.target.checked)"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>';
+    html += '</label>';
+
+    html += '<span class="m-log-sep" aria-hidden="true"></span>';
+
+    // Group 2: Go to... & Live-only Option B Follow
+    html += '<div class="m-log-goto-wrap" @click.outside="logGotoOpen = false" @keydown.escape.prevent.stop="closeLogGoto(true)">';
+    html += '<button id="monitorLogGotoBtn" type="button" class="btn btn-sm btn-secondary" :disabled="logTotal <= 0 || logFullLoading" :aria-expanded="logGotoOpen ? \'true\' : \'false\'" @click="toggleLogGoto()" title="' + this.esc(t('logGotoLineHint')) + '">' + this.esc(t('logGotoLine')) + '</button>';
+    html += '<div class="m-log-goto-pop" x-show="logGotoOpen" x-cloak>';
+    html += '<span class="m-log-goto-label">' + this.esc(t('logLineNumber')) + '</span>';
+    html += '<input id="monitorLogGotoInput" type="number" min="1" :max="Math.max(1, logTotal)" x-model="logGotoValue" :placeholder="logTotal > 0 ? (\'1 - \' + logTotal) : \'\'" @keydown.enter.prevent="gotoLogLine(logGotoValue)" @keydown.escape.prevent.stop="closeLogGoto(true)">';
+    html += '<button type="button" class="btn btn-sm btn-secondary" @click="gotoLogLine(logGotoValue)">' + this.esc(t('logJump')) + '</button>';
+    html += '</div></div>';
+
+    html += '<button type="button" class="btn btn-sm btn-ghost m-log-toggle m-log-follow-btn" x-show="isLogLiveMode()" :class="{ active: logAutoScroll }" @click="toggleLogFollow()" :title="logAutoScroll ? t(\'monitor.logFollowActiveHint\') : t(\'monitor.logFollowPausedHint\')">';
+    html += '<i class="m-log-state-mark" :class="logAutoScroll ? \'is-live\' : \'is-paused\'" aria-hidden="true"></i>';
+    html += '<span>' + this.esc(t('logFollowShort')) + '</span></button>';
+
+    html += '<span class="m-log-sep" aria-hidden="true"></span>';
+
+    // Group 3: Universal utility icons (Copy / Download)
+    html += '<button type="button" class="btn-icon m-log-icon-btn" @click="copyLogs()" :disabled="logEffectiveTotal() <= 0 || logFullLoading" title="' + this.esc(t('copyPage')) + '" aria-label="' + this.esc(t('copyPage')) + '">';
+    html += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="1.5"/><path d="M5 15H4a1.5 1.5 0 0 1-1.5-1.5V4.5A1.5 1.5 0 0 1 4 3h9a1.5 1.5 0 0 1 1.5 1.5V5"/></svg></button>';
+
+    html += '<button type="button" class="btn-icon m-log-icon-btn" @click="downloadLogs()" :disabled="!_hasLogSource() || logTotal <= 0" :title="logDownloadTitle()" aria-label="' + this.esc(t('downloadFullLog')) + '">';
+    html += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>';
+
+    html += '</div></div>'; // end right-tools & header
+
+    // 2. Standalone Log Panel (error strip + viewport with right-side R2 pills + Option B docked bottom notice)
+    html += '<div class="m-log-panel">';
+    html += '<div class="m-log-error-strip" x-show="_logShowErrorStrip()" x-cloak>';
+    html += '<div class="m-log-error-summary">';
+    html += '<strong class="m-log-error-label">' + this.esc(t('logErrorDetected')) + '</strong>';
+    html += '<span class="m-log-error-msg" x-text="logErrorHeadline"></span>';
+    html += '<span class="m-log-error-line" x-show="logErrorLine" x-text="t(\'monitor.logLineAt\').replace(\'{n}\', logErrorLine)"></span>';
+    html += '</div>';
+    html += '<div class="m-log-error-actions">';
+    html += '<button type="button" class="btn btn-sm btn-secondary" x-show="logErrorLine" @click="jumpToLogError()">' + this.esc(t('logJumpError')) + '</button>';
+    html += '<button type="button" class="btn btn-sm btn-secondary" @click="copyLogErrorSummary()">' + this.esc(t('logCopyError')) + '</button>';
+    html += '</div></div>';
+
+    html += '<div class="m-log-viewport-wrap" @mousemove="_onLogViewportPointer($event)" @mouseleave="_onLogViewportLeave()">';
+    html += '<div id="monitorDashboardLogs" class="monitor-logs-container" :class="{ \'is-wrap\': logWordWrap }"></div>';
+
+    // R2 floating Top pill (right-top, fixed top:34px pre-reserving F3 sticky header clearance)
+    html += '<div class="m-log-float-anchor is-top" :class="{ \'is-visible\': logFloatTopVisible }" @mouseenter="_onLogFloatEnter(\'top\')" @mouseleave="_onLogFloatLeave()">';
+    html += '<button type="button" class="m-log-float-pill" @click="logFullFirstPage()" title="' + this.esc(t('firstPage')) + '" aria-label="' + this.esc(t('firstPage')) + '">';
+    html += '<span class="m-log-float-orb" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14"/><path d="M12 20V8"/><polyline points="6 14 12 8 18 14"/></svg></span>';
+    html += '<span>' + this.esc(t('logFloatTop')) + '</span></button></div>';
+
+    // R2 floating Bottom pill (right-bottom, hides when at bottom or when Option B dock notice is open)
+    html += '<div class="m-log-float-anchor is-bottom" :class="{ \'is-visible\': logFloatBotVisible }" @mouseenter="_onLogFloatEnter(\'bottom\')" @mouseleave="_onLogFloatLeave()">';
+    html += '<button type="button" class="m-log-float-pill" @click="logJumpToBottom()" title="' + this.esc(t('logBottom')) + '" aria-label="' + this.esc(t('logBottom')) + '">';
+    html += '<span class="m-log-float-orb" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20h14"/><path d="M12 4v12"/><polyline points="6 10 12 16 18 10"/></svg></span>';
+    html += '<span>' + this.esc(t('logFloatBottom')) + '</span></button></div>';
+    html += '</div>'; // end viewport-wrap
+
+    // Option B Docked Bottom Notice (visible ONLY in live mode when auto-follow is paused)
+    html += '<div class="m-log-dock-notice" x-show="isLogLiveMode() && !logAutoScroll && logTotal > 0" x-cloak>';
+    html += '<div class="m-log-dock-info">';
+    html += '<span>' + this.esc(t('logFollowPausedNotice')) + '</span>';
+    html += '<span class="m-log-dock-unread" x-show="logUnreadCount > 0" x-text="t(\'monitor.logUnreadLines\').replace(\'{n}\', logUnreadCount > 999 ? \'999+\' : logUnreadCount)"></span>';
+    html += '</div>';
+    html += '<button type="button" class="btn btn-sm btn-primary m-log-dock-btn" @click="logJumpToBottom()">' + this.esc(t('logResumeLatest')) + '</button>';
+    html += '</div>';
+
+    html += '</div></div>';
     return html;
   },
 
   _renderLogs(contentEl, d, t, tabChanged) {
+    if (!this._logPrefsLoaded) {
+      this._logPrefsLoaded = true;
+      this._loadLogViewPreferences();
+    }
     const shellInDom = !!contentEl.querySelector('#monitorDashboardLogs');
     if (tabChanged || !shellInDom || this._builtLogLocale !== this._shellLocale) {
       this._builtLogLocale = this._shellLocale;
       contentEl.innerHTML = this._logsTabShellHtml(t);
       this._forceLogRebuild = true;
       this._bindLogScroll(contentEl);
+      this._ensureLogShortcuts();
     }
     if (this._needsLogTailFetch()) {
       this._logFullNeedsResync = false;
@@ -316,325 +981,1203 @@ window.monitorLogRenderMixin = {
       this._forceLogRebuild = false;
       this._logFullSlide = false;
     }
-    this._updateLogCount(contentEl);
   },
 
-  // Display original row numbers, independent of collapsed DOM rows.
-  _buildLogLineDom(line, search, extraClass, lineNo, count = 1) {
-    const div = document.createElement('div');
-    div.className = 'log-line' + (extraClass ? ' ' + extraClass : '');
-    if (lineNo != null) div.dataset.lineNo = String(lineNo);
-    const span = document.createElement('span');
-    span.className = 'log-line-text';
-    const richSource = this._splitRichLogSource(line);
-    if (richSource) {
-      span.className += ' log-line-text-split';
-      const main = document.createElement('span');
-      main.className = 'log-line-main';
-      const source = document.createElement('span');
-      source.className = 'log-line-source';
-      this._highlightLogLine(main, richSource.main, search);
-      this._highlightLogLine(source, richSource.source, search);
-      span.append(main, source);
-    } else {
-      // Strip terminal right-padding only; keep continuation indentation intact.
-      this._highlightLogLine(span, String(line).trimEnd(), search);
+  _triggerLogJumpFlash(lineNo) {
+    if (this._logJumpFlashTimer) clearTimeout(this._logJumpFlashTimer);
+    this._logJumpFlashLine = lineNo || null;
+    if (!lineNo) { this._logJumpFlashTimer = null; return; }
+    this._logJumpFlashTimer = setTimeout(() => {
+      this._logJumpFlashTimer = null;
+      this._clearLogJumpFlash();
+    }, 2200);
+  },
+
+  _clearLogJumpFlash() {
+    if (this._logJumpFlashTimer) { clearTimeout(this._logJumpFlashTimer); this._logJumpFlashTimer = null; }
+    if (this._logJumpFlashLine == null) return;
+    this._logJumpFlashLine = null;
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById('monitorDashboardLogs');
+      container?.querySelectorAll('.log-line-jump-flash').forEach(el => el.classList.remove('log-line-jump-flash'));
     }
-    div.appendChild(span);
-    this._setLogRepeatCount(div, count);
-    return div;
   },
 
-  _setLogRepeatCount(div, count) {
-    if (div.dataset.repeatCount === String(count)) return;
-    div.dataset.repeatCount = String(count);
-    div.dataset.endLineNo = String(Number(div.dataset.lineNo) + count - 1);
-    let badge = div.querySelector('.log-repeat-count');
-    if (count > 1) {
-      if (!badge) {
-        badge = document.createElement('span');
-        badge.className = 'log-repeat-count';
-        const main = div.querySelector('.log-line-main') || div.querySelector('.log-line-text');
-        main.appendChild(badge);
-      }
-      badge.textContent = '×' + count;
-    } else if (badge) badge.remove();
+  _wakeLogFloat() {
+    this._logScrollActive = true;
+    this._refreshLogFloatVisibility();
+    if (this._logFloatIdleTimer) clearTimeout(this._logFloatIdleTimer);
+    this._logFloatIdleTimer = setTimeout(() => {
+      this._logFloatIdleTimer = null;
+      this._logScrollActive = false;
+      this._refreshLogFloatVisibility();
+    }, 1800);
   },
+
+  _onLogViewportPointer(ev) {
+    if (!ev || !ev.currentTarget) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const xFromRight = rect.right - ev.clientX;
+    const y = ev.clientY - rect.top;
+    let next = null;
+    if (xFromRight <= 165) {
+      if (y <= 92) next = 'top';
+      else if (rect.height - y <= 84) next = 'bottom';
+    }
+    if (next !== this._logHoverCorner) {
+      this._logHoverCorner = next;
+      this._refreshLogFloatVisibility();
+    }
+  },
+
+  _onLogViewportLeave() {
+    this._logHoverCorner = null;
+    this._logHoverPill = null;
+    this._refreshLogFloatVisibility();
+  },
+
+  _onLogFloatEnter(which) {
+    this._logHoverPill = which;
+    this._refreshLogFloatVisibility();
+  },
+
+  _onLogFloatLeave() {
+    this._logHoverPill = null;
+    this._refreshLogFloatVisibility();
+  },
+
+  _refreshLogFloatVisibility() {
+    const hasLines = this.logEffectiveTotal() > 0 && (this.logFullLines || []).length > 0;
+    const canTop = hasLines && (this.logFullOffset > 0 || !this.logAtTop);
+    const dockOpen = this.isLogLiveMode() && !this.logAutoScroll && this.logTotal > 0;
+    const canBot = hasLines && !dockOpen && (!this.isOnLogTailWindow() || !this.logAtBottom);
+    this.logFloatTopVisible = !!(canTop && (
+      this._logHoverCorner === 'top'
+      || this._logHoverPill === 'top'
+      || (this._logScrollActive && this._logScrollDir === 'up')
+    ));
+    this.logFloatBotVisible = !!(canBot && (
+      this._logHoverCorner === 'bottom'
+      || this._logHoverPill === 'bottom'
+      || (this._logScrollActive && this._logScrollDir === 'down')
+    ));
+  },
+
+  _ensureLogShortcuts() {
+    if (this._logKeyHandler || typeof window === 'undefined' || !window.addEventListener) return;
+    this._logKeyHandler = (e) => {
+      if (this.currentRoute !== 'monitor-dashboard' || this.monitorTab !== 'logs') return;
+      if (document.querySelector('dialog[open]')) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'f') {
+        const inp = document.getElementById('monitorLogSearchInput');
+        if (inp) { e.preventDefault(); inp.focus(); inp.select(); }
+      } else if (mod && e.key.toLowerCase() === 'g') {
+        if (this.logTotal > 0) {
+          e.preventDefault();
+          this.logGotoOpen = true;
+          this._focusLogGotoInput();
+        }
+      } else if (e.key === 'Escape') {
+        if (this.logGotoOpen) {
+          e.preventDefault();
+          this.closeLogGoto(true);
+          return;
+        }
+        const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea') return;
+        this._clearLogJumpFlash();
+        if (this.logPinnedLine != null) {
+          this.logPinnedLine = null;
+          this._preserveLogScroll();
+          this._forceLogRebuild = true;
+          this.renderDashboard();
+        }
+      }
+    };
+    window.addEventListener('keydown', this._logKeyHandler);
+  },
+
+  // ── 日志行结构解析 & 进度折叠 ──────────────────────────
+  _PROGRESS_BAR_RE: /^\s*(steps|Sampling):\s+\d{1,3}%\|[^|]*\|\s*(\d+)\s*\/\s*(\d+)(.*)$/i,
+  _TRACEBACK_RE: /^\s*Traceback \(most recent call last\):/i,
+  _STANDALONE_ERR_RE: /(?:CUDA out of memory|OutOfMemoryError|exited with code [1-9]|^[A-Za-z_][\w.]*(?:Error|Exception):)/i,
 
   _parseLogRecord(line) {
     const text = String(line || '').trimEnd();
-    const match = text.match(/^(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\])\s+|\s*)(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\s+(.*)$/);
+    const match = text.match(/^(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\])\s+|\s*)(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s+(.*)$/);
     if (!match) return null;
     const source = match[3].match(/^(.*\S)[ \t]+([\w.-]+\.py:\d+)$/);
     const message = source ? source[1].trimEnd() : match[3];
     const location = source ? source[2] : '';
-    return { timestamp: match[1] || '', level: match[2], message, source: location,
-      main: location ? text.slice(0, -location.length).trimEnd() : text,
-      key: [match[2], message, location].join('\u0000') };
+    return {
+      timestamp: match[1] || '',
+      level: match[2],
+      message,
+      source: location,
+      key: [match[2], message, location].join('\u0000'),
+    };
   },
 
-  _splitRichLogSource(line) {
-    const record = this._parseLogRecord(line);
-    return record && record.source ? record : null;
+  _parseProgressBarMeta(line) {
+    const m = String(line || '').match(this._PROGRESS_BAR_RE);
+    if (!m) return null;
+    const kind = m[1].toLowerCase();
+    const tail = m[4];
+    const speedM = tail.match(/([0-9.]+\s*(?:s\/it|it\/s))/i);
+    const meta = {
+      kind,
+      cur: Number(m[2]),
+      total: Number(m[3]),
+      speed: speedM ? speedM[1].replace(/\s+/g, '') : '',
+    };
+    if (kind === 'steps') {
+      const lossM = tail.match(/avr_loss=([0-9.eE+-]+)/i);
+      meta.loss = lossM ? lossM[1] : '';
+    } else {
+      const elapsedM = tail.match(/\[([^<\]]+)/);
+      meta.elapsed = elapsedM ? elapsedM[1].trim() : '';
+    }
+    return meta;
+  },
+
+  _classifyDisplaySeverity(line, prevSeverity, record) {
+    const rec = record !== undefined ? record : this._parseLogRecord(line);
+    if (rec) {
+      const lv = rec.level.toUpperCase();
+      if (lv === 'ERROR' || lv === 'CRITICAL' || lv === 'FATAL') return 'error';
+      if (lv === 'WARNING' || lv === 'WARN') return 'warn';
+      return 'normal';
+    }
+    if (!line || !line.trim()) return 'normal';
+    if (this._TRACEBACK_RE.test(line)) return 'error';
+    if (prevSeverity === 'error' && (/^[ \t]/.test(line) || /^[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)(?::|$)/.test(line.trim()))) {
+      return 'error';
+    }
+    if (this._STANDALONE_ERR_RE.test(line)) return 'error';
+    return 'normal';
   },
 
   _coalesceRichLogLines(lines, baseOffset, search = '', activeLine = null) {
     const entries = [];
     const needle = search.toLowerCase();
+    const sparseNums = Array.isArray(this.logLineNumbers) ? this.logLineNumbers : null;
     (lines || []).forEach((line, index) => {
       const text = String(line || '');
       const record = this._parseLogRecord(text);
       const key = record ? record.key : null;
-      const lineNo = (baseOffset || 0) + index + 1;
+      const lineNo = sparseNums ? sparseNums[index] : ((baseOffset || 0) + index + 1);
       const last = entries[entries.length - 1];
-      if (key && last && key === last.key) {
+      if (key && last && key === last.key && last.endLineNo + 1 === lineNo) {
         last.count++;
+        last.endLineNo = lineNo;
         last.lastTime = record.timestamp;
-        if (lineNo - 1 === activeLine || (activeLine == null && needle && text.toLowerCase().includes(needle))) last.text = text;
-      } else entries.push({ text, key, count: 1, lineNo,
-        firstTime: record?.timestamp || '', lastTime: record?.timestamp || '' });
+        last.items.push({ lineNo, text, record });
+        if (lineNo - 1 === activeLine || (activeLine == null && needle && text.toLowerCase().includes(needle))) {
+          last.text = text;
+          last.record = record;
+        }
+      } else {
+        entries.push({
+          text, record, key, count: 1, lineNo, endLineNo: lineNo,
+          firstTime: record?.timestamp || '', lastTime: record?.timestamp || '',
+          items: [{ lineNo, text, record }],
+        });
+      }
     });
     return entries;
   },
 
-  // ── full：完整日志分页渲染（≤ 一页，静态，绝对行号）──
+  _buildDisplayItems(lines, baseOffset, search, activeLine) {
+    const coalesced = this._coalesceRichLogLines(lines, baseOffset, search, activeLine);
+    const foldEnabled = !!(this.logFoldProgress && this.logLevel === 'all' && !this.logOnlyMatches);
+    if (!foldEnabled) return coalesced.map(e => ({ type: 'line', entry: e }));
+
+    const result = [];
+    let i = 0;
+    const n = coalesced.length;
+    const isLiveTail = this.isLogLiveMode() && this.isOnLogTailWindow();
+    const expandedBursts = this._logExpandedBursts || (this._logExpandedBursts = {});
+
+    while (i < n) {
+      const item = coalesced[i];
+      const barMeta = item.count === 1 ? this._parseProgressBarMeta(item.text) : null;
+      if (!barMeta) {
+        // Suppress orphan blank lines directly adjacent to a progress burst.
+        if (!item.text.trim()) {
+          const prevWasBurst = result.length && result[result.length - 1].type === 'burst';
+          const nextIsBar = (i + 1 < n) && coalesced[i + 1].count === 1 && !!this._parseProgressBarMeta(coalesced[i + 1].text);
+          if (prevWasBurst || nextIsBar) { i++; continue; }
+        }
+        result.push({ type: 'line', entry: item });
+        i++;
+        continue;
+      }
+
+      // Gather contiguous lines of the same progress kind (steps or sampling), tolerating stray blank lines between them.
+      const kind = barMeta.kind;
+      const burstItems = [{ entry: item, meta: barMeta }];
+      let j = i + 1;
+      while (j < n) {
+        const nextItem = coalesced[j];
+        if (!nextItem.text.trim()) {
+          if (j + 1 < n && coalesced[j + 1].count === 1) {
+            const lookahead = this._parseProgressBarMeta(coalesced[j + 1].text);
+            if (lookahead && lookahead.kind === kind) { j++; continue; }
+          }
+          break;
+        }
+        const nextMeta = nextItem.count === 1 ? this._parseProgressBarMeta(nextItem.text) : null;
+        if (!nextMeta || nextMeta.kind !== kind) break;
+        burstItems.push({ entry: nextItem, meta: nextMeta });
+        j++;
+      }
+
+      if (burstItems.length < 2) {
+        result.push({ type: 'line', entry: item });
+        i = j;
+        continue;
+      }
+
+      // Check if this burst sits at the live active tail (only trailing blank lines after it).
+      let trailingOnlyBlank = true;
+      for (let k = j; k < n; k++) {
+        if (coalesced[k].text.trim()) { trailingOnlyBlank = false; break; }
+      }
+      const isActiveTailBurst = isLiveTail && trailingOnlyBlank;
+
+      const startLineNo = burstItems[0].entry.lineNo;
+      const endLineNo = burstItems[burstItems.length - 1].entry.endLineNo;
+      const containsTarget = activeLine != null && (activeLine + 1) >= startLineNo && (activeLine + 1) <= endLineNo;
+      const explicitState = expandedBursts[startLineNo];
+      if (containsTarget && this._logScrollTarget != null && explicitState === undefined) {
+        expandedBursts[startLineNo] = true;
+      }
+      const isExpanded = explicitState !== undefined ? !!explicitState : containsTarget;
+
+      const foldItems = isActiveTailBurst ? burstItems.slice(0, -1) : burstItems;
+      if (foldItems.length > 0) {
+        const firstMeta = foldItems[0].meta;
+        const lastMeta = foldItems[foldItems.length - 1].meta;
+        result.push({
+          type: 'burst',
+          kind,
+          activeTail: isActiveTailBurst,
+          startLineNo,
+          endLineNo: foldItems[foldItems.length - 1].entry.endLineNo,
+          fromVal: firstMeta.cur,
+          toVal: lastMeta.cur,
+          totalVal: lastMeta.total,
+          lineCount: foldItems.length,
+          speed: lastMeta.speed || firstMeta.speed,
+          loss: lastMeta.loss || '',
+          elapsed: lastMeta.elapsed || '',
+          expanded: isExpanded,
+          entries: foldItems.map(bi => bi.entry),
+        });
+      }
+      if (isActiveTailBurst) {
+        result.push({ type: 'line', entry: burstItems[burstItems.length - 1].entry, isLiveTailLine: true });
+      }
+      i = j;
+    }
+    return result;
+  },
+
+  _captureLogScrollAnchor(direction) {
+    if (typeof document === 'undefined') return null;
+    const container = document.getElementById('monitorDashboardLogs');
+    if (!container) return null;
+    const scrollTop = container.scrollTop;
+    const rows = container.querySelectorAll('.log-line[data-line-no], .log-fold-row[data-burst-start]');
+    let anchorLineNo = null;
+    let deltaTop = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const el = rows[i];
+      if (el.offsetTop + el.offsetHeight >= scrollTop) {
+        anchorLineNo = Number(el.dataset.lineNo || el.dataset.burstStart) || null;
+        deltaTop = el.offsetTop - scrollTop;
+        break;
+      }
+    }
+    return {
+      direction,
+      lineNo: anchorLineNo,
+      deltaTop,
+      prevScrollHeight: container.scrollHeight,
+      prevScrollTop: scrollTop,
+    };
+  },
+
+  _restoreLogScrollAnchor(container, anchor) {
+    if (!container || !anchor) return false;
+    if (anchor.lineNo != null) {
+      let target = container.querySelector(`.log-line[data-line-no="${anchor.lineNo}"]`);
+      if (!target) {
+        const folds = container.querySelectorAll('.log-fold-row[data-burst-start]');
+        for (let i = 0; i < folds.length; i++) {
+          const s = Number(folds[i].dataset.burstStart) || 0;
+          const e = Number(folds[i].dataset.burstEnd) || 0;
+          if (anchor.lineNo >= s && anchor.lineNo <= e) { target = folds[i]; break; }
+        }
+      }
+      if (target) {
+        container.scrollTop = Math.max(0, target.offsetTop - anchor.deltaTop);
+        return true;
+      }
+    }
+    if (anchor.direction === 'up') {
+      const delta = container.scrollHeight - anchor.prevScrollHeight;
+      container.scrollTop = Math.max(0, anchor.prevScrollTop + Math.max(0, delta));
+      return true;
+    }
+    container.scrollTop = anchor.prevScrollTop;
+    return true;
+  },
+
+  _maybeAutoFillLogViewport(container) {
+    if (!container || this._logEdgeLoading || this.logFullLoading || !this._hasLogSource()) return;
+    if (container.clientHeight <= 0) return;
+    if ((this.logFullLines || []).length >= this._logMaxWindowSize()) return;
+    if (container.scrollHeight > container.clientHeight + 160) return;
+    if (this.logFullOffset > 0 && this.isOnLogTailWindow()) {
+      void this._loadAdjacentLogChunk('up', { preserveFollow: true });
+    } else if (!this.isOnLogTailWindow()) {
+      void this._loadAdjacentLogChunk('down', { preserveFollow: true });
+    }
+  },
+
+  // ── 完整日志渲染（留白行号、语法着色、F3 吸顶折叠、无感边缘续载）──
   _populateFullLogs(contentEl, reuse = false) {
     const container = contentEl.querySelector('#monitorDashboardLogs');
     if (!container) return;
-    const existing = new Map();
-    container.querySelectorAll('.log-line, .log-empty').forEach(n => {
-      if (reuse && n.dataset.lineNo) existing.set(Number(n.dataset.lineNo), n);
-      else n.remove();
-    });
+
     const offset = this.logFullOffset || 0;
     const lines = this.logFullLines || [];
     const search = this._logFullResultQuery || '';
-    const activeLine = search ? this.logFullMatches[this.logFullMatchIdx] : null;
-    const entries = this._coalesceRichLogLines(lines, offset, search, activeLine);
-    if (this.logFullLoading || !entries.length) {
-      existing.forEach(n => n.remove());
-      const empty = document.createElement('div');
-      empty.className = 'log-empty dashboard-empty';
-      const msg = this._logEmptyMessage(!!this.logFullLoading);
-      empty.innerHTML = '<p>' + this.esc(msg) + '</p>';
-      container.appendChild(empty);
+    const activeMatchLine = (search && this.logFullMatchIdx >= 0 && this.logFullMatches.length)
+      ? this.logFullMatches[this.logFullMatchIdx] : null;
+    const scrollTargetLine = this._logScrollTarget != null ? this._logScrollTarget : activeMatchLine;
+
+    // Dynamic gutter width so 6-digit line numbers never misalign
+    const maxDigits = String(Math.max(this.logTotal || 0, offset + lines.length, 999)).length;
+    container.style.setProperty('--log-gutter-w', Math.max(50, maxDigits * 8 + 22) + 'px');
+
+    if (this.logFullLoading && !lines.length) {
+      container.innerHTML = '<div class="log-empty dashboard-empty"><p>' + this.esc(this._logEmptyMessage(true)) + '</p></div>';
+      this._refreshLogFloatVisibility();
       return;
     }
-    const matchSet = search ? new Set(this.logFullMatches) : null;
-    const wanted = new Set(entries.map(item => item.lineNo));
-    existing.forEach((node, number) => {
-      if (!wanted.has(number)) { node.remove(); existing.delete(number); }
-    });
-    let cursor = container.firstElementChild;
-    let activeNode = null;
-    for (const item of entries) {
-      const matched = matchSet && lines.slice(item.lineNo - offset - 1, item.lineNo - offset - 1 + item.count)
-        .some((_, i) => matchSet.has(item.lineNo - 1 + i));
-      const active = activeLine != null && activeLine >= item.lineNo - 1 && activeLine < item.lineNo - 1 + item.count;
-      const cls = (matched ? 'log-line-match' : '') + (active ? ' log-line-current-match' : '');
-      let node = existing.get(item.lineNo);
-      if (node && node._logText === item.text && node._logSearch === search) {
-        this._setLogRepeatCount(node, item.count);
-        node.className = 'log-line' + (cls ? ' ' + cls : '');
-        existing.delete(item.lineNo);
-      } else {
-        if (node) {
-          if (node === cursor) cursor = node.nextElementSibling;
-          node.remove();
-          existing.delete(item.lineNo);
-        }
-        node = this._buildLogLineDom(item.text, search, cls, item.lineNo, item.count);
-        node._logText = item.text;
-        node._logSearch = search;
-      }
-      const badge = node.querySelector('.log-repeat-count');
-      if (badge) {
-        const range = `${item.lineNo}–${item.lineNo + item.count - 1}`;
-        const times = item.firstTime ? ` · ${item.firstTime}–${item.lastTime}` : '';
-        const boundary = (offset > 0 && item.lineNo === offset + 1)
-          || (offset + lines.length < this.logTotal && item.lineNo + item.count - 1 === offset + lines.length);
-        badge.textContent = boundary ? this.t('monitor.logRepeatPageCount').replace('{count}', item.count) : '×' + item.count;
-        badge.title = this.t('monitor.logRepeatPage') + `: ${item.count} (${range})${times}`;
-      }
-      if (active) activeNode = node;
-      // Leave unchanged nodes in place: append/update/remove only affected rows.
-      if (node !== cursor) container.insertBefore(node, cursor);
-      cursor = node.nextElementSibling;
+    if (!lines.length) {
+      const msg = (this.logLevel !== 'all' || this.logOnlyMatches)
+        ? this.t('monitor.logFilterEmpty')
+        : this._logEmptyMessage(false);
+      container.innerHTML = '<div class="log-empty dashboard-empty"><p>' + this.esc(msg) + '</p></div>';
+      this._refreshLogFloatVisibility();
+      return;
     }
-    existing.forEach(n => n.remove());
-    if (this._logScrollTarget != null && activeNode) {
-      container.scrollTop += activeNode.getBoundingClientRect().top - container.getBoundingClientRect().top
-        - (container.clientHeight - activeNode.offsetHeight) / 2;
-    } else if (this.logAutoScroll || this._logAtBottom) container.scrollTop = container.scrollHeight;
-    else if (!reuse) container.scrollTop = this._logRestoreScroll || 0;
+
+    const displayItems = this._buildDisplayItems(lines, offset, search, scrollTargetLine);
+    const matchSet = search ? new Set(this.logFullMatches) : null;
+    const expandedRepeats = this._logExpandedRepeats || (this._logExpandedRepeats = {});
+    const prevTop = container.scrollTop;
+
+    const inner = document.createElement('div');
+    inner.className = 'log-lines';
+
+    // Subtle non-intrusive loading hint only when an edge auto-fetch takes > 160ms
+    if (this.logEdgeLoadingDir === 'up' && offset > 0) {
+      const topHint = document.createElement('div');
+      topHint.className = 'log-edge-loading';
+      topHint.textContent = this.t('monitor.logLoadingEarlier');
+      inner.appendChild(topHint);
+    }
+
+    let activeNode = null;
+    let prevSeverity = 'normal';
+
+    const appendEntryNodes = (targetParent, entry, burstStartNo = null) => {
+      if (entry.count > 1 && expandedRepeats[entry.lineNo]) {
+        entry.items.forEach((sub, idx) => {
+          const sev = this._classifyDisplaySeverity(sub.text, prevSeverity, sub.record);
+          prevSeverity = sev;
+          const matched = !!(matchSet && matchSet.has(sub.lineNo - 1));
+          const isCurrentMatch = activeMatchLine != null && activeMatchLine === (sub.lineNo - 1);
+          const isTarget = scrollTargetLine != null && scrollTargetLine === (sub.lineNo - 1);
+          const node = this._buildLogLineDom(
+            sub.text, search, this._lineClass(sev, matched, isCurrentMatch, sub.lineNo),
+            sub.lineNo, idx === 0 ? -entry.count : 1, null, burstStartNo, sub.record,
+          );
+          if (isTarget) activeNode = node;
+          targetParent.appendChild(node);
+        });
+        return;
+      }
+
+      const sev = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
+      prevSeverity = sev;
+      let matched = false;
+      if (matchSet) {
+        for (const sub of entry.items) {
+          if (matchSet.has(sub.lineNo - 1)) { matched = true; break; }
+        }
+      }
+      const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
+      const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
+      const node = this._buildLogLineDom(
+        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo),
+        entry.lineNo, entry.count, entry, burstStartNo, entry.record,
+      );
+      if (isTarget) activeNode = node;
+      targetParent.appendChild(node);
+    };
+
+    const burstRenderCtx = { search, activeMatchLine, matchSet, scrollTargetLine, activeNode: null };
+
+    for (let idx = 0; idx < displayItems.length; idx++) {
+      const item = displayItems[idx];
+      if (item.type === 'burst') {
+        prevSeverity = 'normal';
+        const group = document.createElement('div');
+        group.className = 'log-burst-group' + (item.expanded ? ' is-expanded' : '');
+        group.dataset.burstStart = String(item.startLineNo);
+        group.appendChild(this._buildFoldRowDom(item, group, burstRenderCtx));
+        if (item.expanded) {
+          group.appendChild(this._buildBurstLinesBox(item, burstRenderCtx));
+          if (!activeNode && burstRenderCtx.activeNode) activeNode = burstRenderCtx.activeNode;
+        }
+        inner.appendChild(group);
+        continue;
+      }
+      appendEntryNodes(inner, item.entry, null);
+    }
+
+    const effTotal = this.logEffectiveTotal();
+    const remainingBelow = Math.max(0, effTotal - (offset + lines.length));
+    if (this.logEdgeLoadingDir === 'down' && remainingBelow > 0) {
+      const botHint = document.createElement('div');
+      botHint.className = 'log-edge-loading';
+      botHint.textContent = this.t('monitor.logLoadingLater');
+      inner.appendChild(botHint);
+    }
+
+    container.replaceChildren(inner);
+
+    const anchor = this._logPendingScrollAnchor;
+    this._logPendingScrollAnchor = null;
+
+    if (anchor) {
+      this._setLogScrollTop(container, c => this._restoreLogScrollAnchor(c, anchor));
+    } else if (this._logScrollTarget != null && activeNode) {
+      this._setLogScrollTop(container, c => {
+        c.scrollTop += activeNode.getBoundingClientRect().top - c.getBoundingClientRect().top
+          - (c.clientHeight - activeNode.offsetHeight) / 2;
+      });
+    } else if (this._logRestoreScroll != null) {
+      this._setLogScrollTop(container, this._logRestoreScroll);
+    } else if (this._logScrollToBottomOnce || (this.isLogLiveMode() && this.logAutoScroll) || (this._logAtBottom && !this.isLogLiveMode() && !reuse)) {
+      this._scrollLogsToBottomSafe();
+    } else {
+      this._setLogScrollTop(container, reuse ? prevTop : 0);
+    }
     this._logScrollTarget = null;
+    this._logScrollToBottomOnce = false;
     this._logRestoreScroll = null;
+    this._refreshLogFloatVisibility();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => this._maybeAutoFillLogViewport(container));
+    }
   },
 
-  _updateLogCount(contentEl) {
-    const countEl = contentEl.querySelector('[data-field="log-count"]');
-    if (countEl) countEl.textContent = this._logDisplayCount();
+  _lineClass(severity, matched, isCurrentMatch, lineNo) {
+    const cls = [];
+    if (severity === 'error') cls.push('log-line-error');
+    else if (severity === 'warn') cls.push('log-line-warn');
+    if (matched) cls.push('log-line-match');
+    if (isCurrentMatch) cls.push('log-line-current-match');
+    if (this._logJumpFlashLine === lineNo) cls.push('log-line-jump-flash');
+    if (this.logPinnedLine === lineNo && !isCurrentMatch && this._logJumpFlashLine !== lineNo) cls.push('log-line-pinned');
+    return cls.join(' ');
   },
-  _logDisplayCount() {
-    return this.logTotal || 0;
+
+  _appendBurstEntries(linesBox, burst, ctx, startIdx, endIdx) {
+    const entries = burst.entries || [];
+    const from = Math.max(0, startIdx || 0);
+    const to = Math.min(entries.length, endIdx == null ? entries.length : endIdx);
+    if (from >= to) return;
+    const search = ctx?.search || '';
+    const activeMatchLine = ctx?.activeMatchLine ?? null;
+    const scrollTargetLine = ctx?.scrollTargetLine ?? null;
+    const matchSet = ctx?.matchSet || null;
+    let prevSeverity = linesBox._lastSeverity || 'normal';
+    const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
+    const target = frag || linesBox;
+    for (let i = from; i < to; i++) {
+      const entry = entries[i];
+      const sev = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
+      prevSeverity = sev;
+      const matched = !!(matchSet && matchSet.has(entry.lineNo - 1));
+      const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
+      const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
+      const node = this._buildLogLineDom(
+        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo),
+        entry.lineNo, entry.count, entry, burst.startLineNo, entry.record,
+      );
+      if (isTarget && ctx) ctx.activeNode = node;
+      target.appendChild(node);
+    }
+    if (frag) linesBox.appendChild(frag);
+    linesBox._lastSeverity = prevSeverity;
+    linesBox._renderedCount = to;
   },
-  /** 日志空态文案：按场景区分（实时无训练 / 实时训练中等待输出 / 历史无日志 / 加载中） */
+
+  _buildBurstLinesBox(burst, ctx, maxInitial = Infinity) {
+    const linesBox = document.createElement('div');
+    linesBox.className = 'log-burst-lines';
+    linesBox._renderedCount = 0;
+    linesBox._lastSeverity = 'normal';
+    const entries = burst.entries || [];
+    this._appendBurstEntries(linesBox, burst, ctx, 0, Math.min(entries.length, maxInitial));
+    return linesBox;
+  },
+
+  _trimBurstLinesForCollapse(linesBox, keepCount) {
+    const children = linesBox?.children;
+    if (!children || linesBox._renderedCount !== children.length) return;
+    if (children.length <= keepCount) return;
+    while (linesBox.children.length > keepCount && linesBox.lastElementChild) {
+      linesBox.lastElementChild.remove();
+    }
+    linesBox._renderedCount = linesBox.children.length;
+    linesBox._lastSeverity = 'normal';
+  },
+
+  _toggleBurstGroup(group, burst, expand, ctx) {
+    const map = this._logExpandedBursts || (this._logExpandedBursts = {});
+    map[burst.startLineNo] = expand;
+    burst.expanded = expand;
+
+    const container = typeof document !== 'undefined' ? document.getElementById('monitorDashboardLogs') : null;
+    if (!group || !group.isConnected) {
+      this._preserveLogScroll();
+      this._forceLogRebuild = true;
+      this.renderDashboard();
+      return;
+    }
+
+    // Measure live height before cancelling any in-flight animation for seamless retargeting.
+    let existingBox = group.querySelector('.log-burst-lines');
+    const interruptedH = (group._burstAnim && existingBox) ? existingBox.getBoundingClientRect().height : null;
+    if (group._burstAnim) {
+      const prev = group._burstAnim;
+      group._burstAnim = null;
+      prev.anim?.cancel();
+      if (prev.linesBox) {
+        prev.linesBox.style.overflow = '';
+        prev.linesBox.style.height = '';
+        prev.linesBox.style.contain = '';
+      }
+    }
+
+    const btn = group.querySelector('.log-fold-row');
+    const hint = btn?.querySelector('.log-fold-hint');
+    if (btn) {
+      btn.classList.toggle('is-expanded', expand);
+      btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
+    }
+    group.classList.toggle('is-expanded', expand);
+    if (hint) hint.textContent = expand ? this.t('monitor.logCollapse') : this.t('monitor.logExpand');
+
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const canAnimate = !reduced && typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
+    const entries = burst.entries || [];
+    const viewH = container ? (container.clientHeight || 480) : 480;
+    const visibleCap = Math.max(24, Math.ceil(viewH / 18) + 6);
+
+    if (expand) {
+      if (this.isLogLiveMode() && this.logAutoScroll && !burst.activeTail) {
+        this._pauseLogFollow();
+      }
+      // Build only the visible viewport slice before animating so 150-1000 row bursts stay 60fps;
+      // remaining off-screen rows append silently below the fold once the curtain opens.
+      const linesBox = existingBox || this._buildBurstLinesBox(burst, ctx, canAnimate && container ? visibleCap : Infinity);
+      if (!existingBox) group.appendChild(linesBox);
+      if ((linesBox._renderedCount ?? entries.length) < Math.min(entries.length, canAnimate && container ? visibleCap : entries.length)) {
+        this._appendBurstEntries(linesBox, burst, ctx, linesBox._renderedCount || 0, canAnimate && container ? visibleCap : entries.length);
+      }
+
+      if (canAnimate && container) {
+        const fullH = linesBox.scrollHeight;
+        const capH = Math.max(24, Math.min(fullH, viewH));
+        const fromH = interruptedH != null ? Math.min(interruptedH, capH) : 0;
+        const fromOpacity = interruptedH != null && capH > 0 ? Math.min(1, fromH / capH) : 0;
+        linesBox.style.contain = 'layout style paint';
+        linesBox.style.overflow = 'hidden';
+        const anim = linesBox.animate(
+          [
+            { height: `${fromH}px`, paddingTop: fromH > 0 ? '2px' : '0px', paddingBottom: fromH > 0 ? '2px' : '0px', opacity: fromOpacity },
+            { height: `${capH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: 1 },
+          ],
+          { duration: 180, easing: 'cubic-bezier(.1, .78, .21, 1)' },
+        );
+        const token = { anim, linesBox };
+        group._burstAnim = token;
+        anim.finished.catch(() => {}).finally(() => {
+          if (group._burstAnim !== token) return;
+          group._burstAnim = null;
+          linesBox.style.overflow = '';
+          linesBox.style.height = '';
+          linesBox.style.contain = '';
+          if ((linesBox._renderedCount ?? entries.length) < entries.length) {
+            this._appendBurstEntries(linesBox, burst, ctx, linesBox._renderedCount || 0, entries.length);
+          }
+          this._updateLogScrollFlags(container);
+          this._refreshLogFloatVisibility();
+        });
+      } else {
+        if ((linesBox._renderedCount ?? entries.length) < entries.length) {
+          this._appendBurstEntries(linesBox, burst, ctx, linesBox._renderedCount || 0, entries.length);
+        }
+      }
+      if (container) {
+        this._updateLogScrollFlags(container);
+        this._refreshLogFloatVisibility();
+      }
+      return;
+    }
+
+    // Collapse path: anchor cleanly if header was stuck at top, trim off-screen rows, then glide closed.
+    if (!existingBox) {
+      if (container) {
+        this._updateLogScrollFlags(container);
+        this._refreshLogFloatVisibility();
+      }
+      return;
+    }
+
+    const groupTop = group.offsetTop;
+    const groupHeight = group.offsetHeight;
+    const wasSticky = !!(container && container.scrollTop > groupTop);
+    const fullH = existingBox.scrollHeight;
+    let startH = interruptedH != null ? interruptedH : Math.min(fullH, viewH);
+    if (wasSticky && interruptedH == null && container && btn) {
+      // Keep below-burst content gliding smoothly up from its current visible position.
+      const remainingVisible = (groupTop + groupHeight) - container.scrollTop - btn.offsetHeight;
+      startH = Math.max(32, Math.min(fullH, viewH, remainingVisible));
+    }
+
+    const anchorStickyTop = () => {
+      if (!wasSticky || !container) return;
+      this._setLogScrollTop(container, groupTop);
+      if (this.isLogLiveMode() && this.logAutoScroll
+        && (container.scrollHeight - container.scrollTop - container.clientHeight) >= 24) {
+        this._pauseLogFollow();
+      }
+    };
+
+    if (canAnimate && startH > 0) {
+      const keepCount = Math.max(24, Math.ceil(startH / 18) + 6);
+      this._trimBurstLinesForCollapse(existingBox, keepCount);
+      existingBox.style.contain = 'layout style paint';
+      existingBox.style.overflow = 'hidden';
+      existingBox.style.height = `${startH}px`;
+      anchorStickyTop();
+      const fromOpacity = interruptedH != null ? Math.max(0.25, Math.min(1, startH / Math.max(24, Math.min(fullH, viewH)))) : 1;
+      const anim = existingBox.animate(
+        [
+          { height: `${startH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: fromOpacity },
+          { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
+        ],
+        { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      );
+      const token = { anim, linesBox: existingBox };
+      group._burstAnim = token;
+      anim.finished.catch(() => {}).finally(() => {
+        if (group._burstAnim !== token) return;
+        group._burstAnim = null;
+        anim.cancel();
+        existingBox.remove();
+        if (container) {
+          this._updateLogScrollFlags(container);
+          this._refreshLogFloatVisibility();
+        }
+      });
+    } else {
+      anchorStickyTop();
+      existingBox.remove();
+      if (container) {
+        this._updateLogScrollFlags(container);
+        this._refreshLogFloatVisibility();
+      }
+    }
+  },
+
+  _collapseBurstInPlace(burstStartNo) {
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById('monitorDashboardLogs');
+      const group = container?.querySelector(`.log-burst-group[data-burst-start="${burstStartNo}"]`);
+      const btn = group?.querySelector('.log-fold-row');
+      if (group && btn && btn._burstRef) {
+        this._toggleBurstGroup(group, btn._burstRef, false, btn._burstCtx);
+        return;
+      }
+    }
+    const map = this._logExpandedBursts || (this._logExpandedBursts = {});
+    map[burstStartNo] = false;
+    this._preserveLogScroll();
+    this._forceLogRebuild = true;
+    this.renderDashboard();
+  },
+
+  _createFoldChevronEl() {
+    if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'log-fold-chevron');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2.1');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'm9 5 7 7-7 7');
+      svg.appendChild(path);
+      return svg;
+    }
+    const span = document.createElement('span');
+    span.className = 'log-fold-chevron';
+    return span;
+  },
+
+  _buildFoldRowDom(burst, group = null, ctx = null) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'log-fold-row' + (burst.expanded ? ' is-expanded' : '');
+    btn.setAttribute('aria-expanded', burst.expanded ? 'true' : 'false');
+    btn.dataset.burstStart = String(burst.startLineNo);
+    btn.dataset.burstEnd = String(burst.endLineNo);
+    btn._burstRef = burst;
+    btn._burstCtx = ctx;
+    const rangeHint = this.t('monitor.logFoldRangeHint')
+      .replace('{from}', String(burst.startLineNo))
+      .replace('{to}', String(burst.endLineNo));
+    btn.title = rangeHint;
+
+    const gutter = document.createElement('span');
+    gutter.className = 'log-gutter';
+    gutter.textContent = String(burst.startLineNo);
+
+    const body = document.createElement('span');
+    body.className = 'log-fold-body';
+
+    const caret = this._createFoldChevronEl();
+
+    const title = document.createElement('span');
+    title.className = 'log-fold-title';
+    if (burst.kind === 'sampling') {
+      title.textContent = burst.activeTail ? this.t('monitor.logFoldSamplingActive') : this.t('monitor.logFoldSampling');
+    } else {
+      title.textContent = burst.activeTail ? this.t('monitor.logFoldStepsActive') : this.t('monitor.logFoldSteps');
+    }
+
+    const range = document.createElement('span');
+    range.className = 'log-fold-stat log-fold-stat-strong';
+    range.textContent = `${burst.fromVal}–${burst.toVal}/${burst.totalVal}`;
+
+    const countEl = document.createElement('span');
+    countEl.className = 'log-fold-stat';
+    countEl.textContent = this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount));
+
+    body.append(caret, title, range, countEl);
+
+    if (burst.speed) {
+      const spd = document.createElement('span');
+      spd.className = 'log-fold-stat';
+      spd.textContent = burst.speed;
+      body.appendChild(spd);
+    }
+    if (burst.loss) {
+      const loss = document.createElement('span');
+      loss.className = 'log-fold-stat';
+      loss.textContent = 'avr_loss ' + burst.loss;
+      body.appendChild(loss);
+    } else if (burst.elapsed) {
+      const elp = document.createElement('span');
+      elp.className = 'log-fold-stat';
+      elp.textContent = burst.elapsed;
+      body.appendChild(elp);
+    }
+
+    const hint = document.createElement('span');
+    hint.className = 'log-fold-hint';
+    hint.textContent = burst.expanded ? this.t('monitor.logCollapse') : this.t('monitor.logExpand');
+    body.appendChild(hint);
+
+    btn.append(gutter, body);
+    btn.addEventListener('click', () => {
+      const hostGroup = group || btn.closest?.('.log-burst-group') || null;
+      this._toggleBurstGroup(hostGroup, burst, !burst.expanded, ctx);
+    });
+    return btn;
+  },
+
+  _buildLogLineDom(line, search, extraClass, lineNo, count = 1, entry = null, burstStartNo = null, parsedRecord = undefined) {
+    const div = document.createElement('div');
+    div.className = 'log-line' + (extraClass ? ' ' + extraClass : '');
+    if (lineNo != null) div.dataset.lineNo = String(lineNo);
+
+    const gutter = document.createElement('span');
+    gutter.className = 'log-gutter';
+    gutter.textContent = lineNo != null ? String(lineNo) : '';
+    if (burstStartNo != null) {
+      gutter.title = this.t('monitor.logFoldGuideHint');
+      gutter.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._collapseBurstInPlace(burstStartNo);
+      });
+    } else if (lineNo != null) {
+      gutter.title = this.t('monitor.logPinLineHint').replace('{n}', String(lineNo));
+      gutter.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.logPinnedLine = this.logPinnedLine === lineNo ? null : lineNo;
+        this._preserveLogScroll();
+        this._forceLogRebuild = true;
+        this.renderDashboard();
+      });
+    }
+    div.appendChild(gutter);
+
+    const span = document.createElement('span');
+    span.className = 'log-line-text';
+    const record = parsedRecord !== undefined ? parsedRecord : (entry && 'record' in entry ? entry.record : this._parseLogRecord(line));
+    if (record) {
+      span.className += record.source ? ' log-line-text-split' : '';
+      const main = document.createElement('span');
+      main.className = 'log-line-main';
+      this._renderStructuredRecord(main, record, search);
+      span.appendChild(main);
+      if (record.source) {
+        const src = document.createElement('span');
+        src.className = 'log-line-source';
+        // Crisp muted gray source location; still marks search hits if user searches filename.
+        src.textContent = record.source;
+        if (search) this._overlaySearchMarks(src, search);
+        span.appendChild(src);
+      }
+      if (count > 1 || count < 0) {
+        const repBtn = document.createElement('button');
+        repBtn.type = 'button';
+        repBtn.className = 'log-repeat-count';
+        if (count < 0) {
+          repBtn.textContent = this.t('monitor.logCollapse');
+        } else {
+          repBtn.textContent = '×' + count + ' ' + this.t('monitor.logExpand');
+          if (entry) {
+            const range = `${entry.lineNo}–${entry.endLineNo}`;
+            const times = entry.firstTime ? ` ${entry.firstTime}–${entry.lastTime}` : '';
+            repBtn.title = `${this.t('monitor.logRepeatPage')}: ${count} (${range})${times}`;
+          }
+        }
+        repBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const map = this._logExpandedRepeats || (this._logExpandedRepeats = {});
+          if (map[lineNo]) delete map[lineNo];
+          else map[lineNo] = true;
+          this._preserveLogScroll();
+          this._forceLogRebuild = true;
+          this.renderDashboard();
+        });
+        main.appendChild(repBtn);
+      }
+    } else {
+      const cleanLine = String(line).trimEnd();
+      this._highlightLogLine(span, cleanLine, search);
+    }
+    div.appendChild(span);
+    return div;
+  },
+
+  _renderStructuredRecord(rootEl, record, search) {
+    const frag = document.createDocumentFragment();
+    if (record.timestamp) {
+      const ts = document.createElement('span');
+      ts.className = 'log-ts';
+      ts.textContent = record.timestamp;
+      frag.appendChild(ts);
+      frag.appendChild(document.createTextNode(' '));
+    }
+    const lv = record.level.toUpperCase();
+    const lvlSpan = document.createElement('span');
+    let lvlCls = 'log-lvl log-lvl-INFO';
+    if (/^(ERROR|CRITICAL|FATAL)$/.test(lv)) lvlCls = 'log-lvl log-lvl-ERROR';
+    else if (/^(WARNING|WARN)$/.test(lv)) lvlCls = 'log-lvl log-lvl-WARN';
+    else if (lv === 'DEBUG') lvlCls = 'log-lvl log-lvl-DEBUG';
+    lvlSpan.className = lvlCls;
+    lvlSpan.textContent = record.level.padEnd(8, ' ');
+    frag.appendChild(lvlSpan);
+    frag.appendChild(document.createTextNode(' '));
+
+    const bodyFrag = this._tokenizeBodyFragment(record.message);
+    frag.appendChild(bodyFrag);
+    if (search) this._overlaySearchMarks(frag, search);
+    rootEl.appendChild(frag);
+  },
+
   _logEmptyMessage(isLoading) {
     if (isLoading) return this.t('monitor.loading');
-    if (this.selectedRunDir) {
-      return this.t('monitor.noLogsHistoryHint');
-    }
+    if (this.selectedRunDir) return this.t('monitor.noLogsHistoryHint');
     const state = (this.monitorData && this.monitorData.state) || 'IDLE';
-    if (state === 'RUNNING') {
-      return this.t('monitor.noLogsRunningHint');
-    }
+    if (state === 'RUNNING' || state === 'CREATED') return this.t('monitor.noLogsRunningHint');
     return this.t('monitor.noLogsIdleHint');
   },
-  // 完整日志工具栏文本（reactive：x-text 调用）
-  logFullRangeText() {
-    const total = this.logTotal || 0;
-    if (!total) return '0 / 0';
-    const off = this.logFullOffset || 0;
-    const end = Math.min(off + (this.logFullLines ? this.logFullLines.length : 0), total);
-    return (off + 1) + '–' + end + ' / ' + total;
-  },
+
   logFullMatchText() {
     const n = this.logFullMatches ? this.logFullMatches.length : 0;
     return (this.logFullMatchIdx >= 0 ? (this.logFullMatchIdx + 1) : 0) + '/' + n + (this.logFullMatchesTruncated ? '+' : '');
   },
 
-  _bindLogScroll(contentEl) {
-    const container = contentEl.querySelector('#monitorDashboardLogs');
+  _updateLogScrollFlags(container) {
     if (!container) return;
-    container.onscroll = () => {
-      const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 30;
-      // Search navigation can scroll to the bottom programmatically; it must
-      // remain paused until the user explicitly follows the live tail again.
-      this._logAtBottom = atBottom && (!this.logFullQuery || this.logAutoScroll);
-      if (this.logAutoScroll && !atBottom) this.logAutoScroll = false;
-      else if (!this.logAutoScroll && this._logAtBottom) this.logAutoScroll = true;
-    };
+    this.logAtTop = container.scrollTop <= 4;
+    this.logAtBottom = (container.scrollHeight - container.scrollTop - container.clientHeight) < 24;
+  },
+
+  _setLogScrollTop(container, targetOrFn) {
+    if (!container) return;
+    this._logProgrammaticScroll = true;
+    if (typeof targetOrFn === 'function') targetOrFn(container);
+    else container.scrollTop = targetOrFn;
+    this._updateLogScrollFlags(container);
+    this._logLastScrollTop = container.scrollTop;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { this._logProgrammaticScroll = false; });
+    } else {
+      this._logProgrammaticScroll = false;
+    }
+  },
+
+  _scrollLogsToBottomSafe() {
+    const container = document.getElementById('monitorDashboardLogs');
+    if (!container) return;
+    this._setLogScrollTop(container, container.scrollHeight);
+    this._refreshLogFloatVisibility();
   },
 
   _scrollLogsToTop() {
-    const container = document.querySelector('#monitorDashboardLogs');
-    if (container) { container.scrollTop = 0; this._logAtBottom = false; this.logAutoScroll = false; }
+    const container = document.getElementById('monitorDashboardLogs');
+    if (!container) return;
+    this._logAtBottom = false;
+    this.logAutoScroll = false;
+    this._setLogScrollTop(container, 0);
+    this._refreshLogFloatVisibility();
+  },
+
+  _bindLogScroll(contentEl) {
+    const container = contentEl.querySelector('#monitorDashboardLogs');
+    if (!container) return;
+    container.onclick = () => {
+      if (this._logJumpFlashLine != null) this._clearLogJumpFlash();
+    };
+    container.onscroll = () => {
+      if (this._logProgrammaticScroll) return;
+      const st = container.scrollTop;
+      const bottomDist = container.scrollHeight - st - container.clientHeight;
+      const atTop = st <= 4;
+      const atBottom = bottomDist < 24;
+      if (Math.abs(st - (this._logLastScrollTop || 0)) > 2) {
+        this._logScrollDir = st > (this._logLastScrollTop || 0) ? 'down' : 'up';
+        this._logLastScrollTop = st;
+      }
+      this.logAtTop = atTop;
+      this.logAtBottom = atBottom;
+
+      const onTail = this.isOnLogTailWindow();
+      const hasSearchLock = !!String(this.logFullQuery || '').trim() || this._logScrollTarget != null;
+      this._logAtBottom = atBottom && onTail && (!hasSearchLock || this.logAutoScroll);
+
+      if (this.isLogLiveMode()) {
+        if (this.logAutoScroll && (!atBottom || !onTail)) {
+          this._pauseLogFollow();
+        } else if (!this.logAutoScroll && atBottom && onTail && !hasSearchLock) {
+          this.logAutoScroll = true;
+          this.logUnreadCount = 0;
+          this._logPausedAtTotal = this.logTotal || 0;
+          if (this._logFullNeedsResync) {
+            this._logFullNeedsResync = false;
+            this.fetchLogSlice({ tail: true, silent: true });
+          }
+        }
+      }
+
+      this._wakeLogFloat();
+
+      // Seamless bidirectional edge auto-loading (zero click-to-load banners).
+      if (!this._logEdgeLoading && !this.logFullLoading) {
+        if (st < 220 && this.logFullOffset > 0) {
+          void this._loadAdjacentLogChunk('up');
+        } else if (bottomDist < 220 && !onTail) {
+          void this._loadAdjacentLogChunk('down');
+        }
+      }
+    };
   },
 
   // ═══════════════════════════════════════════════════════════
-  //  VSCode-style log tokenizer — single regex, one pass per line
-  //  Groups: 1=str 2=url 3=domain 4=hex 5=ts 6=lvl 7=path 8=mod 9=exc
-  //         10=const 11=num 12=unit 13=kw 14=empty 15=stack
+  //  VSCode-2026 Fixed Syntax Tokenizer (Preserves color under search!)
+  //  Groups: 1=str 2=url 3=domain 4=hex 5=ts 6=path 7=mod 8=exc
+  //          9=const 10=num 11=unit 12=kw 13=empty 14=stack
   // ═══════════════════════════════════════════════════════════
-  _LOG_TOKEN_RE: (() => {
-    // ts 用非捕获括号：(外层 wrapper 已是捕获组 g5，若 ts 再用捕获括号会吞掉 g6，
-    // 把 lvl 挤到 g7 → 级别被误染为 log-path 绿色、g===6 重映射失效。)
-    const ts   = '(?:\\d{4}[-/]\\d{2}[-/]\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?|\\b\\d{2}[/-]\\d{2}[/-]\\d{4}\\b|\\b\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?\\b)';
-    const lvl  = '(?:ALERT|CRITICAL|EMERGENCY|FATAL|ERROR|FAILURE|FAIL|Fatal|HINT|INFORMATION|NOTICE|Info|WARNING|Warn|DEBUG|Debug|TRACE|Trace|INFO|WARN)\\b';
-    // Fix5：dir 段允许点（后接分隔符，无歧义）；文件名 stem 拆为「无点段+.」序列，
-    //   消除与 \\.(ext) 边界的互相回溯；重复次数有界，杜绝病态 O(n²)。
-    const path = '(?:[\\w.@()-]+[\\/\\\\]){0,10}(?:[\\w@()-]+\\.){0,12}[\\w@()-]+\\.(?:py|toml|json|yaml|yml|txt|log|safetensors|pt|pth|ckpt|bin|csv|tsv|pb|h5|onnx|java|kt|js|ts|jsx|tsx|go|rs|cpp|c|h|hpp|cs|rb|php|swift)(?::\\d+)?';
-    const mod  = '\\b[a-zA-Z_]\\w*(?:\\.\\w+){1,20}\\b';
+  _LOG_BODY_TOKEN_RE: (() => {
+    const ts   = '(?:\\d{4}[-/]\\d{2}[-/]\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?|\\b\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?\\b)';
+    const path = '(?:[A-Za-z]:\\\\|\\/)?(?:[\\w.\\u4e00-\\u9fff@()-]+[\\/\\\\]){0,12}(?:[\\w@()-]+\\.){1,8}(?:py|toml|json|yaml|yml|txt|log|safetensors|pt|pth|ckpt|bin|png|jpg|webp|csv|tsv|pb|h5|onnx|js|ts|exe)(?::\\d+)?';
+    const mod  = '\\b[a-zA-Z_]\\w*(?:\\.[a-zA-Z_]\\w+){1,10}\\b';
     const exc  = '\\b[A-Z]\\w*(?:Error|Exception|Warning|Fault)\\b';
-    const cnst = '\\b(?:true|false|null|undefined|none|NaN|Inf(?:inity)?|N\\/A)\\b';
-    const num  = '(?<![\\w.])(?:[+-]?\\d+\\.?\\d*(?:[eE][+-]?\\d+)?)';
+    const cnst = '\\b(?:True|False|None|true|false|null|undefined|NaN|Inf(?:inity)?|N\\/A)\\b';
+    const num  = '(?<![\\w.])(?:[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)';
     const unit = '(?<=\\d)(?:it\\/s|s\\/it|[sm]s|us|ns|GiB|MiB|KiB|GB|MB|KB|TB|B|%)';
-    const kw   = '\\b(?:Traceback|raise|assert|failed|failure|abort|killed|OOM|CUDA out of memory|memory)\\b';
+    // Narrow real failure keywords — never match plain "memory" inside "memory_efficient_attention".
+    const kw   = '\\b(?:Traceback|CUDA out of memory|OOM)\\b';
     return new RegExp(
-      '(`[^`]*`|"[^"]*"|\'(?:\\\\.|[^\'\\\\])*\')' +  // group 1: quoted strings
-      '|(https?:\\/\\/[^\\s,;)\\]}>]+)' +               // group 2: URLs
-      // Fix5：domain 段有界重复 + TLD 后置 (?![\\w]) 边界，固化匹配
-      '|(\\b(?:[\\w-]+\\.){1,10}(?:com|org|net|io|dev|co|ai|app|gg|xyz|me|info|biz|tv|cc)(?![\\w])(?:\\/[^\\s,;)\\]}>]*)?)' + // group 3: domains
-      '|(\\b[0-9a-f]{40}\\b|\\b[0-9a-f]{10}\\b|\\b[0-9a-f]{7}\\b|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b|\\b0x[0-9a-f]+\\b)' + // group 4: hex
-      '|(' + ts + ')' +                                  // group 5: timestamp
-      '|(' + lvl + ')' +                                 // group 6: log level
-      '|(' + path + ')' +                                // group 7: file path
-      '|(' + mod + ')' +                                 // group 8: module path
-      '|(' + exc + ')' +                                 // group 9: exception
-      '|(' + cnst + ')' +                                // group 10: constant
-      '|(' + num + ')' +                                 // group 11: number
-      '|(' + unit + ')' +                                // group 12: unit
-      '|(' + kw + ')' +                                  // group 13: keyword
-      '|(\\{\\s*\\}|\\[\\s*\\])' +                       // group 14: empty object/array
-      '|(^\\s*at\\s+)',                                  // group 15: stack trace
-      'gi'
+      '(`[^`]*`|"[^"]*"|\'(?:\\\\.|[^\'\\\\])*\')' +
+      '|(https?:\\/\\/[^\\s,;)\\]}>]+)' +
+      '|(\\b(?:[\\w-]+\\.){1,8}(?:com|org|net|io|dev|co|ai|app)(?![\\w])(?:\\/[^\\s,;)\\]}>]*)?)' +
+      '|(\\b[0-9a-f]{40}\\b|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\b0x[0-9a-fA-F]+\\b)' +
+      '|(' + ts + ')' +
+      '|(' + path + ')' +
+      '|(' + mod + ')' +
+      '|(' + exc + ')' +
+      '|(' + cnst + ')' +
+      '|(' + num + ')' +
+      '|(' + unit + ')' +
+      '|(' + kw + ')' +
+      '|(\\{\\s*\\}|\\[\\s*\\])' +
+      '|(^\\s*at\\s+)',
+      'g'
     );
   })(),
 
-  _LOG_TOKEN_CLASSES: [
-    null,           // 0: (unused)
-    'log-str',      // 1: quoted string
-    'log-url',      // 2: URL
-    'log-url',      // 3: domain
-    'log-hex',      // 4: hex/UUID/MAC
-    'log-ts',       // 5: timestamp
-    'log-lvl-fix',  // 6: log level (class set below from match)
-    'log-path',     // 7: file path
-    'log-module',   // 8: module path
-    'log-exc',      // 9: exception
-    'log-const',    // 10: constant
-    'log-num',      // 11: number
-    'log-unit',     // 12: unit
-    'log-kw',       // 13: keyword
-    'log-punct',    // 14: empty obj/arr
-    'log-exc',      // 15: stack trace "at "
+  _LOG_BODY_TOKEN_CLASSES: [
+    null, 'log-str', 'log-url', 'log-url', 'log-hex', 'log-ts',
+    'log-path', 'log-module', 'log-exc', 'log-const', 'log-num',
+    'log-unit', 'log-kw', 'log-punct', 'log-exc',
   ],
 
-  _highlightLogLine(rootEl, lineText, search) {
-    // Highlight the full source first; matches can cross syntax-token boundaries.
-    if (search) { this._appendHighlighted(rootEl, lineText, search, search.toLowerCase()); return; }
-    const classes = this._LOG_TOKEN_CLASSES;
-    const re = this._LOG_TOKEN_RE;
+  _tokenizeBodyFragment(text) {
+    const frag = document.createDocumentFragment();
+    const re = this._LOG_BODY_TOKEN_RE;
+    const classes = this._LOG_BODY_TOKEN_CLASSES;
     re.lastIndex = 0;
     let lastIdx = 0;
     let m;
-    const frag = document.createDocumentFragment();
-    while ((m = re.exec(lineText)) !== null) {
-      if (m.index > lastIdx) frag.appendChild(document.createTextNode(lineText.slice(lastIdx, m.index)));
-      // Find which group matched
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
       let cls = '';
-      for (let g = 1; g < m.length; g++) {
-        if (m[g] !== undefined) {
-          cls = classes[g];
-          if (g === 6) { // log level — map to specific VSCode class
-            const lv = m[g].toUpperCase();
-            if (/^(ERROR|CRITICAL|FATAL|ALERT|EMERGENCY|FAILURE|FAIL)$/.test(lv)) cls = 'log-lvl log-lvl-ERROR';
-            else if (/^(WARNING|WARN)$/.test(lv)) cls = 'log-lvl log-lvl-WARN';
-            else if (/^(INFO|INFORMATION|NOTICE|HINT)$/.test(lv)) cls = 'log-lvl log-lvl-INFO';
-            else if (/^(DEBUG|TRACE)$/.test(lv)) cls = 'log-lvl log-lvl-DEBUG';
-          }
-          break;
-        }
+      for (let g = 1; g < classes.length; g++) {
+        if (m[g] !== undefined) { cls = classes[g]; break; }
       }
       if (cls) {
         const span = document.createElement('span');
         span.className = cls;
-        span.appendChild(document.createTextNode(m[0]));
+        span.textContent = m[0];
         frag.appendChild(span);
       } else {
         frag.appendChild(document.createTextNode(m[0]));
       }
       lastIdx = re.lastIndex;
     }
-    if (lastIdx < lineText.length) frag.appendChild(document.createTextNode(lineText.slice(lastIdx)));
+    if (lastIdx < text.length) frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+    return frag;
+  },
+
+  _highlightLogLine(rootEl, lineText, search) {
+    const frag = document.createDocumentFragment();
+    const barM = String(lineText).match(/^(\s*(?:steps|Sampling|read caption|caching latents)?[^|]*?)(\d{1,3}%)\|([#-]+)\|(.*)$/i);
+    if (barM) {
+      if (barM[1]) frag.appendChild(document.createTextNode(barM[1]));
+      const pct = document.createElement('span');
+      pct.className = 'log-num';
+      pct.textContent = barM[2];
+      frag.appendChild(pct);
+      frag.appendChild(document.createTextNode('|'));
+      const filled = barM[3].replace(/-+$/, '');
+      const rem = barM[3].slice(filled.length);
+      if (filled) {
+        const done = document.createElement('span');
+        done.className = 'log-bar-done';
+        done.textContent = filled;
+        frag.appendChild(done);
+      }
+      if (rem) {
+        const rest = document.createElement('span');
+        rest.className = 'log-bar-rem';
+        rest.textContent = rem;
+        frag.appendChild(rest);
+      }
+      frag.appendChild(document.createTextNode('|'));
+      frag.appendChild(this._tokenizeBodyFragment(barM[4]));
+    } else {
+      frag.appendChild(this._tokenizeBodyFragment(String(lineText)));
+    }
+    if (search) this._overlaySearchMarks(frag, search);
     rootEl.appendChild(frag);
   },
 
-  // 把 text 追加到 parent，其中命中 search 的片段包 <mark>（一次线性扫描）
-  _appendHighlighted(parent, text, search, lower) {
-    if (!lower) { parent.appendChild(document.createTextNode(text)); return; }
-    const lowerText = text.toLowerCase();
-    let from = 0, idx = lowerText.indexOf(lower, from);
-    if (idx === -1) { parent.appendChild(document.createTextNode(text)); return; }
-    while (idx !== -1) {
-      if (idx > from) parent.appendChild(document.createTextNode(text.slice(from, idx)));
-      const mark = document.createElement('mark');
-      mark.textContent = text.slice(idx, idx + search.length);
-      parent.appendChild(mark);
-      from = idx + search.length;
-      idx = lowerText.indexOf(lower, from);
+  // Overlay <mark> onto syntax-highlighted DOM (including across token boundaries) without losing token colors.
+  _overlaySearchMarks(rootNode, search) {
+    const lower = String(search || '').toLowerCase();
+    if (!lower) return;
+    const textNodes = [];
+    let fullText = '';
+    const collect = (node) => {
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 3) {
+          const val = child.nodeValue || '';
+          const start = fullText.length;
+          fullText += val;
+          textNodes.push({ node: child, start, end: fullText.length, val });
+        } else if (child.nodeType === 1) {
+          collect(child);
+        }
+      }
+    };
+    collect(rootNode);
+    if (!fullText) return;
+    const lowerFull = fullText.toLowerCase();
+    const ranges = [];
+    let pos = lowerFull.indexOf(lower);
+    while (pos !== -1) {
+      ranges.push([pos, pos + lower.length]);
+      pos = lowerFull.indexOf(lower, pos + lower.length);
     }
-    if (from < text.length) parent.appendChild(document.createTextNode(text.slice(from)));
+    if (!ranges.length) return;
+
+    let rIdx = 0;
+    for (const entry of textNodes) {
+      while (rIdx < ranges.length && ranges[rIdx][1] <= entry.start) rIdx++;
+      if (rIdx >= ranges.length) break;
+      if (ranges[rIdx][0] >= entry.end) continue;
+
+      const rep = document.createDocumentFragment();
+      let cursor = 0;
+      let k = rIdx;
+      while (k < ranges.length && ranges[k][0] < entry.end) {
+        const segStart = Math.max(0, ranges[k][0] - entry.start);
+        const segEnd = Math.min(entry.val.length, ranges[k][1] - entry.start);
+        if (segStart > cursor) rep.appendChild(document.createTextNode(entry.val.slice(cursor, segStart)));
+        if (segEnd > segStart) {
+          const mark = document.createElement('mark');
+          mark.textContent = entry.val.slice(segStart, segEnd);
+          rep.appendChild(mark);
+        }
+        cursor = segEnd;
+        if (ranges[k][1] <= entry.end) k++;
+        else break;
+      }
+      if (cursor < entry.val.length) rep.appendChild(document.createTextNode(entry.val.slice(cursor)));
+      entry.node.parentNode.replaceChild(rep, entry.node);
+    }
   },
 
   downloadLogs() {
@@ -656,6 +2199,4 @@ window.monitorLogRenderMixin = {
       },
     });
   },
-
-
 };

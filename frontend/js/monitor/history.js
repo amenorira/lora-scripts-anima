@@ -215,7 +215,7 @@ window.monitorHistoryMixin = {
         if (!this._applyPreviewSnapshot(j.data.previews, previewSnapshotSeq)) {
           this.runDetailData.previews = this.previews;
         }
-        this._applyMonitorLogSnapshot(j.data.log_lines, j.data.log_total);
+        this._applyMonitorLogSnapshot(j.data.log_lines, j.data.log_total, false, j.data);
         this._forceLogRebuild = true;
         // 默认完整日志：末页 + 跟随（历史停在末尾；工具栏可翻页浏览全部）
         this.logFullLoading = false;

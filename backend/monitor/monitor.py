@@ -30,7 +30,7 @@ from backend.monitor.training import (
 )
 from backend.training.preview.prompt_file import count_scheduled_prompts
 from backend.monitor.artifacts import newest_previews, read_output_summary
-from backend.monitor.log_files import LiveRunLog, find_train_log_path, read_log_slice
+from backend.monitor.log_files import LiveRunLog, extract_log_meta, find_train_log_path, read_log_slice
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
 from backend.tasks import tm
 
@@ -527,6 +527,7 @@ class TaskMonitor:
                         "offset": log_delta["offset"] + len(new_lines) - len(log_lines),
                         "reset": log_delta["reset"],
                         "truncated": log_truncated or log_delta["truncated"],
+                        **extract_log_meta(log_delta),
                     }
                 })
 
@@ -619,7 +620,14 @@ class TaskMonitor:
             live.cursor = {"stamp": stamp, "generation": page["generation"], "total": total, "tail": lines[-2:]}
             if not delta and not reset and (not previous or total == previous["total"]):
                 return None
-            return {"lines": delta, "offset": offset, "total": total, "reset": reset, "truncated": truncated}
+            return {
+                "lines": delta,
+                "offset": offset,
+                "total": total,
+                "reset": reset,
+                "truncated": truncated,
+                **extract_log_meta(page),
+            }
         except OSError:
             return None
 

@@ -141,8 +141,8 @@
   --log-num: #098658;
   --log-const: #0451a5;
   --log-kw: #0451a5;
-  --log-exc: #267f99;
-  --log-path: #267f99;
+  --log-exc: #be1d2d;
+  --log-path: #19755a;
   --log-module: #0451a5;
   --log-unit: #6a737d;
   --log-punct: #767f8c;
@@ -151,6 +151,12 @@
   --log-repeat-fg: #075985;
   --log-repeat-bg: #e0f2fe;
   --log-repeat-border: #7db5d2;
+  --log-warn-bg: rgba(217, 119, 6, 0.055);
+  --log-error-bg: rgba(220, 38, 38, 0.065);
+  --log-fold-bg: #f2f5f9;
+  --log-fold-hover: #e9eef5;
+  --log-bar-done: #2563eb;
+  --log-bar-rem: #b6bfcc;
 }
 
 /* ── 本主题专属组件规则 ───────────────────────────────────── */
