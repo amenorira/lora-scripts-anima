@@ -35,7 +35,171 @@ window.trainingFieldDisplay = {
   },
 };
 
+const _SELECT_STATIC_BADGES = {
+  optimizer_type: {
+    adamw8bit: [['lowVram', 'ok']],
+    pagedadamw8bit: [['offloadRam', 'ok']],
+    came: [['lowVram', 'ok']],
+    adafactor: [['lowVram', 'ok']],
+    lion: [['lowLr', 'warn']],
+    lion8bit: [['lowVram', 'ok'], ['lowLr', 'warn']],
+    pagedlion8bit: [['offloadRam', 'ok'], ['lowLr', 'warn']],
+    prodigy: [['autoLr', 'accent']],
+    prodigyplusschedulefree: [['autoLr', 'accent'], ['noExtSched', 'warn']],
+    radamschedulefree: [['noExtSched', 'warn']],
+    adamwschedulefree: [['noExtSched', 'warn']],
+    automagic3: [['experimental', 'warn']],
+    automagic4: [['experimental', 'warn']],
+    emosens: [['autoLr', 'accent']],
+    lora_muon: [['tuneLr', 'warn']],
+    soap: [['highCompute', 'warn']],
+  },
+  timestep_sampling: {
+    sigma: [['usesWeighting', 'accent']],
+    flux_shift: [['autoByRes', 'accent']],
+    krea2_shift: [['autoByRes', 'accent']],
+  },
+  weighting_scheme: {
+    sigma_sqrt: [['lossWeight', 'accent']],
+    logit_normal: [['samplingDist', 'accent'], ['sigmaOnly', 'warn']],
+    mode: [['samplingDist', 'accent'], ['sigmaOnly', 'warn']],
+    cosmap: [['lossWeight', 'accent']],
+  },
+  huber_schedule: {
+    snr: [['noHuberScale', 'warn']],
+  },
+  lycoris_preset: {
+    'attn-only': [['notForAnima', 'warn']],
+    'unet-convblock-only': [['unetOnly', 'warn']],
+  },
+  save_precision: {
+    float: [['doubleSize', 'warn']],
+  },
+  foreach: {
+    true: [['higherPeakVram', 'warn']],
+  },
+  adamw_fused: {
+    true: [['noForeach', 'warn']],
+  },
+  krea_adamw_fused: {
+    true: [['noForeach', 'warn']],
+  },
+  compile_mode: {
+    'reduce-overhead': [['cudaGraph', 'accent']],
+    'max-autotune': [['cudaGraph', 'accent'], ['slowCompile', 'warn']],
+    'max-autotune-no-cudagraphs': [['slowCompile', 'warn']],
+  },
+  compile_dynamic: {
+    false: [['recompileOnResize', 'warn']],
+  },
+  mars_type: {
+    lion: [['lowLr', 'warn']],
+  },
+  krea_split_attn: {
+    false: [['noXformers', 'warn']],
+  },
+  preview_sampler: {
+    heun: [['secondOrder2x', 'warn']],
+  },
+  sample_sampler: {
+    heun: [['secondOrder2x', 'warn']],
+    dpm_2: [['secondOrder2x', 'warn']],
+    dpm_2_a: [['secondOrder2x', 'warn']],
+    lms: [['requiresScipy', 'warn']],
+  },
+};
+
+if (typeof document !== 'undefined') document.addEventListener?.('alpine:init', () => {
+  Alpine.directive('path-label', (label, { expression }, { effect, evaluate, cleanup }) => {
+    const input = label.previousElementSibling;
+    const measure = () => window.trainingFieldRenderer.syncTrainingPathLabel(label);
+    const observer = new ResizeObserver(measure);
+    observer.observe(input, { box: 'border-box' });
+    const reveal = event => {
+      if (event.button !== 0 || !input.classList.contains('path-truncated') ||
+          input.matches(':focus, :disabled, .field-readonly *')) return;
+      // 先对齐点击的一端，再由浏览器按鼠标位置放置光标。
+      const atEnd = event.clientX >= label.getBoundingClientRect().left;
+      input.focus({ preventScroll: true });
+      input.scrollLeft = atEnd ? input.scrollWidth : 0;
+    };
+    input.addEventListener('mousedown', reveal);
+    let frame;
+    effect(() => {
+      // 跟踪路径变更，等同一轮 :value 写回后再测量实际输入框。
+      evaluate(expression);
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    cleanup(() => {
+      cancelAnimationFrame(frame);
+      input.removeEventListener('mousedown', reveal);
+      observer.disconnect();
+    });
+  });
+});
+
 window.trainingFieldRenderer = {
+  _resolveSelectBadges(fieldKey, value, disabledReason) {
+    const mk = window.selectBadge;
+    const envStatusBadge = comp => {
+      const st = this._envComponentState?.(comp);
+      if (!st) return null;
+      if (st.supported === false) return mk('unsupported', '');
+      if (st.installed) return mk('installed', 'ok');
+      return mk('notInstalled', 'warn');
+    };
+    const v = String(value ?? '');
+    if (fieldKey === 'attn_mode' || fieldKey === 'krea_attention_backend') {
+      if (v === 'flash' || v === 'flash_attn') {
+        const st = envStatusBadge('flash_attn');
+        return st ? [st] : (disabledReason ? [mk('unsupported', '')] : []);
+      }
+      if (v === 'xformers') {
+        const st = envStatusBadge('xformers');
+        return st ? [st] : (disabledReason ? [mk('unsupported', '')] : []);
+      }
+      return [];
+    }
+    if (fieldKey === 'lycoris_kernel_backend') {
+      if (disabledReason) return [mk('rocmUnsupported', '')];
+      if (v === 'triton') {
+        const st = envStatusBadge('triton');
+        return st ? [st] : [mk('requiresTriton', 'warn')];
+      }
+      if (v === 'compile') return [mk('slowFirstRun', 'warn')];
+      return [];
+    }
+    if (fieldKey === 'convrot_int8_bwd') {
+      if (v === 'int8') {
+        if (disabledReason) return [mk('requiresTriton', '')];
+        const st = this._envComponentState?.('triton');
+        if (st && st.installed) return [mk('quantNoise', 'warn')];
+        return [mk('quantNoise', 'warn'), mk('requiresTriton', 'warn')];
+      }
+      return [];
+    }
+    if ((fieldKey === 'compile_backend' || fieldKey === 'dynamo_backend') && v === 'inductor') {
+      if (disabledReason) return [mk('requiresTriton', '')];
+      const st = this._envComponentState?.('triton');
+      if (st && !st.installed) return [mk('requiresTriton', 'warn')];
+      return [];
+    }
+    if (disabledReason) {
+      return [mk('unavailable', '')];
+    }
+    const map = _SELECT_STATIC_BADGES[fieldKey];
+    if (!map) return [];
+    const lookupKey = fieldKey === 'optimizer_type' ? v.split('.').pop().toLowerCase() : v;
+    const specs = map[lookupKey] || map[v];
+    if (!specs || !specs.length) return [];
+    // attn-only warning only applies to Anima profile
+    if (fieldKey === 'lycoris_preset' && v === 'attn-only' && (this.form?.model_train_type || 'anima-lora') !== 'anima-lora') {
+      return [];
+    }
+    return specs.map(([k, tone]) => mk(k, tone));
+  },
+
   _trainingSelectConfig(field) {
     if (!field) return { options: [] };
     const options = items => (items || []).filter(option => window.trainingFieldDisplay.optionApplies(option, this.form.model_train_type || 'anima-lora'))
@@ -53,6 +217,9 @@ window.trainingFieldRenderer = {
           resolved.d = reason;
           delete resolved.dKey;
         }
+        const badges = this._resolveSelectBadges(field.key, option.v, reason);
+        if (badges.length) resolved.badges = badges;
+        else if (Array.isArray(option.badges) && option.badges.length) resolved.badges = option.badges;
         return resolved;
       });
     if (field.groups?.length) {
@@ -338,6 +505,28 @@ window.trainingFieldRenderer = {
     return `<div class="field-quick-actions">${buttons}</div>`;
   },
 
+  syncTrainingPathLabel(label) {
+    const input = label.previousElementSibling;
+    const path = input.value;
+    // 恢复可用宽度再测量，避免把为文件名预留的空间算作溢出。
+    input.style.removeProperty('--path-tail');
+    const truncated = !!path && input.clientWidth > 0 && input.scrollWidth > input.clientWidth;
+    input.classList.toggle('path-truncated', truncated);
+    input.title = truncated ? path : '';
+    if (!truncated) return;
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const last = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1;
+    // 截取末级名称时避免拆开代理对，长名称优先保留末尾版本号和扩展名。
+    const filename = Array.from(path.slice(last));
+    const suffix = (filename.length > 32 ? filename.slice(-24) : filename).join('');
+    label.firstElementChild.textContent = suffix;
+    // 开头放不下约两个字时，整行从左侧省略，避免挤出半个字符。
+    const style = getComputedStyle(input);
+    const prefixWidth = label.offsetLeft - input.clientLeft - parseFloat(style.paddingLeft);
+    if (prefixWidth < 2 * parseFloat(style.fontSize)) label.firstElementChild.textContent = path;
+    input.style.setProperty('--path-tail', label.offsetWidth + 'px');
+  },
+
   renderField(field) {
     const val = this.form[field.key];
     const trainType = this.form.model_train_type || 'anima-lora';
@@ -379,7 +568,6 @@ window.trainingFieldRenderer = {
         ? `; if ($event.target.checked) $nextTick(() => { if (form.enable_preview) scrollToSection('preview') })` : '';
       inputHtml = `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${dataKey}" @change="setField('${dataKey}', $event.target.checked)${previewScroll}"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`;
     } else if (field.type === 'select') {
-      const fc = this._trainingSelectConfig(field);
       const selectAlign = field.layout === 'stacked' ? 'left' : 'right';
       const dynamicSelectKeys = [
         'foreach', 'adamw_fused', 'krea_adamw_fused',
@@ -388,9 +576,9 @@ window.trainingFieldRenderer = {
         'compile_backend', 'dynamo_backend',
       ];
       const configExpression = dynamicSelectKeys.includes(dataKey)
-        ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(fc)}'`;
+        ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(this._trainingSelectConfig(field))}'`;
       const triggerHtml = `<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="${fieldAriaLabel}"${labelAttrs} aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'"><span class="anima-select-trigger-text" x-text="selectedLabel"></span><svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
-      const menuHtml = `<template x-if="open"><div class="anima-select-menu" :class="{ 'anima-select-menu-described': hasDescriptions, 'anima-select-menu-positioned': positioned }"><div class="anima-select-menu-scroll"><template x-for="(group, gIdx) in displayGroups" :key="gIdx"><div class="anima-select-group"><div class="anima-select-group-label" x-show="group.label" x-text="group.label"></div><template x-for="opt in group.options" :key="opt.v"><div class="anima-select-option" :class="{ active: opt.v === value }" :aria-disabled="opt.disabled ? 'true' : null" @click="select(opt.v)"><span class="anima-select-option-content"><span class="anima-select-option-label" x-text="opt.l" :title="opt.l"></span><span class="anima-select-option-desc" x-show="opt.d" x-text="opt.d"></span></span><svg class="anima-select-check" x-show="opt.v === value" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></div></template></div></template><div x-show="displayGroups.length === 0" style="padding:8px 12px;font-size:12px;color:var(--text-tertiary)">—</div></div></div></template>`;
+      const menuHtml = '<template x-if="open" x-workspace-part="select-menu"></template>';
       inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @click.outside="close()" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
     } else if (field.type === 'textarea') {
       inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;
@@ -431,6 +619,7 @@ window.trainingFieldRenderer = {
     // ── Embed file picker buttons inside input ──
     let controlHtml = '';
     if (field.role && field.role.startsWith('file-') && !isStaticReadonly) {
+      inputHtml += `<span class="field-path-label" aria-hidden="true" x-path-label="form.${dataKey}"><bdi></bdi></span>`;
       const localBtnHtml = `<button type="button" class="btn-icon" x-show="localPickerAvailable" @click="localFilePicker('${dataKey}','${field.role}')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>`;
       controlHtml = `<div class="field-input-wrap">${inputHtml}<div class="field-input-actions">${localBtnHtml}<button type="button" class="btn-icon" @click="builtinFilePicker('${dataKey}','${field.role}')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button></div></div>`;
     } else {
@@ -629,20 +818,27 @@ window.trainingFieldRenderer = {
     const statusMap = { flash_attn: this.faStatus, xformers: this.xfStatus, triton: this.tritonStatus };
     const status = statusMap[kind] || null;
     const cap = this.systemCapabilities?.capabilities?.[kind] || null;
-    if (!status && !cap) return null;
-    const installed = status ? !!status.installed : !!cap?.installed;
-    let canInstall = true;
-    if (status && typeof status.can_install === 'boolean') canInstall = status.can_install;
-    else if (cap && typeof cap.can_install === 'boolean') canInstall = cap.can_install;
+    const rocmAttention = this.systemCapabilities?.backend === 'rocm' && kind !== 'triton';
+    if (!status && !cap && !rocmAttention) return null;
+    const supported = rocmAttention || status?.supported === false ? false : cap?.supported ?? status?.supported;
+    const installed = status?.installed ?? cap?.installed ?? false;
+    const canInstall = status?.can_install ?? cap?.can_install ?? true;
     const reason = status?.reason || cap?.reason || null;
-    return { installed, canInstall, reason };
+    const blocked = supported === false || (!installed && !canInstall);
+    return { supported, installed, canInstall, reason, blocked };
+  },
+
+  _lycorisKernelBlocked(value) {
+    const caps = this.systemCapabilities;
+    const torchOnly = caps?.capabilities?.lycoris_kernel_backend === 'torch' || caps?.backend === 'rocm';
+    return torchOnly && ['triton', 'tilelang', 'compile'].includes(value);
   },
 
   _isBitsandbytes8bitOptimizer(value = this.form?.optimizer_type) {
     const normalized = String(value || '').trim().toLowerCase();
     if (!normalized) return false;
-    return ['adamw8bit', 'pagedadamw8bit', 'lion8bit', 'pagedlion8bit'].includes(normalized)
-      || normalized.startsWith('bitsandbytes.optim.');
+    return normalized.startsWith('bitsandbytes.')
+      || ['adamw8bit', 'pagedadamw8bit', 'lion8bit', 'pagedlion8bit'].includes(normalized.split('.').pop());
   },
 
   _compileUsesInductor(key, values = this.form) {
@@ -652,152 +848,56 @@ window.trainingFieldRenderer = {
   },
 
   _capabilityOptionDisabledReason(key, value) {
-    switch (key) {
-      case 'attn_mode':
-        if (value === 'flash') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
-        }
-        if (value === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
-        }
-        return '';
-      case 'krea_attention_backend':
-        if (value === 'flash_attn') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintFlashUnsupported');
-        }
-        if (value === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintXformersUnsupported');
-        }
-        return '';
-      case 'optimizer_type':
-        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
-            && this._isBitsandbytes8bitOptimizer(value)) {
-          return this.t('environment.envHintBitsandbytesUnavailable');
-        }
-        return '';
-      case 'lycoris_kernel_backend':
-        if (this.systemCapabilities?.backend === 'rocm' && value === 'tilelang') {
-          return this.t('environment.envHintTilelangRocmUnsupported');
-        }
-        return '';
-      case 'convrot_int8_bwd':
-        if (value === 'int8') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintConvrotInt8BwdUnsupported');
-        }
-        return '';
-      case 'compile_backend':
-      case 'dynamo_backend':
-        if (value === 'inductor') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed && !st.canInstall) return this.t('environment.envHintTritonUnsupported');
-        }
-        return '';
-      default:
-        return '';
-    }
+    const hint = this._envHintKey(key, value, true);
+    return hint ? this.t(hint) : '';
   },
 
   _capabilityReadonlyReasonKey(key) {
-    if (!this.form) return '';
-    if (key === 'xformers') {
-      if (this.form.xformers === true) return '';
-      const st = this._envComponentState('xformers');
-      return st && !st.installed && !st.canInstall ? 'environment.envHintXformersUnsupported' : '';
-    }
-    return '';
+    // Allow a stale draft to turn the option off.
+    return key === 'xformers' && this.form && !this.form.xformers ? this._envHintKey(key, true, true) : '';
   },
 
-  _envHintKey(dataKey) {
-    const f = this.form || {};
+  _envHintKey(dataKey, value = this.form?.[dataKey], blockedOnly = false) {
+    const component = (kind, unsupported, missing) => {
+      const st = this._envComponentState(kind);
+      if (!st || (blockedOnly && !st.blocked)) return '';
+      if (st.supported === false) return unsupported;
+      if (st.installed) return '';
+      if (kind === 'triton' && st.reason === 'bundled_with_rocm') return 'environment.envHintTritonMissingBundled';
+      if (st.canInstall) return missing;
+      return st.supported ? 'environment.envHintMissingDependency' : unsupported;
+    };
     switch (dataKey) {
       case 'attn_mode':
-        if (f.attn_mode === 'flash') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
-          }
-        }
-        if (f.attn_mode === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
       case 'krea_attention_backend':
-        if (f.krea_attention_backend === 'flash_attn') {
-          const st = this._envComponentState('flash_attn');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintFlashNotInstalled' : 'environment.envHintFlashUnsupported';
-          }
+        if (value === 'flash' || value === 'flash_attn') {
+          return component('flash_attn', 'environment.envHintFlashUnsupported', 'environment.envHintFlashNotInstalled');
         }
-        if (f.krea_attention_backend === 'xformers') {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
+        return value === 'xformers' ? this._envHintKey('xformers', true, blockedOnly) : '';
       case 'xformers':
-        if (f.xformers) {
-          const st = this._envComponentState('xformers');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintXformersNotInstalled' : 'environment.envHintXformersUnsupported';
-          }
-        }
-        return '';
+        return value ? component('xformers', 'environment.envHintXformersUnsupported', 'environment.envHintXformersNotInstalled') : '';
       case 'compile':
       case 'torch_compile':
-        if (f[dataKey] && this._compileUsesInductor(dataKey, f)) {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintTritonNotInstalled' : 'environment.envHintTritonUnsupported';
-          }
-        }
-        return '';
+        return value && this._compileUsesInductor(dataKey) ? this._envHintKey('compile_backend', 'inductor', blockedOnly) : '';
+      case 'compile_backend':
+      case 'dynamo_backend':
+        return value === 'inductor' ? component('triton', 'environment.envHintTritonUnsupported', 'environment.envHintTritonNotInstalled') : '';
       case 'optimizer_type':
-        if (this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
-            && this._isBitsandbytes8bitOptimizer(f.optimizer_type)) {
-          return 'environment.envHintBitsandbytesUnavailable';
-        }
-        return '';
+        return this.systemCapabilities?.capabilities?.bitsandbytes_8bit?.available === false
+          && this._isBitsandbytes8bitOptimizer(value) ? 'environment.envHintBitsandbytesUnavailable' : '';
       case 'lycoris_kernel_backend':
-        if (this.systemCapabilities?.backend === 'rocm' && f.lycoris_kernel_backend === 'tilelang') {
-          return 'environment.envHintTilelangRocmUnsupported';
-        }
-        return '';
+        return this._lycorisKernelBlocked(value) ? 'environment.envHintLycorisRocm' : '';
       case 'convrot_int8_bwd':
-        if (f.convrot_int8_bwd === 'int8') {
-          const st = this._envComponentState('triton');
-          if (st && !st.installed) {
-            return st.canInstall ? 'environment.envHintConvrotInt8BwdTritonNotInstalled' : 'environment.envHintConvrotInt8BwdUnsupported';
-          }
-        }
-        return '';
+        return value === 'int8' ? component('triton', 'environment.envHintConvrotInt8BwdUnsupported',
+          'environment.envHintConvrotInt8BwdTritonNotInstalled') : '';
       default:
         return '';
     }
   },
 
   envHintText(dataKey) {
-    switch (this._envHintKey(dataKey)) {
-      case 'environment.envHintFlashNotInstalled': return this.t('environment.envHintFlashNotInstalled');
-      case 'environment.envHintFlashUnsupported': return this.t('environment.envHintFlashUnsupported');
-      case 'environment.envHintXformersNotInstalled': return this.t('environment.envHintXformersNotInstalled');
-      case 'environment.envHintXformersUnsupported': return this.t('environment.envHintXformersUnsupported');
-      case 'environment.envHintTritonNotInstalled': return this.t('environment.envHintTritonNotInstalled');
-      case 'environment.envHintTritonUnsupported': return this.t('environment.envHintTritonUnsupported');
-      case 'environment.envHintBitsandbytesUnavailable': return this.t('environment.envHintBitsandbytesUnavailable');
-      case 'environment.envHintTilelangRocmUnsupported': return this.t('environment.envHintTilelangRocmUnsupported');
-      case 'environment.envHintConvrotInt8BwdTritonNotInstalled': return this.t('environment.envHintConvrotInt8BwdTritonNotInstalled');
-      case 'environment.envHintConvrotInt8BwdUnsupported': return this.t('environment.envHintConvrotInt8BwdUnsupported');
-      default: return '';
-    }
+    const hint = this._envHintKey(dataKey);
+    return hint ? this.t(hint) : '';
   },
 
   // ── 环境联动提示：检查当前字段值依赖的后端是否已安装或受当前 GPU 后端支持（Alpine 响应式）──

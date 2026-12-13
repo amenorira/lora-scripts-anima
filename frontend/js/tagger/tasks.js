@@ -53,6 +53,7 @@ window.taggerTasksMixin = {
         conflict: this.taggerSettings.conflict,
         write_captions: this.taggerSourceMode === 'folder',
         options: {
+          include_categories: mode === 'single',
           precision: this.taggerSettings.precision,
           threshold: Number(this.taggerSettings.threshold),
           character_threshold: Number(this.taggerSettings.characterThreshold),
@@ -222,6 +223,15 @@ window.taggerTasksMixin = {
       if (data.source_root) state.sourcePath = data.source_root;
     }
     const terminal = ['done','error','cancelled'].includes(status);
+    // 模型可能在读取列表后、恢复任务前加载完成。首次恢复已结束的任务仍以列表为准。
+    const firstReady = data.model_ready && !previous?.model_ready;
+    if (data.engine !== 'api' && firstReady && (previous || this.taggerTaskActive(taskId))) {
+      const model = this.taggerModels.find(item => item.id === data.model_id);
+      if (model && !model.installed) {
+        model.installed = true;
+        model.status = 'ready';
+      }
+    }
     if (current && data.engine !== 'api' && data.current_result && data.current_result.index === this.taggerSelectedIndex) {
       this.setTaggerResult(data.current_result, false);
     }

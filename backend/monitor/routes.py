@@ -35,7 +35,7 @@ from backend.monitor.dataset_diagnostics import (
 )
 from backend.training.checkpoint_state import is_distributed_state_member
 from backend.monitor.history import scan_history, summarize_run_config
-from backend.monitor.log_files import find_run_log_path, find_train_log_path, read_log_slice
+from backend.monitor.log_files import empty_log_slice, find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
 from backend.monitor.monitor import task_monitor
 from backend.monitor.output_deletion import OutputDeletionError, delete_outputs
@@ -97,14 +97,14 @@ def _resolve_run_record(run_dir: str = "", task_id: str = "") -> dict | None:
     return None
 
 
-def _resolve_monitor_log_path(run_dir: str = "", task_id: str = "") -> Path | None:
+def _resolve_monitor_log_path(run_dir: str = "", task_id: str = "", *, allow_empty: bool = False) -> Path | None:
     """仅通过已登记的内部运行目录定位日志。"""
     record = _resolve_run_record(run_dir, task_id)
     if not record:
         return None
     run_path = Path(record["run_path"])
     if task_id:
-        return find_train_log_path(task_id, run_path)
+        return find_train_log_path(task_id, run_path, allow_empty=allow_empty)
     return find_run_log_path(run_path)
 
 
@@ -402,22 +402,27 @@ async def monitor_log_slice(
     limit: int = Query(1000, ge=1, le=2000),
     q: str = Query(""),
     tail: bool = Query(False),
+    level: str = Query("all"),
+    only_matches: bool = Query(False),
+    match_idx: int | None = Query(None, ge=0),
 ):
-    """完整日志分页 / 搜索（前端「完整日志」模式用）。
-
-    run_dir（历史训练目录，相对路径）或 task_id（实时任务）二选一定位日志文件。
-    返回磁盘日志的指定行区间 + 可选全文件搜索匹配行号，使前端可在不把整文件
-    载入 DOM 的前提下浏览/搜索任意位置。文件为训练期间的快照，前端按需手动刷新。
-    tail=True 时定位到文件末尾（实时任务首次进入、未知 total 时用）。
-    """
+    """完整日志分页、级别筛选与全文件搜索。"""
     if not run_dir and not task_id:
         return {"status": "error", "message": "run_dir or task_id is required", "error_code": "monitorLogSourceMissing"}
 
-    log_path = await asyncio.to_thread(_resolve_monitor_log_path, run_dir, task_id)
+    log_path = await asyncio.to_thread(_resolve_monitor_log_path, run_dir, task_id, allow_empty=True)
     if not log_path:
+        # 刚启动的活跃任务可能尚未写出日志文件：返回空日志而非报错。
+        if task_id:
+            task = tm.get_task(task_id)
+            if task is not None and task.snapshot().get("status") in {"CREATED", "RUNNING"}:
+                return {"status": "success", "data": empty_log_slice(offset, limit, q, level, only_matches)}
         return {"status": "error", "message": "Log file not found / 日志文件未找到", "error_code": "monitorLogNotFound"}
 
-    data = await asyncio.to_thread(read_log_slice, log_path, offset, limit, q, tail)
+    data = await asyncio.to_thread(
+        read_log_slice, log_path, offset, limit, q, tail,
+        level=level, only_matches=only_matches, match_idx=match_idx,
+    )
     return {"status": "success", "data": data}
 
 

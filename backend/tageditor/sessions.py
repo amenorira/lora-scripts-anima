@@ -76,12 +76,14 @@ def _caption_stem(path: str) -> str:
     return os.path.normcase(path.rpartition(".")[0])
 
 
-def _read_session_images(directory: Path, paths: set[str]) -> tuple[dict[str, dict], tuple[str, ...]]:
+def _read_session_images(
+    directory: Path, paths: set[str], *, scan: dict[str, os.DirEntry] | None = None,
+) -> tuple[dict[str, dict], tuple[str, ...]]:
     images = {}
     unreadable = []
     for path in sorted(paths):
         try:
-            images[path] = build_image_entry(Path(path), directory)
+            images[path] = build_image_entry(Path(path), directory, scan=scan)
         except (OSError, UnicodeError):
             unreadable.append(path)
     return images, tuple(unreadable)
@@ -93,13 +95,15 @@ def _tag_counts(counts: Counter) -> list[dict]:
 
 def _refresh_changed_images(
     old: DatasetSession, image_paths: set[str], caption_metadata: dict[str, tuple[int, int]],
-    *, force: bool,
+    *, force: bool, saved_paths: tuple[str, ...] = (),
 ) -> tuple[list[dict], list[dict], tuple[str, ...]]:
     changed_stems = {
         _caption_stem(path) for path, metadata in caption_metadata.items()
         if metadata != old.caption_metadata.get(path)
     }
     changed_stems.update(_caption_stem(path) for path in old.caption_metadata.keys() - caption_metadata.keys())
+    # A save may keep the same timestamp and size. Include same-stem siblings too.
+    changed_stems.update(map(_caption_stem, saved_paths))
     added_paths = image_paths - old.image_paths
     removed_paths = old.image_paths - image_paths
     affected_paths = image_paths if force else added_paths | (image_paths & set(old.unreadable_paths))
@@ -145,8 +149,9 @@ class DatasetSessionService:
         if not path.exists() or not path.is_dir():
             raise DatasetDirectoryError(directory)
         started_at = time.time()
-        image_paths, caption_metadata = dataset_disk_state(path, recursive)
-        entries, unreadable = _read_session_images(path, image_paths)
+        scan = {}
+        image_paths, caption_metadata = dataset_disk_state(path, recursive, scan=scan)
+        entries, unreadable = _read_session_images(path, image_paths, scan=scan)
         images = sorted(entries.values(), key=lambda item: item["name"])
         tags = _tag_counts(Counter(tag for item in images for tag in tag_list(item["tags"])))
         if not unreadable:
@@ -183,19 +188,22 @@ class DatasetSessionService:
             self._sessions[session_id] = refreshed
             return refreshed
 
-    def refresh(self, session_id: str, *, since_generation: int | None = None) -> DatasetSession | None:
+    def refresh(
+        self, session_id: str, *, since_generation: int | None = None, saved_paths: tuple[str, ...] = (),
+    ) -> DatasetSession | None:
         old = self.get(session_id)
         if since_generation is not None and since_generation != old.generation:
             # Keep the last update available until the browser acknowledges it.
-            if since_generation == old.generation - 1:
+            if not saved_paths and since_generation == old.generation - 1:
                 return old
             raise KeyError(session_id)
         started_at = time.time()
         image_paths, caption_metadata = dataset_disk_state(old.directory, old.recursive)
         force = since_generation is None
-        if not force and not old.unreadable_paths and image_paths == old.image_paths and caption_metadata == old.caption_metadata:
+        if (not force and not saved_paths and not old.unreadable_paths
+                and image_paths == old.image_paths and caption_metadata == old.caption_metadata):
             return None
-        images, tags, unreadable = _refresh_changed_images(old, image_paths, caption_metadata, force=force)
+        images, tags, unreadable = _refresh_changed_images(old, image_paths, caption_metadata, force=force, saved_paths=saved_paths)
         image_snapshot = tuple(images)
         image_index = _image_index(image_snapshot)
         changed_images = tuple(item for path, item in image_index.items() if item != old.image_by_rel_path.get(path))
@@ -224,6 +232,8 @@ class DatasetSessionService:
             if current is None:
                 raise KeyError(session_id)
             if current.generation != old.generation:
+                if saved_paths:
+                    raise KeyError(session_id)  # A concurrent scan may predate the write.
                 return current
             if unchanged:
                 self._sessions[session_id] = replace(
@@ -239,10 +249,10 @@ class DatasetSessionService:
         with self._lock:
             return self._sessions.pop(session_id, None) is not None
 
-    def invalidate_dataset(self, directory: Path) -> None:
+    def invalidate_dataset(self, directory: Path, *, keep: str = "") -> None:
         root = directory.resolve()
         with self._lock:
-            stale = [sid for sid, session in self._sessions.items() if session.directory == root]
+            stale = [sid for sid, session in self._sessions.items() if session.directory == root and sid != keep]
             for sid in stale:
                 self._sessions.pop(sid, None)
 

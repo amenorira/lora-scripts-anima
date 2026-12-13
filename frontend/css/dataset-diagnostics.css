@@ -1259,12 +1259,7 @@ dialog.m-dd-samples-modal {
 .m-dd-caption-grip {
   position: absolute; right: 1px; bottom: 1px; width: 16px; height: 16px;
   cursor: ns-resize; touch-action: none; user-select: none; color: var(--text-tertiary);
-  background: linear-gradient(135deg, transparent 50%, var(--bg-input) 50%);
-}
-.m-dd-caption-grip::after {
-  content: ''; position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px;
-  background: repeating-linear-gradient(135deg, transparent 0 2px, currentColor 2px 3px);
-  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: var(--resize-grip), linear-gradient(135deg, transparent 50%, var(--bg-input) 50%);
 }
 .m-dd-caption-grip:is(:hover, :focus-visible) { color: var(--accent); }
 

@@ -43,9 +43,16 @@ def find_caption(img_path: Path) -> Path | None:
     return None
 
 
-def caption_candidates(img_path: Path) -> list[Path]:
+def caption_candidates(img_path: Path, *, scan: dict[str, os.DirEntry] | None = None) -> list[Path]:
     """Return existing caption files in deterministic priority order."""
-    return [img_path.with_suffix(ext) for ext in CAPTION_EXTENSIONS if img_path.with_suffix(ext).exists()]
+    candidates = [img_path.with_suffix(ext) for ext in CAPTION_EXTENSIONS]
+    if scan is None:
+        return [cap for cap in candidates if cap.exists()]
+    return [
+        cap for cap in candidates
+        if (entry := scan.get(os.path.normcase(str(cap)))) is not None
+        and (not entry.is_symlink() or cap.exists())
+    ]
 
 
 def read_caption_snapshot(cap_path: Path) -> tuple[str, str, int]:
@@ -113,9 +120,10 @@ def write_tags(cap_path: Path, tags: str, create_backup: bool = False) -> bool:
         return False
 
 
-def build_image_entry(p: Path, base_dir: Path) -> dict:
+def build_image_entry(p: Path, base_dir: Path, *, scan: dict[str, os.DirEntry] | None = None) -> dict:
     """构建单张图片的条目字典（scan_dataset / scan_selected_images 共用）。"""
-    candidates = caption_candidates(p)
+    candidates = caption_candidates(p, scan=scan)
+    image = p if scan is None else scan[os.path.normcase(str(p))]
     cap = candidates[0] if candidates else None
     tags, revision, modified_ns = read_caption_snapshot(cap) if cap else ("", "missing", 0)
     try:
@@ -131,7 +139,7 @@ def build_image_entry(p: Path, base_dir: Path) -> dict:
         "caption_path": str(cap) if cap else str(p.with_suffix(CAPTION_EXTENSIONS[0])),
         "caption_revision": revision,
         "caption_conflict": len(candidates) > 1,
-        "modified_ns": max(p.stat().st_mtime_ns, modified_ns),
+        "modified_ns": max(image.stat().st_mtime_ns, modified_ns),
     }
 
 
@@ -151,7 +159,9 @@ def scan_dataset(dir_path: Path, recursive: bool = True) -> tuple[list[dict], li
     return images, tags_data
 
 
-def dataset_disk_state(dir_path: Path, recursive: bool) -> tuple[set[str], dict[str, tuple[int, int]]]:
+def dataset_disk_state(
+    dir_path: Path, recursive: bool, *, scan: dict[str, os.DirEntry] | None = None,
+) -> tuple[set[str], dict[str, tuple[int, int]]]:
     """List image paths and caption metadata without opening any files."""
     images = set()
     captions = {}
@@ -166,11 +176,14 @@ def dataset_disk_state(dir_path: Path, recursive: bool) -> tuple[set[str], dict[
             continue
         with children:
             for child in children:
+                _, dot, suffix = child.name.rpartition(".")
+                extension = dot + suffix.lower() if dot else ""
+                # Keep entries only for the initial read, never for polling or writes.
+                if scan is not None and (extension in IMAGE_EXTENSIONS or extension in CAPTION_EXTENSIONS):
+                    scan[os.path.normcase(child.path)] = child
                 if recursive and child.is_dir(follow_symlinks=False):
                     directories.append(child.path)
                     continue
-                _, dot, suffix = child.name.rpartition(".")
-                extension = dot + suffix.lower() if dot else ""
                 if extension in IMAGE_EXTENSIONS and not child.name.startswith(".") and child.is_file():
                     images.add(child.path)
                 elif extension in CAPTION_EXTENSIONS and child.is_file():

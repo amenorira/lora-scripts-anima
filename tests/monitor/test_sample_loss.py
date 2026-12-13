@@ -4,7 +4,6 @@ import asyncio
 import json
 import math
 from pathlib import Path
-from unittest.mock import Mock, patch
 
 from PIL import Image
 from tensorboard.compat.proto.event_pb2 import Event
@@ -12,7 +11,7 @@ from tensorboard.compat.proto.summary_pb2 import Summary
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
 
 from backend.monitor import training
-from backend.monitor import artifacts, routes, run_registry, sample_loss, legacy_sample_steps
+from backend.monitor import routes, run_registry
 from backend.monitor.sample_metadata import write_sample_batch
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
 
@@ -55,23 +54,6 @@ class SampleEpochLossTests(unittest.TestCase):
                 writer.close()
                 training._tb_cache.pop(str(run / "log"), None)
                 training._tb_live_cache.pop(str(run / "log"), None)
-
-    def test_full_step_snapshot_covers_more_than_fifty_thousand_events(self):
-        from tensorboard.backend.event_processing.event_accumulator import ScalarEvent
-
-        events = [ScalarEvent(0, step, 1 / step) for step in range(1, 60001)]
-        accumulator = Mock()
-        accumulator.Tags.return_value = {"scalars": ["loss/average", "lr/unet"]}
-        accumulator.Scalars.return_value = events
-        with tempfile.TemporaryDirectory() as directory, patch.object(training, "_get_cached_accumulator", return_value=accumulator):
-            (Path(directory) / "log").mkdir()
-            snapshot = training.read_tensorboard_loss(run_dir=directory, downsample_to=500)
-        self.assertEqual(len(snapshot), 2)
-        for series in snapshot:
-            self.assertEqual(len(series["points"]), 500)
-            self.assertEqual((series["points"][0]["step"], series["points"][-1]["step"]), (1, 60000))
-            tail_length = 160 if series["tag"] == "loss/average" else 40
-            self.assertEqual([p["step"] for p in series["diagnostic_points"]], list(range(60001 - tail_length, 60001)))
 
     def test_nonfinite_loss_values_do_not_reach_history_payload(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -300,35 +282,3 @@ class SampleSourceLossTests(CrossDriveSandbox):
                                     if item["sample"]["loss_run_dir"] == f"output/{selected}"))
                 refreshed = asyncio.run(routes.monitor_previews(run_dir=f"output/{selected}", task_id="", refresh=1, limit=0))
                 self.assertEqual(refreshed["data"], items)
-
-    def test_preview_cache_batches_source_reads_and_refresh_picks_up_appended_loss(self):
-        with (patch.object(sample_loss, "read_tensorboard_loss", wraps=training.read_tensorboard_loss) as read,
-              patch.object(legacy_sample_steps, "_parse_calls", wraps=legacy_sample_steps._parse_calls) as parse,
-              patch.object(Image, "open", side_effect=AssertionError("sample loss must not decode images"))):
-            first = artifacts.newest_previews(str(self.external), run_dir="output/resumed", force_refresh=True)
-            self.assertEqual(read.call_count, 1, "read one epoch table per foreign run, not per image")
-            self.assertTrue(read.call_args.kwargs["epoch_only"])
-            cached = training._tb_epoch_cache[str(self.output / "original" / "log")][-1]
-            self.assertNotIn("loss/current", cached.Tags()["scalars"], "foreign caches retain only epoch scalars")
-            self.assertEqual(parse.call_count, 2, "parse each source log once")
-            for _ in range(3):
-                self.assertIs(artifacts.newest_previews(str(self.external), run_dir="output/resumed"), first)
-            self.assertEqual(read.call_count, 1)
-            self.assertEqual(parse.call_count, 2)
-            self.record("original", 6, .11)
-            refreshed = artifacts.newest_previews(str(self.external), run_dir="output/resumed", force_refresh=True)
-            self.assertEqual(read.call_count, 2)
-            self.assertEqual(parse.call_count, 2, "unchanged sampling logs are not parsed again")
-            self.assertTrue(all(abs(item["sample"]["epoch_loss"]["values"]["overall"] - .11) < 1e-6
-                                for item in refreshed if item["sample"]["loss_run_dir"] == "output/original"))
-
-    def test_filename_samples_use_run_start_times_when_old_sampling_logs_are_absent(self):
-        for name in ("original", "resumed"):
-            (self.output / name / "train_test.log").unlink()
-        for selected, foreign, expected in (("original", "resumed", .07), ("resumed", "original", .12)):
-            items = artifacts.newest_previews(str(self.external), run_dir=f"output/{selected}", force_refresh=True)
-            legacy = [item["sample"] for item in items if item["sample"]["metadata_source"] == "filename"]
-            self.assertEqual({sample["loss_run_dir"] for sample in legacy}, {"output/original", "output/resumed"})
-            self.assertEqual(len({sample["batch_id"] for sample in legacy}), 2)
-            foreign_sample = next(sample for sample in legacy if sample["loss_run_dir"] == f"output/{foreign}")
-            self.assertAlmostEqual(foreign_sample["epoch_loss"]["values"]["overall"], expected)

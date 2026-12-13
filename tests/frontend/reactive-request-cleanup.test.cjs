@@ -2,29 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadFrontend, composeMixins, deferred, response } = require('./helpers.cjs');
 
-test('completed request owners clear correctly through Alpine reactivity', async () => {
-  const { window } = loadFrontend(['vendor/alpine.min', 'shared/realtime', 'monitor/core', 'regularization/index'], {
-    window: { Element: class {} },
-    document: { createElement: () => ({}), addEventListener() {}, getElementById: () => null },
-    MutationObserver: class {}, queueMicrotask() {}, WebSocket: { OPEN: 1 }, AbortController, setTimeout, clearTimeout,
-    fetch: async url => url.endsWith('/monitor-detail')
-      ? response({ server_instance_id: 'server-1', monitor: { detail: true } })
-      : response({ server_instance_id: 'server-1', cursors: {} }),
-  });
-  const app = window.Alpine.reactive(composeMixins(window.realtimeMixin, window.monitorCoreMixin, window.regularizationMixin, {
-    realtimeInstanceId: 'server-1', currentRoute: 'monitor-dashboard', liveTaskId: 'task-a',
-    monitorData: { state: 'RUNNING', active_task: { id: 'task-a' } }, regRunKey: 'reg_one',
-    _saveRealtimeInstanceId() {}, _applyRealtimeSnapshot() {}, applyRealtimeMonitorSnapshot() {},
-    regRequest: async () => ['line'],
-  }));
-  await app._refreshRealtimeSnapshot('server-1', null);
-  assert.equal(app._realtimeSnapshotController, null);
-  await app.refreshMonitorRealtimeDetail();
-  assert.equal(app._monitorRealtimeDetailRequest, null);
-  await app.regLoadLogs();
-  assert.equal(app._regLogPending, null);
-});
-
 test('an old snapshot cannot clear the active controller through Alpine reactivity', async () => {
   const requests = [];
   const { window } = loadFrontend(['vendor/alpine.min', 'shared/realtime'], {

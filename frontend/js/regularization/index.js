@@ -357,10 +357,18 @@ window.regularizationMixin = {
       return field(key, 'number', { min: schema.minimum, max: schema.maximum, step: schema.multipleOf ?? step });
     };
     const labels = { euler_a: 'euler_ancestral', bf16: 'BF16', fp16: 'FP16', auto: this.regT('autoSize'), manual: this.regT('manualMemory'), bucket: this.regT('bucket'), fixed: this.regT('fixed') };
+    const regBadges = (key, v) => {
+      if (key === 'sampler' && v === 'heun') return [window.selectBadge('secondOrder2x', 'warn')];
+      if (key === 'scheduler' && v === 'flux2') return [window.selectBadge('autoByRes', 'accent')];
+      return [];
+    };
     const select = key => field(key, 'select', { options: this.regMetadata.fields[key].enum.filter(v =>
       this.regSettings.model_type !== 'sdxl' || (key !== 'sampler' || v !== 'er_sde') &&
       (key !== 'scheduler' || (this.regSettings.sampler === 'euler_a' ? ['normal'] : ['normal', 'karras', 'exponential']).includes(v))
-    ).map(v => ({v, l: v === 'sdxl' ? 'SDXL' : v === 'anima' ? 'Anima' : labels[v] || v, ...(key === 'model_type' ? {} : {dKey: `regularization.options.${key}.${v}`})})) });
+    ).map(v => {
+      const badges = regBadges(key, v);
+      return { v, l: v === 'sdxl' ? 'SDXL' : v === 'anima' ? 'Anima' : labels[v] || v, ...(key === 'model_type' ? {} : { dKey: `regularization.options.${key}.${v}` }), ...(badges.length ? { badges } : {}) };
+    }) });
     const action = (label, click, icon, disabled = 'false') => `<button type="button" class="btn btn-secondary reg-control-action" @click="${click}" :disabled="${disabled}" :title="regT('${label}')" :aria-label="regT('${label}')"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></button>`;
     const seedActions = action('randomSeed', "setField('seed', '-1')", '<path d="m3 7 3 0 12 10h3m-4-14 4 0v4M3 17h3l3-3m6-4 3-3h3m-4 10h4v-4"/>')
       + action('reuseSeed', "setField('seed', regTask.master_seed)", '<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/>', 'regTask?.master_seed == null');

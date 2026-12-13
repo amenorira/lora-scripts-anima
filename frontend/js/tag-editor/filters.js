@@ -15,7 +15,6 @@ window.tagEditorFilters = {
   tagEditorTagSortBy: 'freq',
   tagEditorTagSortAsc: false,
   tagEditorTagCloudLimit: 500,
-  _teCloudShowAll: false,
   _teSearchLoading: false,
   _teFilteredCacheKey: '',
   _teFreqCacheKey: '',
@@ -62,6 +61,7 @@ window.tagEditorFilters = {
     this.tagEditorClearSearch();
   },
   tagEditorSetTagSearch(val) {
+    if (val !== this.tagEditorTagSearch) this.tagEditorTagCloudLimit = 500;
     if (this._teTagSearchDebounce) clearTimeout(this._teTagSearchDebounce);
     var seq = this._teTagSearchSeq = (this._teTagSearchSeq || 0) + 1;
     this.tagEditorTagSearch = val;
@@ -80,6 +80,7 @@ window.tagEditorFilters = {
     }, 150);
   },
   tagEditorClearTagSearch() {
+    this.tagEditorTagCloudLimit = 500;
     if (this._teTagSearchDebounce) { clearTimeout(this._teTagSearchDebounce); this._teTagSearchDebounce = null; }
     this.tagEditorTagSearch = '';
     this._teTagSearchSeq = (this._teTagSearchSeq || 0) + 1;
@@ -336,7 +337,6 @@ window.tagEditorFilters = {
 
   tagEditorGetDisplayFreq() {
     var freq = this.tagEditorGetFilteredTagFreq();
-    if (this._teCloudShowAll) return freq;
     return freq.slice(0, this.tagEditorTagCloudLimit);
   },
 

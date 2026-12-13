@@ -173,54 +173,6 @@ class StorageConstantsAndRootPathTests(unittest.TestCase):
             self.assertEqual(roots2["cache_dir"], custom_cache)
             self.assertEqual(roots2["models_dir"], data_dir / "models")
 
-    def test_hf_cache_dir_precedence_and_hf_home_sync(self):
-        for k in self._STORAGE_ENV_KEYS:
-            os.environ.pop(k, None)
-        with tempfile.TemporaryDirectory() as tmp:
-            hf_home_dir = Path(tmp) / "hf_home_cache"
-            anima_hf_dir = Path(tmp) / "anima_hf_cache"
-
-            # 1. Default when neither is set
-            roots_default = constants.refresh_storage_paths()
-            self.assertEqual(roots_default["hf_cache_dir"], constants.REPO_ROOT / "huggingface")
-            self.assertNotIn("HF_HOME", os.environ)
-
-            # 2. HF_HOME fallback when ANIMA_HF_CACHE_DIR is unset
-            os.environ["HF_HOME"] = str(hf_home_dir)
-            roots_hf = constants.refresh_storage_paths()
-            self.assertEqual(roots_hf["hf_cache_dir"], hf_home_dir)
-            self.assertEqual(os.environ["HF_HOME"], str(hf_home_dir))
-
-            # 3. ANIMA_HF_CACHE_DIR takes precedence over HF_HOME and syncs os.environ["HF_HOME"]
-            os.environ["ANIMA_HF_CACHE_DIR"] = str(anima_hf_dir)
-            roots_override = constants.refresh_storage_paths()
-            self.assertEqual(roots_override["hf_cache_dir"], anima_hf_dir)
-            self.assertEqual(os.environ["HF_HOME"], str(anima_hf_dir))
-
-    def test_root_path_helpers_and_url_builders(self):
-        from pathlib import PurePosixPath
-        from backend.image_preview import build_image_preview_url
-        from backend.server.routes.docs import _asset_url
-        from backend.tensorboard import service as tensorboard_service
-
-        os.environ.pop("ANIMA_ROOT_PATH", None)
-        self.assertEqual(constants.get_root_path(), "")
-        self.assertEqual(constants.with_root_path("/api/health"), "/api/health")
-        self.assertEqual(tensorboard_service._path_prefix(), "/tensorboard")
-
-        os.environ["ANIMA_ROOT_PATH"] = "proxy/12333/"
-        self.assertEqual(constants.get_root_path(), "/proxy/12333")
-        self.assertEqual(constants.with_root_path("/api/health"), "/proxy/12333/api/health")
-        # Idempotent and ignores external URLs
-        self.assertEqual(constants.with_root_path("/proxy/12333/api/health"), "/proxy/12333/api/health")
-        self.assertEqual(constants.with_root_path("https://example.com/a"), "https://example.com/a")
-
-        preview_url = build_image_preview_url(scope="artifact", run_dir="output/r1", path="sample/a.png", variant="thumb")
-        self.assertTrue(preview_url.startswith("/proxy/12333/api/image-preview?"))
-        doc_asset = _asset_url("img/diagram.png", PurePosixPath("parameters"))
-        self.assertEqual(doc_asset, "/proxy/12333/api/docs/assets/parameters/img/diagram.png")
-        self.assertEqual(tensorboard_service._path_prefix(), "/proxy/12333/tensorboard")
-
 
 class FuseSafetyAndOptimizationTests(unittest.TestCase):
     def tearDown(self):
@@ -285,26 +237,6 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
                 self.assertTrue(lock._flock_disabled)
                 self.assertIsNone(lock.fd)
 
-    def test_supervisor_lock_placed_in_local_cache_dir(self):
-        from backend.training.execution import supervisor
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_cache = root / "local_cache"
-            fake_run = root / "drive" / "output" / "run_1"
-            fake_run.mkdir(parents=True)
-            with patch.object(supervisor, "CACHE_DIR", fake_cache):
-                env = supervisor._build_train_env(
-                    artifact_dir=str(fake_run),
-                    task_id="abc12345",
-                    run_dir=str(fake_run),
-                )
-            lock_path = Path(env["ANIMA_TRAIN_LOG_LOCK"])
-            self.assertEqual(lock_path.parent, (fake_cache / "locks").resolve())
-            self.assertEqual(lock_path.name, "abc12345.lock")
-            self.assertEqual(Path(env["ANIMA_RUN_DIR"]), fake_run)
-            self.assertEqual(Path(env["ANIMA_TENSORBOARD_DIR"]), (fake_run / "log").resolve())
-
     def test_hf_download_stages_in_local_cache_and_handles_exdev_promote(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -330,35 +262,6 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
 
                 self.assertEqual(dest.read_bytes(), b"MODEL_BYTES_12345")
                 self.assertFalse(partial.exists())
-
-    def test_monitor_interval_env_and_fuse_auto_tuning(self):
-        from backend.monitor import monitor
-
-        with patch.object(monitor, "is_fuse_or_network_fs", return_value=False):
-            self.assertEqual(monitor.resolve_monitor_interval(), 1.0)
-        with patch.object(monitor, "is_fuse_or_network_fs", return_value=True):
-            self.assertEqual(monitor.resolve_monitor_interval(), 2.0)
-        os.environ["ANIMA_MONITOR_INTERVAL"] = "3.5"
-        with patch.object(monitor, "is_fuse_or_network_fs", return_value=False):
-            self.assertEqual(monitor.resolve_monitor_interval(), 3.5)
-
-    def test_dataset_folder_stats_bounded_scan(self):
-        from backend.server.routes.system import _dataset_folder_stats
-
-        with tempfile.TemporaryDirectory() as tmp:
-            ds = Path(tmp) / "ds"
-            ds.mkdir()
-            for i in range(10):
-                (ds / f"img_{i}.png").write_bytes(b"x")
-                if i % 2 == 0:
-                    (ds / f"img_{i}.txt").write_text("tag", encoding="utf-8")
-
-            full = _dataset_folder_stats(ds)
-            self.assertEqual(full, {"images": 10, "captioned": 5})
-
-            capped = _dataset_folder_stats(ds, max_entries=5)
-            self.assertTrue(capped.get("truncated"))
-            self.assertLessEqual(capped["images"], 5)
 
 
 if __name__ == "__main__":

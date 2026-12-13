@@ -13,24 +13,8 @@ from backend.training.config.krea2_options import OPTIONAL_OPTIMIZER_PACKAGES, i
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.krea2_dataset import dataset_groups
 from backend.training.execution.musubi_runtime import shared_runtime_status
+from backend.training.execution.preparation import compile_capability_error, optimizer_capability_error, triton_available
 from backend.utils.accelerator import get_accelerator_capabilities
-
-_BNB_8BIT_OPTIMIZERS = frozenset({
-    "adamw8bit",
-    "pagedadamw8bit",
-    "lion8bit",
-    "pagedlion8bit",
-})
-
-
-def _is_bitsandbytes_8bit_optimizer(optimizer_type: Any) -> bool:
-    norm = str(optimizer_type or "").strip().lower()
-    if not norm:
-        return False
-    if norm in _BNB_8BIT_OPTIMIZERS or norm.startswith("bitsandbytes."):
-        return True
-    tail = norm.rsplit(".", 1)[-1]
-    return tail in _BNB_8BIT_OPTIMIZERS
 
 
 def _selected_optional_optimizer_package(optimizer_type: Any) -> str | None:
@@ -96,7 +80,6 @@ def krea2_preflight(config: dict[str, Any], require_cache: bool = True, *, gpu_i
     errors.extend(runtime["errors"])
     accel_caps = get_accelerator_capabilities()
     backend = accel_caps.get("backend", "cpu")
-    backend_label = accel_caps.get("backend_label") or backend
     caps_map = accel_caps.get("capabilities") or {}
 
     effective_gpu_ids = gpu_ids if gpu_ids is not None else config.get("gpu_ids")
@@ -117,39 +100,17 @@ def krea2_preflight(config: dict[str, Any], require_cache: bool = True, *, gpu_i
             "AMD ROCm 后端不支持 LyCORIS tilelang 内核，请改用 auto 或 torch"
         )
 
-    if _is_bitsandbytes_8bit_optimizer(config.get("optimizer_type")):
-        bnb_cap = caps_map.get("bitsandbytes_8bit") or {}
-        if backend != "cpu" and not bnb_cap.get("available", False):
-            opt_name = str(config.get("optimizer_type") or "")
-            errors.append(
-                f"Optimizer '{opt_name}' requires bitsandbytes 8-bit, which is unavailable on {backend_label}; "
-                f"please switch to AdamW or AdaFactor / "
-                f"优化器 {opt_name} 需要 bitsandbytes 8-bit，在当前后端（{backend_label}）不可用，建议改用 AdamW 或 AdaFactor"
-            )
+    for check in (optimizer_capability_error, compile_capability_error):
+        if error := check(config, accel_caps):
+            errors.append(error["message"])
 
     if config.get("convrot_int8") and config.get("convrot_int8_bwd") == "int8":
-        if not bool((caps_map.get("triton") or {}).get("installed")):
+        if not triton_available(caps_map.get("triton") or {}):
             errors.append(
                 "ConvRot INT8 backward requires Triton, which is unavailable in the current environment; "
                 "please switch convrot_int8_bwd to 'bf16' / "
                 "ConvRot INT8 反向需要 Triton，当前环境不可用，建议将 convrot_int8_bwd 改为 bf16"
             )
-
-    if bool(config.get("compile")) and str(config.get("compile_backend") or "inductor").strip().lower() == "inductor":
-        triton_cap = caps_map.get("triton") or {}
-        if backend != "cpu" and not triton_cap.get("installed", False):
-            if triton_cap.get("can_install", False):
-                errors.append(
-                    "torch.compile (inductor) requires Triton, which is not installed; "
-                    "please install Triton in Environment or disable compile / "
-                    "torch.compile（inductor）需要 Triton，当前环境未安装，请前往“环境管理”安装或关闭该选项"
-                )
-            else:
-                errors.append(
-                    f"torch.compile (inductor) requires Triton, which is not supported on {backend_label}; "
-                    f"please disable compile / "
-                    f"当前后端（{backend_label}）暂不支持 Triton 动态编译（torch.compile），请关闭此选项（不影响内置 SDPA 加速）"
-                )
 
     if config.get("krea_attention_backend") == "flash_attn":
         from backend.training.execution.supervisor import detect_attention_backend

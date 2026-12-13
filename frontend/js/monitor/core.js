@@ -38,15 +38,59 @@ window.monitorCoreMixin = {
   // ── 日志增量渲染状态 ──
   _logAtBottom: true,          // 用户当前是否在底部（决定追加后是否滚底）
 
-  // ── 完整日志模式（后端分页）状态 ──
-  logFullLines: [],            // 当前页行
-  logFullOffset: 0,            // 当前页起始行号
-  logFullMatches: [],          // 全文件搜索匹配行号
+  // ── 完整日志模式（后端分页 / 筛选 / 折叠 / 方案 B 跟随）状态 ──
+  logFullLines: [],            // 当前窗口行
+  logLineNumbers: null,        // 稀疏视图（筛选/仅匹配）时的 1-based 原始行号数组
+  logFullOffset: 0,            // 当前窗口起始偏移
+  logFullMatches: [],          // 全文件搜索匹配行号（0-based）
+  logFullMatchesTruncated: false,
   logFullQuery: '',            // 当前搜索词
   _logFullResultQuery: '',     // 已返回的匹配所属的搜索词
+  _logFullResultLevel: 'all',  // 已返回的匹配所属的级别筛选
   logFullMatchIdx: -1,         // 当前定位的匹配在 logFullMatches 中的下标
   logFullLoading: false, logRefreshFeedback: false, _logRefreshFeedbackTimer: null,
-  logTotal: 0,                 // 当前日志源的规范化总行数。
+  logTotal: 0,                 // 当前日志源的规范化总行数
+  logFilteredTotal: 0,         // 当前筛选/仅匹配下的总行数
+  logLevel: 'all',             // 'all' | 'warn' | 'error'
+  logOnlyMatches: false,       // 搜索时仅显示匹配行
+  logFoldProgress: true,       // 自动折叠连续 steps: 与 Sampling: 进度行
+  logWordWrap: true,           // 长行自动换行（默认开启并记忆）
+  _logPrefsLoaded: false,
+  logWarnCount: 0,             // 全文件警告事件数
+  logWarnLines: 0,             // 全文件警告实际行数
+  logErrorCount: 0,            // 全文件错误事件数
+  logErrorLines: 0,            // 全文件错误实际行数
+  logErrorLine: null,          // 主错误所在 1-based 行号
+  logErrorHeadline: '',        // 主错误摘要
+  logFileSize: 0,              // 日志文件字节大小
+  logFileName: '',             // 日志文件名
+  logUnreadCount: 0,           // 暂停跟随期间新增的行数
+  _logPausedAtTotal: 0,        // 暂停跟随时的总行数基线
+  logAtTop: true,              // 滚动条是否在当前窗口顶端
+  logAtBottom: true,           // 滚动条是否在当前窗口底端
+  logFloatTopVisible: false,   // 面板内右上「顶部」胶囊可见态
+  logFloatBotVisible: false,   // 面板内右下「底部」胶囊可见态
+  logEdgeLoadingDir: '',       // '' | 'up' | 'down'（慢请求边缘轻提示）
+  logGotoOpen: false,          // 跳转到行弹窗开关
+  logGotoValue: '',            // 跳转到行输入值
+  logPinnedLine: null,         // 点击行号标记的 1-based 书签行号
+  _logJumpFlashLine: null,     // 跳转后 2s 瞬时柔光高亮的 1-based 行号
+  _logJumpFlashTimer: null,
+  _logScrollToBottomOnce: false,
+  _logEdgeLoading: false,
+  _logEdgeHintTimer: null,
+  _logPendingScrollAnchor: null,
+  _logFloatIdleTimer: null,
+  _logLastScrollTop: 0,
+  _logScrollDir: 'down',
+  _logScrollActive: false,
+  _logHoverCorner: null,
+  _logHoverPill: null,
+  _logProgrammaticScroll: false,
+  _logSearchTimer: null,
+  _logExpandedBursts: null,
+  _logExpandedRepeats: null,
+  _logKeyHandler: null,
   _liveLogEnd: 0,              // 实时日志尾部行号，HTTP 翻页不更新。
   _logFullLoaded: false,       // full 模式末页是否已加载（首屏/重连自动拉取用）
   _logFullNeedsResync: false,  // 实时重连后需全量 resync（防丢事件）
@@ -366,11 +410,12 @@ window.monitorCoreMixin = {
     if (!snapshotTaskId && this.currentOutputRunDir && ['FINISHED', 'FAILED', 'TERMINATED', 'STOPPED'].includes(this.monitorData && this.monitorData.state)) return;
     if (this.liveTaskId && snapshotTaskId !== this.liveTaskId) return;
     const nextLogSourceKey = snapshotTaskId ? 'task:' + snapshotTaskId : '';
+    const isSparseLog = this.logLevel !== 'all' || this.logOnlyMatches;
     const reusingFullLog = !!(
       nextLogSourceKey
       && this._logFullSourceKey === nextLogSourceKey
       && this._logFullLoaded
-      && this.logFullLines.length
+      && (this.logFullLines.length || isSparseLog)
     );
 
     if (nextLogSourceKey && this._logFullSourceKey && this._logFullSourceKey !== nextLogSourceKey) {
@@ -394,6 +439,7 @@ window.monitorCoreMixin = {
       next.log_lines = [];
       next.previews = [];
       next.train_params = [];
+      next.sampling = null;
     }
 
     // HTTP detail must not overwrite lifecycle state owned by the task poll.
@@ -409,6 +455,9 @@ window.monitorCoreMixin = {
     if (sameTask && (liveStep > snapshotStep || (progressChanged && liveStep === snapshotStep))) {
       for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed']) {
         if (current[key] != null && current[key] !== '') next[key] = current[key];
+      }
+      if (Object.prototype.hasOwnProperty.call(current, 'sampling')) {
+        next.sampling = current.sampling ?? null;
       }
     }
     if (sameTask && current.has_error) {
@@ -434,7 +483,7 @@ window.monitorCoreMixin = {
         this.trainParamsVersion++;
       }
       if (!versions || versions.logs === (this._logObservationVersion || 0)) {
-        this._applyMonitorLogSnapshot(next.log_lines, next.log_total, reusingFullLog);
+        this._applyMonitorLogSnapshot(next.log_lines, next.log_total, reusingFullLog, next);
       }
       if (!this._applyPreviewSnapshot(next.previews, versions?.previews ?? this._previewSnapshotSeq)) {
         next.previews = this.previews;
@@ -525,6 +574,7 @@ window.monitorCoreMixin = {
       if (this.currentRoute === 'monitor-dashboard' && this.monitorTab === 'dataset') {
         void this.loadDatasetDiagnostics?.({ silent: true, force: true });
       }
+      this._onLogTaskCompleted?.(newState);
     }
     if (!['RUNNING', 'CREATED'].includes(prevState) || !outcomes[newState]) return;
     const msg = this.t(outcomes[newState]);
@@ -539,6 +589,16 @@ window.monitorCoreMixin = {
       flashCount++;
       if (flashCount >= 6) { clearInterval(flashTimer); document.title = origTitle; }
     }, 800);
+  },
+
+  _sameSamplingProgress(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.phase === b.phase
+      && a.image_index === b.image_index
+      && a.image_total === b.image_total
+      && a.step === b.step
+      && a.total_steps === b.total_steps;
   },
 
   handleRealtimeTaskProgress(data) {
@@ -556,6 +616,13 @@ window.monitorCoreMixin = {
           this.monitorData[key] = progress[key];
         }
       });
+      if (Object.prototype.hasOwnProperty.call(progress, 'sampling')) {
+        const nextSampling = progress.sampling && typeof progress.sampling === 'object' ? progress.sampling : null;
+        if (!this._sameSamplingProgress(this.monitorData.sampling || null, nextSampling)) {
+          this.monitorData.sampling = nextSampling;
+          changed = true;
+        }
+      }
       if (changed) this._monitorProgressVersion++;
       this._observeMonitorClock(this.monitorData);
     }
@@ -584,7 +651,16 @@ window.monitorCoreMixin = {
 
     // 详情快照可能已经包含队列中的旧推送；总数不能被这类重放倒退。
     if (!logData.reset && logData.log_total < this.logTotal) return;
-    const atLastPage = !this.logTotal || this.logFullOffset + this.logFullLines.length >= this.logTotal;
+    const prevTotal = this.logTotal || 0;
+    const prevWarnCount = this.logWarnCount || 0;
+    const prevWarnLines = this.logWarnLines || 0;
+    const prevErrorCount = this.logErrorCount || 0;
+    const prevErrorLines = this.logErrorLines || 0;
+    const prevErrorHeadline = this.logErrorHeadline || '';
+    this._applyLogMetadata(logData);
+
+    const isSparse = this.logLevel !== 'all' || this.logOnlyMatches;
+    const atLastPage = !prevTotal || (this.logFullOffset + this.logFullLines.length >= (isSparse ? this.logFilteredTotal : prevTotal));
     const following = this.logAutoScroll || this._logAtBottom;
     if (logData.reset) {
       this._logSliceRequestSeq++;
@@ -593,19 +669,34 @@ window.monitorCoreMixin = {
       this._logFullResultQuery = '';
       this.logFullMatchIdx = -1;
       this._logFullNeedsResync = false;
+      this.logUnreadCount = 0;
+      this._logPausedAtTotal = 0;
     }
     const gap = logData.offset > this._liveLogEnd;
     this._liveLogEnd = logData.log_total;
     this.logTotal = logData.log_total;
+    if (!isSparse) this.logFilteredTotal = logData.log_total;
     if (logData.truncated || gap) this._logFullNeedsResync = true;
 
-    // 总数始终更新；只有当前末页正在跟随时才移动分页内容。
-    if ((atLastPage && following && !logData.truncated) || logData.reset) {
-      const full = this._mergeRealtimeLogPage(this.logFullLines, this.logFullOffset, logData, this._logPageSize());
+    if (!following && !logData.reset && logData.log_total > prevTotal) {
+      const base = this._logPausedAtTotal || prevTotal;
+      this.logUnreadCount = Math.max(0, logData.log_total - base);
+    }
+
+    // 总数始终更新；只有当前末页正在跟随且非稀疏筛选态时才增量合并分页内容。
+    if (!isSparse && ((atLastPage && following && !logData.truncated) || logData.reset)) {
+      const winCap = Math.max(this._logPageSize(), this._logMaxWindowSize());
+      const full = this._mergeRealtimeLogPage(this.logFullLines, this.logFullOffset, logData, winCap);
       this.logFullOffset = full.offset;
       if (logData.reset || full.gap) this._forceLogRebuild = true;
       if (full.gap) this._logFullNeedsResync = true;
       if (full.changed) this._logFullSlide = !this._forceLogRebuild;
+    } else if (isSparse && following) {
+      const severityChanged = (this.logLevel === 'warn' && (this.logWarnCount > prevWarnCount || this.logWarnLines > prevWarnLines))
+        || (this.logLevel === 'error' && (this.logErrorCount > prevErrorCount || this.logErrorLines > prevErrorLines || this.logErrorHeadline !== prevErrorHeadline));
+      if (severityChanged || this.logOnlyMatches || logData.reset) {
+        this._logFullNeedsResync = true;
+      }
     }
     if (this.currentRoute === 'monitor-dashboard') this.scheduleRender();
   },

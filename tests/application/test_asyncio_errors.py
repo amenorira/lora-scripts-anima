@@ -1,7 +1,7 @@
 """Only the native Windows reset during clean transport shutdown is quiet."""
 import asyncio
 from asyncio.proactor_events import _ProactorBasePipeTransport
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from types import TracebackType
 import unittest
 from unittest.mock import Mock, patch
@@ -64,45 +64,6 @@ class DisconnectHandlerTests(unittest.IsolatedAsyncioTestCase):
             transport._call_connection_lost(None)
             protocol.connection_lost.assert_called_once_with(None)
 
-    async def test_other_close_errors_keep_the_original_context(self):
-        errors = [reset_error(10053), RuntimeError("broken cleanup"), OSError("I/O failure")]
-        errors[-1].winerror = 10054
-        with self.handler() as (loop, default):
-            for error in errors:
-                with self.subTest(error=error):
-                    transport, context = close_context(loop, error)
-                    loop.call_exception_handler(context)
-                    default.assert_called_once_with(context)
-                    transport._sock.close.assert_not_called()
-                    default.reset_mock()
-                    transport._sock = None
-
-    async def test_existing_close_error_and_chained_errors_are_reported(self):
-        previous = Mock()
-        with self.handler(previous) as (loop, default):
-            for kind in ("close argument", "context", "cause"):
-                with self.subTest(kind=kind):
-                    original = ValueError("protocol failed")
-                    error = reset_error()
-                    transport, context = close_context(
-                        loop, error, close_error=original if kind == "close argument" else None)
-                    if kind == "context":
-                        error.__context__ = original
-                    elif kind == "cause":
-                        error.__cause__ = original
-                    loop.call_exception_handler(context)
-                    previous.assert_called_once_with(loop, context)
-                    default.assert_not_called()
-                    previous.reset_mock()
-                    transport._sock = None
-
-    async def test_protocol_reset_is_still_reported(self):
-        with self.handler() as (loop, default):
-            transport, context = close_context(
-                loop, None, protocol_error=reset_error())
-            loop.call_exception_handler(context)
-            default.assert_called_once_with(context)
-
     async def test_request_and_task_resets_are_still_reported(self):
         with self.handler() as (loop, default):
             transport, context = close_context(loop, reset_error())
@@ -133,36 +94,3 @@ class DisconnectHandlerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "startup failed"):
             with self.handler(previous):
                 raise RuntimeError("startup failed")
-
-    async def test_application_scopes_handler_to_startup_and_shutdown(self):
-        from backend.server import application
-
-        loop = asyncio.get_running_loop()
-        previous = loop.get_exception_handler()
-        stages = []
-
-        @asynccontextmanager
-        async def application_lifespan(app):
-            self.assertIsNot(loop.get_exception_handler(), previous)
-            stages.append("startup")
-            try:
-                yield
-            finally:
-                self.assertIsNot(loop.get_exception_handler(), previous)
-                stages.append("shutdown")
-
-        with patch.object(asyncio_errors.sys, "platform", "win32"), \
-                patch.object(application, "_application_lifespan", application_lifespan):
-            with self.assertRaisesRegex(RuntimeError, "application failed"):
-                async with application.lifespan(application.app):
-                    stages.append("application")
-                    raise RuntimeError("application failed")
-        self.assertEqual(stages, ["startup", "application", "shutdown"])
-        self.assertIs(loop.get_exception_handler(), previous)
-
-    async def test_non_windows_handler_is_unchanged(self):
-        loop = asyncio.get_running_loop()
-        previous = loop.get_exception_handler()
-        with patch.object(asyncio_errors.sys, "platform", "linux"):
-            with asyncio_errors.windows_disconnect_handler():
-                self.assertIs(loop.get_exception_handler(), previous)

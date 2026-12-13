@@ -41,7 +41,7 @@ window.trainingProfiles = {
     if (!caps || typeof caps !== 'object') return defaults;
     const backend = String(caps.backend || '').toLowerCase();
     const features = caps.capabilities || {};
-    if (trainType === 'sdxl-lora' && (backend === 'rocm' || features.xformers?.supported === false)) {
+    if (trainType === 'sdxl-lora' && this._envComponentState?.('xformers')?.blocked) {
       if (Object.prototype.hasOwnProperty.call(defaults, 'sdpa')) defaults.sdpa = true;
       if (Object.prototype.hasOwnProperty.call(defaults, 'xformers')) defaults.xformers = false;
     }
@@ -55,14 +55,9 @@ window.trainingProfiles = {
         defaults.optimizer_type = 'AdamW';
       }
     }
-    if (features.triton?.installed === false && features.triton?.can_install === false) {
-      if (Object.prototype.hasOwnProperty.call(defaults, 'compile_backend')
-          && String(defaults.compile_backend || '').toLowerCase() === 'inductor') {
-        defaults.compile_backend = 'eager';
-      }
-      if (Object.prototype.hasOwnProperty.call(defaults, 'dynamo_backend')
-          && String(defaults.dynamo_backend || '').toLowerCase() === 'inductor') {
-        defaults.dynamo_backend = 'eager';
+    if (this._envComponentState?.('triton')?.blocked) {
+      for (const key of ['compile_backend', 'dynamo_backend']) {
+        if (Object.hasOwn(defaults, key) && this._compileUsesInductor(key, defaults)) defaults[key] = 'eager';
       }
     }
     return defaults;
@@ -280,6 +275,7 @@ window.trainingProfiles = {
 
   _setFieldSource(key, source, trainType = this.form.model_train_type || this._activeTrainType) {
     if (!key || !trainType) return;
+    if (source === 'user') this._configImportRequestSeq++;
     if (source === 'user' || source === 'import') this._markTrainingDraftEdited(trainType);
     if (!this._fieldSources || typeof this._fieldSources !== 'object') this._fieldSources = {};
     if (!this._profileFieldSources || typeof this._profileFieldSources !== 'object') {

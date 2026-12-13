@@ -21,6 +21,7 @@ from backend.tagger.interrogators.base import (
     Interrogator,
     active_onnx_device_label,
     create_onnx_session,
+    ranked_tags,
 )
 from backend.tagger.tagger_download import tagger_hub_download
 from backend.log import log
@@ -43,7 +44,7 @@ class CamieTaggerInterrogator(Interrogator):
         self.model_filename = model_filename
         self.metadata_filename = metadata_filename
         self.kwargs = kwargs
-        self._category_entries: Dict[str, Tuple[List[int], List[str]]] | None = None
+        self._category_entries: dict[str, tuple[Any, list[str]]] | None = None
         self._category_entries_source: Tuple[Any, Any] | None = None
 
     def download(self) -> Tuple[Path, Path]:
@@ -95,7 +96,9 @@ class CamieTaggerInterrogator(Interrogator):
               f"Image size: {self.img_size} / 标签 {total_tags} 个，"
               f"分类 {len(set(self.tag_to_category.values()))} 类，图像尺寸 {self.img_size}")
 
-    def _build_category_entries(self) -> Dict[str, Tuple[List[int], List[str]]]:
+    def _build_category_entries(self) -> dict[str, tuple[Any, list[str]]]:
+        import numpy as np
+
         idx_to_tag = getattr(self, "idx_to_tag", {})
         tag_to_category = getattr(self, "tag_to_category", {})
         indices_set: set[int] = set()
@@ -124,9 +127,9 @@ class CamieTaggerInterrogator(Interrogator):
             cat_indices.append(idx)
             cat_names.append(tag_name)
 
-        self._category_entries = buckets
+        self._category_entries = {cat: (np.asarray(ids, dtype=np.intp), names) for cat, (ids, names) in buckets.items()}
         self._category_entries_source = (idx_to_tag, tag_to_category)
-        return buckets
+        return self._category_entries
 
     def unload(self) -> bool:
         self._category_entries = None
@@ -185,7 +188,7 @@ class CamieTaggerInterrogator(Interrogator):
 
     def interrogate(
             self,
-            image: Image
+            image: Image, *, min_score: float | None = None,
     ) -> Dict[str, List[Tuple[str, float]]]:
         """推理并返回分类标签。"""
 
@@ -221,16 +224,10 @@ class CamieTaggerInterrogator(Interrogator):
             category_entries = self._build_category_entries()
 
         # ── 按分类组织标签 ──────────────────────────────────
-        prob_list = probs.tolist()
-        num_probs = len(prob_list)
         result: Dict[str, List[Tuple[str, float]]] = {}
         for cat, (indices, tag_names) in category_entries.items():
-            entries = [
-                (tag_name, prob_list[idx])
-                for idx, tag_name in zip(indices, tag_names)
-                if 0 <= idx < num_probs
-            ]
-            entries.sort(key=lambda x: x[1], reverse=True)
-            result[cat] = entries
+            # The cached indices are sorted and nonnegative, even for sparse mappings.
+            valid = indices[:indices.searchsorted(len(probs))]
+            result[cat] = ranked_tags(tag_names, probs[valid], min_score)
 
         return result

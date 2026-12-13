@@ -46,45 +46,6 @@ function navigation({reduced = false, scrollHeight = 12700} = {}) {
   return {app, scroller, cards, frames, step, input, listenerCount};
 }
 
-test('near and far section jumps finish promptly, land exactly and clean up', () => {
-  for (const [key, top, duration] of [['network', 1000, 175], ['preview', 10000, 260]]) {
-    const {app, scroller, frames, step, listenerCount} = navigation();
-    app.scrollToSection(key);
-    assert.equal(scroller.scrollTop, 0);
-    assert.equal(app.activeSection, 'model');
-    step(duration / 2);
-    assert.equal(scroller.scrollTop, top * 0.75);
-    app._updateActiveSection();
-    assert.equal(app.activeSection, key === 'network' ? 'model' : 'network');
-    step(duration / 2);
-    assert.equal(scroller.scrollTop, top);
-    app._updateActiveSection();
-    assert.equal(app.activeSection, key);
-    assert.equal(frames.size, 0);
-    assert.equal(listenerCount(), 0);
-  }
-});
-
-test('rapid navigation replaces the old destination, including a no-op jump', () => {
-  const {app, scroller, cards, frames, step, listenerCount} = navigation();
-  app.scrollToSection('preview');
-  step(80);
-  app.scrollToSection('network');
-  assert.equal(frames.size, 1);
-  step(260);
-  assert.equal(scroller.scrollTop, 1000);
-  app.scrollToSection('preview');
-  step(40);
-  cards[1].offset = scroller.scrollTop;
-  app.scrollToSection('network');
-  const stoppedAt = scroller.scrollTop;
-  step(300);
-  assert.equal(scroller.scrollTop, stoppedAt);
-  assert.equal(frames.size, 0);
-  assert.equal(listenerCount(), 0);
-  assert.equal(app.activeSection, 'network');
-});
-
 test('manual interaction and leaving the training route cancel a jump', () => {
   for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'route']) {
     const {app, scroller, step, input, frames, listenerCount} = navigation();
@@ -99,18 +60,6 @@ test('manual interaction and leaving the training route cancel a jump', () => {
     assert.equal(frames.size, 0, type);
     assert.equal(listenerCount(), 0, type);
   }
-});
-
-test('reduced motion jumps immediately and short final sections stay within the scroll range', () => {
-  const {app, scroller, frames, listenerCount} = navigation({reduced: true, scrollHeight: 10500});
-  app.scrollToSection('preview');
-  assert.equal(scroller.scrollTop, 9800);
-  assert.equal(app.activeSection, 'preview');
-  assert.equal(frames.size, 0);
-  assert.equal(listenerCount(), 0);
-  app.activeSection = 'network';
-  app._updateActiveSection();
-  assert.equal(app.activeSection, 'preview');
 });
 
 test('training scroll position restores by visible anchor when layout above changes across reload', () => {

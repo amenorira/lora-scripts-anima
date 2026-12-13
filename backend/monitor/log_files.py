@@ -8,7 +8,7 @@ from pathlib import Path
 
 from backend.constants import OUTPUT_DIR
 from backend.monitor.log_parser import clean_bytes
-from backend.monitor.log_index import LogIndex, get_log_index, indexed_slice
+from backend.monitor.log_index import LogIndex, extract_log_meta, get_log_index, indexed_slice
 from backend.utils.file_io import read_log_tail
 
 
@@ -35,7 +35,8 @@ _LOG_FILE_CACHE_TTL = 10.0
 _LOG_FILE_CACHE_MAX = 50  # 防止无限增长
 
 
-def find_train_log_path(task_id: str, output_dir: Path | None = None, *, tracked_path: Path | None = None) -> Path | None:
+def find_train_log_path(task_id: str, output_dir: Path | None = None, *, tracked_path: Path | None = None,
+                        allow_empty: bool = False) -> Path | None:
     """查找训练日志文件路径（不读取内容）。
     优先从指定 output_dir 查找，否则扫描 output/ 子目录。结果写入路径缓存。"""
     now = time.time()
@@ -58,14 +59,21 @@ def find_train_log_path(task_id: str, output_dir: Path | None = None, *, tracked
                 tracked_path = cached_path
 
     def find_in(run_dir: Path) -> Path | None:
+        empty_fallback: Path | None = None
         for log_file in sorted(run_dir.glob(f"train_{task_id_short}*.log"),
                                key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                size = log_file.stat().st_size
+            except OSError:
+                continue
             # 已跟踪文件被清空也要交给索引检测截断。
-            if log_file == tracked_path or log_file.stat().st_size > 0:
+            if log_file == tracked_path or size > 0:
                 with _log_file_cache_lock:
                     _cache_log_path(task_id, log_file)
                 return log_file
-        return None
+            if allow_empty and empty_fallback is None:
+                empty_fallback = log_file
+        return empty_fallback
 
     if output_dir and (log_file := find_in(output_dir)):
         return log_file
@@ -99,30 +107,40 @@ class LiveRunLog:
     cursor: dict | None = None  # Only the progress stream advances the log cursor.
 
 
-def read_log_slice(log_path: Path, offset: int = 0, limit: int = 1000,
+def empty_log_slice(offset: int = 0, limit: int = 1000, query: str = "",
+                    level: str = "all", only_matches: bool = False) -> dict:
+    return {
+        "total": 0,
+        "filtered_total": 0,
+        "offset": offset,
+        "limit": limit,
+        "generation": 0,
+        "lines": [],
+        "query": query,
+        "level": level if level in ("all", "warn", "error") else "all",
+        "only_matches": bool(only_matches),
+        "match_indices": [],
+        "matches_truncated": False,
+        **extract_log_meta(),
+    }
+
+
+def read_log_slice(log_path: Path | None, offset: int = 0, limit: int = 1000,
                    query: str = "", tail: bool = False, *, tail_cursor: tuple[int, int] | None = None,
-                   live: LiveRunLog | None = None) -> dict:
-    """读取日志文件的指定行区间（分页）+ 可选全文件搜索。
-
-    磁盘文件是完整日志的真相源：使用换行字节偏移索引定位页面，仅读取当前页
-    内容；搜索按行流式扫描，避免大日志被整体载入内存。
-
-    返回 {total, offset, limit, lines, query, match_indices}：
-      - total: 文件总行数
-      - lines: [offset, offset+limit) 区间的行
-      - match_indices: query 非空时，全文件匹配行的索引（上限由日志解析模块定义），
-        供前端「上一/下一匹配」跳转。
-      - tail: 为 True 时定位到文件末尾（offset = max(0, total-limit)）；用于实时任务
-        首次进入完整日志模式（此时前端未知 total，无法自行计算尾部 offset）。
-    """
-    empty = {"total": 0, "offset": offset, "limit": limit, "generation": 0,
-             "lines": [], "query": query, "match_indices": []}
+                   live: LiveRunLog | None = None, level: str = "all",
+                   only_matches: bool = False, match_idx: int | None = None) -> dict:
+    """读取日志文件的指定行区间（分页）+ 可选级别筛选与全文件搜索。"""
+    empty = empty_log_slice(offset, limit, query, level, only_matches)
     try:
         if not log_path:
             return empty
         index = get_log_index(log_path)
         if live is not None:
             live.index = index
-        return indexed_slice(log_path, offset, limit, query, tail, index=index, tail_cursor=tail_cursor)
+        return indexed_slice(
+            log_path, offset, limit, query, tail,
+            index=index, tail_cursor=tail_cursor,
+            level=level, only_matches=only_matches, match_idx=match_idx,
+        )
     except FileNotFoundError:
         return empty

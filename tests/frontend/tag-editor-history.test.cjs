@@ -137,6 +137,43 @@ test('repeated save commands share one in-flight request', async () => {
   await request;assert.equal(ctx._teIsSaving,false);
 });
 
+test('a save delta advances the active session and preserves text typed while saving', async () => {
+  for (const draft of [null, 'typed later']) {
+    const {ctx, context} = draftClient();
+    ctx.tagEditorSessionId = 's';
+    ctx.tagEditorSessionGeneration = ctx._teExternalGeneration = 3;
+    ctx._teMergeSessionItems(['a', 'b'].map(path => ({path, tags:'solo', caption_revision:'old'})), true);
+    ctx._teUpdateImageTags(ctx.tagEditorImages[0], 'saved');
+    ctx.tagEditorLoadSnapshots = () => {};
+    ctx.tagEditorReloadSessionPage = () => assert.fail('session should be preserved');
+    const response = deferred();
+    let sent;
+    context.fetch = (url, options) => { sent = JSON.parse(options.body); return response.promise; };
+    const saving = ctx._doSaveAll([ctx.tagEditorImages[0]]);
+    assert.equal(sent.session_id, 's');
+    assert.equal(sent.since_generation, 3);
+    if (draft) ctx._teUpdateImageTags(ctx.tagEditorImages[0], draft);
+    response.resolve({json: async () => ({status:'success', data:{
+      saved:1, saved_paths:['a'], revisions:{a:'new'}, session_update:{
+        session_id:'s', generation:4, count:2, no_tag_count:0, revision:'updated', removed_paths:[],
+        tags:[{tag:'saved', count:2}],
+        changed_images:['a', 'b'].map(path => ({path, tags:'saved', caption_revision:'new'})),
+      },
+    }})});
+    await saving;
+    assert.equal(ctx.tagEditorSessionGeneration, 4);
+    assert.equal(ctx._teExternalGeneration, 4);
+    assert.equal(ctx.tagEditorSessionRevision, 'updated');
+    assert.equal(ctx._teCaptionRevisions.a, 'new');
+    assert.equal(ctx._teCaptionRevisions.b, 'new');
+    assert.equal(ctx.tagEditorOriginal.a, 'saved');
+    assert.equal(ctx._teFindByPath('a').tags, draft || 'saved');
+    assert.equal(ctx._teFindByPath('b').tags, 'saved');
+    assert.equal(ctx.tagEditorModified, !!draft);
+    assert.equal(ctx._teSessionTags[0].count, 2);
+  }
+});
+
 test('a save confirmation from a previous dataset cannot submit its captions', () => {
   const {ctx,context}=draftClient();
   ctx.tagEditorImages=Array.from({length:6},(_,i)=>({path:String(i),tags:'new'}));

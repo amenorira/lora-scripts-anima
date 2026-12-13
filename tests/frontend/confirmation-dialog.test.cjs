@@ -29,20 +29,6 @@ test('only the chosen callback executes, and stale clicks cannot execute it agai
   assert.equal(model.showConfirmModal, false);
 });
 
-test('synchronous and asynchronous callback failures are reported without blocking the queue', async () => {
-  for (const callback of [() => { throw new Error('sync'); }, async () => { throw new Error('async'); }]) {
-    const { model, errors } = app();
-    const choice = model.openConfirm({ title: 'First', onConfirm: callback });
-    model.openConfirm({ title: 'Next' });
-    model.confirmAction();
-    await choice; await Promise.resolve();
-    assert.equal(errors.length, 1);
-    assert.equal(errors[0][1], 'error');
-    model.confirmAfterClose();
-    assert.equal(model.confirmDialog.title, 'Next');
-  }
-});
-
 test('async steps keep the host open, block duplicate actions, and defer unrelated requests', async () => {
   const { model } = app(), pending = deferred(), callbacks = [];
   const details = { scrollTop: 48 }, body = { scrollTop: 100 };

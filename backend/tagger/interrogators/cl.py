@@ -23,6 +23,7 @@ from backend.tagger.interrogators.base import (
     Interrogator,
     active_onnx_device_label,
     create_onnx_session,
+    ranked_tags,
 )
 from backend.tagger.tagger_download import tagger_hub_download
 
@@ -75,7 +76,7 @@ def _parse_tag_mapping(mapping: dict) -> LabelData:
     )
 
 
-def _collect_tags(probs, labels: LabelData) -> Dict[str, List[Tuple[str, float]]]:
+def _collect_tags(probs, labels: LabelData, min_score: float | None = None) -> Dict[str, List[Tuple[str, float]]]:
     """把输出概率整理成 {分类: [(标签, 置信度), ...]}，各分类内按置信度降序。"""
     import numpy as np
 
@@ -94,13 +95,7 @@ def _collect_tags(probs, labels: LabelData) -> Dict[str, List[Tuple[str, float]]
             if name is not None:
                 result[category].append((name, float(scores[best])))
         else:
-            result[category] = [
-                (name, score)
-                for idx, score in zip(valid.tolist(), scores.tolist())
-                if (name := names[idx]) is not None
-            ]
-    for entries in result.values():
-        entries.sort(key=lambda item: item[1], reverse=True)
+            result[category] = ranked_tags(names, scores, min_score, indices=valid)
     return result
 
 
@@ -151,7 +146,7 @@ class CLTaggerInterrogator(Interrogator):
 
     def interrogate(
             self,
-            image: Image
+            image: Image, *, min_score: float | None = None,
     ) -> Dict[str, List[Tuple[str, float]]]:
         import numpy as np
 
@@ -168,4 +163,4 @@ class CLTaggerInterrogator(Interrogator):
 
         # 输出是 logits，套一层裁剪过的 sigmoid 防 exp 溢出
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
-        return _collect_tags(probs, self.labels)
+        return _collect_tags(probs, self.labels, min_score)

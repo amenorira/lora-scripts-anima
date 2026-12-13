@@ -1,11 +1,14 @@
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.tageditor.core import caption_revision, read_caption_snapshot
+from backend.tageditor import routes
+from backend.tageditor.core import build_image_entry, caption_revision, read_caption_snapshot
 from backend.tageditor.repository import save_caption_transaction, restore_timeline_event
+from backend.tageditor.sessions import DatasetSessionService
 from backend.tageditor.snapshots import create_snapshot, restore_snapshot
 from backend.tageditor.timeline import TimelineStore
 
@@ -104,6 +107,103 @@ class TagEditorTransactionTests(unittest.TestCase):
                 self.assertEqual(caption.read_text(encoding="utf-8"), "original")
                 self.assertFalse((root / "other.txt").exists())
                 record.assert_not_called()
+
+
+class TagEditorSessionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.service = DatasetSessionService()
+        self.enterContext(patch.object(routes, "dataset_sessions", self.service))
+        self.enterContext(patch("backend.tageditor.repository.timeline_store", TimelineStore(self.root / "timeline.sqlite3")))
+
+    def test_initial_scan_matches_standalone_reads_and_keeps_conflicts(self):
+        nested = self.root / "sub"
+        nested.mkdir()
+        images = [self.root / "plain.jpg", nested / "both.png", nested / "other.webp", nested / "mixed.png"]
+        for image in images:
+            image.touch()
+        (nested / "both.txt").write_bytes(b"preferred")
+        (nested / "both.caption").write_bytes(b"other")
+        (nested / "other.caption").write_bytes(b"caption")
+        (nested / "mixed.TXT").write_bytes(b"mixed")
+        (nested / "broken.png").touch()
+        (nested / "broken.txt").write_bytes(b"\xff")
+        session = self.service.create(str(self.root))
+        self.assertEqual(list(session.images), sorted(
+            [build_image_entry(p, self.root) for p in images], key=lambda item: item["name"],
+        ))
+        self.assertEqual(session.unreadable_paths, (str(nested / "broken.png"),))
+        self.assertEqual(len(self.service.create(str(self.root), recursive=False).images), 1)
+
+    async def test_save_refreshes_shared_caption_and_external_changes_without_reloading(self):
+        a, b, removed = (self.root / name for name in ("same.png", "same.jpg", "gone.png"))
+        for image in (a, b, removed):
+            image.touch()
+        caption = a.with_suffix(".txt")
+        caption.write_bytes(b"old")
+        original = caption.stat()
+        session = self.service.create(str(self.root))
+        other = self.service.create(str(self.root))
+        removed.unlink()
+        (self.root / "added.png").touch()
+
+        def preserve_timestamp(path, text):
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            return True
+
+        with patch.object(routes, "write_tags", preserve_timestamp):
+            result = await routes.save_all_tags({
+                "dir": str(self.root), "session_id": session.id, "since_generation": 1,
+                "images": [{"path": str(a), "tags": "new", "expected_revision": caption_revision(caption)}],
+            })
+        data = result["data"]["session_update"]
+        self.assertEqual((data["session_id"], data["generation"]), (session.id, 2))
+        self.assertEqual(data["removed_paths"], (str(removed),))
+        self.assertEqual(data["tags"], [{"tag": "new", "count": 2}])
+        self.assertEqual(data["no_tag_count"], 1)
+        self.assertEqual({item["name"] for item in data["changed_images"]}, {"same.png", "same.jpg", "added.png"})
+        fresh = self.service.create(str(self.root))
+        self.assertEqual(self.service.get(session.id).images, fresh.images)
+        self.assertEqual(data["revision"], fresh.revision)
+        self.assertIsNone(self.service.refresh(session.id, since_generation=2))
+        with self.assertRaises(KeyError):
+            self.service.get(other.id)
+
+    async def test_expired_session_does_not_fail_a_committed_write_or_leak_another_directory(self):
+        image = self.root / "a.png"
+        image.touch()
+        other = self.root / "other"
+        other.mkdir()
+        previous = self.service.create(str(self.root))
+        unrelated = self.service.create(str(other))
+        for sid in (unrelated.id, "expired"):
+            result = await routes.save_all_tags({
+                "dir": str(self.root), "session_id": sid, "since_generation": 1,
+                "images": [{"path": str(image), "tags": sid}],
+            })
+            self.assertEqual(result["data"]["saved"], 1)
+            self.assertNotIn("session_update", result["data"])
+        self.assertEqual(self.service.get(unrelated.id).generation, 1)
+        with self.assertRaises(KeyError):
+            self.service.get(previous.id)
+
+    async def test_save_does_not_replay_a_refresh_that_predates_the_write(self):
+        image = self.root / "a.png"
+        image.touch()
+        session = self.service.create(str(self.root))
+        (self.root / "added.png").touch()
+        self.assertEqual(self.service.refresh(session.id, since_generation=1).generation, 2)
+        result = await routes.save_all_tags({
+            "dir": str(self.root), "session_id": session.id, "since_generation": 1,
+            "images": [{"path": str(image), "tags": "saved"}],
+        })
+        self.assertNotIn("session_update", result["data"])
+        self.assertEqual(image.with_suffix(".txt").read_bytes(), b"saved")
+        with self.assertRaises(KeyError):
+            self.service.get(session.id)
 
 
 class TagEditorSnapshotCompatibilityTests(unittest.TestCase):

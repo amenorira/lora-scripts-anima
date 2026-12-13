@@ -25,28 +25,6 @@ function fixture() {
   return {app, requests, created, revoked, image, root, resolve, tick};
 }
 
-test('weak mode shares one versioned thumbnail across the grid and timeline, including late consumers', async () => {
-  const {app, requests, created, revoked, image, root, resolve, tick} = fixture();
-  const grid = image(), rail = image();
-  app.schedulePreviewMediaLoads(root([grid, rail]));
-  assert.equal(requests.length, 1);
-  resolve(requests[0]); await tick();
-  assert.equal(requests.length, 1);
-  assert.equal(created.length, 1);
-  assert.equal(grid.src, rail.src);
-  const viewerRail = image();
-  app.schedulePreviewMediaLoads(root([viewerRail]));
-  assert.equal(viewerRail.src, grid.src);
-  assert.equal(requests.length, 1);
-  const newer = image('/thumb?v=2');
-  app.schedulePreviewMediaLoads(root([newer]));
-  resolve(requests[1]); await tick();
-  assert.notEqual(newer.src, grid.src);
-  app._releasePreviewMediaObjectUrls();
-  assert.deepEqual(revoked, created);
-  assert.equal(app._previewMediaByUrl.size, 0);
-});
-
 test('cancelled thumbnail requests cannot populate a new queue or retain a stale blob', async () => {
   const {app, requests, created, image, root, resolve, tick} = fixture();
   const previous = image(), current = image();

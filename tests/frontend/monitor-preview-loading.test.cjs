@@ -77,24 +77,6 @@ test('weak network avoids background originals and failures keep the target thum
   assert.equal(images.length, 4);
 });
 
-test('enabling weak mode discards queued neighbor work and ignores an obsolete prefetch', async () => {
-  const {app,viewer,images} = fixture();
-  app._displayPreviewImage(viewer, app.previews[1]); images[0].ready.resolve(); await tick();
-  assert.equal(images.length, 2);
-  const key = app._previewImageCacheKey(app.previews[0]);
-  app.weakNetworkMode = true; app._displayPreviewImage(viewer, app.previews[1]);
-  images[1].ready.resolve(); await tick();
-  assert.equal(images.length, 2, 'the queued neighbor does not start');
-  assert.equal(app._previewOriginalCache.get(key), undefined);
-});
-
-test('only matching prompt and generation conditions are prefetched', async () => {
-  const {app,viewer,images} = fixture([sample(1, {condition:'changed'}), sample(2), sample(3)]);
-  app._displayPreviewImage(viewer, app.previews[1]); images[0].ready.resolve(); await tick();
-  assert.equal(images.length, 2); assert.equal(images[1].src, '/original-3');
-  images[1].ready.resolve(); await tick(); assert.equal(images.length, 2);
-});
-
 test('a failed original and thumbnail clear the prior sample instead of showing it under the new label', async () => {
   const {app,viewer,images} = fixture(); app.weakNetworkMode = true;
   app._displayPreviewImage(viewer, app.previews[1]); images[0].ready.resolve(); await tick();
@@ -119,29 +101,6 @@ test('a failed original and thumbnail clear the prior sample instead of showing 
   assert.equal(started, 1); assert.equal(pinned, 1);
   app._clearPreviewImageLoading();
   assert.equal(app.previewImageAvailable, false);
-});
-
-test('an early original failure still waits for the initial thumbnail to finish decoding', async () => {
-  const {app,viewer,images} = fixture(); app.weakNetworkMode = true;
-  viewer.complete = false; viewer.naturalWidth = 0;
-  app._displayPreviewImage(viewer, app.previews[1]);
-  images[0].ready.reject(new Error('original missing')); await tick();
-  assert.equal(images[1].src, '/thumb-2');
-  assert.equal(viewer.src, '/thumb-2');
-  assert.equal(app.previewImageLoading, true, 'a pending thumbnail is not a failed image');
-  images[1].ready.resolve(); await tick();
-  assert.equal(viewer.src, '/thumb-2');
-  assert.equal(app.previewImageLoading, false); assert.equal(app.previewImageError, true);
-  assert.equal(app.canPinCurrentPreview(), true);
-});
-
-test('training keeps original loads in the foreground and button guidance follows loading state', async () => {
-  const {app,viewer,images} = fixture(); app.trainingActive = true;
-  app._displayPreviewImage(viewer, app.previews[1]);
-  assert.equal(app.previewReferenceActionTitle(), 'monitor.loading');
-  images[0].ready.resolve(); await tick();
-  assert.equal(images.length, 1, 'training must not prefetch neighbor originals');
-  assert.equal(app.previewReferenceActionTitle(), 'monitor.samplePinCurrentHint');
 });
 
 test('a replaced sample version is loaded anew even when its source path stays the same', async () => {

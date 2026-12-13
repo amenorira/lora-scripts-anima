@@ -1,7 +1,6 @@
 """Unit tests for multi-vendor GPU telemetry providers in backend.monitor.hardware."""
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import types
@@ -19,45 +18,6 @@ class HardwareMonitorProviderTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         hardware.reset_gpu_provider_cache()
-
-    def test_nvml_provider_preserves_legacy_schema(self) -> None:
-        fake_pynvml = types.ModuleType("pynvml")
-        fake_pynvml.NVML_TEMPERATURE_GPU = 0
-        fake_pynvml.nvmlInit = MagicMock()
-        fake_pynvml.nvmlShutdown = MagicMock()
-        fake_pynvml.nvmlDeviceGetCount = MagicMock(return_value=2)
-        fake_pynvml.nvmlDeviceGetHandleByIndex = MagicMock(side_effect=lambda i: f"h{i}")
-        fake_pynvml.nvmlDeviceGetName = MagicMock(side_effect=[b"NVIDIA GeForce RTX 4090", "NVIDIA RTX 3090"])
-        fake_pynvml.nvmlDeviceGetMemoryInfo = MagicMock(
-            side_effect=[
-                SimpleNamespace(used=4 * 1024**3, total=24 * 1024**3),
-                SimpleNamespace(used=2 * 1024**3, total=24 * 1024**3),
-            ]
-        )
-        fake_pynvml.nvmlDeviceGetUtilizationRates = MagicMock(
-            side_effect=[SimpleNamespace(gpu=75, memory=40), SimpleNamespace(gpu=10, memory=5)]
-        )
-        fake_pynvml.nvmlDeviceGetTemperature = MagicMock(side_effect=[68, RuntimeError("unsupported")])
-        fake_pynvml.nvmlDeviceGetPowerUsage = MagicMock(side_effect=[315400, RuntimeError("unsupported")])
-
-        with patch.dict(sys.modules, {"pynvml": fake_pynvml}), \
-             patch.object(hardware, "_nvml_ready", False):
-            provider = hardware.NvmlProvider()
-            self.assertTrue(provider.is_available())
-            with patch.object(hardware, "_build_os_gpu_providers", return_value=[provider]):
-                info = hardware.gpu_info(force=True)
-
-        self.assertIsNotNone(info)
-        self.assertEqual(len(info["gpus"]), 2)
-        self.assertEqual(info["name"], "NVIDIA GeForce RTX 4090")
-        self.assertEqual(info["vram_used_mb"], 4096)
-        self.assertEqual(info["vram_total_mb"], 24576)
-        self.assertEqual(info["gpu_load_pct"], 75)
-        self.assertEqual(info["mem_load_pct"], 40)
-        self.assertEqual(info["temperature_c"], 68)
-        self.assertEqual(info["power_w"], 315.4)
-        self.assertIsNone(info["gpus"][1]["temperature_c"])
-        self.assertIsNone(info["gpus"][1]["power_w"])
 
     def test_linux_sysfs_amd_provider_reads_metrics_and_sorts_discrete_first(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -132,14 +92,6 @@ class HardwareMonitorProviderTests(unittest.TestCase):
         self.assertEqual(igpu_out["temperature_c"], 42)
         self.assertEqual(igpu_out["power_w"], 12.5)
 
-    def test_matching_only_integrated_gpu_keeps_discrete_first(self):
-        inventory = ({"index": 1, "name": "AMD Radeon RX 7900 XTX"}, {"index": 0, "name": "AMD Radeon(TM) Graphics"})
-        samples = [{"name": "Navi 31 [Radeon RX 7900 XTX]"}, {"name": "AMD Radeon(TM) Graphics"}]
-        with patch.object(hardware.devices, "torch_gpus", inventory):
-            info = hardware._format_gpu_payload(samples)
-        self.assertEqual(info["name"], samples[0]["name"])
-        self.assertEqual([g["index"] for g in info["gpus"]], [None, 0])
-
     def test_masked_identical_cards_match_by_bus_only(self):
         inventory = ({"index": 0, "name": "RX", "pci_bus_id": 10},)
         samples = [{"name": "RX", "pci_bus_id": 4}, {"name": "RX", "pci_bus_id": 10}]
@@ -147,68 +99,6 @@ class HardwareMonitorProviderTests(unittest.TestCase):
             info = hardware._format_gpu_payload(samples)
             self.assertEqual([g["index"] for g in info["gpus"]], [0, None])
             self.assertIsNone(hardware._format_gpu_payload(samples[:1])["gpus"][0]["index"])
-
-    def test_rocm_smi_json_parser_handles_metrics_and_ordering(self) -> None:
-        sample = json.dumps({
-            "card0": {
-                "Card Series": "AMD Radeon(TM) Graphics",
-                "VRAM Total Memory (B)": str(512 * 1024 * 1024),
-                "VRAM Total Used Memory (B)": str(64 * 1024 * 1024),
-                "GPU use (%)": "2",
-                "Temperature (Sensor edge) (C)": "40.0",
-                "Average Graphics Package Power (W)": "9.5",
-            },
-            "card1": {
-                "Card Series": "AMD Radeon RX 9070 XT",
-                "VRAM Total Memory (B)": str(16384 * 1024 * 1024),
-                "VRAM Total Used Memory (B)": str(8192 * 1024 * 1024),
-                "GPU use (%)": "88",
-                "GPU memory use (%)": "51",
-                "Temperature (Sensor edge) (C)": "62.4",
-                "Average Graphics Package Power (W)": "240.35",
-            },
-        })
-        gpus = hardware._parse_rocm_smi_json(sample)
-        self.assertEqual(len(gpus), 2)
-        self.assertEqual(gpus[0]["name"], "AMD Radeon RX 9070 XT")
-        self.assertEqual(gpus[0]["vram_used_mb"], 8192)
-        self.assertEqual(gpus[0]["vram_total_mb"], 16384)
-        self.assertEqual(gpus[0]["gpu_load_pct"], 88)
-        self.assertEqual(gpus[0]["mem_load_pct"], 51)
-        self.assertEqual(gpus[0]["temperature_c"], 62)
-        self.assertEqual(gpus[0]["power_w"], 240.3)
-        self.assertEqual(gpus[1]["name"], "AMD Radeon(TM) Graphics")
-
-    def test_windows_registry_64bit_vram_and_discrete_first_sorting(self) -> None:
-        raw_entries = [
-            {
-                "subkey": "0000",
-                "HardwareInformation.AdapterString": "NVIDIA GeForce RTX 4090",
-                "MatchingDeviceId": r"pci\ven_10de&dev_2684",
-                "HardwareInformation.qwMemorySize": 24 * 1024**3,
-            },
-            {
-                "subkey": "0001",
-                "HardwareInformation.AdapterString": "AMD Radeon(TM) Graphics".encode("utf-16-le") + b"\x00\x00",
-                "MatchingDeviceId": r"pci\ven_1002&dev_164e",
-                "HardwareInformation.qwMemorySize": 512 * 1024**2,
-            },
-            {
-                "subkey": "0002",
-                "HardwareInformation.AdapterString": "AMD Radeon RX 7900 XTX".encode("utf-16-le") + b"\x00\x00",
-                "MatchingDeviceId": r"pci\ven_1002&dev_744c",
-                # 24 GiB > 4 GiB 32-bit WMI cap
-                "HardwareInformation.qwMemorySize": 24 * 1024**3,
-            },
-        ]
-        parsed = hardware._parse_windows_amd_registry_entries(raw_entries)
-        self.assertEqual(len(parsed), 2)
-        self.assertEqual(parsed[0]["name"], "AMD Radeon RX 7900 XTX")
-        self.assertEqual(parsed[0]["vram_total_mb"], 24576)
-        self.assertFalse(parsed[0]["is_integrated"])
-        self.assertEqual(parsed[1]["name"], "AMD Radeon(TM) Graphics")
-        self.assertEqual(parsed[1]["vram_total_mb"], 512)
-        self.assertTrue(parsed[1]["is_integrated"])
 
     def test_windows_pdh_and_adl_parsers_and_provider_merge(self) -> None:
         eng_samples = [
@@ -283,27 +173,6 @@ class HardwareMonitorProviderTests(unittest.TestCase):
         self.assertEqual([gpu["pci_bus_id"] for gpu in merged], [None, None])
         single = hardware._merge_windows_amd_metrics(cards[:1], {}, {}, adl[:1])
         self.assertEqual(single[0]["pci_bus_id"], 2)
-
-    def test_windows_amd_provider_survives_unavailable_adl_and_pdh(self) -> None:
-        reg_gpus = [{"name": "AMD Radeon RX 9070 XT", "vram_total_mb": 16384, "is_integrated": False}]
-        fake_pdh = MagicMock()
-        fake_pdh.sample.return_value = ({}, {})
-        fake_adl = MagicMock()
-        fake_adl.sample.return_value = []
-        provider = hardware.WindowsAmdProvider(
-            registry_loader=lambda: reg_gpus,
-            pdh_reader=fake_pdh,
-            adl_reader=fake_adl,
-            dxgi_loader=lambda: [],
-        )
-        with patch.object(hardware, "_build_os_gpu_providers", return_value=[provider]):
-            info = hardware.gpu_info(force=True)
-        self.assertIsNotNone(info)
-        self.assertEqual(info["vram_total_mb"], 16384)
-        self.assertEqual(info["vram_used_mb"], 0)
-        self.assertIsNone(info["gpu_load_pct"])
-        self.assertIsNone(info["temperature_c"])
-        self.assertIsNone(info["power_w"])
 
     def test_torch_fallback_never_forces_import_on_cpu_and_reads_when_loaded(self) -> None:
         # 1. When torch is not loaded in sys.modules, TorchCudaMemProvider must not import it

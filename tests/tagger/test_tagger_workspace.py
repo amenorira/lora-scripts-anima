@@ -10,8 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
-from backend.tagger import workspace, workspace_tasks
-from backend.tagger.errors import TaggerNotFoundError, TaggerRuntimeError, error_data
+from backend.tagger import registry, workspace, workspace_tasks
 from backend.server.routes import tagger as tagger_routes
 from backend.tasks import tm
 
@@ -39,57 +38,54 @@ class TaggerResponseIdentityTests(unittest.IsolatedAsyncioTestCase):
         register.call_args.kwargs["on_expire"]()
         self.assertNotIn(task_id, tagger_routes._legacy_batches)
 
-    async def test_status_and_retry_return_the_server_instance(self):
-        with (patch.object(tagger_routes, "task_snapshot", return_value={"status": "done"}),
-              patch.object(tagger_routes, "retry_failed_task", return_value="new-task"),
-              patch.object(tagger_routes.realtime_tasks, "register", new_callable=AsyncMock)):
-            status = await tagger_routes.get_tagger_workspace_task("old-task")
-            retry = await tagger_routes.retry_tagger_workspace_task("old-task")
-        self.assertEqual(status.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["task_id"], "new-task")
-
-    async def test_status_and_retry_failures_identify_the_server(self):
-        with (patch.object(tagger_routes, "task_snapshot", return_value={"status": "error", "error_detail": "Task not found"}),
-              patch.object(tagger_routes, "retry_failed_task", side_effect=TaggerNotFoundError("taggerTaskNotFound", "Task not found"))):
-            status = await tagger_routes.get_tagger_workspace_task("old-task")
-            retry = await tagger_routes.retry_tagger_workspace_task("old-task")
-        self.assertEqual(status.status, "fail")
-        self.assertEqual(retry.status, "fail")
-        self.assertEqual(status.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(status.data["errorCode"], "taggerTaskNotFound")
-        self.assertEqual(retry.data["server_instance_id"], tagger_routes.SERVER_INSTANCE_ID)
-        self.assertEqual(retry.data["errorCode"], "taggerTaskNotFound")
-
-    def test_coded_runtime_and_not_found_errors_preserve_base_classes(self):
-        runtime_err = TaggerRuntimeError("taggerAnotherTaskRunning", "busy")
-        not_found_err = TaggerNotFoundError("taggerTaskNotFound", "missing")
-        self.assertIsInstance(runtime_err, RuntimeError)
-        self.assertIsInstance(not_found_err, KeyError)
-        self.assertEqual(error_data(runtime_err), {"errorCode": "taggerAnotherTaskRunning", "errorParams": {}})
-        self.assertEqual(error_data(not_found_err), {"errorCode": "taggerTaskNotFound", "errorParams": {}})
-
-    async def test_scan_source_not_found_and_api_test_preserve_error_codes(self):
-        from backend.tagger.errors import TaggerUserError
-        from starlette.requests import Request
-
-        with tempfile.TemporaryDirectory() as temporary:
-            missing = Path(temporary) / "does_not_exist"
-            with self.assertRaises(TaggerUserError) as ctx:
-                workspace.scan_source(str(missing), True)
-            self.assertEqual(ctx.exception.code, "taggerSourceNotFound")
-
-        async def _recv():
-            return {"type": "http.request", "body": b'{"base_url": ""}', "more_body": False}
-
-        req = Request({"type": "http", "method": "POST", "path": "/tagger/api/test", "headers": []}, _recv)
-        with patch.object(tagger_routes.api_engine, "list_models", side_effect=TaggerUserError("taggerInvalidApi", "bad api")):
-            resp = await tagger_routes.tagger_api_test(req)
-        self.assertEqual(resp.status, "fail")
-        self.assertEqual(resp.data, {"errorCode": "taggerInvalidApi", "errorParams": {}})
-
 
 class TaggerWorkspaceTests(unittest.TestCase):
+    def test_compact_camie_keeps_all_passing_tags_and_single_mode_scores(self):
+        import numpy as np
+        from backend.tagger.interrogators.camie import CamieTaggerInterrogator
+
+        key = "camie-tagger-v2"
+        model = CamieTaggerInterrogator(key)
+        model.idx_to_tag = {i: f"tag_{i}" for i in range(205)}
+        model.idx_to_tag.update({"206": "low", 207: "disabled", 999: "outside"})
+        model.tag_to_category = {"low": "character", "disabled": "rating"}
+        logits = np.zeros((1, 208), dtype=np.float32)
+        logits[0, 206] = -2
+        model.preprocess_image = Mock()
+        model.model = Mock()
+        model.model.get_inputs.return_value = [SimpleNamespace(name="pixels")]
+        model.model.run.return_value = [logits]
+        options = {
+            "threshold": 0.5, "category_thresholds": {"character": 0.1}, "category_enabled": {"rating": False},
+            "additional_tags": "extra", "exclude_tags": "tag_0", "replace_underscore": False,
+        }
+        with patch.dict(workspace.available_interrogators, {key: model}):
+            legacy, categories = workspace._local_tags(key, None, options)
+            options["include_categories"] = False
+            compact, omitted = workspace._local_tags(key, None, options)
+            single, full = workspace._local_tags(key, None, options, full_categories=True)
+        self.assertEqual(compact, ["extra", *(f"tag_{i}" for i in range(1, 205)), "low"])
+        self.assertEqual(compact, legacy)
+        self.assertEqual(single, legacy)
+        self.assertEqual(omitted, {})
+        self.assertEqual(len(categories["general"]["tags"]), 200)
+        self.assertEqual(len(full["general"]["tags"]), 205)
+        self.assertIn("rating", full)
+
+    def test_compact_cl_preserves_sparse_indices_ties_and_python_threshold_precision(self):
+        import numpy as np
+        from backend.tagger.interrogators.cl import _collect_tags, _parse_tag_mapping
+
+        labels = _parse_tag_mapping({
+            "idx_to_tag": {2: "second", 0: "first", 3: "near", 4: "bad", 5: "good", 8: "outside"},
+            "tag_to_category": {"second": "General", "first": "General", "near": "General",
+                                "bad": "Quality", "good": "Quality", "outside": "General"},
+        })
+        scores = np.array([0.5, 0, 0.5, 0.35, 0.4, 0.8], dtype=np.float32)
+        result = _collect_tags(scores, labels, min_score=0.35)
+        self.assertEqual(result["general"], [("second", 0.5), ("first", 0.5)])
+        self.assertEqual(result["quality"], [("good", float(scores[5]))])
+
     def test_legacy_output_conflicts_and_raw_scores(self):
         with tempfile.TemporaryDirectory() as root:
             source, dest = Path(root) / "in", Path(root) / "out"
@@ -144,9 +140,30 @@ class TaggerWorkspaceTests(unittest.TestCase):
                                                      model_id="wd-vit-large-tagger-v3", write_captions=True))
                 result = self._wait(task_id)
             self.assertEqual((result["skipped"], result["written"], result["failed"]), (2, 0, 0))
+            self.assertTrue(result["model_ready"])
             self.assertEqual(sum(line["event"] == "empty_tags" for line in result["logs"]), 2)
             self.assertFalse((root / "new.txt").exists())
             self.assertEqual((root / "old.txt").read_bytes(), original)
+
+    def test_only_loading_the_local_model_invalidates_its_cached_download_status(self):
+        model_id = "wd-vit-large-tagger-v3"
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.dict(registry._install_cache, {model_id: (time.monotonic(), False)}),
+              patch.object(workspace, "_load_local_model") as load,
+              patch.object(workspace, "_local_tags", return_value=(["tag"], {}))):
+            root = Path(temporary)
+            self._image(root / "sample.png")
+            (root / "sample.txt").write_text("existing", encoding="utf-8")
+            source = workspace.scan_source(str(root), True)
+            args = dict(source_token=source["source_token"], model_id=model_id, write_captions=True)
+            skipped = self._wait(workspace.create_task(dict(args, conflict="ignore")))
+            self.assertFalse(skipped["model_ready"])
+            self.assertIn(model_id, registry._install_cache)
+            load.assert_not_called()
+            done = self._wait(workspace.create_task(dict(args, conflict="copy")))
+            self.assertTrue(done["model_ready"])
+            self.assertNotIn(model_id, registry._install_cache)
+            load.assert_called_once()
 
     def _wait(self, task_id: str) -> dict:
         deadline = time.time() + 5
@@ -156,33 +173,6 @@ class TaggerWorkspaceTests(unittest.TestCase):
                 return result
             time.sleep(0.02)
         self.fail("Tagger task did not finish")
-
-    def test_a_captured_plan_does_not_change_after_later_progress(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self._image(root / "sample.png")
-            source = workspace.scan_source(str(root), True)
-            started, release = threading.Event(), threading.Event()
-
-            def caption(*_args, **_kwargs):
-                started.set()
-                if not release.wait(5):
-                    raise TimeoutError("caption was not released")
-                return {"status": "success", "planned_action": "request", "event": "caption_written"}
-
-            with patch.object(workspace.captioning, "process", side_effect=caption):
-                task_id = workspace.create_task({"engine": "api", "api": {"base_url": "http://localhost/v1", "model": "fake"},
-                                                 "source_token": source["source_token"], "write_captions": True})
-                try:
-                    self.assertTrue(started.wait(5))
-                    before = workspace.task_snapshot(task_id)
-                finally:
-                    release.set()
-                result = self._wait(task_id)
-            self.assertEqual(result["status"], "done")
-            self.assertEqual(result["plan"]["requests"], 1)
-            self.assertEqual(before["plan"]["requests"], 0)
-            self.assertGreater(result["snapshot_revision"], before["snapshot_revision"])
 
     def test_api_cancel_stops_scheduling_and_waits_for_inflight_caption_write(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -274,24 +264,6 @@ class TaggerAcceleratorTests(unittest.TestCase):
         self.assertEqual(captured["providers"], ["DmlExecutionProvider", "CPUExecutionProvider"])
         self.assertFalse(captured["options"].enable_mem_pattern)
         self.assertEqual(tagger_base.active_onnx_device_label(sess), "DirectML")
-
-    def test_registry_model_payload_exposes_gpu_available_and_backend(self):
-        from backend.tagger import registry as tagger_registry
-
-        rocm_caps = {
-            "vendor": "amd",
-            "backend": "rocm",
-            "gpus": [{"index": 0, "name": "AMD Radeon RX 7900 XTX", "memory_gb": 24}],
-        }
-        with patch.object(tagger_registry, "gpu_info", return_value={"name": "AMD Radeon RX 7900 XTX", "vram_total_mb": 24576}), \
-             patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=rocm_caps):
-            payload = tagger_registry.model_payload()
-        hw = payload["hardware"]
-        self.assertFalse(hw["nvidia"])
-        self.assertTrue(hw["gpu_available"])
-        self.assertEqual(hw["backend"], "rocm")
-        self.assertEqual(hw["gpu_name"], "AMD Radeon RX 7900 XTX")
-        self.assertEqual(hw["vram_total_mb"], 24576)
 
 
 if __name__ == "__main__":

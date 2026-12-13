@@ -13,6 +13,7 @@ window.tagEditorActions = {
   tagEditorDetailDragOverPos: '',
   tagEditorBatchMode: 'add',
   tagEditorBatchTagFilter: 'all',
+  tagEditorSelectedTagLimit: 200,
   batchAddInput: '',
   batchRemoveInput: '',
   batchOldTag: '',
@@ -522,13 +523,17 @@ window.tagEditorActions = {
 
   tagEditorGetVisibleSelectedStats() {
     var filter = this.tagEditorBatchTagFilter;
-    return this.tagEditorGetSelectedStats().filter(function(item) {
-      return filter === 'all' || (filter === 'shared' ? item.state === 'intersection' : item.state === 'partial');
-    });
+    const stats = this.tagEditorGetSelectedStats();
+    if (filter === 'all') return stats;
+    return stats.filter(item => item.state === (filter === 'shared' ? 'intersection' : 'partial'));
+  },
+
+  tagEditorGetDisplaySelectedStats() {
+    return this.tagEditorGetVisibleSelectedStats().slice(0, this.tagEditorSelectedTagLimit);
   },
 
   tagEditorGetBatchTargets() {
-    var selected = new Set(this.tagEditorSelected);
+    var selected = this._teSelectionSet();
     return this.tagEditorImages.filter(function(img) { return selected.has(img.path); });
   },
 
@@ -835,21 +840,15 @@ window.tagEditorActions = {
   tagEditorGetSelectedStats() {
     if (!this.tagEditorAllowsTagOps()) return [];
     if (this.tagEditorSelected.length < 2) {
-      this._teCachedSelectedStatsKey = '';
       this._teCachedSelectedStats = null;
       return [];
     }
-    var versions = this._teEditVersions || {};
-    var selKey = this.tagEditorSelected.map(function(path) { return path + ':' + (versions[path] || 0); }).join('\x00');
-    if (selKey === this._teCachedSelectedStatsKey && this._teCachedSelectedStats) {
-      return this._teCachedSelectedStats;
-    }
-    var selSet = Object.create(null);
-    for (var si = 0; si < this.tagEditorSelected.length; si++) selSet[this.tagEditorSelected[si]] = true;
+    if (this._teCachedSelectedStats?.paths === this.tagEditorSelected) return this._teCachedSelectedStats.items;
+    var selSet = this._teSelectionSet();
     var counter = Object.create(null);
     var imgs = this.tagEditorImages;
     for (var i = 0; i < imgs.length; i++) {
-      if (!selSet[imgs[i].path]) continue;
+      if (!selSet.has(imgs[i].path)) continue;
       var tags = Array.from(new Set(_teParseTags(imgs[i].tags)));
       for (var ti = 0; ti < tags.length; ti++) {
         counter[tags[ti]] = (counter[tags[ti]] || 0) + 1;
@@ -860,8 +859,7 @@ window.tagEditorActions = {
     for (var ri = 0; ri < result.length; ri++) {
       result[ri].state = result[ri].count === this.tagEditorSelected.length ? 'intersection' : 'partial';
     }
-    this._teCachedSelectedStatsKey = selKey;
-    this._teCachedSelectedStats = result;
+    this._teCachedSelectedStats = { paths: this.tagEditorSelected, items: result };
     return result;
   },
 };

@@ -55,12 +55,30 @@ window.resourceBar = {
     const fullName = gpu.name || 'GPU';
     let html = '<div class="m-res-chip" data-res="gpu">';
     if (gpu.gpus && gpu.gpus.length > 1) {
-      html += '<select class="m-gpu-select" data-resource-gpu aria-label="GPU">';
-      for (const device of gpu.gpus) {
-        const prefix = device.index < 0 ? '' : 'GPU ' + device.index + ' · ';
-        html += '<option value="' + device.index + '"' + (device.index === gpu.index ? ' selected' : '') + '>' + prefix + this.esc(device.name) + '</option>';
+      const options = gpu.gpus.map(device => ({
+        v: String(device.index),
+        l: (device.index < 0 ? '' : 'GPU ' + device.index + ' · ') + (device.name || 'GPU'),
+      }));
+      if (typeof window !== 'undefined' && window.Alpine) {
+        const configAttr = this.esc(JSON.stringify({ options }));
+        const currentVal = this.esc(String(gpu.index));
+        html += '<div class="anima-select anima-select--compact m-gpu-select" data-resource-gpu'
+          + ' x-data="animaSelect(' + configAttr + ', \'' + currentVal + '\', { compact: true, minWidth: 268 })"'
+          + ' @click.outside="close()"'
+          + ' @anima-select-change="$el._onGpuSelect?.(Number($event.detail.value))">'
+          + '<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="GPU" aria-haspopup="listbox" :aria-expanded="open ? \'true\' : \'false\'">'
+          + '<span class="anima-select-trigger-text" x-text="selectedLabel" :title="selectedLabel"></span>'
+          + '<svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+          + '</button>'
+          + '<template x-if="open" x-workspace-part="select-menu"></template>'
+          + '</div>';
+      } else {
+        html += '<select class="m-gpu-select" data-resource-gpu aria-label="GPU">';
+        for (const opt of options) {
+          html += '<option value="' + this.esc(opt.v) + '"' + (opt.v === String(gpu.index) ? ' selected' : '') + '>' + this.esc(opt.l) + '</option>';
+        }
+        html += '</select>';
       }
-      html += '</select>';
     } else html += '<span class="m-res-chip-name" title="' + this.esc(fullName) + '">' + this.esc(fullName) + '</span>';
     html += '<div class="m-res-stats">';
     if (hasLoad) html += this._resMeterHtml('gpu', t('gpuLoad'), loadPct, 'load-pct');
@@ -99,7 +117,12 @@ window.resourceBar = {
     }
     this._patchResbar(gpu, sys, t, containerId);
     const selector = bar.querySelector('[data-resource-gpu]');
-    if (selector) selector.onchange = event => onSelect?.(Number(event.target.value));
+    if (selector) {
+      selector._onGpuSelect = onSelect;
+      if (selector.tagName === 'SELECT') {
+        selector.onchange = event => onSelect?.(Number(event.target.value));
+      }
+    }
   },
 
   _patchResbar(gpu, sys, t, containerId = 'monitorResbar') {

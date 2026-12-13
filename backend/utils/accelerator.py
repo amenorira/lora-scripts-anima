@@ -492,16 +492,19 @@ def _probe_capabilities() -> dict[str, Any]:
 
 
 def clear_accelerator_cache() -> None:
-    """Clear the cached accelerator capability snapshot."""
+    """Forget both the capability snapshot and module lookups made before installation."""
     global _cached_capabilities
     with _cache_lock:
         _cached_capabilities = None
+        importlib.invalidate_caches()
 
 
 def get_accelerator_capabilities(*, force_refresh: bool = False) -> dict[str, Any]:
     """Return a cached snapshot of accelerator vendor, GPUs, and runtime capabilities."""
     global _cached_capabilities
     with _cache_lock:
+        if force_refresh:
+            importlib.invalidate_caches()
         if _cached_capabilities is None or force_refresh:
             _cached_capabilities = _probe_capabilities()
         return copy.deepcopy(_cached_capabilities)

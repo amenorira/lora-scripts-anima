@@ -109,7 +109,7 @@
 .caption-candidate-tabs { margin: 7px 0; }
 .caption-candidate-text { padding: 8px 0; color: var(--text-primary); font-size: 13px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .caption-workspace pre { margin: 6px 0; padding: 9px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-input); font: 12px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.caption-candidate-viewer pre { max-height: 50dvh; overflow: auto; }
+.caption-candidate-viewer pre { max-height: 50dvh; overflow: auto; scrollbar-gutter: stable; }
 .caption-candidate-viewer summary { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; cursor: pointer; }
 .caption-candidate-viewer details:not([open]) .card-chevron { transform: rotate(-90deg); }
 .caption-empty { min-height: 88px; overflow-wrap: anywhere; }
@@ -174,7 +174,7 @@
 .caption-review-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border-default); }
 .caption-review-sections, .caption-review-candidates { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); }
 .caption-review-candidates { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
-.caption-review-scroll { flex: 1; min-height: 0; padding: 8px 12px; overflow: auto; }
+.caption-review-scroll { flex: 1; min-height: 0; padding: 8px 12px; overflow: auto; scrollbar-gutter: stable; }
 .caption-review-footer { justify-content: space-between; border-top: 1px solid var(--border-default); border-bottom: 0; }
 .caption-review-footer button { margin-left: auto; }
 .caption-review-context h3 { margin: 8px 0 4px; font-size: 12px; }

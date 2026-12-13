@@ -1,5 +1,4 @@
 import io
-import json
 import sys
 import types
 import unittest
@@ -21,18 +20,18 @@ class FlashAttentionCLITests(unittest.TestCase):
                     self.assertEqual(exit_status.exception.code, code)
             install.assert_not_called()
 
-    def test_no_arguments_starts_install(self):
-        with patch.object(sys, "argv", ["installer"]), patch.object(cli.flash_attention, "install") as install:
-            self.assertEqual(cli.main(), 0)
-            install.assert_called_once()
-
 
 class FlashAttentionRocmTests(unittest.TestCase):
-    def test_wheels_catalog_marks_cuda_backend(self):
-        entries = json.loads(flash_attention.CATALOG.read_text(encoding="utf-8"))
-        self.assertTrue(entries)
-        for entry in entries:
-            self.assertEqual(entry.get("backend"), "cuda")
+    def test_supported_gpu_is_independent_of_installed_package_and_wheel(self):
+        for backend, supported in (("cpu", False), ("cuda", False), ("cuda", True)):
+            env = {"backend": backend, "cuda": "13.0" if backend == "cuda" else None, "supported_gpu": supported}
+            with self.subTest(env=env), patch.object(flash_attention, "detect_environment", return_value=env), \
+                 patch.object(flash_attention, "package_version", return_value="2.1"), \
+                 patch.object(flash_attention, "bundled_wheel", return_value=None):
+                status = flash_attention.current_status()
+                self.assertTrue(status["installed"])
+                self.assertEqual(status["supported"], supported)
+                self.assertFalse(status["can_install"])
 
     def test_rocm_environment_disables_install_and_does_not_misclassify_gfx_as_ampere(self):
         fake_torch = types.SimpleNamespace(
@@ -56,6 +55,7 @@ class FlashAttentionRocmTests(unittest.TestCase):
         self.assertEqual(env["hip"], "7.2.53150")
         self.assertEqual(env["backend_label"], "ROCm 7.2.53150")
         self.assertFalse(env["supported_gpu"])
+        self.assertFalse(status["supported"])
 
         self.assertFalse(status["can_install"])
         self.assertFalse(status["has_wheel"])

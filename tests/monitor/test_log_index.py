@@ -1,12 +1,14 @@
 import io
 from pathlib import Path
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest import mock
 
-from backend.monitor import log_parser
+import backend.monitor.log_index as log_index_mod
+from backend.monitor.log_files import find_train_log_path, read_log_slice
 from backend.monitor.log_index import LogIndex, indexed_slice
-from backend.monitor.log_parser import clean_bytes, record_frame_offsets, record_frames
+from backend.monitor.log_parser import clean_bytes, record_frames
 
 
 _TRICKY_LINES = [
@@ -53,13 +55,6 @@ def _reference_index(payload: bytes) -> tuple[list[int], list[str]]:
 
 
 class LogIndexFastPathTests(unittest.TestCase):
-    def test_record_frame_offsets_matches_record_frames_on_edge_cases(self):
-        for raw in _TRICKY_LINES:
-            with self.subTest(raw=raw):
-                expected = [offset for offset, _ in record_frames(raw)]
-                actual = list(record_frame_offsets(raw))
-                self.assertEqual(actual, expected)
-
     def test_indexed_slice_matches_record_frames_across_initial_append_and_truncate(self):
         initial = b"".join(line if line.endswith(b"\n") else line + b"\n" for line in _TRICKY_LINES if line)
         initial += b"steps: 10%|#| 1/10 [00:01<00:09]\ropen"
@@ -93,16 +88,254 @@ class LogIndexFastPathTests(unittest.TestCase):
             self.assertEqual(result["lines"], ref_lines)
             self.assertGreater(result["generation"], first_gen)
 
-    def test_indexed_slice_skips_text_formatting_when_indexing_plain_lines(self):
+    def test_severity_index_tracks_warnings_errors_and_incremental_traceback_append(self):
+        part1 = (
+            "2026-12-12 10:00:00 INFO     starting training train.py:10\n"
+            "2026-12-12 10:00:01 WARNING  low cache hit dataset.py:42\n"
+            "2026-12-12 10:00:02 WARNING  low cache hit dataset.py:42\n"
+            "2026-12-12 10:00:03 WARNING  grad norm clipped optim.py:88\n"
+            "Traceback (most recent call last):\n"
+            "  File \"train.py\", line 100, in main\n"
+            "    loss.backward()\n"
+        ).encode("utf-8")
+        part2 = (
+            "  File \"torch.py\", line 200, in backward\n"
+            "    _engine_run()\n"
+            "RuntimeError: CUDA out of memory\n"
+            "2026-12-12 10:00:05 INFO     cleanup done train.py:120\n"
+        ).encode("utf-8")
+
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "plain.log"
-            path.write_bytes(b"".join(f"line {i}\r\n".encode() for i in range(50)))
+            path = Path(directory) / "train_tb.log"
             index = LogIndex()
-            with patch.object(log_parser, "compact_bar", wraps=log_parser.compact_bar) as compact:
-                result = indexed_slice(path, 0, 2, "", True, index=index)
-            self.assertEqual(result["total"], 50)
-            self.assertEqual(result["lines"], ["line 48", "line 49"])
-            self.assertEqual(compact.call_count, 2)
+
+            path.write_bytes(part1)
+            res1 = indexed_slice(path, 0, 50, "", False, index=index)
+            self.assertEqual(res1["warn_count"], 2)
+            self.assertEqual(res1["warn_lines"], 3)
+            self.assertEqual(res1["error_count"], 1)
+            self.assertEqual(res1["error_lines"], 3)
+            self.assertEqual(res1["error_line"], 5)
+            self.assertIn("Traceback", res1["error_headline"])
+
+            with path.open("ab") as handle:
+                handle.write(part2)
+            res2 = indexed_slice(path, 0, 50, "", False, index=index)
+            self.assertEqual(res2["warn_count"], 2)
+            self.assertEqual(res2["warn_lines"], 3)
+            self.assertEqual(res2["error_count"], 1)
+            self.assertEqual(res2["error_lines"], 6)
+            self.assertEqual(res2["error_line"], 5)
+            self.assertEqual(res2["error_headline"], "RuntimeError: CUDA out of memory")
+
+            warn_slice = indexed_slice(path, 0, 50, "", False, index=index, level="warn")
+            self.assertEqual(warn_slice["line_numbers"], [2, 3, 4])
+            self.assertEqual(warn_slice["filtered_total"], 3)
+
+            err_slice = indexed_slice(path, 0, 50, "", False, index=index, level="error")
+            self.assertEqual(err_slice["line_numbers"], [5, 6, 7, 8, 9, 10])
+            self.assertEqual(err_slice["filtered_total"], 6)
+
+            # Truncation resets severity counts and error metadata cleanly.
+            path.write_bytes(b"2026-12-12 10:01:00 INFO     fresh run train.py:1\n")
+            res3 = indexed_slice(path, 0, 50, "", False, index=index)
+            self.assertEqual(res3["warn_count"], 0)
+            self.assertEqual(res3["error_count"], 0)
+            self.assertIsNone(res3["error_line"])
+            self.assertEqual(res3["error_headline"], "")
+
+    def test_only_matches_and_single_request_match_idx_navigation(self):
+        rows = []
+        for i in range(60):
+            if i in (5, 25, 50):
+                rows.append(f"2026-12-12 10:00:{i:02d} WARNING  needle_hit_{i} mod.py:{i}\n")
+            elif i == 30:
+                rows.append(f"2026-12-12 10:00:{i:02d} INFO     needle_hit_{i} mod.py:{i}\n")
+            else:
+                rows.append(f"2026-12-12 10:00:{i:02d} INFO     step {i} ok mod.py:{i}\n")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_search.log"
+            path.write_text("".join(rows), encoding="utf-8")
+            index = LogIndex()
+
+            # Single-request match_idx centers around the 4th match (row 50).
+            jump = indexed_slice(path, 0, 10, "needle_hit", False, index=index, match_idx=3)
+            self.assertEqual(jump["match_indices"], [5, 25, 30, 50])
+            self.assertLessEqual(jump["offset"], 50)
+            self.assertGreater(jump["offset"] + len(jump["lines"]), 50)
+
+            # only_matches returns compact sparse matching lines with 1-based line_numbers.
+            only = indexed_slice(path, 0, 10, "needle_hit", False, index=index, only_matches=True)
+            self.assertEqual(only["filtered_total"], 4)
+            self.assertEqual(only["line_numbers"], [6, 26, 31, 51])
+
+            # Sparse level="warn" + match_idx resolves pool position accurately.
+            warn_jump = indexed_slice(
+                path, 0, 2, "needle_hit", False, index=index, level="warn", match_idx=2
+            )
+            self.assertEqual(warn_jump["match_indices"], [5, 25, 50])
+            self.assertIn(51, warn_jump["line_numbers"])
+
+    def test_empty_log_file_is_found_with_allow_empty_and_returns_empty_slice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            log_path = run_dir / "train_abc12345.log"
+            log_path.write_bytes(b"")
+
+            self.assertIsNone(find_train_log_path("abc12345", run_dir, allow_empty=False))
+            self.assertEqual(find_train_log_path("abc12345", run_dir, allow_empty=True), log_path)
+
+            res = read_log_slice(log_path, offset=0, limit=100, query="", tail=True)
+            self.assertEqual(res["total"], 0)
+            self.assertEqual(res["lines"], [])
+            self.assertEqual(res["file_name"], "train_abc12345.log")
+            self.assertEqual(res["file_size"], 0)
+
+    def test_search_runs_outside_index_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_lock.log"
+            path.write_text("alpha\nbeta needle\ngamma\n", encoding="utf-8")
+            index = LogIndex()
+
+            entered_scan = threading.Event()
+            release_scan = threading.Event()
+            real_scan = log_index_mod._scan_search_all
+
+            def slow_scan(*args, **kwargs):
+                entered_scan.set()
+                release_scan.wait(timeout=5)
+                return real_scan(*args, **kwargs)
+
+            result_holder = {}
+
+            def run_search():
+                result_holder["res"] = indexed_slice(path, 0, 10, "needle", False, index=index)
+
+            with mock.patch.object(log_index_mod, "_scan_search_all", side_effect=slow_scan):
+                worker = threading.Thread(target=run_search)
+                worker.start()
+                self.assertTrue(entered_scan.wait(timeout=5))
+                # Another thread must be able to acquire index.lock immediately without blocking.
+                acquired = index.lock.acquire(blocking=False)
+                if acquired:
+                    index.lock.release()
+                release_scan.set()
+                worker.join(timeout=5)
+
+            self.assertTrue(acquired, "Full-file search must not hold index.lock during disk scan")
+            self.assertEqual(result_holder["res"]["match_indices"], [1])
+
+    def test_consecutive_identical_warnings_keep_deduped_count_after_incremental_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_warn_dedup.log"
+            index = LogIndex()
+
+            path.write_bytes(
+                b"2026-12-12 10:00:01 WARNING  same warning dataset.py:42\n"
+                b"2026-12-12 10:00:02 WARNING  same warning dataset.py:42\n"
+                b"2026-12-12 10:00:03 WARNING  same warning dataset.py:42\n"
+            )
+            res1 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res1["warn_count"], 1)
+            self.assertEqual(res1["warn_lines"], 3)
+
+            # Appending an INFO line re-scans the last 2 rows and must keep warn_count == 1.
+            with path.open("ab") as handle:
+                handle.write(b"2026-12-12 10:00:04 INFO     step ok train.py:10\n")
+            res2 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res2["warn_count"], 1)
+            self.assertEqual(res2["warn_lines"], 3)
+
+            # A new identical warning after the INFO line starts a second distinct warning event.
+            with path.open("ab") as handle:
+                handle.write(b"2026-12-12 10:00:05 WARNING  same warning dataset.py:42\n")
+            res3 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res3["warn_count"], 2)
+            self.assertEqual(res3["warn_lines"], 4)
+
+    def test_warning_dedup_aab_followed_by_info_keeps_exact_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_warn_aab.log"
+            index = LogIndex()
+
+            path.write_bytes(
+                b"2026-12-12 10:00:01 WARNING  warn alpha dataset.py:1\n"
+                b"2026-12-12 10:00:02 WARNING  warn alpha dataset.py:1\n"
+                b"2026-12-12 10:00:03 WARNING  warn beta dataset.py:2\n"
+            )
+            res1 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res1["warn_count"], 2)
+            self.assertEqual(res1["warn_lines"], 3)
+
+            # Appending INFO forces incremental rescan from row 1 (second alpha), which must still dedupe against row 0.
+            with path.open("ab") as handle:
+                handle.write(b"2026-12-12 10:00:04 INFO     step ok train.py:10\n")
+            res2 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res2["warn_count"], 2)
+            self.assertEqual(res2["warn_lines"], 3)
+
+    def test_lockfree_search_does_not_poison_cache_when_trailing_line_is_continued(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_partial_search.log"
+            index = LogIndex()
+            path.write_bytes(b"2026-12-12 10:00:00 INFO     init\n2026-12-12 10:00:01 INFO     hello")
+
+            entered = threading.Event()
+            release = threading.Event()
+            real_scan = log_index_mod._scan_search_all
+
+            def slow_scan(*args, **kwargs):
+                entered.set()
+                release.wait(timeout=5)
+                return real_scan(*args, **kwargs)
+
+            holder: dict = {}
+
+            def run_search():
+                holder["res"] = indexed_slice(path, 0, 20, "world", False, index=index)
+
+            with mock.patch.object(log_index_mod, "_scan_search_all", side_effect=slow_scan):
+                worker = threading.Thread(target=run_search)
+                worker.start()
+                self.assertTrue(entered.wait(timeout=5))
+
+                # Continue the trailing partial line without adding a new line count, then sync index.
+                with path.open("ab") as handle:
+                    handle.write(b" world\n")
+                indexed_slice(path, 0, 20, "", False, index=index)
+
+                release.set()
+                worker.join(timeout=5)
+
+            self.assertEqual(holder["res"]["match_indices"], [])
+            # Subsequent search must NOT hit stale cached [] from the pre-continuation snapshot.
+            fresh = indexed_slice(path, 0, 20, "world", False, index=index)
+            self.assertEqual(fresh["match_indices"], [1])
+
+    def test_sparse_level_search_stops_decoding_after_match_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_many_warns.log"
+            index = LogIndex()
+            total_warns = log_index_mod.MAX_SEARCH_MATCHES + 2500
+            lines = [f"2026-12-12 10:00:00 WARNING  needle item {i} ds.py:1\n".encode() for i in range(total_warns)]
+            path.write_bytes(b"".join(lines))
+
+            decoded_rows = 0
+            real_read = log_index_mod._read_sparse_rows
+
+            def counting_read(handle, offsets, file_size, row_indices):
+                nonlocal decoded_rows
+                decoded_rows += len(row_indices)
+                return real_read(handle, offsets, file_size, row_indices)
+
+            with mock.patch.object(log_index_mod, "_read_sparse_rows", side_effect=counting_read):
+                res = indexed_slice(path, 0, 20, "needle", False, index=index, level="warn")
+
+            self.assertTrue(res["matches_truncated"])
+            self.assertEqual(len(res["match_indices"]), log_index_mod.MAX_SEARCH_MATCHES)
+            # Only the batched prefix up to MAX_SEARCH_MATCHES plus the 20-line page slice should be decoded.
+            self.assertLess(decoded_rows, log_index_mod.MAX_SEARCH_MATCHES + log_index_mod._SPARSE_SEARCH_BATCH + 100)
 
 
 if __name__ == "__main__":

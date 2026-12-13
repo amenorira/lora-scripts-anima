@@ -399,7 +399,7 @@
     if (typeof document === 'undefined' || !document.documentElement) return;
     const root = document.documentElement;
     if (Object.prototype.hasOwnProperty.call(entries, 'anima-theme')) {
-      const t = entries['anima-theme'] === 'vscode' ? 'dark' : (entries['anima-theme'] || 'auto');
+      const t = entries['anima-theme'] === 'vscode' ? 'dark' : (entries['anima-theme'] || 'dark');
       const prefersDark = typeof window.matchMedia === 'function'
         && window.matchMedia('(prefers-color-scheme: dark)').matches;
       const resolved = (t === 'light' || t === 'dark' || t === 'comfy') ? t : (prefersDark ? 'dark' : 'light');

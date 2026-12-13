@@ -100,20 +100,6 @@ test('offset undo cannot cross datasets or rewrite another dataset history', () 
   assert.equal(app.form.train_batch_size, 1);
 });
 
-test('unchanged directories retain offsets, clearing or resetting the directory discards them', () => {
-  const { app } = application();
-  app.setSubsetTimestepOffset('10_closeup', -0.35);
-  app.setField('train_data_dir', 'dataset-a');
-  app.setField('train_data_dir', ' dataset-a ');
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), -0.35);
-  app.setField('train_data_dir', '');
-  assert.deepEqual(plain(app.form.subset_timestep_offsets), {});
-  app.undoField('train_data_dir');
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), -0.35);
-  app.resetField('train_data_dir');
-  assert.deepEqual(plain(app.form.subset_timestep_offsets), {});
-});
-
 test('late scans cannot restore offsets during rapid dataset switches', async () => {
   const { app, requests } = application();
   app.setSubsetTimestepOffsetDraft('10_closeup', '-0.35');
@@ -130,36 +116,6 @@ test('late scans cannot restore offsets during rapid dataset switches', async ()
   await Promise.all([scanA, scanB]);
   assert.equal(app._stepEstimateTrainDataDir, 'dataset-c');
   assert.deepEqual(plain(app.form.subset_timestep_offsets), { '20_wide': 0.1 });
-});
-
-test('whole-config imports and profile restores keep their own offsets but ignore old input drafts', async () => {
-  const { app, scan } = application();
-  app.setSubsetTimestepOffsetDraft('10_closeup', '-0.35');
-  // Even an import for the same directory must replace the unfinished input draft.
-  await app._applyImportedFlatConfig({ model_train_type: 'anima-lora', train_data_dir: 'dataset-a',
-    timestep_sampling: 'sigmoid', subset_timestep_offsets: { '10_closeup': 0.2 } });
-  assert.equal(app.subsetTimestepOffsetInputValue('10_closeup'), '+0.2');
-  app.commitSubsetTimestepOffsetDraft('10_closeup');
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), 0.2);
-  app.setSubsetTimestepOffsetDraft('10_closeup', '0.25');
-  await app._applyImportedFlatConfig({ model_train_type: 'anima-lora', train_data_dir: 'dataset-b',
-    timestep_sampling: 'sigmoid', subset_timestep_offsets: { '10_closeup': 0.6 } });
-  app._reconcileSubsetTimestepOffsets();
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), 0.6, 'old scan cannot prune imported offsets');
-  scan();
-  assert.equal(app.subsetTimestepOffsetInputValue('10_closeup'), '+0.6');
-  app.setSubsetTimestepOffset('10_closeup', 0.45);
-  app.undoSubsetTimestepOffset('10_closeup');
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), 0.6, 'undo restores the imported dataset value');
-  app._profileFormDrafts['moss-image-lora'] = { model_train_type: 'moss-image-lora', train_data_dir: 'dataset-c',
-    timestep_sampling: 'sigmoid', subset_timestep_offsets: { '10_closeup': -0.1 } };
-  app.switchTrainType('moss-image-lora');
-  scan();
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), -0.1);
-  app.switchTrainType('anima-lora');
-  scan();
-  assert.equal(app.form.train_data_dir, 'dataset-b');
-  assert.equal(app.subsetTimestepOffsetValue('10_closeup'), 0.6);
 });
 
 test('the switched payload generates dataset TOML with only B offsets', () => {

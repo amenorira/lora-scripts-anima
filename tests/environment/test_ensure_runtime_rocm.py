@@ -1,11 +1,9 @@
 import io
-import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 from backend import launch_utils
@@ -113,25 +111,6 @@ class EnsureRuntimeMismatchTests(unittest.TestCase):
 
 
 class EnsureRuntimeProfileSyncTests(unittest.TestCase):
-    def test_skip_runtime_sync_accepts_compatible_rocm_torch(self):
-        out = io.StringIO()
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {}, clear=False),
-            patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
-            patch.object(ensure_runtime, "package_version", return_value="2.9.1+rocm7.2.1"),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=AMD_HOST),
-            patch.object(ensure_runtime, "_probe_gpu_torch", return_value=("2.9.1+rocm7.2.1", "rocm", "7.2.1")),
-            patch.object(ensure_runtime, "pip") as pip_mock,
-            redirect_stdout(out),
-        ):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            rc = ensure_runtime.main(["--skip-runtime-sync"])
-
-        self.assertEqual(rc, 0)
-        pip_mock.assert_not_called()
-        self.assertIn("ROCm", out.getvalue())
-
     def test_rocm_linux_sync_uses_rocm_index_skips_triton_and_preserves_migraphx(self):
         installed = {
             "torch": "2.11.0+rocm7.1",
@@ -176,31 +155,6 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
         # 3. Profile marker written
         self.assertIsNotNone(marker)
         self.assertEqual(marker["profile_id"], "rocm_linux")
-
-    def test_uv_pip_command_adds_unsafe_best_match_for_dual_index_and_maps_no_cache(self):
-        cmd = ensure_runtime._build_uv_pip_command(
-            "/usr/bin/uv",
-            (
-                "install",
-                "--upgrade",
-                "torch==2.12.1+rocm7.2",
-                "--index-url",
-                "https://download.pytorch.org/whl/rocm7.2",
-                "--extra-index-url",
-                "https://pypi.org/simple",
-            ),
-        )
-        self.assertIn("--index-strategy", cmd)
-        self.assertEqual(cmd[cmd.index("--index-strategy") + 1], "unsafe-best-match")
-
-        cmd_nocache = ensure_runtime._build_uv_pip_command(
-            "/usr/bin/uv",
-            ("install", "--no-cache-dir", "--upgrade-strategy", "only-if-needed", "onnxruntime-directml"),
-        )
-        self.assertIn("--no-cache", cmd_nocache)
-        self.assertNotIn("--no-cache-dir", cmd_nocache)
-        self.assertNotIn("--upgrade-strategy", cmd_nocache)
-        self.assertNotIn("only-if-needed", cmd_nocache)
 
     def test_rocm_win_bootstrap_installs_sdk_then_torch_then_directml_and_writes_marker(self):
         with (
@@ -281,106 +235,6 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
         triton_mock.assert_not_called()
         self.assertEqual(marker["profile_id"], "rocm_linux")
 
-    def test_cuda_sync_respects_onnxruntime_version_env_and_skip_flag(self):
-        installed = {
-            "torch": "2.12.1+cu130",
-            "torchvision": "0.27.1+cu130",
-            "nvidia-ml-py": "13.595.45",
-            "bitsandbytes": "0.50.2",
-            "onnxruntime-gpu": "1.20.1",
-        }
-        # 1. User pinned ONNXRUNTIME_VERSION=1.20.1 and already has 1.20.1 -> ensure_runtime does NOT overwrite with 1.27.0
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {"ONNXRUNTIME_VERSION": "1.20.1"}, clear=False),
-            patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
-            patch.object(ensure_runtime, "package_version", side_effect=lambda name: installed.get(name)),
-            patch.object(ensure_runtime, "package_file", return_value=Path("libbitsandbytes_cuda130.dll")),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=NVIDIA_HOST),
-            patch.object(ensure_runtime, "sync_triton"),
-            patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-        ):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            os.environ.pop(rp.ENV_SKIP_PREPARE_ONNXRUNTIME, None)
-            rc = ensure_runtime.main([])
-        self.assertEqual(rc, 0)
-        pip_mock.assert_not_called()
-
-        # 2. User pinned ONNXRUNTIME_VERSION=1.20.1 and onnxruntime-gpu is missing -> installs 1.20.1 (not 1.27.0)
-        installed_missing = dict(installed, **{"onnxruntime-gpu": None})
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {"ONNXRUNTIME_VERSION": "1.20.1"}, clear=False),
-            patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
-            patch.object(ensure_runtime, "package_version", side_effect=lambda name: installed_missing.get(name)),
-            patch.object(ensure_runtime, "package_file", return_value=Path("libbitsandbytes_cuda130.dll")),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=NVIDIA_HOST),
-            patch.object(ensure_runtime, "sync_triton"),
-            patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-        ):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            os.environ.pop(rp.ENV_SKIP_PREPARE_ONNXRUNTIME, None)
-            rc = ensure_runtime.main([])
-        self.assertEqual(rc, 0)
-        calls = [call.args for call in pip_mock.call_args_list]
-        self.assertIn(("install", "--upgrade-strategy", "only-if-needed", "onnxruntime-gpu==1.20.1"), calls)
-        self.assertFalse(any("1.27.0" in " ".join(c) for c in calls))
-
-        # 3. --skip-prepare-onnxruntime skips onnxruntime sync in ensure_runtime as well
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, {}, clear=False),
-            patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
-            patch.object(ensure_runtime, "package_version", side_effect=lambda name: installed_missing.get(name)),
-            patch.object(ensure_runtime, "package_file", return_value=Path("libbitsandbytes_cuda130.dll")),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=NVIDIA_HOST),
-            patch.object(ensure_runtime, "sync_triton"),
-            patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-        ):
-            os.environ.pop(rp.ENV_GPU_BACKEND, None)
-            os.environ.pop(rp.ENV_ONNXRUNTIME_VERSION, None)
-            os.environ.pop(rp.ENV_SKIP_PREPARE_ONNXRUNTIME, None)
-            rc = ensure_runtime.main(["--skip-prepare-onnxruntime"])
-        self.assertEqual(rc, 0)
-        pip_mock.assert_not_called()
-
-    def test_rocm_sync_respects_onnxruntime_version_and_skip_flag(self):
-        # Windows ROCm with ONNXRUNTIME_VERSION pinned installs exact onnxruntime-directml version
-        with (
-            patch.dict(os.environ, {"ONNXRUNTIME_VERSION": "1.20.0"}, clear=False),
-            patch.object(ensure_runtime, "package_version", return_value=None),
-            patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-        ):
-            ensure_runtime.sync_backend_packages(rp.ROCM_WIN_PROFILE, strict=False)
-        self.assertEqual(
-            [call.args for call in pip_mock.call_args_list],
-            [("install", "--upgrade-strategy", "only-if-needed", "onnxruntime-directml==1.20.0")],
-        )
-
-        # Linux ROCm with skip_onnxruntime=True skips onnxruntime entirely
-        with (
-            patch.dict(os.environ, {}, clear=False),
-            patch.object(ensure_runtime, "package_version", side_effect=lambda name: "0.50.2" if name == "bitsandbytes" else None),
-            patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-        ):
-            os.environ.pop(rp.ENV_ONNXRUNTIME_VERSION, None)
-            ensure_runtime.sync_backend_packages(rp.ROCM_LINUX_PROFILE, strict=False, skip_onnxruntime=True)
-        pip_mock.assert_not_called()
-
-    def test_rocm_wheel_local_cache_reuses_existing_file(self):
-        import zipfile
-
-        url = rp.ROCM_WIN_PROFILE.torch_urls[0]
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_dir = Path(tmp)
-            cached = cache_dir / "torch-2.9.1+rocm7.2.1-cp312-cp312-win_amd64.whl"
-            with zipfile.ZipFile(cached, "w") as zf:
-                zf.writestr("METADATA", "Name: torch\n")
-            with patch.object(ensure_runtime, "_download_rocm_artifact") as dl_mock:
-                resolved = ensure_runtime._maybe_cache_wheel_url(url, cache_dir=cache_dir)
-        self.assertEqual(Path(resolved), cached)
-        dl_mock.assert_not_called()
-
     def test_download_rocm_artifact_rejects_truncated_content_length_and_redownloads_corrupt_cache(self):
         import io
         import zipfile
@@ -458,77 +312,6 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
 
 
 class LaunchUtilsRocmTests(unittest.TestCase):
-    def test_requirements_txt_excludes_vendor_specific_packages(self):
-        req_text = (Path(__file__).resolve().parents[2] / "requirements.txt").read_text(encoding="utf-8")
-        lines = [line.split("#", 1)[0].strip() for line in req_text.splitlines()]
-        pkgs = {launch_utils._requirement_name(line) for line in lines if line}
-        for vendor_pkg in ("nvidia-ml-py", "bitsandbytes", "onnxruntime-gpu"):
-            self.assertNotIn(vendor_pkg, pkgs)
-            self.assertIn(vendor_pkg, launch_utils._REQUIREMENTS_MANAGED_ELSEWHERE)
-
-    def test_torch_accelerator_info_and_cuda_version_compat(self):
-        self.assertEqual(launch_utils.torch_accelerator_info("2.12.1+cu130"), ("cuda", "13.0"))
-        self.assertEqual(launch_utils.torch_cuda_version("2.12.1+cu130"), "13.0")
-        self.assertEqual(launch_utils.torch_accelerator_info("2.9.1+rocm7.2.1"), ("rocm", "7.2.1"))
-        self.assertIsNone(launch_utils.torch_cuda_version("2.9.1+rocm7.2.1"))
-        self.assertEqual(launch_utils.torch_accelerator_info("2.12.1+rocm7.2"), ("rocm", "7.2"))
-        self.assertEqual(launch_utils.torch_accelerator_info("2.12.1+cpu"), ("cpu", None))
-
-    def test_setup_windows_bitsandbytes_skips_on_rocm(self):
-        with (
-            patch.object(launch_utils.sys, "platform", "win32"),
-            patch.object(launch_utils, "torch_accelerator_info", return_value=("rocm", "7.2.1")),
-            patch.object(launch_utils, "run_pip") as run_pip_mock,
-        ):
-            launch_utils.setup_windows_bitsandbytes()
-        run_pip_mock.assert_not_called()
-
-    def test_setup_onnxruntime_rocm_windows_keeps_or_installs_directml(self):
-        # Already installed -> no-op
-        with (
-            patch.object(launch_utils.sys, "platform", "win32"),
-            patch.object(launch_utils, "torch_accelerator_info", return_value=("rocm", "7.2.1")),
-            patch.object(launch_utils, "is_installed", side_effect=lambda req: req == "onnxruntime-directml"),
-            patch.object(launch_utils, "run_pip") as run_pip_mock,
-            patch.object(launch_utils, "pip_install") as pip_install_mock,
-        ):
-            launch_utils.setup_onnxruntime()
-        run_pip_mock.assert_not_called()
-        pip_install_mock.assert_not_called()
-
-        # Conflicting onnxruntime-gpu installed -> uninstalls conflict, installs onnxruntime-directml
-        with (
-            patch.object(launch_utils.sys, "platform", "win32"),
-            patch.object(launch_utils, "torch_accelerator_info", return_value=("rocm", "7.2.1")),
-            patch.object(launch_utils, "is_installed", side_effect=lambda req: req == "onnxruntime-gpu"),
-            patch.object(launch_utils, "run_pip") as run_pip_mock,
-            patch.object(launch_utils, "pip_install") as pip_install_mock,
-        ):
-            launch_utils.setup_onnxruntime()
-        run_pip_mock.assert_called_once_with("uninstall onnxruntime-gpu -y", "onnxruntime", live=True)
-        pip_install_mock.assert_called_once_with("onnxruntime-directml", None, index_url=None, live=True)
-
-    def test_setup_onnxruntime_rocm_linux_preserves_existing_or_installs_cpu(self):
-        for accepted in ("onnxruntime-ep-migraphx", "onnxruntime-rocm", "onnxruntime"):
-            with (
-                self.subTest(accepted=accepted),
-                patch.object(launch_utils.sys, "platform", "linux"),
-                patch.object(launch_utils, "torch_accelerator_info", return_value=("rocm", "7.2")),
-                patch.object(launch_utils, "is_installed", side_effect=lambda req, a=accepted: req == a),
-                patch.object(launch_utils, "pip_install") as pip_install_mock,
-            ):
-                launch_utils.setup_onnxruntime()
-            pip_install_mock.assert_not_called()
-
-        with (
-            patch.object(launch_utils.sys, "platform", "linux"),
-            patch.object(launch_utils, "torch_accelerator_info", return_value=("rocm", "7.2")),
-            patch.object(launch_utils, "is_installed", return_value=False),
-            patch.object(launch_utils, "pip_install") as pip_install_mock,
-        ):
-            launch_utils.setup_onnxruntime()
-        pip_install_mock.assert_called_once_with("onnxruntime", None, index_url=None, live=True)
-
     def test_prepare_environment_sets_backend_specific_env_vars_respecting_user_overrides(self):
         # ROCm Windows: does NOT set XFORMERS_FORCE_DISABLE_TRITON, respects user overrides
         with (

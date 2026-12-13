@@ -8,6 +8,7 @@ const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =
 function application(fetch) {
   const { window } = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], {
     window: {}, fetch, URLSearchParams, setTimeout, clearTimeout,
+    getComputedStyle: () => ({ paddingLeft: '11px', fontSize: '13px' }),
     document: { getElementById: () => null, querySelector: () => null },
   });
   return composeMixins(window.utilsMixin, window.trainingCoreMixin, {
@@ -15,6 +16,45 @@ function application(fetch) {
     t(key) { return key.split('.').reduce((value, part) => value?.[part], dictionaries[this.locale]) ?? key; },
   });
 }
+
+test('compact path labels preserve editable values and keep trailing directory names', () => {
+  const app = application();
+  const input = {
+    clientWidth: 150, scrollWidth: 200, clientLeft: 1,
+    classList: { toggle(name, on) { input.truncated = on; } },
+    style: {
+      removeProperty(name) { delete this[name]; },
+      setProperty(name, value) { this[name] = value; },
+    },
+  }, tail = {};
+  const label = { previousElementSibling: input, firstElementChild: tail, offsetWidth: 80, offsetLeft: 60 };
+  for (const [path, suffix] of [
+    ['D:\\models\\anima-base-v1.safetensors', 'anima-base-v1.safetensors'],
+    ['./training/项目 A/', '项目 A/'],
+    ['./train/a-very-long-directory-name-version-2.train', 'version-2.train'],
+  ]) {
+    input.value = path;
+    app.syncTrainingPathLabel(label);
+    assert.equal(input.truncated, true);
+    assert.equal(input.value, path);
+    assert.equal(input.title, path);
+    assert.equal(input.style['--path-tail'], '80px');
+    assert.notEqual(tail.textContent, path);
+    assert.ok(tail.textContent.endsWith(suffix));
+  }
+  label.offsetLeft = 15;
+  app.syncTrainingPathLabel(label);
+  assert.equal(tail.textContent, input.value);
+  // Widening the form, hiding the section, or clearing the field restores native text.
+  for (const [width, value] of [[200, input.value], [240, input.value], [0, input.value], [150, '']]) {
+    input.clientWidth = width;
+    input.value = value;
+    app.syncTrainingPathLabel(label);
+    assert.equal(input.truncated, false);
+    assert.equal(input.style['--path-tail'], undefined);
+    assert.equal(input.title, '');
+  }
+});
 
 test('late picker responses cannot replace a newer selection or reopen a closed browser', async () => {
   const first = deferred(), second = deferred();

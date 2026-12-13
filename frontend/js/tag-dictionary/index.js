@@ -708,7 +708,7 @@ window.tagDictionaryMixin = {
     if (!this.tagDictionaryReady) return;
     var selected = typeof this.tagEditorGetSelectedTags === 'function' ? this.tagEditorGetSelectedTags() : [];
     if (this.tagEditorSelected && this.tagEditorSelected.length > 1) {
-      selected = this.tagEditorGetSelectedStats().map(function(item) { return item.tag; });
+      selected = this.tagEditorGetDisplaySelectedStats().map(function(item) { return item.tag; });
     }
     var tags = new Set(selected);
     if (typeof this.tagEditorGetDisplayFreq === 'function') {

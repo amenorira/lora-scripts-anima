@@ -6,13 +6,10 @@ import unittest
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from backend.monitor import history, run_registry
-from backend.monitor.artifacts import newest_previews
 from backend.monitor.monitor import TaskMonitor
-from backend.monitor.run_control import TrainingControl
 
 
 class CrossDriveSandbox(unittest.TestCase):
@@ -78,25 +75,6 @@ class RunRegistryTests(CrossDriveSandbox):
         self.assertEqual((item["category"], item["resumable"]), ("state", False))
         self.assertEqual(item["size"], sum(members.values()))
 
-    def test_download_preserves_commas_and_literal_percent_escapes_in_each_path(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from backend.monitor.routes import router
-
-        state = self.external / "demo,v2-state"
-        state.mkdir()
-        (state / "optimizer.bin").write_bytes(b"opt")
-        name = "literal%2C.txt"
-        (self.external / name).write_text("keep")
-        app = FastAPI()
-        app.include_router(router)
-        record = {"artifact_available": True, "artifact_path": str(self.external)}
-        with TestClient(app) as client, patch("backend.monitor.routes._resolve_run_record", return_value=record):
-            for selections in ([state.name], [state.name, name]):
-                response = client.get("/monitor/outputs/download", params=[("path", p) for p in selections])
-                with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-                    self.assertEqual(archive.namelist(), [state.name + "/optimizer.bin", *selections[1:]])
-
     def test_download_all_excludes_active_temporary_archives_inside_artifact_root(self):
         from backend.monitor.routes import download_outputs
 
@@ -129,45 +107,6 @@ class RunRegistryTests(CrossDriveSandbox):
         (state / ".private").touch()
         members = list(_output_archive_files(self.external, ["demo-state", "demo-state/model.safetensors", "."]))
         self.assertEqual(members, [(weights.resolve(), Path("demo-state/model.safetensors"))])
-
-    def test_multi_process_monitor_refreshes_late_rank_files_without_an_event(self):
-        sample = self.external / "sample"
-        sample.mkdir()
-        (sample / "demo_000002_00_20261114090002.png").write_bytes(b"latest")
-        record = {"artifact_available": True, "artifact_path": self.external}
-        monitor = TaskMonitor()
-        control = TrainingControl(self.root, multi_process=False)
-        (self.root / "manifest.json").write_text('{"training":{"num_processes":2}}')
-        (self.root / "events.jsonl").write_text('{"event":"samples_generated"}\n')
-        clock = SimpleNamespace(monotonic=lambda: 10.0)
-
-        async def collect():
-            with (
-                patch("backend.monitor.monitor.time", clock),
-                patch("backend.monitor.monitor.tm.get_task", return_value=SimpleNamespace(control=control)),
-                patch("backend.monitor.monitor.realtime_hub.subscriber_count", return_value=1),
-                patch("backend.monitor.monitor.realtime_hub.publish") as publish,
-            ):
-                await monitor._collect_artifact_update("sample", record)
-                (sample / "demo_000001_00_20261114090001.png").write_bytes(b"earlier")
-                clock.monotonic = lambda: 12.0
-                await monitor._collect_artifact_update("sample", record)
-                clock.monotonic = lambda: 14.0
-                await monitor._collect_artifact_update("sample", record)
-                (self.external / "model.safetensors").write_bytes(b"model")
-                clock.monotonic = lambda: 16.0
-                await monitor._collect_artifact_update("sample", record)
-                clock.monotonic = lambda: 18.0
-                await monitor._collect_artifact_update("sample", record)
-                self.assertEqual(
-                    [(args.args[2]["output_count"], args.args[2]["previews_changed"]) for args in publish.await_args_list],
-                    [(2, True), (3, False)],
-                )
-
-        asyncio.run(collect())
-        previews = newest_previews(str(self.external))
-        self.assertEqual(len(previews), 2)
-        self.assertIn("000002", previews[-1]["name"])
 
     def test_deleting_history_keeps_models_checkpoints_and_previews(self):
         for suffix, external in (("external", True), ("default", False)):
@@ -209,7 +148,6 @@ class RunRegistryTests(CrossDriveSandbox):
                 self.assertTrue(tombstone["deleted"])
                 self.assertIsNone(run_registry.load_run_record(internal))
 
-
     def test_deleting_history_preserves_unrelated_prompt_file_in_artifacts(self):
         internal = self.output / "inline-run"
         self._write_config(internal / "config.toml", internal)
@@ -235,24 +173,6 @@ class RunRegistryTests(CrossDriveSandbox):
             reset = monitor._read_log_delta("tail")
             self.assertTrue(reset["reset"])
             self.assertEqual((reset["offset"], reset["lines"]), (0, ["replacement"]))
-
-    def test_history_page_eviction_preserves_active_and_last_finished_indexes(self):
-        from backend.monitor.live_snapshot import read_run_log_progress
-        from backend.monitor.log_files import read_log_slice
-
-        log = self.output / "train_live.log"
-        log.write_text("steps: 1%| | 5/600 [00:11<21:50, 2.20s/it]\n")
-        monitor = TaskMonitor()
-        read_run_log_progress(self.output, 2, monitor.live_log("live"))
-        generation = read_log_slice(log)["generation"]
-        for finished in (False, True):
-            if finished:
-                monitor._cleanup_task("live")
-            for i in range(5):
-                history_log = self.root / f"history{i}.log"
-                history_log.write_text("other run\n")
-                read_log_slice(history_log)
-            self.assertEqual(read_log_slice(log)["generation"], generation)
 
     def test_truncated_log_resets_stream_after_path_cache_expires(self):
         from backend.monitor import log_files

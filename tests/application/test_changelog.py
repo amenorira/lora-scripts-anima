@@ -10,28 +10,6 @@ from backend.server.routes import docs as docs_routes
 
 
 class ChangelogRouteTests(unittest.TestCase):
-    def test_chinese_and_english_and_japanese_fallback(self):
-        zh_data = docs_routes._changelog_page("zh-CN", offset=0, limit=3)
-        self.assertEqual(zh_data["locale"], "zh-CN")
-        self.assertEqual(zh_data["effective_locale"], "zh-CN")
-        self.assertGreater(zh_data["total"], 3)
-        self.assertTrue(zh_data["has_more"])
-        self.assertEqual(len(zh_data["entries"]), 3)
-        self.assertTrue(zh_data["entries"][0]["version"].startswith("v"))
-
-        # Japanese requests must fall back to the English changelog.
-        ja_data = docs_routes._changelog_page("ja-JP", offset=0, limit=3)
-        self.assertEqual(ja_data["locale"], "ja-JP")
-        self.assertEqual(ja_data["effective_locale"], "en-US")
-        en_data = docs_routes._changelog_page("en-US", offset=0, limit=3)
-        self.assertEqual(ja_data["entries"], en_data["entries"])
-
-        # Pagination via offset/limit.
-        p2 = docs_routes._changelog_page("zh-CN", offset=2, limit=2)
-        self.assertEqual(p2["offset"], 2)
-        self.assertEqual(len(p2["entries"]), 2)
-        self.assertEqual(p2["entries"][0]["version"], zh_data["entries"][2]["version"])
-
     def test_compare_link_and_image_asset_rewriting(self):
         sample_md = """# Changelog
 

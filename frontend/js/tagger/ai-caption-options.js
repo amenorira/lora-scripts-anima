@@ -207,7 +207,12 @@ window.captionOptionsMixin = {
   },
 
   captionTaskConfig() {
-    return {options:['generate','export'].map(v => ({v,l:this.t('caption.task_' + v),d:this.t('caption.task_' + v + 'Help')}))};
+    return {options:['generate','export'].map(v => ({
+      v,
+      l:this.t('caption.task_' + v),
+      d:this.t('caption.task_' + v + 'Help'),
+      ...(v === 'export' ? {badges:[window.selectBadge('offline', 'ok')]} : {}),
+    }))};
   },
 
   captionImageFormatConfig() {

@@ -5,7 +5,7 @@
 
 document.addEventListener('alpine:init', () => {
   let nextListboxId = 0;
-  const createAnimaSelect = (fieldConfigJson, initialValue, { align = 'left', preview = false } = {}) => {
+  const createAnimaSelect = (fieldConfigJson, initialValue, { align = 'left', preview = false, compact = false, minWidth = 0 } = {}) => {
     const triggerSelector = preview ? '.preview-select-trigger' : '.anima-select-trigger';
     const menuSelector = preview ? '.preview-select-menu' : '.anima-select-menu';
     const optionSelector = preview ? '.preview-select-option' : '.anima-select-option';
@@ -14,15 +14,11 @@ document.addEventListener('alpine:init', () => {
     const fieldConfigFactory = typeof fieldConfigJson === 'function' ? fieldConfigJson : null;
     let fieldConfig = {};
     try {
-      if (fieldConfigFactory && !preview) {
-        fieldConfig = fieldConfigFactory() || {};
-      } else if (fieldConfigFactory) {
-        fieldConfig = {};
-      } else if (typeof fieldConfigJson === 'string') {
+      if (typeof fieldConfigJson === 'string') {
         const binary = atob(fieldConfigJson);
         const bytes = Uint8Array.from(binary, function(c) { return c.charCodeAt(0); });
         fieldConfig = JSON.parse(new TextDecoder().decode(bytes));
-      } else {
+      } else if (!fieldConfigFactory) {
         fieldConfig = fieldConfigJson || {};
       }
     } catch (e) {
@@ -36,7 +32,8 @@ document.addEventListener('alpine:init', () => {
     const staticDisplayGroups = normalizedGroups(fieldConfig);
     const staticFlatOptions = staticDisplayGroups.flatMap(group => group.options || []);
     const localized = staticDisplayGroups.some(group => group.labelKey
-      || (group.options || []).some(option => option.labelKey || option.dKey));
+      || (group.options || []).some(option => option.labelKey || option.dKey
+        || (option.badges || []).some(badge => badge && badge.textKey)));
     let translatedLocale;
     let translatedGroups;
     let translatedOptions;
@@ -52,7 +49,8 @@ document.addEventListener('alpine:init', () => {
     search: '',
     searchTime: 0,
     position: '',
-    _lastScrolledActiveIndex: -1,
+    _savedScrollTop: null,
+    _savedScrollValue: undefined,
     _listboxId: `anima-select-listbox-${++nextListboxId}`,
     _positionFrame: null,
     _closeAnimation: null,
@@ -79,6 +77,9 @@ document.addEventListener('alpine:init', () => {
               ...option,
               l: option.labelKey ? this.t(option.labelKey, option.l) : option.l,
               d: option.dKey ? this.t(option.dKey, option.d) : option.d,
+              badges: (option.badges || []).map(badge => badge && badge.textKey
+                ? { ...badge, text: this.t(badge.textKey) }
+                : badge),
             })),
           }));
           translatedOptions = translatedGroups.flatMap(group => group.options);
@@ -102,8 +103,12 @@ document.addEventListener('alpine:init', () => {
       return this.flatOptions.some(opt => opt.d);
     },
 
+    get hasGroups() {
+      return this.displayGroups.some(group => Boolean(group.label));
+    },
+
     get selectedLabel() {
-      const opt = this.flatOptions.find(o => o.v === this.value);
+      const opt = this.flatOptions.find(o => String(o.v) === String(this.value));
       return opt ? opt.l : String(this.value || '');
     },
     get selected() {
@@ -116,8 +121,6 @@ document.addEventListener('alpine:init', () => {
         const trigger = this._rootElement.querySelector(triggerSelector);
         if (trigger) trigger.setAttribute('aria-expanded', String(isOpen));
         if (isOpen) {
-          this.positioned = false;
-          this._lastScrolledActiveIndex = -1;
           window.addEventListener('scroll', this._scrollHandler, true);
           window.addEventListener('resize', this._resizeHandler);
           this.$nextTick(() => { if (this.open) this.positionMenu(); });
@@ -193,8 +196,19 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    _captureScrollTop() {
+      const root = this._rootElement || this.$el;
+      const menu = root?.querySelector?.(menuSelector);
+      const scroller = preview ? menu : menu?.querySelector?.('.anima-select-menu-scroll');
+      if (scroller && typeof scroller.scrollTop === 'number') {
+        this._savedScrollTop = scroller.scrollTop;
+        this._savedScrollValue = this.value;
+      }
+    },
+
     close() {
       if (!this.open || this._closeAnimation) return;
+      this._captureScrollTop();
       if (preview) { this.open = false; return; }
       const root = this._rootElement || this.$el;
       const menu = root.querySelector(menuSelector);
@@ -219,6 +233,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     dismiss() {
+      this._captureScrollTop();
       if (this._closeAnimation) {
         this._closeAnimation.onfinish = null;
         this._closeAnimation.cancel();
@@ -233,7 +248,7 @@ document.addEventListener('alpine:init', () => {
         option.disabled || option.enabled === false ? -1 : index).filter(index => index >= 0);
     },
 
-    _syncOptionA11y(scroll = true) {
+    _syncOptionA11y(scroll = true, { center = false } = {}) {
       const root = this._rootElement || this.$el;
       const trigger = root.querySelector(triggerSelector);
       const menu = root.querySelector(menuSelector);
@@ -253,19 +268,29 @@ document.addEventListener('alpine:init', () => {
         if (preview) element.classList.toggle('is-active', index === this.activeIndex);
       });
       if (this.activeIndex >= 0 && options[this.activeIndex]) {
-        trigger.setAttribute('aria-activedescendant', options[this.activeIndex].id);
-        if (scroll && this._lastScrolledActiveIndex !== this.activeIndex) {
+        const activeOption = options[this.activeIndex];
+        trigger.setAttribute('aria-activedescendant', activeOption.id);
+        // 用户可能已用滚轮移走视口，重复定位同一项也要重新检查可见性。
+        if (scroll) {
           const scroller = preview ? menu : menu.querySelector('.anima-select-menu-scroll');
-          const optionRect = options[this.activeIndex].getBoundingClientRect();
-          const scrollRect = scroller.getBoundingClientRect();
-          // Only scroll the options, never the page or the containing panel.
-          if (optionRect.top < scrollRect.top) scroller.scrollTop += optionRect.top - scrollRect.top;
-          else if (optionRect.bottom > scrollRect.bottom) scroller.scrollTop += optionRect.bottom - scrollRect.bottom;
-          this._lastScrolledActiveIndex = this.activeIndex;
+          // 使用布局坐标，快速重开时菜单仍可能处于缩放动画中。
+          const top = activeOption.offsetTop;
+          const bottom = top + activeOption.offsetHeight;
+          const groupLabel = !preview && activeOption.closest?.('.anima-select-group')?.querySelector('.anima-select-group-label');
+          const inset = groupLabel?.offsetHeight || 0;
+          const height = scroller.clientHeight;
+          const visibleTop = scroller.scrollTop + inset;
+          const visibleBottom = scroller.scrollTop + height;
+          if (center && (top < visibleTop || bottom > visibleBottom - 16)) {
+            scroller.scrollTop = Math.round((top + bottom - height - inset) / 2);
+          } else if (top < visibleTop) {
+            scroller.scrollTop = top - inset;
+          } else if (bottom > visibleBottom) {
+            scroller.scrollTop = bottom - height;
+          }
         }
       } else {
         trigger.removeAttribute('aria-activedescendant');
-        this._lastScrolledActiveIndex = -1;
       }
     },
 
@@ -294,27 +319,44 @@ document.addEventListener('alpine:init', () => {
         }
         root.querySelector(triggerSelector)?.setAttribute('aria-expanded', 'true');
       }
+      // 在 Alpine 异步挂载菜单前区分打开方式。只有鼠标重开才恢复浏览位置。
+      if (key) this._savedScrollTop = null;
+      this.search = '';
       const selected = enabled.find(index => String(options[index].v) === String(this.value));
-      if (preview) this.activeIndex = selected === undefined ? (enabled[0] ?? -1) : selected;
-      else if (key === 'Home') this.activeIndex = enabled[0];
-      else if (key === 'End') this.activeIndex = enabled[enabled.length - 1];
-      else this.activeIndex = selected === undefined
-        ? (key === 'ArrowUp' ? enabled[enabled.length - 1] : enabled[0]) : selected;
-      this.open = true;
-      this.$nextTick(() => { if (this.open) this._syncOptionA11y(); });
+      if (key === 'Home') this.activeIndex = enabled[0] ?? -1;
+      else if (key === 'End') this.activeIndex = enabled.at(-1) ?? -1;
+      else this.activeIndex = selected ?? (key === 'ArrowUp' ? enabled.at(-1) : enabled[0]) ?? -1;
+      if (this.open) {
+        // 收起动画被打断时 open 没有变化，菜单仍挂载在原处。
+        this.$nextTick(() => { if (this.open) this._syncOptionA11y(!!key, { center: !!key }); });
+      } else {
+        this.positioned = false;
+        this.open = true;
+      }
     },
 
     onKeydown(event) {
-      if (!event.target.closest(triggerSelector) || event.target.disabled) return;
+      if (!event.target.closest(triggerSelector) || event.target.disabled || event.isComposing) return;
       const key = event.key;
-      if (preview && key.length === 1 && key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (key.length === 1 && key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        if (!this.open) this.show();
+        const opening = !this.open || this._closeAnimation;
+        if (opening) this.show(key);
+        if (!this.open) return;
         this.search = Date.now() - this.searchTime > 700 ? key : this.search + key;
         this.searchTime = Date.now();
         const search = this.search.toLowerCase();
-        const index = this.flatOptions.findIndex(option => `${option.family || ''} ${option.l}`.toLowerCase().includes(search));
-        if (index >= 0) { this.activeIndex = index; this.$nextTick(() => this._syncOptionA11y()); }
+        const flat = this.flatOptions;
+        const isEnabled = opt => opt && !opt.disabled && opt.enabled !== false;
+        let index = flat.findIndex(opt => isEnabled(opt) && String(opt.l || '').toLowerCase().startsWith(search));
+        if (index < 0) {
+          index = flat.findIndex(opt => isEnabled(opt) && `${opt.family || ''} ${opt.l || ''}`.toLowerCase().includes(search));
+        }
+        if (index >= 0) {
+          this.activeIndex = index;
+          this._savedScrollTop = null;
+          if (!opening && this.positioned) this._syncOptionA11y();
+        }
         return;
       }
       if (this._closeAnimation && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(key)) {
@@ -339,10 +381,11 @@ document.addEventListener('alpine:init', () => {
         this.show(key);
         return;
       }
-      const enabled = this._enabledIndices();
+      const options = this.flatOptions;
+      const enabled = this._enabledIndices(options);
       if (!enabled.length) return;
       if (key === 'Enter' || key === ' ') {
-        const option = this.flatOptions[this.activeIndex];
+        const option = options[this.activeIndex];
         if (option && !option.disabled && option.enabled !== false) this.select(option.v);
         return;
       }
@@ -354,14 +397,17 @@ document.addEventListener('alpine:init', () => {
         this.activeIndex = preview ? enabled[Math.max(0, Math.min(enabled.length - 1, current + direction))]
           : enabled[(current + direction + enabled.length) % enabled.length];
       }
-      this._syncOptionA11y();
+      this._savedScrollTop = null;
+      if (this.positioned) this._syncOptionA11y();
     },
 
     select(v) {
-      const selectedOption = this.flatOptions.find(option => String(option.v) === String(v));
+      const options = this.flatOptions;
+      const index = options.findIndex(option => String(option.v) === String(v));
+      const selectedOption = options[index];
       if (selectedOption && (selectedOption.disabled || selectedOption.enabled === false)) return;
       this.value = v;
-      this.activeIndex = this.flatOptions.findIndex(option => String(option.v) === String(v));
+      this.activeIndex = index;
       this.close();
       if (!preview) this.syncToModel();
       if (preview) {
@@ -429,8 +475,9 @@ document.addEventListener('alpine:init', () => {
       }
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      // 带说明的选项需要更宽的阅读区域；窄屏下仍由视口宽度兜底。
-      const width = preview ? Math.min(r.width, vw - 16) : Math.min(Math.max(r.width, this.hasDescriptions ? 320 : 200), vw - 16);
+      // 带说明的选项需要更宽的阅读区域；紧凑模式与窄屏按需收敛。
+      const baseMinWidth = minWidth || (compact ? 120 : 200);
+      const width = preview ? Math.min(r.width, vw - 16) : Math.min(Math.max(r.width, this.hasDescriptions ? 352 : baseMinWidth), vw - 16);
       menu.style.width = Math.round(width) + 'px';
       const menuScroll = preview ? menu : menu.querySelector('.anima-select-menu-scroll');
       const maxScrollHeight = preview ? 360 : 520;
@@ -439,7 +486,7 @@ document.addEventListener('alpine:init', () => {
       const spaceAbove = Math.max(0, r.top - 12);
       this._openUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
       const availableHeight = this._openUp ? spaceAbove : spaceBelow;
-      const scrollMaxHeight = `${Math.max(0, Math.min(maxScrollHeight, availableHeight - 2))}px`;
+      const scrollMaxHeight = `${Math.max(0, Math.floor(Math.min(maxScrollHeight, availableHeight - 2)))}px`;
       const heightLimitChanged = menuScroll && menuScroll.style.maxHeight !== scrollMaxHeight;
       if (heightLimitChanged) menuScroll.style.maxHeight = scrollMaxHeight;
       const openUp = this._openUp;
@@ -447,14 +494,17 @@ document.addEventListener('alpine:init', () => {
       let left = align === 'right' ? r.right - width : r.left;
       if (left + width > vw - 8) left = vw - width - 8;
       if (left < 8) left = 8;
-      menu.style.position = 'fixed';
-      menu.style.top = openUp ? 'auto' : `${r.bottom + 4}px`;
-      menu.style.bottom = openUp ? `${vh - r.top + 4}px` : 'auto';
-      menu.style.left = Math.round(left) + 'px';
+      window.AnimaMenu.place(menu, r, left, openUp);
       menu.style.right = 'auto';
       menu.style.transformOrigin = `${left < r.left ? 'right' : 'left'} ${openUp ? 'bottom' : 'top'}`;
-      // 重定位时保留用户在菜单中的滚动位置；键盘导航仍会自行滚动到活动项。
-      if (firstPosition) this._syncOptionA11y();
+      if (firstPosition) {
+        if (menuScroll && this._savedScrollTop !== null && String(this._savedScrollValue) === String(this.value)) {
+          menuScroll.scrollTop = this._savedScrollTop;
+          this._syncOptionA11y(false);
+        } else {
+          this._syncOptionA11y(true, { center: true });
+        }
+      }
       this.positioned = true;
     },
 
@@ -480,8 +530,8 @@ window.previewSelectHtml = function(options, value, label, triggerId = '', value
   if (valueBinding) watchers.push(`$watch('${esc(valueBinding)}', next => value = next)`);
   if (optionsBinding) watchers.push(`$watch('${esc(optionsBinding)}', next => options = next)`);
   const sync = watchers.length ? ` x-init="${watchers.join('; ')}"` : '';
-  return `<div class="preview-select" x-data="previewSelect(${initialOptions}, ${initialValue})"${sync} @click.outside="open = false" @resize.window="open = false">
-    <button type="button" class="preview-select-trigger" ${triggerId ? `id="${esc(triggerId)}"` : ''} x-ref="trigger" role="combobox" aria-haspopup="listbox" aria-label="${esc(label)}" :aria-expanded="open" @click="open ? open = false : show()">
+  return `<div class="preview-select" x-data="previewSelect(${initialOptions}, ${initialValue})"${sync} @click.outside="close()" @resize.window="close()">
+    <button type="button" class="preview-select-trigger" ${triggerId ? `id="${esc(triggerId)}"` : ''} x-ref="trigger" role="combobox" aria-haspopup="listbox" aria-label="${esc(label)}" :aria-expanded="open" @click="toggle()">
       <span><span x-text="selected?.selectedLabel || selected?.label || ''"></span><span class="preview-select-count" x-show="selected?.count != null" x-text="' (' + selected?.count + ')'"></span></span><span class="preview-select-chevron" aria-hidden="true"></span>
     </button>
     <div class="preview-select-menu" role="listbox" x-ref="menu" aria-label="${esc(label)}" x-show="open" x-cloak :inert="!open">

@@ -4,6 +4,42 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1213.0bdc0 - 2026-12-13
+
+This release enhances **training log search and error navigation**, adds **live preview sampling progress** to the training monitor, and improves performance across **batch tagging, tag editing, and page reloads**, alongside form UX, dropdown, theme contrast, and ROCm compatibility improvements.
+
+### Training Monitor & Logs
+
+- **Enhanced log browsing and troubleshooting:**
+  - Filter logs by Warning/Error level, show search matches only, jump to a line number via `Ctrl+G`, and toggle word wrap.
+  - Displays an error summary banner at the top when training errors are detected, with one-click jump to the error line and error copy.
+  - Automatically collapses consecutive training and sampling progress lines (preserving the live tail line), supports bidirectional scroll loading, pause-follow with unread line counts, and incremental log indexing with batched search for responsive large-log lookup.
+- **Live preview sampling progress:**
+  - Displays current sampling stage beside the overall progress bar, including prompt encoding, queued state, sample index with denoising steps, and decoding/saving.
+  - Tracks sampling independently from training progress so sampling does not distort training step counts, speed, or ETA.
+
+### Performance
+
+- **Faster batch tagging:** Reuses resolved paths during preflight while distinguishing similarly named files and directories on Windows; folder batch tagging prunes low-score candidates early and trims category details while retaining full scores for single-image threshold tuning.
+- **Faster tag editor loading and saving:** Reuses scan metadata and save sessions, loads images and tags in batches, and preserves concurrent edits made while saving.
+- **Faster previews and page reloads:** Shares matching thumbnail preview caches between the Tag Editor and Crop Preview, reduces redundant path resolution during large-dataset prompt statistics, and caches frontend scripts and stylesheets by content version.
+
+### UI & Form Interactions
+
+- **Jump from TOML preview to form fields:** Clicking a parameter name in the TOML preview expands its section and focuses the corresponding control (routing composite keys to their primary control) while preserving text selection and copy.
+- **Middle-ellipsis for long paths:** Training form and preview LoRA path inputs elide the middle portion when space is limited so filenames stay visible; focusing aligns to the clicked side while preserving the full raw path.
+- **Unified dropdown menus and positioning:** Standardizes dropdown styling and localized status badges across workspaces and adjusts multi-GPU and tag filter menu widths; reopening preserves scroll position, keyboard search/navigation scrolls targets into view, and physical-pixel alignment fixes text shift under fractional display scaling.
+- **Theme contrast and default dark theme:** Refines grayscale contrast across Light, Dark, and ComfyUI themes, aligns native controls, scrollbars, and TensorBoard header colors, and fixes hover red-highlight overrides on quick-remove tags; fresh installations now default to the Dark theme while preserving existing user and system-follow preferences.
+- **Layout and motion fixes:** Eliminates layout shifts caused by sampling status pills and scrollbar toggles, improves long-title wrapping and row alignment on history cards, unifies resize handles across multi-line textareas and dataset diagnostics, and fixes LyCORIS modal animation interruptions and flicker.
+
+### Compatibility & Reliability Fixes
+
+- **Unified ROCm compatibility checks:** Aligns attention backend, compile mode, and optimizer compatibility rules across the training form, config import, and preflight checks, preventing parameter loss when reusing history configs across model types.
+- **Fixed environment refresh and component state races:** Retains valid GPU capability snapshots when refresh fails, excludes unsupported leftover components from the Environment overview, prevents stale responses from overwriting install or MOSS acceleration toggle results, and clears module import caches after installs or refreshes.
+- **Synced local tagger model load state:** Immediately refreshes installed status once a local tagger model finishes loading, and updates only the active model while ignoring stale snapshots when restoring running tasks.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1210.681a6...v26.1213.0bdc0)
+
 ## v26.1210.681a6 - 2026-12-10
 
 This release introduces native **AMD ROCm training support** across Linux and Windows (experimental single-GPU), covering automatic environment deployment, live hardware telemetry, training guards, and backend-aware UI adaptation. It also adds **live file-size and parameter estimation for LyCORIS** and resolves **history detail loading stalls**.

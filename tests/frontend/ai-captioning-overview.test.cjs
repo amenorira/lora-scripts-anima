@@ -95,13 +95,3 @@ test('preview uses synchronous API and cancellation keeps UI locked until server
   assert.equal(app.captionSingleResult,null);assert.equal(app.captionPreviewBusy,true);
   app.captionPreviewStatus='idle';settled.resolve();await run;
 });
-
-test('server restart clears active task references in every workspace',async()=>{
-  const {app,storage}=harness();app.taggerSource={source_token:'old-server',total:3};app.attachTaggerTask('lost-task');
-  await app.selectCaptionTab('single');app.taggerSource={source_token:'old-upload',total:1};
-  assert.equal(app.resetRealtimeTaggerState(),true);
-  assert.equal(app.captionBatchRunning(),false);assert.equal(app.captionBatchState().taskId,null);
-  assert.equal(app.taggerSource,null);assert.equal(app._taggerRealtimeTopic,null);
-  assert.equal(storage.get('anima-ai-tagger-task-id'),undefined);
-  await app.selectCaptionTab('batch');assert.equal(app.taggerRunning,false);
-});

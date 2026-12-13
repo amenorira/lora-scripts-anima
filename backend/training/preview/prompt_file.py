@@ -14,6 +14,15 @@ def _scheduled_entry(entry):
     return not steps or int(steps[-1]) != 0
 
 
+def count_scheduled_prompts(path: str | Path, *, moss: bool = False) -> int | None:
+    """Count scheduled (non-reserved) prompts across TXT, JSON and TOML prompt files."""
+    try:
+        entries = read_prompt_entries(Path(path), moss=moss)
+        return sum(_scheduled_entry(entry) for entry in entries) or None
+    except (OSError, ValueError):
+        return None
+
+
 def require_scheduled_prompt(entries):
     if not any(_scheduled_entry(entry) for entry in entries):
         raise ValueError("MOSS scheduled previews require a non-reserved prompt / MOSS 自动预览至少需要一条非保留提示词")

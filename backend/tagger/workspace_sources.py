@@ -131,7 +131,8 @@ def _annotation_states(source: dict, settings: dict, *, cached: bool = False) ->
                 continue
             if source["kind"] in {"file", "upload"}:
                 _source_path(source, index)
-            parent = parents.get(path.parent)
+            parent_key = str(path.parent)
+            parent = parents.get(parent_key)
             if parent is None:
                 parent = path.parent.resolve()
                 if source["kind"] == "folder":
@@ -139,7 +140,7 @@ def _annotation_states(source: dict, settings: dict, *, cached: bool = False) ->
                         parent.relative_to(root)
                     except ValueError as exc:
                         raise TaggerUserError("taggerImageOutsideSource", "Image escaped source scope / 图片超出输入源范围") from exc
-                parents[path.parent] = parent
+                parents[parent_key] = parent
             try:
                 if captioning.is_reparse(path.lstat()):
                     _source_path(source, index)

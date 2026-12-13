@@ -12,6 +12,7 @@ from backend.log import log
 from backend.monitor.run_registry import write_output_dir_reference
 from backend.training.cache.krea2_cache import mark_cache_manifest, prepare_cache_manifest
 from backend.training.config.krea2_network import KREA2_PRESET_FILENAME
+from backend.training.config.optimizer_contracts import is_bitsandbytes_8bit_optimizer
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.config.training_config import TRAINING_CONFIG_NAME, write_training_config
 from backend.training.execution import run_files
@@ -29,6 +30,58 @@ def training_error(message: str, data: dict | None = None, *, code: str | None =
         if details:
             data["errorDetails"] = details
     return {"status": "error", "message": message, "data": data}
+
+
+def optimizer_capability_error(config: dict, accelerator: dict) -> dict | None:
+    backend = accelerator.get("backend", "cpu")
+    name = config.get("optimizer_type")
+    if backend == "cpu" or not is_bitsandbytes_8bit_optimizer(name):
+        return None
+    if ((accelerator.get("capabilities") or {}).get("bitsandbytes_8bit") or {}).get("available"):
+        return None
+    label = accelerator.get("backend_label") or backend
+    return training_error(
+        f"Optimizer '{name}' requires bitsandbytes 8-bit, which is unavailable on {label}; "
+        f"please switch to AdamW or AdaFactor / "
+        f"优化器 {name} 需要 bitsandbytes 8-bit，在当前后端（{label}）不可用，建议改用 AdamW 或 AdaFactor",
+        code="optimizerUnavailable", params={"optimizer": name, "backend": backend},
+    )
+
+
+def triton_available(triton: dict) -> bool:
+    # Package metadata can survive a backend switch. Linux ROCm bundles Triton
+    # and has no standalone installer even when the runtime is usable.
+    return triton.get("supported") is not False and bool(triton.get("installed"))
+
+
+def compile_capability_error(config: dict, accelerator: dict) -> dict | None:
+    backend = accelerator.get("backend", "cpu")
+    if backend == "cpu" or not any(
+        config.get(toggle) and str(config.get(key) or "inductor").strip().lower() == "inductor"
+        for toggle, key in (("compile", "compile_backend"), ("torch_compile", "dynamo_backend"))
+    ):
+        return None
+    triton = (accelerator.get("capabilities") or {}).get("triton") or {}
+    if triton_available(triton):
+        return None
+    label = accelerator.get("backend_label") or backend
+    if triton.get("supported") is not False and triton.get("can_install"):
+        return training_error(
+            "torch.compile (inductor) requires Triton. Install Triton in Environment or disable compile / "
+            "torch.compile（inductor）需要 Triton，请前往环境管理安装或关闭编译",
+            code="compileTritonNotInstalled", params={"backend": label},
+        )
+    if triton.get("supported") and triton.get("reason") == "bundled_with_rocm":
+        return training_error(
+            "Bundled Triton is missing. Repair your ROCm PyTorch installation or disable inductor / "
+            "缺少 ROCm PyTorch 自带的 Triton，请修复运行环境或关闭 inductor 编译",
+            code="compileTritonMissingBundled", params={"backend": label},
+        )
+    return training_error(
+        f"torch.compile (inductor) requires Triton, which is not supported on {label} / "
+        f"当前后端（{label}）不支持 Triton，请关闭编译或切换到其他编译后端",
+        code="compileTritonUnsupported", params={"backend": label},
+    )
 
 
 @dataclass(frozen=True)

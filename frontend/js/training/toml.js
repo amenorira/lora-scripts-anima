@@ -188,7 +188,7 @@ window.trainingTomlMixin = {
 
   // Render the copyable Krea 2 application preset with the same TOML
   // highlighting as the SDXL and Anima previews.
-  _highlightToml(lines) {
+  _highlightToml(lines, interactive = false) {
     return lines.map(line => {
       if (line === '') {
         return '<span class="toml-line toml-line-empty" aria-hidden="true">&nbsp;</span>';
@@ -202,7 +202,11 @@ window.trainingTomlMixin = {
       }
       const key = line.substring(0, eq).trim();
       const val = line.substring(eq + 1).trim();
-      return `<span class="toml-line" data-param-key="${this.esc(key)}"><span class="toml-line-content"><span class="toml-key">${this._tomlSoftBreaks(this.esc(key), true)}</span> <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
+      const label = this._tomlSoftBreaks(this.esc(key), true);
+      const name = interactive
+        ? `<button type="button" class="toml-key" aria-label="${this.esc(key)}">${label}</button>`
+        : `<span class="toml-key">${label}</span>`;
+      return `<span class="toml-line" data-param-key="${this.esc(key)}"><span class="toml-line-content">${name} <span class="toml-eq">=</span> ${this._highlightTomlValue(key, val)}</span></span>`;
     }).join('');
   },
 
@@ -285,6 +289,13 @@ window.trainingTomlMixin = {
     preview.addEventListener('wheel', noteUserScroll, { passive: true });
     preview.addEventListener('touchstart', noteUserScroll, { passive: true });
     preview.addEventListener('pointerdown', noteUserScroll, { passive: true });
+    preview.addEventListener('click', event => {
+      const key = event.target.closest('button.toml-key')?.closest('[data-param-key]')?.dataset.paramKey;
+      if (!key || window.getSelection()?.toString()) return;
+      // 合并生成的参数列表定位到相应主控项，不打开配置弹窗。
+      const targets = { network_args: 'network_module', optimizer_args: 'optimizer_type', lr_scheduler_args: 'lr_scheduler' };
+      this.focusTrainingField(targets[key] || key, { highlight: false });
+    });
     preview._tomlInteractionBound = true;
   },
 
@@ -363,7 +374,7 @@ window.trainingTomlMixin = {
   _renderTomlPreview(lines, emptyMessage = '') {
     const html = lines.length === 0
       ? `<span class="toml-comment"># ${this.esc(emptyMessage || this.t('common.emptyParameterPreview'))}</span>`
-      : this._highlightToml(lines);
+      : this._highlightToml(lines, true);
     this.tomlHighlighted = html;
 
     const applyPreview = () => {

@@ -38,7 +38,7 @@ from backend.tageditor.core import (
 from backend.tageditor import dictionary
 from backend.tageditor.operations import apply_operation
 from backend.tageditor.repository import save_caption_transaction, restore_legacy_backups, restore_timeline_event, TimelineConflict
-from backend.tageditor.sessions import dataset_sessions, DatasetDirectoryError, session_image_payload
+from backend.tageditor.sessions import dataset_sessions, DatasetDirectoryError, DatasetSession, session_image_payload
 from backend.tageditor.snapshots import create_snapshot, list_snapshots, restore_snapshot, delete_snapshot, clear_all_snapshots
 from backend.tageditor.timeline import timeline_store
 
@@ -192,22 +192,29 @@ async def get_dataset_session_page(
         return {"status": "error", "message": str(exc)}
 
 
+def _session_update(session: DatasetSession, *, include_changes: bool = True) -> dict:
+    data = {
+        "session_id": session.id, "generation": session.generation,
+        "revision": session.revision, "count": len(session.images),
+    }
+    if include_changes:
+        data.update(
+            tags=list(session.tags),
+            no_tag_count=sum(1 for item in session.images if not item["tags"].lstrip("\ufeff").strip()),
+            changed_images=session.changed_images,
+            removed_paths=session.removed_paths,
+            unreadable_paths=session.unreadable_paths,
+        )
+    return data
+
+
 @router.post("/tageditor/sessions/{session_id}/refresh")
 async def refresh_dataset_session(session_id: str, since_generation: int | None = Query(None, ge=1)):
     try:
         session = await asyncio.to_thread(dataset_sessions.refresh, session_id, since_generation=since_generation)
         if session is None:
             return {"status": "success", "data": None}
-        data = {"session_id": session.id, "generation": session.generation, "revision": session.revision, "count": len(session.images)}
-        if since_generation is not None:
-            data.update(
-                tags=list(session.tags),
-                no_tag_count=sum(1 for item in session.images if not item["tags"].lstrip("\ufeff").strip()),
-                changed_images=session.changed_images,
-                removed_paths=session.removed_paths,
-                unreadable_paths=session.unreadable_paths,
-            )
-        return {"status": "success", "data": data}
+        return {"status": "success", "data": _session_update(session, include_changes=since_generation is not None)}
     except KeyError:
         return {"status": "error", "code": "session_expired", "message": "Session expired / 数据集会话已过期"}
     except (OSError, UnicodeError):
@@ -303,6 +310,30 @@ async def filter_images(data: dict):
                                            "total": len(images), "images": matched}}
 
 
+def _save_captions(directory: Path, items: list[dict], data: dict, label: str) -> dict:
+    result = save_caption_transaction(directory, items, writer=write_tags, label=label)
+    if not result["saved"]:
+        return result
+    _invalidate_cache(directory)
+    session_id = data.get("session_id")
+    generation = data.get("since_generation")
+    keep = ""
+    if isinstance(session_id, str) and session_id and isinstance(generation, int) and generation > 0:
+        try:
+            if dataset_sessions.get(session_id).directory == directory:
+                session = dataset_sessions.refresh(
+                    session_id, since_generation=generation, saved_paths=tuple(result["saved_paths"]),
+                )
+                if session is not None and not session.unreadable_paths:
+                    result["session_update"] = _session_update(session)
+                    keep = session.id
+        except (KeyError, OSError, ValueError):
+            # The write already committed. Fall back to normal session recovery.
+            pass
+    dataset_sessions.invalidate_dataset(directory, keep=keep)
+    return result
+
+
 @router.post("/tageditor/save")
 async def save_image_tags(data: dict):
     """保存单张图片的标签"""
@@ -311,17 +342,13 @@ async def save_image_tags(data: dict):
     if not img_path or dir_path is None:
         return {"status": "error", "message": "Invalid image path or dataset directory / 图片路径或数据集目录无效"}
     result = await asyncio.to_thread(
-        save_caption_transaction,
+        _save_captions,
         dir_path,
         [{"path": img_path, "tags": data.get("tags", ""), "expected_revision": data.get("expected_revision")}],
-        writer=write_tags,
-        event_type="save",
-        label="保存单张标签",
+        data, "保存单张标签",
     )
     if result["saved"] == 0 and (result["failed"] or result["conflicts"]):
         return {"status": "error", "message": (result["failed"] or result["conflicts"])[0]["reason"], "data": result}
-    _invalidate_cache(dir_path, None)
-    dataset_sessions.invalidate_dataset(dir_path)
     return {"status": "success", "message": "Saved / 已保存", "data": result}
 
 
@@ -338,17 +365,7 @@ async def save_all_tags(data: dict):
     dataset_dir = _valid_directory(dir_str)
     if dataset_dir is None:
         return {"status": "error", "message": "A valid dataset directory path is required / 请指定有效的数据集目录路径"}
-    result = await asyncio.to_thread(
-        save_caption_transaction,
-        dataset_dir,
-        images,
-        writer=write_tags,
-        event_type="save",
-        label=f"保存 {len(images)} 张图片的标签",
-    )
-    if result["saved"]:
-        _invalidate_cache(dataset_dir, None)
-        dataset_sessions.invalidate_dataset(dataset_dir)
+    result = await asyncio.to_thread(_save_captions, dataset_dir, images, data, f"保存 {len(images)} 张图片的标签")
     return {"status": "success", "data": result}
 
 
