@@ -73,16 +73,33 @@ window.AnimaMenu = {
   },
 };
 
+// Download alongside the workspace's other prerequisites. Leave DOM and
+// Alpine initialization to the caller, once its settings/parent are ready.
+window.fetchWorkspaceTemplate = (() => {
+  const downloads = new Map();
+  return url => {
+    if (!downloads.has(url)) {
+      const request = (async () => {
+        const response = await fetch(window.animaUrl(url));
+        return response.ok ? response.text() : null;
+      })().finally(() => downloads.delete(url));
+      // A route change or a failed prerequisite may skip the mount entirely.
+      request.catch(() => {});
+      downloads.set(url, request);
+    }
+    return downloads.get(url);
+  };
+})();
+
 window.mountWorkspaceTemplate = (() => {
   const pending = new WeakMap();
-  return (host, url, errorText, childrenOnly = false) => {
+  return (host, template, errorText, childrenOnly = false) => {
     if (host.dataset.mounted === '1') return;
     if (!pending.has(host)) {
       const request = (async () => {
-        const resolvedUrl = window.animaUrl(url);
-        const response = await fetch(resolvedUrl);
-        if (!response.ok) throw new Error(errorText);
-        host.innerHTML = await response.text();
+        const html = await (typeof template === 'string' ? window.fetchWorkspaceTemplate(template) : template);
+        if (html === null) throw new Error(errorText);
+        host.innerHTML = html;
         if (childrenOnly) for (const child of host.children) Alpine.initTree(child);
         else Alpine.initTree(host);
         host.dataset.mounted = '1';

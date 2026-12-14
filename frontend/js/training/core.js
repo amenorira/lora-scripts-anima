@@ -72,7 +72,6 @@ window.trainingCoreMixin = {
     { v: 'sdxl-lora', l: 'SDXL LoRA', dk: 'opt.model_train_type_sdxl-lora' },
     { v: 'krea2-lora', l: 'Krea 2 LoRA', dk: 'opt.model_train_type_krea2-lora' },
   ],
-  currentTrainTypeDesc: '',
   currentTrainTypeLabel: 'Anima LoRA',
 
   _watchTrainingState(getter, callback) {
@@ -212,9 +211,7 @@ window.trainingCoreMixin = {
 
   switchTrainType(v) {
     this._invalidateTrainingPickers();
-    // Update display labels and descriptions
     const tt = this.trainTypes.find(t => t.v === v);
-    this.currentTrainTypeDesc = tt ? window.t(tt.dk, tt.l) : '';
     this.currentTrainTypeLabel = tt ? tt.l : '';
 
     // 旧类型的字段 watcher 若留到 form 整体替换之后再释放，会先针对新对象
@@ -463,8 +460,6 @@ window.trainingCoreMixin = {
       : { route, scroller, scrollTop, anchor, top: anchor ? anchor.getBoundingClientRect().top : 0 };
     this._trainingLocaleScrollSnapshot = snapshot;
     const seq = ++this._trainingLocaleRefreshSeq;
-    const trainType = this.trainTypes.find(item => item.v === this.form.model_train_type);
-    this.currentTrainTypeDesc = trainType ? this.t(trainType.dk, trainType.l) : '';
     this._refreshTrainingText(root);
     const lycoris = document.getElementById('lycorisConfigContent');
     if (lycoris) this._refreshTrainingText(lycoris);
@@ -501,7 +496,6 @@ window.trainingCoreMixin = {
     this._persistProfileFieldSources(r);
 
     const tt = this.trainTypes.find(t => t.v === this.form.model_train_type);
-    this.currentTrainTypeDesc = tt ? window.t(tt.dk, tt.l) : '';
     this.currentTrainTypeLabel = tt ? tt.l : '';
 
     // 分组导航只依赖训练类型（_allSections → getVisibleSections），
@@ -675,6 +669,8 @@ window.trainingCoreMixin = {
 
   _replaceTrainingFormHtml(container, html) {
     this._releaseTrainingControlReferences(container);
+    // 主表单和 LyCORIS 面板独立重建，各自释放旧行及其条件索引。
+    delete container._conditionalRows;
     const alpine = window.Alpine;
     if (!alpine || typeof alpine.mutateDom !== 'function'
         || typeof alpine.destroyTree !== 'function' || typeof alpine.initTree !== 'function') {

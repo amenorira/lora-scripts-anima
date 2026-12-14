@@ -5,11 +5,10 @@ const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, deferred, response, 
 const dictionaries = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale =>
   [locale, JSON.parse(readRepo(`frontend/i18n/${locale}.json`))]));
 
-function application(fetch) {
+function application(fetch, document = { getElementById: () => null, querySelector: () => null }) {
   const { window } = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], {
-    window: {}, fetch, URLSearchParams, setTimeout, clearTimeout,
+    window: {}, fetch, document, URLSearchParams, setTimeout, clearTimeout,
     getComputedStyle: () => ({ paddingLeft: '11px', fontSize: '13px' }),
-    document: { getElementById: () => null, querySelector: () => null },
   });
   return composeMixins(window.utilsMixin, window.trainingCoreMixin, {
     form: {}, locale: 'en-US', $nextTick: callback => callback(),
@@ -76,6 +75,56 @@ test('late picker responses cannot replace a newer selection or reopen a closed 
   await closedRequest;
   assert.equal(app.showFilePickerModalFlag, false);
   assert.equal(app._pickerFiles.length, 0);
+});
+
+test('opening centers the latest target and creating a folder highlights it without stealing focus', async () => {
+  const scrolls = [], first = deferred();
+  const files = ['one', 'two', 'new'].map(name => ({ name, path: './train/' + name }));
+  const requests = [first.promise, response(files[2]), response({ files })];
+  let focused = 0, value = files[0].path;
+  const app = application(async () => requests.shift(), {
+    getElementById: () => ({ focus() { focused++; } }),
+    querySelector: selector => selector.startsWith('.picker-row')
+      ? { scrollIntoView({ block }) { scrolls.push(block); } } : null,
+  });
+  app.toast = () => {};
+  const opening = app.builtinFilePicker('train_data_dir', 'file-folder', { getValue: () => value });
+  assert.equal(focused, 1);
+  value = files[1].path;
+  first.resolve(response({ files: files.slice(0, 2) }));
+  await opening;
+  assert.equal(app._pickerIndex, 1);
+  app._pickerMkdirName = 'new';
+  await app.pickerSubmitMkdir();
+  assert.equal(app._pickerIndex, 2);
+  assert.equal(focused, 1);
+  assert.deepEqual(scrolls, ['center', 'nearest']);
+});
+
+test('a late mkdir cannot refresh a reopened picker, show a stale error or unlock a newer mkdir', async () => {
+  const first = deferred(), second = deferred(), notifications = [];
+  const files = [{ name: 'current', path: './train/current' }];
+  const requests = [response({ files }), first.promise, response({ files }), second.promise];
+  const app = application(async () => requests.shift());
+  app.toast = message => notifications.push(message);
+  app.form.train_data_dir = files[0].path;
+  await app.builtinFilePicker('train_data_dir', 'file-folder');
+  app._pickerMkdirName = 'old';
+  const old = app.pickerSubmitMkdir();
+  app.closeFilePickerModal();
+  await app.builtinFilePicker('train_data_dir', 'file-folder');
+  app._pickerMkdirName = 'new';
+  const current = app.pickerSubmitMkdir();
+  first.resolve(response({ name: 'old', path: './train/old' }));
+  await old;
+  assert.equal(app._pickerMkdirBusy, true);
+  assert.equal(app._pickerMkdirName, 'new');
+  assert.equal(app._pickerIndex, 0);
+  assert.equal(app._pickerError, '');
+  app.closeFilePickerModal();
+  second.reject(new Error('late error'));
+  await current;
+  assert.deepEqual(notifications, []);
 });
 
 test('native picker ignores results after the form, profile, route or field changes', async () => {

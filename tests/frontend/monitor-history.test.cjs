@@ -48,12 +48,15 @@ test('an unidentifiable history configuration leaves the current draft untouched
   assert.equal(error, 'unknown profile');
 });
 
-test('leaving history cancels a pending copy without changing the draft', async () => {
-  const pending = deferred();
+test('leaving history cancels a pending copy even when the parallel field request fails', async t => {
+  const pending = deferred(), fields = deferred();
+  const readFields = t.mock.method(window, 'loadTrainingFields', () => fields.promise);
   global.fetch = () => pending.promise;
   const a = app({form: {output_name: 'keep'}, _routeTransitionSeq: 1});
   const request = a.reuseConfig('output/old');
+  assert.equal(readFields.mock.callCount(), 1);
   a.cancelHistoryInteractions();
+  fields.reject(new Error('offline'));
   pending.resolve(response({name: 'old', reuse_params: {output_name: 'replace'}}));
   await request;
   assert.equal(a.form.output_name, 'keep');

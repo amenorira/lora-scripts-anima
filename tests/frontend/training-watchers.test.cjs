@@ -60,6 +60,49 @@ test('training unsubscribe cancels queued effects and already queued callbacks',
   }
 });
 
+test('conditional updates reuse panel rules but read current values in DOM order after panel replacement', () => {
+  const row = (name, attrs) => ({
+    name, getAttribute: key => attrs[key.slice('data-show-if-'.length)] ?? null,
+    classList: { contains: key => key === 'field-hidden' },
+  });
+  const panel = rows => ({
+    isConnected: true, scans: 0,
+    querySelectorAll() { this.scans++; return rows; },
+    set innerHTML(next) { rows = next; },
+  });
+  const form = panel([
+    row('single', { key: 'mode', eq: 'a', or: 'b,c' }),
+    row('all', { all: JSON.stringify([{ key: 'mode', eq: 'b' }, { key: 'extra', eq: true }]) }),
+    row('other', { key: 'extra', neq: 'false' }),
+    row('broken', { all: '{' }),
+  ]);
+  const dialog = panel([row('any', { any: JSON.stringify([[{ key: 'mode', eq: 'a' }], [{ key: 'mode', eq: 'b' }]]) })]);
+  const { window } = loadFrontend(TRAINING_CORE_SCRIPTS, {
+    window: {}, document: { getElementById: id => id === 'lycorisConfigContent' ? dialog : null },
+  });
+  const changes = [];
+  const app = Object.assign({}, window.trainingCoreMixin, {
+    form: { mode: 'a', extra: true }, _trainTypePanel: form,
+    _setConditionalState(row, match) { changes.push([row.name, match]); },
+    _queueConditionalMotion(items) { items.forEach(({ row, match }) => changes.push([row.name, match])); },
+    updateToml() {},
+  });
+  app._syncAllConditionalFields();
+  assert.deepEqual(changes.splice(0), [['single', true], ['all', false], ['other', true], ['broken', false], ['any', true]]);
+  app.form.mode = 'b';
+  app.showConditionalFields('mode');
+  assert.deepEqual(changes.splice(0), [['all', true]]);
+  app._visitConditionalRows('mode', (row, match) => changes.push([row.name, match]));
+  assert.deepEqual(changes.splice(0), [['single', true], ['all', true], ['any', true]]);
+  app.form.mode = 'd';
+  app.showConditionalFields('mode');
+  assert.deepEqual(changes.splice(0), [['single', false], ['all', false], ['any', false]]);
+  app._replaceTrainingFormHtml(dialog, [row('new', { key: 'mode', neq: 'b' })]);
+  app._syncAllConditionalFields();
+  assert.deepEqual(changes, [['single', false], ['all', false], ['other', true], ['broken', false], ['new', true]]);
+  assert.deepEqual([form.scans, dialog.scans], [1, 2]);
+});
+
 test('disposing the training form stops save and type listeners and clears pending saves', () => {
   const calls = { estimates: 0, switches: 0, saves: 0, scans: 0 };
   const h = runtime({

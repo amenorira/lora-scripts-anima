@@ -168,14 +168,24 @@ class UiStateBackendTests(unittest.TestCase):
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "{corrupt json")
 
     def test_invalid_payloads_return_400(self):
-        resp_bad_json = asyncio.run(system_routes.update_ui_state(_DummyRequest(invalid_json=True)))
-        self.assertEqual(resp_bad_json.status_code, 400)
+        for handler, key in ((system_routes.update_ui_state, "set"), (system_routes.replace_ui_state, "entries")):
+            for request in (_DummyRequest(invalid_json=True), _DummyRequest(["not", "dict"]), _DummyRequest({key: []})):
+                with self.subTest(handler=handler.__name__, payload=request._body):
+                    response = asyncio.run(handler(request))
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
 
-        resp_non_dict = asyncio.run(system_routes.update_ui_state(_DummyRequest(["not", "dict"])))
-        self.assertEqual(resp_non_dict.status_code, 400)
-
-        resp_bad_set = asyncio.run(system_routes.update_ui_state(_DummyRequest({"set": "bad"})))
-        self.assertEqual(resp_bad_set.status_code, 400)
+    def test_patch_and_put_use_distinct_payloads(self):
+        ui_state.patch_ui_state({"anima-theme": "light", "anima-locale": "zh-CN"})
+        payload = {
+            "set": {"anima-theme": "dark"}, "remove": ["anima-locale"],
+            "entries": {"anima-locale": "en-US"}, "only_if_missing": True,
+        }
+        patched = asyncio.run(system_routes.update_ui_state(_DummyRequest(payload)))
+        self.assertEqual(json.loads(patched.body)["data"]["entries"], {"anima-theme": "dark"})
+        payload["only_if_missing"] = False
+        replaced = asyncio.run(system_routes.replace_ui_state(_DummyRequest(payload)))
+        self.assertEqual(json.loads(replaced.body)["data"]["entries"], {"anima-locale": "en-US"})
 
     def test_list_text_files_excludes_ui_state_and_corrupt_backups(self):
         (self.config_dir / "ui_state.json").write_text('{"version":1,"entries":{}}', encoding="utf-8")

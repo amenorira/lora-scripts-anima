@@ -101,7 +101,6 @@ window.tagEditorMixin = {
   tagEditorOriginal: {},
   tagEditorModified: false,
   tagEditorTagFreq: [],
-  tagEditorMaxFreq: 0,
   tagEditorLoading: false,
   tagEditorLoadedDir: '',
   tagEditorPendingDir: '',
@@ -177,7 +176,6 @@ window.tagEditorMixin = {
   },
   _teClearFreqData() {
     this.tagEditorTagFreq = [];
-    this.tagEditorMaxFreq = 0;
     this._teFreqIndex = new Map();
     this._teInvalidateFreq();
   },
@@ -188,7 +186,6 @@ window.tagEditorMixin = {
     queueMicrotask(function() {
       self._teFreqFinalizeScheduled = false;
       self.tagEditorTagFreq = self.tagEditorTagFreq.filter(function(item) { return item.count > 0; });
-      self.tagEditorMaxFreq = self.tagEditorTagFreq.reduce(function(max, item) { return Math.max(max, item.count); }, 0);
       self._teRebuildFreqIndex();
       self._teInvalidateFreq();
     });
@@ -203,13 +200,7 @@ window.tagEditorMixin = {
     return out;
   },
   _teFindByPath(path) {
-    var map = this._tePathIndex;
-    if (!map) {
-      map = {};
-      var imgs = this.tagEditorImages;
-      for (var i = 0; i < imgs.length; i++) map[imgs[i].path] = imgs[i];
-      this._tePathIndex = map;
-    }
+    var map = this._tePathIndex || this._teRebuildPathIndex();
     return map[path] || null;
   },
   _teRebuildPathIndex() {
@@ -217,6 +208,7 @@ window.tagEditorMixin = {
     var imgs = this.tagEditorImages;
     for (var i = 0; i < imgs.length; i++) map[imgs[i].path] = imgs[i];
     this._tePathIndex = map;
+    return map;
   },
   _teFindCurrentFilteredIdx() {
     if (this.tagEditorSelected.length !== 1) return -1;

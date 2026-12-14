@@ -244,7 +244,7 @@ def _classify_row(index: LogIndex, row_idx: int, raw_slice: bytes) -> None:
         _record_error_headline(index, row_idx, line.strip(), replace_if_recent=prev_is_err)
 
 
-def _sync_index_locked(path: Path, handle, index: LogIndex) -> tuple[int, int]:
+def _sync_index_locked(handle, index: LogIndex) -> tuple[int, int]:
     """Incrementally sync byte offsets and severity index under index.lock."""
     stat = os.fstat(handle.fileno())
     stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
@@ -444,7 +444,7 @@ def indexed_slice(
 
     with index.lock:
         with path.open("rb") as handle:
-            total, file_size = _sync_index_locked(path, handle, index)
+            total, file_size = _sync_index_locked(handle, index)
             generation = index.generation
             meta = _meta_locked(path, index, file_size)
             pool = _level_pool_locked(index, level_key)

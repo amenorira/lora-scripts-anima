@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 from backend.constants import with_root_path
 from backend.image_preview import build_image_preview_url
@@ -123,9 +123,8 @@ def newest_previews(
 
     ordered = []
     seen: set[Path] = set()
-    for root, recursive in ((od / "sample", True), (od / "outputs" / "sample", True),
-                            (od, False), (od / "outputs", False)):
-        for entry, _ in _iter_files(root, recursive=recursive):
+    for prefix, recursive in (("sample/", True), ("outputs/sample/", True), ("", False), ("outputs/", False)):
+        for entry, relative in _iter_files(od / prefix, recursive=recursive):
             if os.path.splitext(entry.name)[1].lower() not in IMAGE_EXTENSIONS:
                 continue
             path = Path(entry.path)
@@ -133,23 +132,28 @@ def newest_previews(
                 continue
             seen.add(path)
             try:
-                ordered.append((path, entry.stat()))
+                ordered.append((path, entry.stat(), prefix + relative))
             except OSError:
                 continue
     ordered.sort(key=lambda item: _preview_sort_key(item[0], item[1]))
+    # All variants share the same path and run. Keep the query order and
+    # escaping of build_image_preview_url so existing browser caches still hit.
+    original = build_image_preview_url(scope="artifact", variant="original")
+    inspect = build_image_preview_url(scope="artifact", variant="inspect")
+    thumb = build_image_preview_url(scope="artifact", variant="thumb")
+    run_query = f"&run_dir={quote_plus(run_dir)}" if run_dir else ""
+    metadata = with_root_path(f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}")
     result = []
-    for p, stat in ordered:
-        rel = p.relative_to(od).as_posix()
+    for p, stat, rel in ordered:
         version = f"{stat.st_mtime_ns}-{stat.st_size}"
+        query = f"&path={quote_plus(rel)}{run_query}"
         result.append({
             "name": p.name,
             "path": rel,
-            "url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="original", version=version),
-            "inspect_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="inspect", version=version),
-            "thumb_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="thumb", size=320, version=version),
-            "metadata_url": with_root_path(
-                f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}&path={quote(rel, safe='/')}&v={version}"
-            ),
+            "url": f"{original}{query}&v={version}",
+            "inspect_url": f"{inspect}{query}&v={version}",
+            "thumb_url": f"{thumb}{query}&size=320&v={version}",
+            "metadata_url": f"{metadata}&path={quote(rel, safe='/')}&v={version}",
             "size": stat.st_size,
             "version": version,
         })

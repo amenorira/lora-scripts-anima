@@ -189,6 +189,8 @@ window.regularizationMixin = {
     this.regWorkspaceLoading = true;
     this.regWorkspaceError = '';
     try {
+      const host = document.getElementById('regularizationWorkspaceHost');
+      const template = host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/regularization-workspace.html');
       if (!this._regLoaded) {
         if (!this._regInitPromise) this._regInitPromise = (async () => {
           this.regMetadata = await this.regRequest('/metadata');
@@ -198,10 +200,7 @@ window.regularizationMixin = {
         await this._regInitPromise;
       }
       if (!isCurrent()) return;
-      const host = document.getElementById('regularizationWorkspaceHost');
-      if (host.dataset.mounted !== '1') {
-        await window.mountWorkspaceTemplate(host, '/anima-ui/templates/regularization-workspace.html', this.t('common.requestFailed'));
-      }
+      if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
     } catch (error) {
       if (isCurrent()) this.regWorkspaceError = error.message;
       return;

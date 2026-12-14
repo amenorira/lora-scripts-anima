@@ -846,13 +846,17 @@ window.monitorHistoryRenderMixin = {
     let errorDetails = '';
     try {
       this.startProgress();
+      // A cancelled or invalid snapshot can return before the fields arrive.
+      // Keep snapshot errors first and only apply a fully validated import.
+      const fields = window.loadTrainingFields();
+      fields.catch(() => {});
       const j = snapshot ? { status: 'success', data: snapshot } : await this._fetchConfigSnapshot(runDir, this._reuseAbort.signal);
       if (seq !== this._reuseRequestSeq || !request.sourceIsCurrent()) return;
       if (j.status !== 'success' || !j.data?.reuse_params) {
         errorDetails = this.apiErrorDetails(j);
         throw new Error(j.data?.reuse_error || this.localizeApiError(j, 'monitor.configLoadError'));
       }
-      const [, ready] = await Promise.all([window.loadTrainingFields(), request.ready()]);
+      const [, ready] = await Promise.all([fields, request.ready()]);
       if (!ready || seq !== this._reuseRequestSeq || !request.sourceIsCurrent()) return;
       this._ensureTrainingSession?.('train-basic');
       // When startup restore is disabled, some saved profiles are intentionally

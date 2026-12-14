@@ -1,10 +1,16 @@
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 import zipfile
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.image_preview import build_image_preview_url
 from backend.monitor import history, routes, run_registry
 from tests.helpers import json_request
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
@@ -70,6 +76,36 @@ class HistoryTests(CrossDriveSandbox):
                 self.assertEqual(response["status"], "success")
                 self.assertEqual(response["data"]["task_id"], f"{name}-task")
                 self.assertEqual(response["data"]["artifact_dir"], str(self.external))
+
+    def test_detail_and_preview_refresh_preserve_paths_urls_and_config_values(self):
+        name = "测试 + 50% & #1"
+        run_dir = f"output/{name}"
+        run = self.make_run(name)
+        with (run / "config.toml").open("a", encoding="utf-8") as config:
+            config.write("timestamp = 2026-01-02T03:04:05Z\n")
+        paths = ["a.png", "sample/子 目录/1+2&3.png", "outputs/图 #4.png", "outputs/sample/5%.png"]
+        for relative in paths:
+            image = self.external / relative
+            image.parent.mkdir(exist_ok=True, parents=True)
+            image.touch()
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch.dict(os.environ, ANIMA_ROOT_PATH="/proxy"), TestClient(app) as client:
+            detail = client.get("/monitor/run-detail", params={"run_dir": run_dir}).json()["data"]
+            refreshed = client.get("/monitor/previews", params={"run_dir": run_dir, "refresh": 1}).json()["data"]
+            self.assertEqual(detail["config"]["timestamp"], "2026-01-02T03:04:05+00:00")
+            self.assertEqual(detail["previews"], refreshed)
+            self.assertCountEqual([item["path"] for item in refreshed], paths)
+            for item in refreshed:
+                for key, variant, size in (("url", "original", None), ("inspect_url", "inspect", None),
+                                           ("thumb_url", "thumb", 320)):
+                    self.assertEqual(item[key], build_image_preview_url(
+                        scope="artifact", run_dir=run_dir, path=item["path"], variant=variant,
+                        size=size, version=item["version"],
+                    ))
+                self.assertEqual(item["metadata_url"],
+                                 f"/proxy/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}"
+                                 f"&path={quote(item['path'])}&v={item['version']}")
 
     def test_moved_state_only_run_can_resume_after_an_unrecorded_exit(self):
         import torch

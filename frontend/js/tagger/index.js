@@ -16,7 +16,6 @@ window.taggerMixin = {
   taggerResultText: '',
   taggerResultCategories: {},
   taggerCategoryState: {},
-  taggerFilmstripCollapsed: false,
   taggerLogsOpen: false,
   taggerViewport: window.AnimaImageViewport.create(undefined, { freePan: true }),
   taggerDragOver: false,
@@ -59,7 +58,7 @@ window.taggerMixin = {
     this.taggerWorkspaceLoading = true;
     this.taggerWorkspaceError = '';
     try {
-      await this._mountTaggerWorkspace(route);
+      await this._mountTaggerWorkspace(route, isCurrent);
     } catch (error) {
       if (isCurrent()) this.taggerWorkspaceError = error.message;
       return;
@@ -103,11 +102,6 @@ window.taggerMixin = {
       if (!restored && latestStored && latestStored !== taskId) await this.restoreTaggerTask(latestStored);
     }
     if (!isCurrent()) return;
-    if (ai && this.taggerSourceMode === 'api-folder' && !this.taggerSourcePath) {
-      this.taggerSourcePath = localStorage.getItem('anima-ai-source-path') || '';
-      if (this.taggerSourcePath) await this.scanTaggerSource({quiet: true});
-    }
-    if (!isCurrent()) return;
     if (ai) await this.initCaptionWorkspace?.(isCurrent);
     if (!isCurrent()) return;
     this.syncTaggerDictionary();
@@ -123,13 +117,17 @@ window.taggerMixin = {
     });
   },
 
-  async _mountTaggerWorkspace(route = this.currentRoute) {
+  async _mountTaggerWorkspace(route = this.currentRoute, isCurrent = () => true) {
     const host = document.getElementById('taggerWorkspaceHost');
     if (!host) throw new Error(this.t('tagger.workspaceLoadFailed'));
-    await window.mountWorkspaceTemplate(host, '/anima-ui/templates/tagger-workspace.html', this.t('tagger.workspaceLoadFailed'));
-    if (route === 'ai-captioning') {
+    const parent = window.mountWorkspaceTemplate(host, '/anima-ui/templates/tagger-workspace.html', this.t('tagger.workspaceLoadFailed'));
+    const captionUrl = '/anima-ui/templates/caption-workspace.html';
+    const caption = route === 'ai-captioning' && host.dataset.mounted !== '1'
+      ? window.fetchWorkspaceTemplate(captionUrl) : captionUrl;
+    await parent;
+    if (route === 'ai-captioning' && isCurrent()) {
       const mount = host.querySelector('#captionWorkspaceMount');
-      await window.mountWorkspaceTemplate(mount, '/anima-ui/templates/caption-workspace.html', this.t('caption.workspaceLoadFailed'), true);
+      await window.mountWorkspaceTemplate(mount, caption, this.t('caption.workspaceLoadFailed'), true);
     }
   },
 

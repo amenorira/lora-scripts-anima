@@ -887,10 +887,6 @@ window.trainingFieldRelations = {
     this.setField(key, newVal);
   },
 
-  _currentEffectiveFieldDefault(key) {
-    return this._resolveFieldDefault(key).value;
-  },
-
   _resolveFieldDefault(
     key,
     defaults = this._buildFormDefaults(this.form.model_train_type || this._activeTrainType || 'anima-lora'),

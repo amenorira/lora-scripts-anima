@@ -50,3 +50,32 @@ test('a late training schema mounts only on the training route', async () => {
   await Promise.all([app.loadTrainForm(), app.loadTrainForm()]);
   assert.deepEqual(mounts, ['train-basic']);
 });
+
+test('confirmed training navigation overlaps the schema read with feedback and never mounts a cancelled route', async () => {
+  let init, application, reads = 0, mounts = 0;
+  const timers = [], fields = deferred();
+  const context = loadFrontend(['app/config', 'app/index'], {
+    document: { addEventListener: (_, listener) => { init = listener; } },
+    Alpine: { data: (_, factory) => { application = factory; } },
+    window: {}, setTimeout: fn => timers.push(fn), fetch: () => { reads++; return fields.promise; },
+  });
+  context.window.composeAppMixins = target => target;
+  init();
+  const app = Object.assign(application(), {
+    startProgress() {}, cancelHistoryInteractions() {}, buildTrainForm() { mounts++; },
+    _commitRoute(route) { this.currentRoute = route; if (route === 'train-basic') return this.loadTrainForm(); },
+  });
+  app._scheduleRoute('train-basic');
+  assert.equal(reads, 1);
+  assert.equal(mounts, 0);
+  app._scheduleRoute('history');
+  timers.splice(0).forEach(fn => fn());
+  assert.equal(app.currentRoute, 'history');
+  app._scheduleRoute('train-basic');
+  timers.shift()();
+  assert.equal(reads, 1);
+  assert.equal(mounts, 0);
+  fields.resolve(response({ sections: [{ key: 'training' }] }));
+  await new Promise(setImmediate);
+  assert.equal(mounts, 1);
+});

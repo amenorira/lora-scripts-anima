@@ -382,6 +382,11 @@ document.addEventListener('alpine:init', () => {
         this._commitRoute(route, prev, transitionSeq);
         return;
       }
+      // Start the shared schema read during click feedback. loadTrainForm
+      // still owns the route check, error state and actual form mount.
+      if (route.startsWith('train-') && !window.TRAIN_SECTIONS) {
+        void window.loadTrainingFields().catch(() => {});
+      }
       // The training form mounts hundreds of controls. Leave a short paint
       // window so the progress bar becomes visible before that work starts.
       // A timer also keeps routing reliable

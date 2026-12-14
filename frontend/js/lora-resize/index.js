@@ -107,6 +107,8 @@
       this.loraResizeWorkspaceLoading = true;
       this.loraResizeWorkspaceError = '';
       try {
+        const host = document.getElementById('loraResizeWorkspaceHost');
+        const template = host && host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/lora-resize-workspace.html');
         if (!this._loraResizeLoaded) {
           if (!this._loraResizeInitPromise) {
             this._loraResizeInitPromise = (async () => {
@@ -129,10 +131,7 @@
           await this._loraResizeInitPromise;
         }
         if (!isCurrent()) return;
-        const host = document.getElementById('loraResizeWorkspaceHost');
-        if (host && host.dataset.mounted !== '1') {
-          await window.mountWorkspaceTemplate(host, '/anima-ui/templates/lora-resize-workspace.html', this.t('common.requestFailed'));
-        }
+        if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
       } catch (error) {
         if (isCurrent()) this.loraResizeWorkspaceError = error.message;
         return;

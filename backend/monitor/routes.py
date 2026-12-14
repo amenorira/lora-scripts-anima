@@ -13,9 +13,10 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from backend.monitor.run_control import ControlRequest, saved_training_state
 from backend.utils.reveal import can_reveal_output as _can_reveal_output, reveal_in_explorer
@@ -108,8 +109,10 @@ def _resolve_monitor_log_path(run_dir: str = "", task_id: str = "", *, allow_emp
     return find_run_log_path(run_path)
 
 
+# Explicit response types let FastAPI serialize large series and preview lists
+# directly, without walking every point and sample through jsonable_encoder.
 @router.get("/monitor/loss")
-async def monitor_loss(run_dir: str = Query("")):
+async def monitor_loss(run_dir: str = Query("")) -> dict[str, Any]:
     record = await asyncio.to_thread(load_run_record, run_dir) if run_dir else None
     if run_dir and record is None:
         return {"status": "success", "data": []}
@@ -127,7 +130,7 @@ async def monitor_previews(
     refresh: int = Query(0),
     # 0 means the complete metadata list. Media bytes are never included here.
     limit: int = Query(0, ge=0),
-):
+) -> dict[str, Any]:
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
     output_dir = str(record["artifact_path"]) if record and record["artifact_available"] else None
     data = await asyncio.to_thread(
@@ -188,7 +191,7 @@ async def training_control_command(task_id: str, request: ControlRequest):
 
 
 @router.get("/monitor/history")
-async def monitor_history(refresh: bool = False):
+async def monitor_history(refresh: bool = False) -> dict[str, Any]:
     """训练记录：运行中任务 + 历史训练记录"""
     history = await asyncio.to_thread(scan_history, refresh=refresh)
 
@@ -292,7 +295,7 @@ async def delete_history_run(request: Request):
 
 
 @router.get("/monitor/run-detail")
-async def monitor_run_detail(run_dir: str = Query("")):
+async def monitor_run_detail(run_dir: str = Query("")) -> dict[str, Any]:
     """获取指定历史训练的详情：Loss/LR 图表 + 日志 + 配置参数 + 预览样本。
     run_dir 为相对于项目根的路径（如 output/my_lora_20260527-143021）"""
     if not run_dir:
@@ -365,7 +368,9 @@ async def monitor_run_detail(run_dir: str = Query("")):
 
     # ── 配置参数 ──
     if params:
-        result["config"] = params
+        # Imported TOML can contain native dates and timezone-aware times.
+        # Keep their existing ISO representations in the raw configuration.
+        result["config"] = jsonable_encoder(params)
         result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
         result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
 
@@ -405,7 +410,7 @@ async def monitor_log_slice(
     level: str = Query("all"),
     only_matches: bool = Query(False),
     match_idx: int | None = Query(None, ge=0),
-):
+) -> dict[str, Any]:
     """完整日志分页、级别筛选与全文件搜索。"""
     if not run_dir and not task_id:
         return {"status": "error", "message": "run_dir or task_id is required", "error_code": "monitorLogSourceMissing"}
@@ -521,7 +526,7 @@ async def monitor_preview_metadata(
 
 
 @router.get("/monitor/outputs")
-async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), request: Request = None):
+async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), request: Request = None) -> dict[str, Any]:
     """获取训练运行的输出文件列表。
 
     优先按 run_dir 解析（live 模式前端传 monitorData.output_dir，历史模式传 selectedRunDir）；

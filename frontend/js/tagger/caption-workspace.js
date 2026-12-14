@@ -51,16 +51,31 @@ window.captionWorkspaceMixin = {
     return this.taggerTaskActive(this.captionBatchState().taskId);
   },
   async initCaptionWorkspace(isCurrent = () => this.currentRoute === 'ai-captioning') {
+    const restoreFolder = () => {
+      if (this.taggerSourceMode !== 'api-folder' || this.taggerSourcePath) return;
+      this.taggerSourcePath = localStorage.getItem('anima-ai-source-path') || '';
+      if (this.taggerSourcePath) return this.scanTaggerSource({quiet:true});
+    };
+    // Restore before the overview opens, then check again if tab selection switched to the folder draft.
+    const initialScan = restoreFolder();
+    let initialPlan = initialScan && await initialScan;
+    if (!isCurrent()) return;
     await this.syncCaptionPreviewState(isCurrent);
     if (!isCurrent()) return;
     const tab = ['batch','single','overview'].includes(this.captionTab) ? this.captionTab : 'batch';
     await this.selectCaptionTab(tab, false);
     if (!isCurrent()) return;
-    if (this.taggerSourceMode === 'api-folder' && !this.taggerSourcePath) {
-      this.taggerSourcePath = localStorage.getItem('anima-ai-source-path') || '';
-      if (this.taggerSourcePath) await this.scanTaggerSource({quiet:true});
+    const tabScan = restoreFolder();
+    if (tabScan) initialPlan = await tabScan;
+    if (!isCurrent() || !this.captionBatchState().source) return;
+    // Restoring a folder already started a plan. Reuse it only during this initialization.
+    if (!initialPlan?.matches()) {
+      void this.refreshCaptionPlan();
+      return;
     }
-    if (isCurrent() && this.captionBatchState().source) void this.refreshCaptionPlan();
+    void initialPlan.promise.then(result => {
+      if (!result && isCurrent() && initialPlan.matches()) void this.refreshCaptionPlan();
+    });
   },
   _invalidateCaptionRescan() {
     ++this._captionRescanSeq;
@@ -82,7 +97,6 @@ window.captionWorkspaceMixin = {
     ++this._captionPlanRequest;
     ++this._captionPromptRequest;
     this.captionPlanLoading = false;
-    ++this._captionDetailRequest;
     this.closeCaptionDetail();
     this.captionPromptOpen = false;
     if (this.captionPreviewBusy && !this.captionPreviewCancelling) void this.cancelCaptionPreview();
@@ -141,7 +155,12 @@ window.captionWorkspaceMixin = {
     if (this.captionOverviewFilter === 'failed' && !batch.taskId) this.captionOverviewFilter = 'all';
     this.closeCaptionDetail();
     if (mode === this.taggerSourceMode) localStorage.setItem('anima-ai-source-path', batch.sourcePath || '');
-    if (batch.source) void this.refreshCaptionPlan();
+    if (!batch.source) return;
+    const token = batch.source.source_token, options = JSON.stringify(this.captionOptions);
+    const promise = this.refreshCaptionPlan();
+    const request = this._captionPlanRequest;
+    return {promise, matches: () => request === this._captionPlanRequest
+      && token === this.captionBatchState().source?.source_token && options === JSON.stringify(this.captionOptions)};
   },
   captionOptionsChanged({initialize = false} = {}) {
     const o = this.captionOptions;

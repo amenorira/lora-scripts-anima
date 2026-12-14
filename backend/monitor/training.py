@@ -605,7 +605,7 @@ def parse_log_progress(lines: list[str], native: dict | None = None) -> dict:
     return info
 
 
-def _format_param_value(key: str, v: Any) -> str:
+def _format_param_value(v: Any) -> str:
     """将 TOML 原生值格式化为展示字符串。
 
     - 布尔 → "true"/"false"，由前端展示为开启/关闭
@@ -667,7 +667,7 @@ def extract_train_params(config: dict, profile_id: str = "") -> list[dict]:
             entry = {
                 "key": key,
                 "desc_key": f.get("desc_key", ""),
-                "value": _format_param_value(key, v),
+                "value": _format_param_value(v),
                 "section": section,
                 "type": f.get("type", "text"),
             }
@@ -678,7 +678,7 @@ def extract_train_params(config: dict, profile_id: str = "") -> list[dict]:
     for key, value in config.items():
         if key not in seen and key not in {"network_args", "optimizer_args", "lr_scheduler_args"} and value is not None and value != "":
             params.append({"key": key, "desc_key": "", "label_raw": key,
-                           "value": _format_param_value(key, value), "section": "misc", "type": "text"})
+                           "value": _format_param_value(value), "section": "misc", "type": "text"})
 
     # 2) adapter 折叠的网络/优化器/调度器子参数数组
     #    形如 ["algo=lokr", "preset=attn-mlp"] → 拆成独立条目，归入对应 section

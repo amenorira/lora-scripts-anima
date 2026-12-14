@@ -1604,39 +1604,9 @@
       const maxX = st.padL + st.plotW + 2;
       const minY = st.padT - 2;
       const maxY = st.padT + st.plotH + 2;
-      if (st.filterActive && st.matchedIds) {
-        let best = null, bestD2 = 22 * 22;
-        let dimBest = null, dimD2 = 14 * 14;
-        for (let i = 0; i < st.coords.length; i++) {
-          const pt = st.coords[i];
-          const live = liveCoords?.get?.(pt.image_id);
-          let cx, cy;
-          if (live) {
-            cx = live.cx;
-            cy = live.cy;
-          } else if (scaleX) {
-            cx = scaleX(pt.mean_residual);
-            cy = (scaleY && Number.isFinite(pt.slope))
-              ? scaleY(pt.slope)
-              : (cyProgress !== null && Number.isFinite(pt.prevCy)
-                  ? (pt.prevCy + (pt.cy - pt.prevCy) * cyProgress)
-                  : pt.cy);
-          } else {
-            cx = pt.cx;
-            cy = pt.cy;
-          }
-          if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue;
-          const dx = cx - x, dy = cy - y;
-          const d2 = dx * dx + dy * dy;
-          if (st.matchedIds.has(pt.image_id)) {
-            if (d2 <= bestD2) { bestD2 = d2; best = pt; }
-          } else if (d2 <= dimD2) {
-            dimD2 = d2; dimBest = pt;
-          }
-        }
-        return best || dimBest;
-      }
+      const matchedIds = st.filterActive && st.matchedIds;
       let best = null, bestD2 = 22 * 22;
+      let dimBest = null, dimD2 = 14 * 14;
       for (let i = 0; i < st.coords.length; i++) {
         const pt = st.coords[i];
         const live = liveCoords?.get?.(pt.image_id);
@@ -1658,9 +1628,15 @@
         if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue;
         const dx = cx - x, dy = cy - y;
         const d2 = dx * dx + dy * dy;
-        if (d2 <= bestD2) { bestD2 = d2; best = pt; }
+        if (d2 <= bestD2) {
+          if (!matchedIds || matchedIds.has(pt.image_id)) {
+            bestD2 = d2; best = pt;
+          } else if (d2 <= dimD2) {
+            dimD2 = d2; dimBest = pt;
+          }
+        }
       }
-      return best;
+      return best || dimBest;
     },
 
     _ddHitTestScatterZone(st, x, y) {
@@ -4015,7 +3991,6 @@
           }
           this._ddReconcileScatterDots(svg, wrap, coords, skipDotAnim ? { ...dotOpts, animate: false, data } : { ...dotOpts, data });
           if (wrap) {
-            wrap._ddPanDotCache = null;
             wrap._ddCamera = targetCamera;
             wrap._ddCurrentCamera = targetCamera;
             wrap._ddTargetCamera = targetCamera;
@@ -4125,7 +4100,6 @@
         wrap._ddDotBindings = null;
         wrap._ddRenderedData = data;
         if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-        wrap._ddPanDotCache = null;
         wrap._ddCamera = targetCamera;
         wrap._ddCurrentCamera = targetCamera;
         wrap._ddTargetCamera = targetCamera;

@@ -805,100 +805,50 @@ async def sd_scripts_status() -> dict:
     return {"local": info, "repo_url": f"https://github.com/{owner}/{repo_name}"}
 
 
+def _ui_state_response(body: APIResponse, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        content=body.model_dump(),
+        status_code=status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/ui-state")
 async def get_ui_state():
     """读取持久化在 CONFIG_DIR/ui_state.json 的界面与表单配置。"""
     data = await asyncio.to_thread(ui_state.load_ui_state)
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return _ui_state_response(APIResponseSuccess(data=data))
+
+
+async def _save_ui_state(request: Request, *, replace: bool) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return _ui_state_response(APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体"), 400)
+    if not isinstance(payload, dict):
+        return _ui_state_response(APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象"), 400)
+    try:
+        data = await asyncio.to_thread(
+            ui_state.patch_ui_state,
+            payload.get("entries" if replace else "set"),
+            None if replace else payload.get("remove"),
+            replace=replace,
+            only_if_missing=replace and bool(payload.get("only_if_missing")),
+        )
+    except ValueError as exc:
+        return _ui_state_response(APIResponseFail(message=str(exc)), 400)
+    except OSError as exc:
+        return _ui_state_response(APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}"), 500)
+    return _ui_state_response(APIResponseSuccess(data=data))
 
 
 @router.patch("/ui-state")
 async def update_ui_state(request: Request):
     """增量更新界面与表单配置（写入 CONFIG_DIR/ui_state.json）。"""
-    try:
-        payload = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    if not isinstance(payload, dict):
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    try:
-        data = await asyncio.to_thread(
-            ui_state.patch_ui_state,
-            payload.get("set"),
-            payload.get("remove"),
-            replace=False,
-        )
-    except ValueError as exc:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message=str(exc)).model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    except OSError as exc:
-        return JSONResponse(
-            status_code=500,
-            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return await _save_ui_state(request, replace=False)
 
 
 @router.put("/ui-state")
 async def replace_ui_state(request: Request):
     """写入完整界面与表单配置（支持仅在配置文件不存在时初始化迁移）。"""
-    try:
-        payload = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    if not isinstance(payload, dict):
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    entries = payload.get("entries")
-    if entries is None:
-        entries = {}
-    only_if_missing = bool(payload.get("only_if_missing", False))
-    try:
-        data = await asyncio.to_thread(
-            ui_state.patch_ui_state,
-            entries,
-            None,
-            replace=True,
-            only_if_missing=only_if_missing,
-        )
-    except ValueError as exc:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message=str(exc)).model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    except OSError as exc:
-        return JSONResponse(
-            status_code=500,
-            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return await _save_ui_state(request, replace=True)

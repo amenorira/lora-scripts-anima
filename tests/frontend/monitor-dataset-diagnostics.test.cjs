@@ -730,6 +730,22 @@ test('modal detail, NaN row, first_non_finite truncation, epoch/timestep charts,
 
 // ── High-Value Regression & Boundary Tests ────────────────────────────────────
 
+test('scatter picks live positions and prioritizes matches within 22px over dimmed dots within 14px', () => {
+  const app = makeApp();
+  const match = { image_id: 'match', cx: 95, cy: 50 };
+  const dim = { image_id: 'dim', cx: 50, cy: 50 };
+  const state = {
+    coords: [dim, match], padL: 0, padT: 0, plotW: 100, plotH: 100,
+    filterActive: true, matchedIds: new Set(['match']),
+  };
+  const live = new Map([['match', { cx: 72, cy: 50 }]]);
+  assert.equal(app._ddHitTestScatterDot(state, 50, 50, live), match);
+  assert.equal(app._ddHitTestScatterDot(state, 36, 50), dim);
+  assert.equal(app._ddHitTestScatterDot(state, 35, 50), null);
+  state.filterActive = false;
+  assert.equal(app._ddHitTestScatterDot(state, 50, 50, live), dim);
+});
+
 test('1s live push updates dashboard in-place without full SVG rebuild or interrupting active scatter animations', () => {
   const analysisSlot = makeEl('div');
   const headingSlot = makeEl('div');
