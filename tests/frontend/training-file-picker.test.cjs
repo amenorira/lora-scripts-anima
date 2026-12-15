@@ -41,6 +41,14 @@ test('compact path labels preserve editable values and keep trailing directory n
     assert.notEqual(tail.textContent, path);
     assert.ok(tail.textContent.endsWith(suffix));
   }
+  for (const path of ['D:\\Projects\\Models\\角色 A\\素材\\train', '/data/sets/角色 A/素材/训练/', '/mnt/a/角色 A/素材/自定目录']) {
+    input.value = path;
+    app.syncTrainingPathLabel(label, true);
+    assert.equal(input.title, path);
+    assert.equal(input.value, path);
+    assert.ok(tail.textContent.includes('角色 A'));
+    assert.ok(path.endsWith(tail.textContent));
+  }
   label.offsetLeft = 15;
   app.syncTrainingPathLabel(label);
   assert.equal(tail.textContent, input.value);

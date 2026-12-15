@@ -149,12 +149,12 @@
         this.loraResizeLayerSortDir,
       ].join('|');
       if (key === this._loraResizeFilterCacheKey) return this._loraResizeFilterCacheVal;
-      const q = String(this.loraResizeLayerSearch || '').trim().toLowerCase();
+      const q = this.loraResizeLayerSearch?.trim();
+      const match = window.createTextMatcher(q);
       const grp = this.loraResizeLayerGroup;
       const filtered = sim.perLayer.filter(l => {
         if (grp !== 'all' && l.moduleGroup !== grp) return false;
-        if (q && !l.name.toLowerCase().includes(q) && !l.shortName.toLowerCase().includes(q)) return false;
-        return true;
+        return !q || match(l.name + ' ' + l.shortName);
       });
       const sortKey = this.loraResizeLayerSort;
       const dir = this.loraResizeLayerSortDir === 'desc' ? -1 : 1;

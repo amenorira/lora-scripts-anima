@@ -11,6 +11,34 @@ window.TRAIN_GROUP_MAP = { 'sdxl-lora': 'sdxl', 'anima-lora': 'anima', 'krea2-lo
 window.formatMessage = (template, params, missing) => template.replace(/\{(\w+)\}/g, (match, key) =>
   Object.hasOwn(params, key) && params[key] != null ? String(params[key]) : missing ?? match);
 
+// 普通列表按空白拆词，所有关键词都要命中，允许跨列、乱序和两种路径分隔符。
+window.createTextMatcher = query => {
+  const normalize = value => String(value ?? '').toLowerCase().replaceAll('\\', '/');
+  const terms = normalize(query).match(/\S+/g);
+  if (!terms) return () => true;
+  return value => {
+    const text = normalize(value);
+    return terms.every(term => text.includes(term));
+  };
+};
+
+window.directoryPathKey = path => String(path || '').replaceAll('\\', '/').replace(/\/+$/, '');
+
+// 目录名可以任意取。通常给末尾和两级父目录留位置，多条路径同尾时再往前找到区别。
+window.directoryPathParts = (path, peers = []) => {
+  const parts = [...path.matchAll(/[^\\/]+/g)];
+  const start = i => i <= 0 ? 0 : parts[i].index - 1;
+  const normalized = window.directoryPathKey(path);
+  let shared = parts.length;
+  for (const other of peers) {
+    if (other === normalized) continue;
+    while (shared > 1 && other.endsWith(normalized.slice(start(shared - 1)))) shared--;
+  }
+  const cut = start(Math.min(parts.length - 3, shared - 1));
+  const end = shared < parts.length ? start(shared) : path.length;
+  return { prefix: path.slice(0, cut), context: path.slice(cut, end), common: path.slice(end) };
+};
+
 window.workspaceLogLine = line => {
   if (typeof line !== 'string') return line;
   const prefix = line.match(/^\[([^\]]+)\]\s*/);

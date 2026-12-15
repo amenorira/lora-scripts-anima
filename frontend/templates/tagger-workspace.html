@@ -26,6 +26,7 @@
             <label class="field-key" for="tagger-source-folder" x-text="t('tagger.imageDir')"></label>
             <div class="field-input-row field-input-wrap">
               <input id="tagger-source-folder" type="text" x-model="taggerSourcePath" spellcheck="false" @input="scheduleTaggerSourceScan()" @keydown.enter.prevent="scanTaggerSource()" :placeholder="t('tagger.sourcePath')">
+              <span class="field-path-label" aria-hidden="true" x-path-label.directory="taggerSourcePath"><bdi></bdi></span>
               <div class="field-input-actions">
                 <button type="button" class="btn-icon" x-show="localPickerAvailable" @click="pickTaggerSource()" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg aria-hidden="true"><use href="#ti-folder"></use></svg></button>
                 <button type="button" class="btn-icon" @click="browseTaggerFolder()" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>

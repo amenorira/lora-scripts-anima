@@ -183,22 +183,7 @@
     },
 
     _ddSelectHtml(options, value, label, id, action, valueBinding = '', optionsBinding = '') {
-      if (typeof this._monitorSelectHtml === 'function') {
-        return this._monitorSelectHtml(options, value, label, id, action, 'm-dd-select', valueBinding, optionsBinding);
-      }
-      if (typeof window.previewSelectHtml === 'function') {
-        const handler = action.replaceAll('$event.target.value', '$event.detail')
-          + '; $nextTick(() => document.getElementById(' + JSON.stringify(id) + ')?.focus({ preventScroll: true }))';
-        const select = valueBinding || optionsBinding
-          ? window.previewSelectHtml(options, value, label, id, valueBinding, optionsBinding)
-          : window.previewSelectHtml(options, value, label, id);
-        return '<div class="m-sample-select m-compact-select m-dd-select" @preview-select="' + this.esc(handler) + '">' + select + '</div>';
-      }
-      return '<select id="' + this.esc(id) + '" class="m-compact-select m-dd-select m-dd-native-select" aria-label="' + this.esc(label) + '"'
-        + (valueBinding ? ' :value="' + this.esc(valueBinding) + '"' : '') + ' @change="' + this.esc(action) + '">'
-        + options.map(opt => '<option value="' + this.esc(opt.value) + '"' + (String(opt.value) === String(value) ? ' selected' : '') + '>'
-          + this.esc(opt.label) + '</option>').join('')
-        + '</select>';
+      return this._monitorSelectHtml(options, value, label, id, action, 'm-dd-select', valueBinding, optionsBinding);
     },
 
     _ddGaugeMetrics(residual, maxAbs = 0.6, options = {}) {

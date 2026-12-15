@@ -238,9 +238,7 @@
 .lrz-layers-layout { flex: 1 1 0; min-height: 0; align-items: stretch; grid-template-columns: minmax(0, calc(var(--tool-split-left, 52%) - 5px)) 10px minmax(0, 1fr); }
 .lrz-layers-main { overflow: hidden; }
 .lrz-table-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.lora-resize-workspace .m-output-search.lrz-layer-search { flex: 1 1 160px; min-width: 140px; height: var(--control-h-sm); min-height: var(--control-h-sm); }
-.lora-resize-workspace .m-output-search.lrz-layer-search svg { width: 14px; height: 14px; stroke: var(--text-tertiary); }
-.lora-resize-workspace .m-output-search.lrz-layer-search input { height: var(--control-h-sm); min-height: var(--control-h-sm); }
+.lora-resize-workspace .ui-search.lrz-layer-search { flex: 1 1 160px; min-width: 140px; --search-height: var(--control-h-sm); }
 .lrz-table-count { margin-left: auto; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .lrz-table-wrap { flex: 1 1 0; min-height: 0; overflow: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-panel); background: var(--bg-surface); }

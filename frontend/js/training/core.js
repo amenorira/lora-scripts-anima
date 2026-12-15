@@ -67,10 +67,10 @@ window.trainingCoreMixin = {
   },
 
   trainTypes: [
-    { v: 'anima-lora', l: 'Anima LoRA', dk: 'opt.model_train_type_anima-lora' },
-    { v: 'moss-image-lora', l: 'MOSS-Image LoRA', dk: 'opt.model_train_type_moss-image-lora' },
-    { v: 'sdxl-lora', l: 'SDXL LoRA', dk: 'opt.model_train_type_sdxl-lora' },
-    { v: 'krea2-lora', l: 'Krea 2 LoRA', dk: 'opt.model_train_type_krea2-lora' },
+    { v: 'anima-lora', l: 'Anima LoRA', dKey: 'field.model_train_typeHint_anima' },
+    { v: 'moss-image-lora', l: 'MOSS-Image LoRA', dKey: 'field.model_train_typeHint_moss' },
+    { v: 'sdxl-lora', l: 'SDXL LoRA', dKey: 'field.model_train_typeHint_sdxl' },
+    { v: 'krea2-lora', l: 'Krea 2 LoRA', dKey: 'field.model_train_typeHint_krea2' },
   ],
   currentTrainTypeLabel: 'Anima LoRA',
 

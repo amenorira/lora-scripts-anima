@@ -96,18 +96,19 @@
   gap: 16px 24px; flex-wrap: wrap;
   padding: 4px 0 0;
 }
-.env-hero-main { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.env-hero-main { flex: 1 1 320px; min-width: 0; }
 .env-hero-status { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 650; color: var(--text-primary); letter-spacing: 0.01em; }
 .env-hero-ok .env-hero-status { color: color-mix(in srgb, var(--success) 65%, var(--text-primary)); }
 .env-hero-err .env-hero-status { color: var(--danger); }
 .env-hero-sub { font-size: 12px; line-height: 1.6; color: var(--text-secondary); margin-top: 4px; }
 .env-hero-summary {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  display: flex; align-items: baseline; gap: 4px 18px; flex-wrap: wrap;
   margin-top: 6px; font-size: 12px; color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.env-summary-sep { color: var(--text-tertiary); opacity: 0.7; }
-.env-hero-disk.is-low { color: var(--warning); font-weight: 500; }
+.env-hero-summary > span { display: inline-flex; align-items: baseline; gap: 2px 6px; flex-wrap: wrap; }
+.env-hero-summary strong { color: var(--text-primary); font-weight: 550; }
+.env-hero-disk.is-low, .env-hero-disk.is-low strong { color: var(--warning); }
 .env-hero-side { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .env-hero-side .btn { min-height: 32px; }
 
@@ -188,6 +189,7 @@
   font-variant-numeric: tabular-nums;
 }
 .env-row-version code { font: inherit; color: inherit; background: none; padding: 0; }
+.env-row-version small { display: block; font: 12px/1.5 var(--font-sans); color: var(--text-secondary); }
 
 /* 行内展开详情：高度动画由 _animateCollapse 驱动（inline style），
    收起态由这里的 max-height:0 兜底 */

@@ -173,7 +173,7 @@ window.monitorHistoryRenderMixin = {
     html += '<div class="hist-running-paths">';
     html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(modelName) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('historyModel')) + '</span>' + this.esc(modelName) + '</span></span>';
     if (r.dataset) {
-      html += '<span class="hist-meta hist-running-meta hist-truncate" title="' + this.esc(r.dataset) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('dataset')) + '</span>' + this.esc(r.dataset) + '</span></span>';
+      html += '<span class="hist-meta hist-running-meta">' + this._historyDatasetPath(r.dataset, t) + '</span>';
     }
     html += '</div>';
     if (artifactOffline && r.artifact_dir) {
@@ -262,6 +262,23 @@ window.monitorHistoryRenderMixin = {
     }
   },
 
+  _historyDatasetPath(path, t, peers) {
+    const {prefix, context, common} = window.directoryPathParts(String(path), peers);
+    return '<span class="hist-path" title="' + this.esc(path) + '"><span class="hist-meta-key">' + this.esc(t('dataset')) + '</span>'
+      + '<span class="hist-path-value" x-loop-marquee.bounce><span>'
+      + '<span class="hist-truncate' + (prefix.length > 5 ? ' hist-path-prefix' : '') + '">' + this.esc(prefix) + '</span>'
+      + '<span class="hist-path-tail"><span><bdi>' + this.esc(context) + '</bdi></span>'
+      + (common ? '<span><bdi>' + this.esc(common) + '</bdi></span>' : '')
+      + '</span></span></span></span>';
+  },
+
+  _historyStatusBadge(status, t, detail = false) {
+    const labels = { completed: 'statusCompleted', failed: 'statusFailed', terminated: 'statusTerminated', stopped: 'statusStopped' };
+    const danger = status === 'failed' || (detail && status === 'terminated');
+    const tone = status === 'completed' ? 'ok' : danger ? 'danger' : 'muted';
+    return '<span class="m-badge m-badge-' + tone + '"><i aria-hidden="true"></i>' + this.esc(t(labels[status] || 'statusUnknown')) + '</span>';
+  },
+
   renderHistory() {
     this.renderRunningHistoryCard?.();
     const el = document.getElementById('historyList');
@@ -278,9 +295,10 @@ window.monitorHistoryRenderMixin = {
     if (!hasHistory) {
       const filtered = this.historySearch.trim() || this.historyFilter !== 'all';
       html += '<div class="dashboard-empty hist-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg><p>' + this.esc(t(filtered ? 'historyNoMatches' : 'historyNoRecords')) + '</p><p class="m-empty-sub">' + this.esc(t(filtered ? 'historyChangeFilters' : 'historyWillAppear')) + '</p>';
-      if (filtered) html += '<button class="btn btn-sm btn-secondary" @click="clearHistoryFilters()">' + this.esc(t('clearHistoryFilters')) + '</button>';
       html += '</div>';
     } else {
+      // 在整份记录中比较，避免筛选或换页后同一路径的显示内容改变。
+      const datasets = new Set(this.historyItems.map(h => window.directoryPathKey(h.dataset)));
       html += '<div class="history-grid">';
       items.forEach(h => {
         const runDirJs = this.esc(this.escapeJsString(h.run_dir || ''));
@@ -299,9 +317,7 @@ window.monitorHistoryRenderMixin = {
         html += '<div class="hist-card-head">';
         const name = this.esc(h.name || '');
         html += '<h2 class="hist-name" title="' + name + '">' + name.replace(/_/g, '_<wbr>') + '</h2>';
-        const statusColors = { completed: 'ok', failed: 'danger', terminated: 'muted', stopped: 'muted' };
-        const statusLabels = { completed: t('statusCompleted'), failed: t('statusFailed'), terminated: t('statusTerminated'), stopped: t('statusStopped') };
-        html += '<span class="m-badge m-badge-' + (statusColors[h.status] || 'muted') + '"><i aria-hidden="true"></i>' + this.esc(statusLabels[h.status] || t('statusUnknown')) + '</span>';
+        html += this._historyStatusBadge(h.status, t);
         if (artifactOffline) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
         html += '</div>';
         html += '<div class="hist-card-body">';
@@ -317,7 +333,7 @@ window.monitorHistoryRenderMixin = {
           html += '<div><dt>' + this.esc(label) + '</dt><dd>' + this.esc(value ?? '—') + '</dd></div>';
         });
         html += '</dl>';
-        if (h.dataset) html += '<div class="hist-dataset hist-truncate" title="' + this.esc(h.dataset) + '" x-loop-marquee.bounce><span><span class="hist-meta-key">' + this.esc(t('dataset')) + '</span>' + this.esc(h.dataset) + '</span></div>';
+        if (h.dataset) html += '<div class="hist-dataset">' + this._historyDatasetPath(h.dataset, t, datasets) + '</div>';
         if (artifactOffline && h.artifact_dir) html += '<div class="hist-artifact is-offline">' + this.esc(h.artifact_dir) + '</div>';
         if (h.deletion_pending || h.warning) html += '<p class="hist-warning">' + this.esc(t(h.deletion_pending ? 'historyCleanupPending' : 'historyResultUnreadable')) + '</p>';
         html += '</div></div>';

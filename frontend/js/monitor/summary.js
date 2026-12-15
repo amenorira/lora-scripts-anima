@@ -1653,7 +1653,7 @@ window.monitorSummaryMixin = {
       else if (option && display) value = display.optionLabel(option, translate);
       else if (/^(true|false)$/i.test(input) || ((field?.type || param.type) === 'toggle' && /^(0|1)$/.test(input))) value = t(/^(true|1)$/i.test(input) ? 'paramEnabled' : 'paramDisabled');
       const displayKey = field?.argKey || fieldKey;
-      return { ...param, key, fieldKey, displayKey, label, raw, value, search: [label, key, fieldKey, displayKey, raw, value].join(' ').toLowerCase() };
+      return { ...param, key, fieldKey, displayKey, label, raw, value, search: [label, key, fieldKey, displayKey, raw, value].join(' ') };
     };
     const rows = params.map(formatParam);
     const byField = new Map(rows.map(row => [row.fieldKey, row]));
@@ -1785,7 +1785,9 @@ window.monitorSummaryMixin = {
     if (!body.firstElementChild) {
       const t = (key, fallback) => this.tMonitor(key, fallback);
       const model = this._monitorParamModel(t);
-      let html = '<div class="m-param-toolbar"><input type="search" value="' + this.esc(this.monitorParamQuery || '') + '" placeholder="' + this.esc(t('parameterSearch')) + '" aria-label="' + this.esc(t('parameterSearch')) + '" @input="monitorParamQuery=$event.target.value;filterMonitorParams()"><span class="m-param-match" data-param-match role="status"></span></div>';
+      let html = '<div class="m-param-toolbar">'
+        + this._monitorSearchHtml(t('parameterSearch'), this.monitorParamQuery, 'monitorParamQuery=$event.target.value;filterMonitorParams()', false)
+        + '<span class="m-param-match" data-param-match role="status"></span></div>';
       html += '<table class="m-param-table"><thead><tr><th scope="col">' + this.esc(t('paramName')) + '</th><th scope="col">' + this.esc(t('paramValue')) + '</th></tr></thead><tbody>';
       for (const row of model.rows) {
         html += '<tr data-param-row data-search="' + this.esc(row.search) + '"><th scope="row">' + this.esc(row.label);
@@ -1802,10 +1804,11 @@ window.monitorSummaryMixin = {
   filterMonitorParams() {
     const root = document.getElementById('monitorTabContent')?.querySelector('[data-param-body]');
     if (!root?.firstElementChild) return;
-    const query = String(this.monitorParamQuery || '').trim().toLowerCase();
+    const query = String(this.monitorParamQuery || '').trim().replace(/^--/, '');
+    const match = window.createTextMatcher(query);
     let matches = 0;
     for (const row of root._paramRows || []) {
-      const show = !query || row.dataset.search.includes(query);
+      const show = match(row.dataset.search);
       if (row.hidden === show) row.hidden = !show;
       if (show) matches++;
     }

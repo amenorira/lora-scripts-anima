@@ -359,7 +359,7 @@ window.environmentComponentsRenderMixin = {
               ? `<span class="env-badge env-badge-muted">${this.esc(T('notApplicable'))}</span>`
               : `<span class="env-badge env-badge-muted">${T('notInstalled')}</span>`;
     const version = usable && tr.version
-      ? `<span class="env-row-version">v${this.esc(tr.version)}${tr.package ? ' · ' + this.esc(tr.package) : ''}</span>` : '';
+      ? `<span class="env-row-version">v${this.esc(tr.version)}${tr.package ? `<small>${this.esc(tr.package)}</small>` : ''}</span>` : '';
     const headBtn = tr && !tr.installed && canInstall
       ? `<button type="button" class="btn btn-sm btn-secondary env-head-btn" data-env-action="triton">${this.esc(T('install'))}</button>`
       : '';

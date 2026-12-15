@@ -347,7 +347,7 @@ body.te-preview-resizing, body.te-preview-resizing * { cursor: row-resize !impor
 .te-dataset-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); --loop-marquee-gutter-left: 3px; }
 .te-dataset-switch { position: absolute; z-index: 30; top: calc(100% + 5px); left: 0; display: flex; align-items: center; gap: 6px; width: min(520px, 70vw); padding: 8px; border: 1px solid var(--border-default); background: var(--bg-surface-raised); box-shadow: var(--shadow-lg); }
 .te-dataset-switch .field-input-wrap { flex: 1; min-width: 0; }
-.te-dataset-switch .field-input-wrap input[type="text"] { font-family: var(--font-mono); }
+.te-dataset-switch .field-input-wrap :is(input[type="text"], .field-path-label) { font-family: var(--font-mono); }
 
 /* ===== Shared Components ===== */
 .te-suggest {
@@ -445,7 +445,7 @@ body.te-lightbox-open { overflow: hidden; }
 .te-empty-icon { margin-bottom: 8px; opacity: 0.4; display: flex; justify-content: center; }
 .te-empty-title { font-size: 14px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .te-empty-actions { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; align-items: center; }
-.te-empty-actions .field-input-wrap { flex: 0 1 280px; width: 280px; max-width: 100%; }
+.te-empty-actions .field-input-wrap { flex: 1 1 260px; min-width: 0; max-width: min(460px, 100%); }
 .te-recursive-toggle.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
 /* ===== Saving Overlay ===== */

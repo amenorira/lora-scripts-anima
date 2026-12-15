@@ -357,23 +357,17 @@ window.environmentRenderMixin = {
     }
 
     // 模型只统计本地文件，不把可选变体总数表现成待完成目标。
-    const summary = (done, key, ready, label) => {
-      const num = ready ? T(key).replace('{count}', done) : '–';
-      return `<span>${label} ${num}</span>`;
-    };
+    const summary = (label, value) => `<span>${this.esc(label)} <strong>${this.esc(value)}</strong></span>`;
     const accelSummaryText = !accelReady
       ? '–'
       : accelTotal === 0
         ? T('overview.accelNoneApplicable')
         : T('overview.accelCount').replace('{count}', accelDone).replace('{total}', accelTotal);
-    const diskHtml = this._renderOverviewDisk(T);
     const summaryHtml = `<div class="env-hero-summary">`
-      + `<span>${T('overview.accel')} ${this.esc(accelSummaryText)}</span>`
-      + `<span class="env-summary-sep">·</span>`
-      + summary(coreDone, 'overview.availableCount', coreReady, T('overview.core'))
-      + `<span class="env-summary-sep">·</span>`
-      + `<span>${T('overview.models')} ${modelsReady ? this.esc(T('animaModel.localFileCount').replace('{count}', modelDone)) : '–'}</span>`
-      + diskHtml
+      + summary(T('overview.accel'), accelSummaryText)
+      + summary(T('overview.core'), coreReady ? T('overview.availableCount').replace('{count}', coreDone) : '–')
+      + summary(T('overview.models'), modelsReady ? T('animaModel.localFileCount').replace('{count}', modelDone) : '–')
+      + this._renderOverviewDisk(T)
       + `</div>`;
 
     // 加载态：spinner + 文案并入 Hero 标题行（页面级仅此一个加载指示，
@@ -407,20 +401,20 @@ window.environmentRenderMixin = {
     if (!vols.length) return '';
     const lowThreshold = 10 * 1024 * 1024 * 1024;
     const isLow = vols.some(v => Number(v.free_bytes) < lowThreshold);
-    let summaryText = '';
+    let sizes;
     let titleText = '';
     if (vols.length === 1) {
       const v = vols[0];
       const free = this._humanBytes(Number(v.free_bytes));
       const total = Number(v.total_bytes) > 0 ? this._humanBytes(Number(v.total_bytes)) : '';
-      summaryText = total ? `${free} / ${total}` : free;
+      sizes = [total ? `${free} / ${total}` : free];
       titleText = v.path || '';
     } else {
-      summaryText = vols.map(v => `${v.key || ''} ${this._humanBytes(Number(v.free_bytes))}`.trim()).join(' · ');
+      sizes = vols.map(v => `${v.key || ''} ${this._humanBytes(Number(v.free_bytes))}`.trim());
       titleText = vols.map(v => `${v.key || ''}: ${v.path || ''}`).join('\n');
     }
-    return `<span class="env-summary-sep">·</span>`
-      + `<span class="env-hero-disk${isLow ? ' is-low' : ''}" title="${this.esc(titleText)}">${this.esc(T('overview.diskFree'))} ${this.esc(summaryText)}</span>`;
+    return `<span class="env-hero-disk${isLow ? ' is-low' : ''}" title="${this.esc(titleText)}">${this.esc(T('overview.diskFree'))} `
+      + sizes.map(size => `<strong>${this.esc(size)}</strong>`).join(' ') + '</span>';
   },
 
   // ═══════════════════════════════════════════════════════

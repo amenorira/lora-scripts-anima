@@ -538,10 +538,7 @@
       html += '</div>';
 
       html += '<div class="m-dd-images-bar-right">';
-      html += '<label class="m-output-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
-        + '<input class="m-output-search-input" type="search" value="' + this.esc(this.datasetDiagSearch) + '"'
-        + ' aria-label="' + this.esc(t('ddSearchImages')) + '" placeholder="' + this.esc(t('ddSearchImages')) + '"'
-        + ' @input.debounce.180ms="setDatasetDiagSearch($event.target.value)"></label>';
+      html += this._monitorSearchHtml(t('ddSearchImages'), this.datasetDiagSearch, 'setDatasetDiagSearch($event.target.value)');
       html += '<div class="m-dd-sort-wrap">'
         + this._ddSelectHtml(this._ddSortOptions(), this.datasetDiagSort, t('ddSortLabel'),
           'ddSortSelect', 'setDatasetDiagSort($event.target.value)', 'datasetDiagSort', '_ddSortOptions()')

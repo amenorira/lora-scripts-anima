@@ -1111,13 +1111,14 @@
       const data = this.datasetDiagData;
       if (!data || !data.available || !Array.isArray(data.by_image)) return [];
       const gf = this.datasetDiagGroupFilter;
-      const query = String(this.datasetDiagSearch || '').trim().toLowerCase();
+      const query = this.datasetDiagSearch.trim();
       const ignoreReg = Boolean(options && options.ignoreReg);
       const regMode = ignoreReg ? 'all' : this._datasetDiagEffectiveRegMode(data);
       const ctxKey = JSON.stringify([gf?.dim, gf?.key, query, regMode]);
       const cached = this._datasetDiagContextFilterCache;
       if (cached?.data === data && cached.key === ctxKey) return cached.rows;
 
+      const match = window.createTextMatcher(query);
       const list = data.by_image.filter(img => {
         if (gf) {
           if (gf.dim === 'resolution' && !(img.resolutions || [img.resolution]).includes(gf.key)) return false;
@@ -1126,11 +1127,7 @@
         }
         if (regMode === 'exclude' && img.is_reg === true) return false;
         if (regMode === 'only' && img.is_reg !== true) return false;
-        if (query) {
-          const hay = (img.name + ' ' + img.image + ' ' + img.subset_label).toLowerCase();
-          if (!hay.includes(query)) return false;
-        }
-        return true;
+        return !query || match([img.name, img.image, img.subset_label].join(' '));
       });
       this._datasetDiagContextFilterCache = { data, key: ctxKey, rows: list };
       return this._datasetDiagContextFilterCache.rows;
@@ -1243,7 +1240,7 @@
       if (!data || !data.available || !Array.isArray(data.by_image)) return [];
       const preset = this.datasetDiagPreset || 'all';
       const gf = this.datasetDiagGroupFilter;
-      const query = String(this.datasetDiagSearch || '').trim().toLowerCase();
+      const query = this.datasetDiagSearch.trim();
       const ignoreReg = Boolean(options && options.ignoreReg);
       const regMode = ignoreReg ? 'all' : this._datasetDiagEffectiveRegMode(data);
       const sortKey = this.datasetDiagSort || 'residual_desc';

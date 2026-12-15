@@ -274,7 +274,7 @@ window.monitorOutputsMixin = {
   },
 
   _visibleOutputFiles() {
-    const query = String(this.outputSearch || '').trim().toLowerCase();
+    const match = window.createTextMatcher(this.outputSearch);
     const hasStates = this._hasOutputStates();
     const filter = (this.outputFilter === 'states' && !hasStates) ? 'all' : (this.outputFilter || 'all');
     return (this.outputFiles || []).filter(file => {
@@ -282,7 +282,7 @@ window.monitorOutputsMixin = {
       if (filter === 'models' && cat !== 'model') return false;
       if (filter === 'states' && cat !== 'state') return false;
       if (filter === 'others' && (cat === 'model' || cat === 'state')) return false;
-      return !query || String(file.name || '').toLowerCase().includes(query);
+      return match(file.name);
     });
   },
 

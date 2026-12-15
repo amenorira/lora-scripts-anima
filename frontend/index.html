@@ -537,7 +537,10 @@
         </div>
         <div id="historyRunning" class="history-running-section" hidden></div>
         <div class="hist-toolbar">
-          <input type="search" class="hist-search" x-model="historySearch" :placeholder="t('monitor.searchHistory')" :aria-label="t('monitor.searchHistory')" @input.debounce.200ms="historyPage = 1; renderHistory()">
+          <label class="ui-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" class="hist-search" x-model="historySearch" :placeholder="t('monitor.searchHistory')" :aria-label="t('monitor.searchHistory')" @input.debounce.180ms="historyPage = 1; renderHistory()">
+          </label>
           <div class="hist-filters" role="group" :aria-label="t('monitor.historyStatusFilter')">
             <template x-for="filter in [['all','logLevelAll'], ['completed','statusCompleted'], ['failed','statusFailed'], ['terminated','statusTerminated'], ['stopped','statusStopped'], ['unknown','statusUnknown']]" :key="filter[0]">
               <button type="button" class="hist-filter-btn" :class="{active:historyFilter===filter[0]}" :aria-pressed="historyFilter===filter[0]" @click="historyFilter=filter[0];historyPage=1;renderHistory()" x-text="t('monitor.'+filter[1])"></button>
@@ -545,8 +548,8 @@
           </div>
         </div>
         <div class="hist-results" role="status" aria-live="polite" x-show="_historyLoaded" x-cloak>
-          <span x-text="(historyPageShown === historyFilteredCount || historyFilteredCount === historyItems.length) ? t('monitor.historyCountSimple').replace('{shown}', historyPageShown).replace('{total}', historyItems.length) : t('monitor.historyCount').replace('{shown}', historyPageShown).replace('{matched}', historyFilteredCount).replace('{total}', historyItems.length)"></span>
-          <button class="hist-action" x-show="historySearch || historyFilter !== 'all'" @click="clearHistoryFilters()" x-text="t('monitor.clearHistoryFilters')"></button>
+          <span tabindex="-1" x-text="historyCountText()"></span>
+          <button type="button" class="hist-action" x-show="historySearch.trim() || historyFilter !== 'all'" @click="clearHistoryFilters()" x-text="t('monitor.clearHistoryFilters')"></button>
         </div>
         <div id="historyList" class="history-list" :aria-busy="historyLoading"></div>
         <nav class="hist-pagination" x-show="historyPageCount > 1" :aria-label="t('monitor.historyPagination')" x-cloak>
@@ -719,21 +722,20 @@
         <!-- Train type selector -->
         <div class="train-tab-card" x-show="_trainFormMountedRoute === currentRoute">
           <div class="train-type-select-wrap">
-            <label class="train-type-label" x-text="t('field.model_train_type')"></label>
-            <div class="anima-select" style="min-width:200px"
-                 x-data="animaSelect(() => ({options: trainTypes.map(tt => ({v: tt.v, l: tt.l, d: t(tt.dk, '')}))}), form.model_train_type, {align:'right'})"
+            <label class="train-type-label" for="trainTypeSelect" @click.stop x-text="t('field.model_train_type')"></label>
+            <div class="anima-select"
+                 x-data="animaSelect({options: trainTypes}, form.model_train_type)"
                  @click.outside="close()"
                  @anima-select-change="setField('model_train_type', $event.detail.value)">
               <input type="hidden" x-ref="modelInput" :value="form.model_train_type">
-              <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('field.model_train_type') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+              <button id="trainTypeSelect" type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('field.model_train_type') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                 <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
-                <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
                   <path d="m6 9 6 6 6-6"/>
                 </svg>
               </button>
               <template x-if="open" x-workspace-part="select-menu"></template>
             </div>
-            <span class="train-type-hint" x-text="t('common.trainTypeHint')"></span>
           </div>
         </div>
 
@@ -953,8 +955,9 @@
           <div class="te-empty-title" x-text="t('tagEditor.noImages')"></div>
           <div class="te-empty-actions">
             <div class="field-input-wrap">
-              <input type="text" x-model="tagEditorDir" :placeholder="t('tagEditor.datasetDirPlaceholder')"
+              <input type="text" x-model="tagEditorDir" spellcheck="false" :aria-label="t('tagEditor.datasetDirPlaceholder')" :placeholder="t('tagEditor.datasetDirPlaceholder')"
                 @keydown.enter="tagEditorLoad(tagEditorDir)">
+              <span class="field-path-label" aria-hidden="true" x-path-label.directory="tagEditorDir"><bdi></bdi></span>
               <div class="field-input-actions">
                 <button type="button" class="btn-icon" x-show="localPickerAvailable" @click="tagEditorPickLocalFolder('empty')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
                 <button type="button" class="btn-icon" @click="tagEditorBrowseFolder('empty')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
@@ -1009,7 +1012,8 @@
               </button>
               <div class="te-dataset-switch" x-show="tagEditorSwitchOpen" @click.outside="tagEditorSwitchOpen = false">
                 <div class="field-input-wrap">
-                  <input id="te-switch-dir-input" type="text" x-model="tagEditorPendingDir" :placeholder="t('tagEditor.datasetDirPlaceholder')" @keydown.enter="tagEditorConfirmSwitch()" @keydown.escape="tagEditorSwitchOpen = false">
+                  <input id="te-switch-dir-input" type="text" x-model="tagEditorPendingDir" spellcheck="false" :aria-label="t('tagEditor.datasetDirPlaceholder')" :placeholder="t('tagEditor.datasetDirPlaceholder')" @keydown.enter="tagEditorConfirmSwitch()" @keydown.escape="tagEditorSwitchOpen = false">
+                  <span class="field-path-label" aria-hidden="true" x-path-label.directory="tagEditorPendingDir"><bdi></bdi></span>
                   <div class="field-input-actions">
                     <button type="button" class="btn-icon" x-show="localPickerAvailable" @click="tagEditorPickLocalFolder('switch')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
                     <button type="button" class="btn-icon" @click="tagEditorBrowseFolder('switch')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>

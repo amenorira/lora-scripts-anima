@@ -66,7 +66,7 @@ window.monitorRenderMixin = {
     const historyEl = document.getElementById('monitorHistoryContext');
     if (historyEl) {
       const signature = isHistory
-        ? [locale, this.selectedRunDir || '', d.config?.output_name, d.train_result?.status, d.artifact_available].join(':')
+        ? [locale, this.selectedRunDir || '', !!this.runDetailData, d.config?.output_name, d.train_result?.status, d.artifact_available].join(':')
         : '';
       if (this._historyContextSignature !== signature) {
         this._historyContextSignature = signature;
@@ -102,16 +102,27 @@ window.monitorRenderMixin = {
   //  外壳：历史横幅（轻量信息条风格）
   // ═══════════════════════════════════════════════════════════
   _historyBannerHtml(d, t) {
-    const runName = (d.config && d.config.output_name) || ((this.selectedRunDir || '').split(/[\\/]/).pop() || '');
+    // 同一输出名可能反复训练，加载前后都保留运行目录中的时间戳和任务标识。
+    const cached = !this.runDetailData && this.historyItems?.find(item => item.run_dir === this.selectedRunDir);
+    const folder = (this.selectedRunDir || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const stamp = folder.match(/_\d{8}-\d{6}(?:_[^_]+)?$/);
+    // 生成目录时空格和括号会被替换，展示名仍以训练配置为准。
+    const runName = d.config?.output_name || cached?.name || folder;
+    const displayName = stamp && runName === folder ? folder.slice(0, stamp.index) : runName;
+    const title = stamp
+      ? '<span class="hist-truncate">' + this.esc(displayName) + '</span><span class="m-history-stamp">' + this.esc(stamp[0]) + '</span>'
+      : this.esc(runName);
     let html = '<div class="m-history-banner"><div class="m-history-identity">';
     html += '<svg class="m-history-icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
     html += '<span class="m-history-label">' + this.esc(t('viewingHistory')) + '</span>';
-    html += '<b class="m-history-name" title="' + this.esc(runName) + '" x-loop-marquee.bounce><span>' + this.esc(runName) + '</span></b>';
-    const state = this._summaryStatus(d, true).state;
-    const stClass = state === 'FINISHED' ? 'ok' : (state === 'FAILED' || state === 'TERMINATED' ? 'danger' : 'muted');
-    const stLabel = t({FINISHED: 'statusCompleted', FAILED: 'statusFailed', TERMINATED: 'statusTerminated', STOPPED: 'statusStopped'}[state] || 'statusUnknown');
-    html += '<span class="m-badge m-badge-' + stClass + '"><i aria-hidden="true"></i>' + this.esc(stLabel) + '</span>';
-    if (d.artifact_available === false) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
+    html += '<b class="m-history-name" title="' + this.esc(stamp ? folder : runName) + '" x-loop-marquee.bounce><span>' + title + '</span></b>';
+    if (this.runDetailData || d.train_result) {
+      const state = this._summaryStatus(d, true).state;
+      html += this._historyStatusBadge(state === 'FINISHED' ? 'completed' : state.toLowerCase(), t, true);
+    } else if (cached?.status) {
+      html += this._historyStatusBadge(cached.status, t, true);
+    }
+    if ((d.artifact_available ?? cached?.artifact_available) === false) html += '<span class="m-badge m-badge-danger"><i aria-hidden="true"></i>' + this.esc(t('artifactOffline')) + '</span>';
     html += '</div>';
     html += '<button type="button" class="btn btn-sm btn-secondary" @click="navigate(\'history\')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>' + this.esc(t('backToHistory')) + '</button>';
     html += '</div>';
@@ -323,14 +334,14 @@ window.monitorRenderMixin = {
         } else {
           panel.classList.remove('no-enter-anim');
         }
-        const input = panel.querySelector('.m-output-search-input');
+        const input = panel.querySelector('.ui-search input');
         const activeId = panel.contains(document.activeElement) ? document.activeElement.id : '';
         const focused = input && document.activeElement === input;
         const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
         if (input) input.remove();
         panel._outputsMarqueeBinding?.clear();
         panel.innerHTML = this._renderOutputsTab(t);
-        const replacement = panel.querySelector('.m-output-search-input');
+        const replacement = panel.querySelector('.ui-search input');
         if (input && replacement) {
           replacement.replaceWith(input);
           input.value = this.outputSearch;
@@ -339,7 +350,7 @@ window.monitorRenderMixin = {
         if (!focused && activeId) {
           const target = document.getElementById(activeId);
           if (target && !target.disabled) target.focus({ preventScroll: true });
-          else if (target?.disabled) panel.querySelector('.m-output-search-input')?.focus({ preventScroll: true });
+          else if (target?.disabled) panel.querySelector('.ui-search input')?.focus({ preventScroll: true });
         }
         const newScrollEl = panel.querySelector('.m-outputs-scroll');
         if (newScrollEl) newScrollEl.scrollTop = scrollTop;
@@ -556,7 +567,7 @@ window.monitorRenderMixin = {
             }
             if (!handledPagination) {
               this._patchDatasetDiagImagesToolbar(toolbarEl, t, data);
-              const input = toolbarEl.querySelector?.('.m-output-search-input');
+              const input = toolbarEl.querySelector?.('.ui-search input');
               if (input && searchChanged && document.activeElement !== input && input.value !== this.datasetDiagSearch) {
                 input.value = this.datasetDiagSearch;
               }
@@ -581,7 +592,7 @@ window.monitorRenderMixin = {
           } else {
             captureScroll();
             this._clearDatasetDiagImagesMarquee?.(imagesSlot.querySelector?.('[data-dd-images-body]'));
-            const input = imagesSlot.querySelector('.m-output-search-input');
+            const input = imagesSlot.querySelector('.ui-search input');
             const activeId = imagesSlot.contains(document.activeElement) ? document.activeElement.id : '';
             const focused = input && document.activeElement === input;
             const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
@@ -590,7 +601,7 @@ window.monitorRenderMixin = {
             if (hadPrevImages && !switchedView && !isPaginationOnly && !isDataPoll) {
               imagesSlot.querySelector?.('[data-dd-images-body]')?.classList?.add?.('m-dd-content-enter');
             }
-            const replacement = imagesSlot.querySelector('.m-output-search-input');
+            const replacement = imagesSlot.querySelector('.ui-search input');
             if (input && replacement) {
               replacement.replaceWith(input);
               if (searchChanged && input.value !== this.datasetDiagSearch) input.value = this.datasetDiagSearch;

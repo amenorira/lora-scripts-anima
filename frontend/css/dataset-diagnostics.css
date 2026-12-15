@@ -343,13 +343,12 @@
   white-space: nowrap; font-variant-numeric: tabular-nums;
   transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
 }
-.m-dd-section .m-output-search { height: var(--control-h-sm); min-height: var(--control-h-sm); }
-.m-dd-section .m-output-search input { height: var(--control-h-sm); min-height: var(--control-h-sm); font-family: var(--font-sans); }
+.m-dd-section .ui-search { --search-height: var(--control-h-sm); }
 .m-dd-inline-ctl:not(.m-dd-run-wrap):not(.m-dd-reg-wrap) .m-sample-select { width: 98px; }
 .m-dd-reg-wrap .m-sample-select { width: 124px; }
 .m-dd-run-wrap .m-sample-select { width: 192px; }
 .m-dd-sort-wrap .m-sample-select { width: 168px; }
-.m-dd-native-select { height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-primary); font: 12px var(--font-sans); font-variant-numeric: tabular-nums; }
+select.m-dd-select { width: auto; min-height: var(--control-h-sm); padding: 0 26px 0 8px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background-color: var(--bg-input); color: var(--text-primary); font: 12px var(--font-sans); font-variant-numeric: tabular-nums; }
 
 .m-dd-hero-wrap { margin-top: 0; }
 .m-dd-chart-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; padding: 10px 18px 4px; min-width: 0; min-height: 30px; }
@@ -913,7 +912,7 @@
 .m-dd-images.is-frameless.is-scrolled .m-dd-images-bar { border-bottom-color: var(--monitor-card-border); }
 .m-dd-images-bar-left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; flex: 0 1 auto; }
 .m-dd-images-bar-right { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; min-width: 0; flex: 1 1 360px; }
-.m-dd-images-bar-right .m-output-search { flex: 1 1 160px; min-width: 148px; max-width: 240px; }
+.m-dd-images-bar-right .ui-search { flex: 1 1 160px; min-width: 148px; max-width: 240px; }
 .m-dd-view-switch .m-segmented-btn { display: inline-flex; align-items: center; gap: 5px; }
 .m-dd-view-switch.is-icon-only .m-segmented-btn { min-width: 30px; padding: 4px 8px; justify-content: center; }
 .m-dd-view-switch svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; }
