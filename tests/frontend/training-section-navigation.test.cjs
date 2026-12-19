@@ -124,3 +124,85 @@ test('training scroll position restores by visible anchor when layout above chan
   createApp('sdxl-lora')._restoreTrainingScrollPosition('train-basic', 'sdxl-lora');
   assert.equal(scroller.scrollTop, 0);
 });
+
+test('section scroll debounces sessionStorage anchor saves and stopSectionScroll clears pending save', () => {
+  const writes = [];
+  const timers = new Map();
+  const frames = [];
+  const listeners = new Map();
+  let nextTimer = 0;
+  const scroller = {
+    scrollHeight: 3000,
+    clientHeight: 600,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 40 }),
+    addEventListener(type, cb) { listeners.set(type, cb); },
+    removeEventListener(type, cb) { if (listeners.get(type) === cb) listeners.delete(type); },
+  };
+  const fieldRow = {
+    isConnected: true,
+    dataset: { fieldRow: 'learning_rate' },
+    classList: { contains: () => false },
+    closest: () => null,
+    matches: () => false,
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 200, bottom: 260, height: 60 }),
+  };
+  const formRoot = { querySelectorAll: () => [fieldRow] };
+  const { window } = loadFrontend(['training/sections'], {
+    window: { matchMedia: () => ({ matches: false }) },
+    sessionStorage: {
+      setItem: (key, value) => writes.push([key, JSON.parse(value)]),
+      getItem: () => null,
+    },
+    document: {
+      getElementById: id => (id === 'mainContent' ? scroller : id === 'trainFormContent' ? formRoot : null),
+      querySelector: sel => (sel === '.main-content' ? scroller : null),
+      querySelectorAll: () => [],
+    },
+    setTimeout(cb, delay) { const id = ++nextTimer; timers.set(id, { cb, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    requestAnimationFrame(cb) { frames.push(cb); return frames.length; },
+    cancelAnimationFrame() {},
+  });
+  const app = composeMixins(window.trainingSections, {
+    currentRoute: 'train-basic',
+    _trainFormMountedRoute: 'train-basic',
+    _activeTrainType: 'anima-lora',
+    form: { model_train_type: 'anima-lora' },
+  });
+
+  app._bindSectionScroll();
+  // Rapid scrolls across multiple animation frames must coalesce into one debounced save.
+  scroller.scrollTop = 120;
+  listeners.get('scroll')();
+  frames.shift()();
+  scroller.scrollTop = 340;
+  listeners.get('scroll')();
+  frames.shift()();
+  assert.equal(writes.length, 0, 'scroll frames do not write sessionStorage synchronously');
+  assert.equal(timers.size, 1, 'only one debounced scroll save timer is active');
+  const [{ cb, delay }] = timers.values();
+  assert.ok(delay >= 150 && delay <= 200, `expected 150-200ms debounce, got ${delay}`);
+  timers.clear();
+  cb();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][1].scrollTop, 340);
+
+  // Leaving the page cancels a pending debounced scroll save so no stale write occurs.
+  scroller.scrollTop = 620;
+  listeners.get('scroll')();
+  frames.shift()();
+  assert.equal(timers.size, 1);
+  app.stopSectionScroll();
+  assert.equal(timers.size, 0, 'stopSectionScroll clears pending debounced save timer');
+  assert.equal(listeners.size, 0, 'stopSectionScroll unbinds scroll listener');
+
+  // Direct synchronous _saveTrainingScrollPosition still works immediately and clears any pending timer.
+  app._scheduleSaveTrainingScrollPosition('train-basic');
+  assert.equal(timers.size, 1);
+  app._saveTrainingScrollPosition('train-basic');
+  assert.equal(timers.size, 0);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1][1].scrollTop, 620);
+});

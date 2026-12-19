@@ -14,6 +14,7 @@ window.trainingSections = {
   sectionNavOpen: false,
   sectionRailTop: 16,
   _sectionScrollHandler: null,
+  _scrollSaveTimer: null,
 
   focusTrainingField(key, { highlight = true } = {}) {
     const field = this._allSections().flatMap(section => section.fields || []).find(field => field.key === key);
@@ -155,24 +156,46 @@ window.trainingSections = {
     if (this._sectionScrollHandler) return; // 已绑定
     const self = this;
     let ticking = false;
-    this._sectionScrollHandler = () => {
+    const handler = () => {
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(() => {
-        self._updateActiveSection();
-        self._saveTrainingScrollPosition();
         ticking = false;
+        if (self._sectionScrollHandler !== handler) return;
+        self._updateActiveSection();
+        self._scheduleSaveTrainingScrollPosition();
       });
     };
+    this._sectionScrollHandler = handler;
     const scroller = document.querySelector('.main-content');
     if (scroller) scroller.addEventListener('scroll', this._sectionScrollHandler, { passive: true });
     // 初次定位
     this._updateActiveSection();
   },
 
+  _clearScheduledScrollSave() {
+    if (this._scrollSaveTimer !== null && this._scrollSaveTimer !== undefined) {
+      if (typeof clearTimeout === 'function') clearTimeout(this._scrollSaveTimer);
+      this._scrollSaveTimer = null;
+    }
+  },
+
+  _scheduleSaveTrainingScrollPosition(routeOverride) {
+    this._clearScheduledScrollSave();
+    if (typeof setTimeout !== 'function') {
+      this._saveTrainingScrollPosition(routeOverride);
+      return;
+    }
+    this._scrollSaveTimer = setTimeout(() => {
+      this._scrollSaveTimer = null;
+      this._saveTrainingScrollPosition(routeOverride);
+    }, 180);
+  },
+
   // 离开训练页时解绑滚动监听，避免泄漏
   stopSectionScroll() {
     this.sectionNavOpen = false;
+    this._clearScheduledScrollSave();
     this._cancelSectionScroll();
     if (this._sectionScrollHandler) {
       const scroller = document.querySelector('.main-content');
@@ -218,6 +241,7 @@ window.trainingSections = {
   },
 
   _saveTrainingScrollPosition(routeOverride) {
+    this._clearScheduledScrollSave();
     const route = routeOverride || this._trainFormMountedRoute || this.currentRoute;
     if (!route || !route.startsWith('train-')) return;
     const scroller = document.getElementById('mainContent') || document.querySelector('.main-content');

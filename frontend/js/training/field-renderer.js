@@ -110,12 +110,53 @@ const _SELECT_STATIC_BADGES = {
 };
 
 if (typeof document !== 'undefined') document.addEventListener?.('alpine:init', () => {
+  const pathLabelByInput = new WeakMap();
+  const dirtyPathLabels = new Map();
+  let pathLabelFrame = null;
+  let sharedPathObserver = null;
+
+  const flushPathLabels = () => {
+    pathLabelFrame = null;
+    if (!dirtyPathLabels.size) return;
+    const batch = Array.from(dirtyPathLabels.values());
+    dirtyPathLabels.clear();
+    window.trainingFieldRenderer._syncTrainingPathLabels(batch);
+  };
+
+  const schedulePathLabel = (label, directory) => {
+    dirtyPathLabels.set(label, { label, directory });
+    if (typeof requestAnimationFrame !== 'function') {
+      flushPathLabels();
+      return;
+    }
+    if (pathLabelFrame === null) {
+      pathLabelFrame = requestAnimationFrame(flushPathLabels);
+    }
+  };
+
+  const getPathObserver = () => {
+    if (!sharedPathObserver && typeof ResizeObserver !== 'undefined') {
+      sharedPathObserver = new ResizeObserver(entries => {
+        const batch = [];
+        for (const entry of entries) {
+          const info = pathLabelByInput.get(entry.target);
+          if (info) {
+            dirtyPathLabels.delete(info.label);
+            batch.push(info);
+          }
+        }
+        if (batch.length) window.trainingFieldRenderer._syncTrainingPathLabels(batch);
+      });
+    }
+    return sharedPathObserver;
+  };
+
   Alpine.directive('path-label', (label, { expression, modifiers }, { effect, evaluate, cleanup }) => {
     const input = label.previousElementSibling;
+    if (!input) return;
     const directory = modifiers.includes('directory');
-    const measure = () => window.trainingFieldRenderer.syncTrainingPathLabel(label, directory);
-    const observer = new ResizeObserver(measure);
-    observer.observe(input, { box: 'border-box' });
+    pathLabelByInput.set(input, { label, directory });
+    getPathObserver()?.observe(input, { box: 'border-box' });
     const reveal = event => {
       if (event.button !== 0 || !input.classList.contains('path-truncated') ||
           input.matches(':focus, :disabled, .field-readonly *')) return;
@@ -125,17 +166,20 @@ if (typeof document !== 'undefined') document.addEventListener?.('alpine:init', 
       input.scrollLeft = atEnd ? input.scrollWidth : 0;
     };
     input.addEventListener('mousedown', reveal);
-    let frame;
     effect(() => {
       // 跟踪路径变更，等同一轮 :value 写回后再测量实际输入框。
       evaluate(expression);
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
+      schedulePathLabel(label, directory);
     });
     cleanup(() => {
-      cancelAnimationFrame(frame);
+      dirtyPathLabels.delete(label);
+      if (!dirtyPathLabels.size && pathLabelFrame !== null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pathLabelFrame);
+        pathLabelFrame = null;
+      }
       input.removeEventListener('mousedown', reveal);
-      observer.disconnect();
+      pathLabelByInput.delete(input);
+      sharedPathObserver?.unobserve(input);
     });
   });
 });
@@ -506,29 +550,68 @@ window.trainingFieldRenderer = {
     return `<div class="field-quick-actions">${buttons}</div>`;
   },
 
-  syncTrainingPathLabel(label, directory = false) {
-    const input = label.previousElementSibling;
-    const path = input.value;
-    // 恢复可用宽度再测量，避免把为文件名预留的空间算作溢出。
-    input.style.removeProperty('--path-tail');
-    const truncated = !!path && input.clientWidth > 0 && input.scrollWidth > input.clientWidth;
-    input.classList.toggle('path-truncated', truncated);
-    input.title = truncated ? path : '';
-    if (!truncated) return;
-    if (directory) {
-      label.firstElementChild.textContent = window.directoryPathParts(path).context;
-    } else {
-      const trimmed = path.replace(/[\\/]+$/, '');
-      const last = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1;
-      // 文件名优先保留末尾版本号和扩展名，避免拆开代理对。
-      const filename = Array.from(path.slice(last));
-      label.firstElementChild.textContent = (filename.length > 32 ? filename.slice(-24) : filename).join('');
+  _syncTrainingPathLabels(entries) {
+    const items = [];
+    // Phase 1 (write): 恢复所有脏项可用宽度，避免把为文件名预留的空间算作溢出。
+    for (const entry of entries) {
+      const label = entry?.label;
+      const input = label?.previousElementSibling;
+      if (!label || !input || label.isConnected === false) continue;
+      input.style.removeProperty('--path-tail');
+      items.push({ label, input, directory: !!entry.directory, path: input.value });
     }
-    // 开头放不下约两个字时，整行从左侧省略，避免挤出半个字符。
-    const style = getComputedStyle(input);
-    const prefixWidth = label.offsetLeft - input.clientLeft - parseFloat(style.paddingLeft);
-    if (prefixWidth < 2 * parseFloat(style.fontSize)) label.firstElementChild.textContent = path;
-    input.style.setProperty('--path-tail', label.offsetWidth + 'px');
+    if (!items.length) return;
+
+    // Phase 1 (read): 批量读取输入框宽度与内容溢出状态。
+    const truncatedItems = [];
+    for (const item of items) {
+      item.truncated = !!item.path && item.input.clientWidth > 0 && item.input.scrollWidth > item.input.clientWidth;
+      if (item.truncated) truncatedItems.push(item);
+    }
+
+    // Phase 2 (write): 批量写截断类名、title 与尾段文本。
+    for (const item of items) {
+      item.input.classList.toggle('path-truncated', item.truncated);
+      item.input.title = item.truncated ? item.path : '';
+      if (!item.truncated) continue;
+      if (item.directory) {
+        item.label.firstElementChild.textContent = window.directoryPathParts(item.path).context;
+      } else {
+        const trimmed = item.path.replace(/[\\/]+$/, '');
+        const last = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1;
+        // 文件名优先保留末尾版本号和扩展名，避免拆开代理对。
+        const filename = Array.from(item.path.slice(last));
+        item.label.firstElementChild.textContent = (filename.length > 32 ? filename.slice(-24) : filename).join('');
+      }
+    }
+    if (!truncatedItems.length) return;
+
+    // Phase 2 (read): 批量检查开头是否放得下约两个字，并读取尾段宽度。
+    const fallbackItems = [];
+    for (const item of truncatedItems) {
+      const style = getComputedStyle(item.input);
+      const prefixWidth = item.label.offsetLeft - item.input.clientLeft - parseFloat(style.paddingLeft);
+      if (prefixWidth < 2 * parseFloat(style.fontSize)) {
+        fallbackItems.push(item);
+      } else {
+        item.tailWidth = item.label.offsetWidth;
+      }
+    }
+
+    // 仅在极窄输入框回退整行路径时，批量写全路径并补测一次宽度。
+    if (fallbackItems.length) {
+      for (const item of fallbackItems) item.label.firstElementChild.textContent = item.path;
+      for (const item of fallbackItems) item.tailWidth = item.label.offsetWidth;
+    }
+
+    // Phase 3 (write): 批量写入 --path-tail。
+    for (const item of truncatedItems) {
+      item.input.style.setProperty('--path-tail', item.tailWidth + 'px');
+    }
+  },
+
+  syncTrainingPathLabel(label, directory = false) {
+    this._syncTrainingPathLabels([{ label, directory }]);
   },
 
   renderField(field) {
@@ -583,7 +666,7 @@ window.trainingFieldRenderer = {
         ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(this._trainingSelectConfig(field))}'`;
       const triggerHtml = `<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="${fieldAriaLabel}"${labelAttrs} aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'"><span class="anima-select-trigger-text" x-text="selectedLabel"></span><svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
       const menuHtml = '<template x-if="open" x-workspace-part="select-menu"></template>';
-      inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @click.outside="close()" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
+      inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
     } else if (field.type === 'textarea') {
       inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;
       if (dataKey === "positive_prompts") {
@@ -788,7 +871,7 @@ window.trainingFieldRenderer = {
       ? `'${String(field.default).replace(/'/g, '\\x27')}'`
       : 'undefined';
     const _filledExpr = `window.FILLED_INDICATOR_KEYS.has(${_filledKey}) && form.${dataKey} !== '' && form.${dataKey} !== null && form.${dataKey} !== undefined && String(form.${dataKey}) !== String(${_filledDefaultLit})`;
-    const fieldMenuHtml = isStaticReadonly ? '' : `<div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @click.outside="close(false)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
+    const fieldMenuHtml = isStaticReadonly ? '' : `<div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
           <button type="button" class="btn-menu" x-ref="trigger" :aria-label="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="mounted ? $id('field-menu') : null" @click="toggle()">${_dotsSvg}</button>
           ${_menuPopupHtml}
         </div>`;

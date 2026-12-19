@@ -89,6 +89,31 @@ window.trainingCoreMixin = {
     };
   },
 
+  _effectTrainingState(track, callback) {
+    const alpine = window.Alpine;
+    if (!alpine || typeof alpine.effect !== 'function' || typeof alpine.release !== 'function') {
+      return this._watchTrainingState(track, callback);
+    }
+    let active = true;
+    let first = true;
+    const runner = alpine.effect(() => {
+      if (!active) return;
+      track();
+      if (first) {
+        first = false;
+        return;
+      }
+      queueMicrotask(() => {
+        if (active) callback();
+      });
+    });
+    return () => {
+      if (!active) return;
+      active = false;
+      alpine.release(runner);
+    };
+  },
+
   _clearProfileFieldWatchers() {
     this._cancelProfileFieldWatcherSetup();
     this._disposeKreaDitFormatWatcher();
@@ -219,6 +244,7 @@ window.trainingCoreMixin = {
     this._clearProfileFieldWatchers();
     if (v !== this._activeTrainType) {
       this._destroyTrainTypePanel();
+      this._clearLycorisPanel?.();
       clearTimeout(this._stepEstimateTimer);
       this._stepEstimateTimer = null;
       this._stepEstimateRequestSeq += 1;
@@ -325,6 +351,7 @@ window.trainingCoreMixin = {
     this.stopSectionScroll();
 
     this._destroyTrainTypePanel();
+    this._clearLycorisPanel?.();
     const container = document.getElementById('trainFormContent');
     if (container) container.replaceChildren();
     this.sectionNavList = [];
@@ -519,19 +546,68 @@ window.trainingCoreMixin = {
       self._formWatcher();
       self._formWatcher = null;
     }
-    self._formWatcher = self._watchTrainingState(() => self.form, () => {
-      self.scheduleShapeEstimate();
-      self.scheduleStepEstimate();
-      self.scheduleOutputPathInfo();
-      clearTimeout(self._formSaveTimer);
-      self._formSaveTimer = setTimeout(() => {
-        self._formSaveTimer = null;
-        self._captureProfileDraft(self._activeTrainType || self.form.model_train_type, self.form);
-        self._persistProfileDrafts(r);
-        self._persistProfileFieldSources(r);
-        self._persistActiveTrainingForm(r);
-      }, 1000);
-    });
+    // Keep in sync with preflight.js _trainingDatasetPayload + _stepEstimatePayload.
+    const stepEstimateKeys = [
+      'model_train_type', 'train_data_dir', 'caption_extension', 'enable_reg_data', 'reg_data_dir',
+      'dataset_cache_dir', 'resolution', 'enable_bucket', 'bucket_no_upscale', 'min_bucket_reso',
+      'max_bucket_reso', 'bucket_reso_steps', 'krea_num_repeats',
+      'train_batch_size', 'gradient_accumulation_steps', 'krea_training_duration_mode',
+      'max_train_epochs', 'max_train_steps', 'gpu_ids',
+    ];
+    const formStops = [
+      self._effectTrainingState(() => {
+        const f = self.form;
+        if (f && typeof f === 'object') {
+          for (const k in f) {
+            const val = f[k];
+            if (Array.isArray(val)) {
+              for (let i = 0; i < val.length; i++) void val[i];
+            }
+          }
+        }
+      }, () => {
+        clearTimeout(self._formSaveTimer);
+        self._formSaveTimer = setTimeout(() => {
+          self._formSaveTimer = null;
+          self._captureProfileDraft(self._activeTrainType || self.form.model_train_type, self.form);
+          self._persistProfileDrafts(r);
+          self._persistProfileFieldSources(r);
+          self._persistActiveTrainingForm(r);
+        }, 1000);
+      }),
+      self._effectTrainingState(() => {
+        const f = self.form;
+        if (f) void f.output_dir;
+      }, () => {
+        self.scheduleOutputPathInfo();
+      }),
+      self._effectTrainingState(() => {
+        const f = self.form;
+        if (!f) return;
+        for (const key of stepEstimateKeys) {
+          const val = f[key];
+          if (Array.isArray(val)) {
+            for (let i = 0; i < val.length; i++) void val[i];
+          }
+        }
+      }, () => {
+        self.scheduleStepEstimate();
+      }),
+      self._effectTrainingState(() => {
+        const f = self.form;
+        if (!f) return;
+        const profile = f.model_train_type || 'anima-lora';
+        const keys = typeof self._shapeEstimateWatchKeys === 'function'
+          ? self._shapeEstimateWatchKeys(profile)
+          : ['model_train_type'];
+        for (const key of keys) void f[key];
+      }, () => {
+        self.scheduleShapeEstimate();
+      }),
+    ];
+    self._formWatcher = () => {
+      formStops.forEach(stop => stop());
+    };
     self.scheduleShapeEstimate();
 
     self._setupTrainTypeWatcher();
@@ -653,7 +729,6 @@ window.trainingCoreMixin = {
     // 整张表单刚重建时一次性同步全部条件字段。旧实现按每个条件 key
     // 重复扫描 DOM、重算计数和生成 TOML，训练类型切换时会产生明显卡顿。
     this._syncAllConditionalFields();
-    this.renderLycorisPanel();
   },
 
   _openManagedModal(stateKey, afterOpen) {

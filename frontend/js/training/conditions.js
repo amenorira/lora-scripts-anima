@@ -1,12 +1,22 @@
 /* Conditional field visibility, layout motion and read-only state.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
+(() => {
+let _showIfKeysCache = null;
+let _lycorisShowIfKeysCache = null;
+
 window.trainingConditions = {
   _conditionalMotionQueue: null,
   _conditionalMotionTimer: null,
   _conditionalMotionEpoch: 0,
   _readonlyDomFrame: null,
   _allShowIfKeys() {
+    const trainType = this.form?.model_train_type || 'anima-lora';
+    const sectionsRef = window.TRAIN_SECTIONS;
+    const cached = _showIfKeysCache;
+    if (cached && cached.sectionsRef === sectionsRef && cached.trainType === trainType) {
+      return cached.keys;
+    }
     const keys = new Set();
     this._allSections().forEach(s => s.fields.forEach(f => {
       if (f.showIf) {
@@ -21,7 +31,9 @@ window.trainingConditions = {
         f.showIfAny.forEach(group => group.forEach(c => keys.add(c.key)));
       }
     }));
-    return [...keys];
+    const list = [...keys];
+    if (sectionsRef) _showIfKeysCache = { sectionsRef, trainType, keys: list };
+    return list;
   },
 
   // Evaluate a single show_if condition dict (used by both single and multi-condition)
@@ -104,13 +116,42 @@ window.trainingConditions = {
     });
   },
 
-  showConditionalFields(parentKey) {
+  _hasUnmountedLycorisShowIfChild(parentKey) {
+    if (!parentKey || this.form?.network_module !== 'lycoris.kohya') return false;
+    const lycorisRoot = typeof document !== 'undefined' ? document.getElementById?.('lycorisConfigContent') : null;
+    if (lycorisRoot?.firstElementChild) return false;
+    if (typeof this._lycorisPanelFields !== 'function') return false;
+    const trainType = this.form?.model_train_type || 'anima-lora';
+    const sectionsRef = window.TRAIN_SECTIONS;
+    let cached = _lycorisShowIfKeysCache;
+    if (!cached || cached.sectionsRef !== sectionsRef || cached.trainType !== trainType) {
+      const keys = new Set();
+      this._lycorisPanelFields().forEach(f => {
+        if (f.showIf) {
+          if (Array.isArray(f.showIf)) f.showIf.forEach(c => keys.add(c.key));
+          else keys.add(f.showIf.key);
+        }
+        if (f.showIfAny) {
+          f.showIfAny.forEach(group => group.forEach(c => keys.add(c.key)));
+        }
+      });
+      cached = { sectionsRef, trainType, keys };
+      if (sectionsRef) _lycorisShowIfKeysCache = cached;
+    }
+    return cached.keys.has(parentKey);
+  },
+
+  showConditionalFields(parentKey, options) {
     const toAnimate = [];
     this._visitConditionalRows(parentKey, (row, match) => {
       this._toggleFieldRow(row, match, toAnimate);
     });
-    if (toAnimate.length) this._queueConditionalMotion(toAnimate);
-    this.updateToml();
+    if (toAnimate.length) {
+      this._queueConditionalMotion(toAnimate);
+    }
+    if (!options?.skipToml && (toAnimate.length || this._hasUnmountedLycorisShowIfChild(parentKey))) {
+      this.updateToml();
+    }
   },
 
   // 只记录最终目标；同一轮 Alpine watcher 产生的多项变化会合并为一次布局切换。
@@ -625,3 +666,4 @@ window.trainingConditions = {
     ));
   },
 };
+})();

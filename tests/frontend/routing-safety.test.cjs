@@ -75,3 +75,113 @@ test('dashboard refresh restores the server instance before loading its details'
   assert.equal(app.realtimeInstanceId, 'instance-1');
   assert.equal(applied.length, 1);
 });
+
+test('panel resizer caches geometry on mousedown, throttles mousemove via rAF, and pagehide saves training scroll', () => {
+  let alpineInit, factory;
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const resizerListeners = new Map();
+  const frames = new Map();
+  const stored = new Map();
+  const styleProps = new Map();
+  let nextFrame = 0;
+  let rectReads = 0;
+  const resizer = {
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener(type, fn) { resizerListeners.set(type, fn); },
+  };
+  const rightPanel = {
+    getBoundingClientRect() { rectReads++; return { right: 1200, width: 380 }; },
+  };
+  const bodyClasses = new Set();
+  const windowObj = {
+    innerWidth: 1400,
+    location: { hash: '#train-basic', href: 'http://localhost/#train-basic' },
+    history: { state: {}, replaceState() {} },
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type); },
+    matchMedia: () => ({ addEventListener() {} }),
+  };
+  const document = {
+    documentElement: {
+      style: {
+        setProperty(k, v) { styleProps.set(k, v); },
+        removeProperty(k) { styleProps.delete(k); },
+      },
+    },
+    body: { classList: { add: c => bodyClasses.add(c), remove: c => bodyClasses.delete(c) } },
+    getElementById: id => (id === 'panelResizer' ? resizer : id === 'rightPanel' ? rightPanel : null),
+    addEventListener(type, fn) {
+      if (type === 'alpine:init') alpineInit = fn;
+      else docListeners.set(type, fn);
+    },
+    removeEventListener(type, fn) {
+      if (docListeners.get(type) === fn) docListeners.delete(type);
+    },
+  };
+  loadFrontend('app/index', {
+    window: windowObj,
+    document,
+    Alpine: { data(_name, callback) { factory = callback; } },
+    I18N: { getLocale: () => 'en-US' },
+    ROUTE_CONFIG: { 'train-basic': { title: 'Train' } },
+    localStorage: {
+      getItem: k => (stored.has(k) ? stored.get(k) : null),
+      setItem: (k, v) => stored.set(k, String(v)),
+      removeItem: k => stored.delete(k),
+    },
+    getComputedStyle: () => ({ getPropertyValue: k => styleProps.get(k) || '' }),
+    requestAnimationFrame(cb) { const id = ++nextFrame; frames.set(id, cb); return id; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    fetch: async () => response({}),
+    setTimeout,
+    clearTimeout,
+  });
+  alpineInit();
+  windowObj.composeAppMixins = () => {};
+  const savedRoutes = [];
+  const app = factory();
+  Object.assign(app, {
+    t: key => key,
+    resolveTheme() {},
+    loadUISettings() {},
+    startRealtime() {},
+    buildRouteContent() {},
+    _saveTrainingScrollPosition(route) { savedRoutes.push(route); },
+  });
+  app.init();
+
+  // pagehide saves training scroll position synchronously.
+  assert.ok(winListeners.has('pagehide'), 'pagehide listener registered');
+  winListeners.get('pagehide')();
+  assert.deepEqual(savedRoutes, ['train-basic']);
+
+  // mousedown caches rightPanel rect once; mousemove does not re-read rect and coalesces into 1 rAF.
+  const beforeDragReads = rectReads;
+  resizerListeners.get('mousedown')({ preventDefault() {} });
+  assert.equal(rectReads, beforeDragReads + 1);
+  docListeners.get('mousemove')({ clientX: 780 });
+  docListeners.get('mousemove')({ clientX: 740 });
+  assert.equal(rectReads, beforeDragReads + 1, 'mousemove does not re-read panel rect');
+  assert.equal(frames.size, 1, 'multiple mousemoves coalesce into one rAF');
+  // mouseup cancels pending rAF, commits final width (1200 - 740 = 460), and persists to localStorage.
+  docListeners.get('mouseup')({ clientX: 740 });
+  assert.equal(frames.size, 0);
+  assert.equal(styleProps.get('--panel-w'), '460px');
+  assert.equal(stored.get('anima-panel-w'), '460');
+  assert.equal(bodyClasses.has('panel-resizing'), false);
+  assert.equal(winListeners.has('blur'), false, 'blur listener cleaned up on mouseup');
+
+  // Window blur mid-drag also cleans up listeners, pending rAF, and commits cached position.
+  resizerListeners.get('mousedown')({ preventDefault() {} });
+  assert.equal(winListeners.has('blur'), true);
+  docListeners.get('mousemove')({ clientX: 700 });
+  assert.equal(frames.size, 1);
+  winListeners.get('blur')({});
+  assert.equal(frames.size, 0);
+  assert.equal(winListeners.has('blur'), false);
+  assert.equal(docListeners.has('mousemove'), false);
+  assert.equal(bodyClasses.has('panel-resizing'), false);
+  assert.equal(styleProps.get('--panel-w'), '500px');
+});

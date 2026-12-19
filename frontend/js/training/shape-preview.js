@@ -1,5 +1,8 @@
 // The backend constructs the actual training network with fake tensors.
 // This mixin renders its per-module shapes and aggregate saved-weight estimate.
+(() => {
+let _shapeEstimateSpecCache = null;
+
 window.trainingShapePreviewMixin = {
   shapePreviewOpen: false,
   shapePreviewMounted: false,
@@ -29,15 +32,74 @@ window.trainingShapePreviewMixin = {
     </div>`;
   },
 
+  _shapeEstimateSpec(profile) {
+    const sectionsRef = window.TRAIN_SECTIONS;
+    const cached = _shapeEstimateSpecCache;
+    if (cached && cached.sectionsRef === sectionsRef && cached.profile === profile) {
+      return cached.spec;
+    }
+    const sections = typeof window.getVisibleSections === 'function'
+      ? (window.getVisibleSections(profile) || [])
+      : [];
+    const networkKeys = [];
+    const fieldByKey = new Map();
+    for (const section of sections) {
+      const isNetwork = section.key === 'network';
+      for (const field of (section.fields || [])) {
+        if (isNetwork) networkKeys.push(field.key);
+        fieldByKey.set(field.key, field);
+      }
+    }
+    const keys = [
+      ...networkKeys,
+      'model_train_type', 'qwen3', 'save_precision', 'save_model_as',
+      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8',
+    ];
+    if (profile === 'anima-lora') keys.push('pretrained_model_name_or_path');
+    const watchKeys = new Set(keys);
+    const entries = [];
+    const seen = new Set();
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const field = fieldByKey.get(key) || null;
+      entries.push({ key, field });
+      if (field?.showIf) {
+        const conds = Array.isArray(field.showIf) ? field.showIf : [field.showIf];
+        conds.forEach(c => { if (c?.key) watchKeys.add(c.key); });
+      }
+      if (Array.isArray(field?.showIfAny)) {
+        field.showIfAny.forEach(group => (group || []).forEach(c => { if (c?.key) watchKeys.add(c.key); }));
+      }
+    }
+    const spec = { entries, watchKeys: [...watchKeys] };
+    if (sectionsRef) _shapeEstimateSpecCache = { sectionsRef, profile, spec };
+    return spec;
+  },
+
+  _shapeEstimateWatchKeys(profile = this.form?.model_train_type || 'anima-lora') {
+    return this._shapeEstimateSpec(profile).watchKeys;
+  },
+
   _shapeEstimatePayload() {
-    const config = this._collectTrainingPayload();
-    const keys = window.getVisibleSections(config.model_train_type)
-      .filter(section => section.key === 'network')
-      .flatMap(section => section.fields.map(field => field.key));
-    keys.push('model_train_type', 'qwen3', 'save_precision', 'save_model_as',
-      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8');
-    if (config.model_train_type === 'anima-lora') keys.push('pretrained_model_name_or_path');
-    return Object.fromEntries(keys.filter(key => key in config).map(key => [key, config[key]]));
+    this._enforceMossTextEncoderFreeze?.();
+    const profile = this.form?.model_train_type || 'anima-lora';
+    const { entries } = this._shapeEstimateSpec(profile);
+    const payload = {};
+    for (const { key, field } of entries) {
+      if (key === 'model_train_type') {
+        payload.model_train_type = profile;
+        continue;
+      }
+      if (!field) continue;
+      if ((profile === 'krea2-lora' && field.hidden) || !this._fieldShowIfMet(field)) continue;
+      const value = this.form[key];
+      if ((value === '' && !field.keepEmpty) || value === null || value === undefined) continue;
+      if (field.omitDefault && key !== 'train_text_embedder'
+        && String(value) === String(field.default)) continue;
+      payload[key] = value;
+    }
+    return payload;
   },
 
   scheduleShapeEstimate(force = false) {
@@ -675,3 +737,4 @@ window.trainingShapePreviewMixin = {
     </div>`;
   },
 };
+})();

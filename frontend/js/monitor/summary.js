@@ -257,7 +257,7 @@ window.monitorSummaryMixin = {
         x-show="controlState?.allowed?.includes('save_state')"
         :disabled="controlSubmitting || controlState?.command?.status === 'pending'"
         @click="close(); submitTrainingControl('save_state')">${stateIcon}<span x-text="t('control.save_state')"></span></button>`;
-    return `<div class="m-summary-menu" x-data="actionMenu" x-show="${visible}" x-cloak :class="{open}" @keydown="key($event)" @click.outside="close(false)" @focusout="focusOut($event)">
+    return `<div class="m-summary-menu" x-data="actionMenu" x-show="${visible}" x-cloak :class="{open}" @keydown="key($event)" @focusout="focusOut($event)">
       <button type="button" class="btn btn-sm btn-secondary m-summary-command" data-summary-menu x-ref="trigger" title="${label}" aria-label="${label}" aria-haspopup="menu" :aria-expanded="open" aria-controls="summary-action-list" @click="toggle()">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></svg>
       </button>

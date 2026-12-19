@@ -199,14 +199,19 @@ window.trainingFieldRelations = {
     this._enforceSharedTrainingUiConstraints();
     const rules = Array.isArray(this._autoValueRules) ? this._autoValueRules : [];
     const targets = new Set(rules.map(rule => rule.target));
+    let anyApplied = false;
     targets.forEach(target => {
       const matched = rules.find(
         rule => rule.target === target && this._matchAutoValueRule(rule)
       );
-      if (this._applyAutoValueRule(matched) && this._allShowIfKeys().includes(matched.target)) {
-        this.showConditionalFields(matched.target);
+      if (this._applyAutoValueRule(matched)) {
+        anyApplied = true;
+        if (this._allShowIfKeys().includes(matched.target)) {
+          this.showConditionalFields(matched.target, { skipToml: true });
+        }
       }
     });
+    if (anyApplied) this.updateToml?.();
     this._enforceAutomagicFusedUiConstraints();
     this._refreshTrainingOptionErrors();
   },
@@ -274,9 +279,10 @@ window.trainingFieldRelations = {
         // Re-evaluate conditional visibility for all affected targets
         affectedTargets.forEach(target => {
           if (showIfKeys.has(target)) {
-            self.showConditionalFields(target);
+            self.showConditionalFields(target, { skipToml: true });
           }
         });
+        if (affectedTargets.size) self.updateToml?.();
 
         // Update readonly states after auto_value changes
         self.updateReadonlyStates(true);
@@ -658,7 +664,8 @@ window.trainingFieldRelations = {
     }
     this._refreshTrainingOptionErrors();
     // Capture the final state after all synchronous field dependencies settle.
-    this.pushHistory({ ...this.form });
+    const rawForm = window.Alpine?.raw ? window.Alpine.raw(this.form) : this.form;
+    this.pushHistory({ ...rawForm });
     this.updateTomlDebounced();
   },
 

@@ -333,7 +333,7 @@
               x-text="backendDisconnectedDuration"></span>
       </div>
       <!-- Theme dropdown -->
-      <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @click.outside="close(false)" @focusout="focusOut($event)">
+      <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @focusout="focusOut($event)">
         <button type="button" class="bottom-btn" x-ref="trigger" :aria-label="t('common.changeTheme')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="$id('sidebar-menu')" @click="toggle()">
           <svg class="theme-icon theme-icon-light" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <svg class="theme-icon theme-icon-dark" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
@@ -347,7 +347,7 @@
         </div>
       </div>
       <!-- Language dropdown -->
-      <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @click.outside="close(false)" @focusout="focusOut($event)">
+      <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @focusout="focusOut($event)">
         <button type="button" class="bottom-btn" x-ref="trigger" :aria-label="t('common.changeLanguage')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="$id('sidebar-menu')" @click="toggle()">
           <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
         </button>
@@ -725,7 +725,6 @@
             <label class="train-type-label" for="trainTypeSelect" @click.stop x-text="t('field.model_train_type')"></label>
             <div class="anima-select"
                  x-data="animaSelect({options: trainTypes}, form.model_train_type)"
-                 @click.outside="close()"
                  @anima-select-change="setField('model_train_type', $event.detail.value)">
               <input type="hidden" x-ref="modelInput" :value="form.model_train_type">
               <button id="trainTypeSelect" type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('field.model_train_type') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
@@ -1066,7 +1065,6 @@
               <div class="anima-select anima-select--compact te-choice-select"
                    x-data="animaSelect(() => ({ options: [{v: 'name', l: t('tagEditor.sortName')}, ...(tagEditorAllowsTagOps() ? [{v: 'tagCount', l: t('tagEditor.sortTagCount')}] : []), {v: 'modified', l: t('tagEditor.modified')}] }), String(tagEditorSortBy), { align: 'right', compact: true, minWidth: 140 })"
                    x-effect="value = String(tagEditorSortBy)"
-                   @click.outside="close()"
                    @anima-select-change="tagEditorSortBy = $event.detail.value; tagEditorSchedulePageFetch(true)">
                 <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.sort') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                   <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -1159,6 +1157,7 @@
             @pointermove.window="tagEditorResize($event)"
             @pointerup.window="tagEditorStopResize()"
             @pointercancel.window="tagEditorStopResize()"
+            @blur.window="tagEditorStopResize()"
             @keydown.escape="tagEditorCompactLayout && tagEditorCloseSidebar($event)">
             <div id="te-sidebar" class="te-sidebar" :class="{ collapsed: tagEditorLeftCollapsed }" :inert="tagEditorLeftCollapsed" :aria-hidden="tagEditorLeftCollapsed ? 'true' : null">
               <div class="te-sidebar-close" x-show="tagEditorCompactLayout">
@@ -1533,7 +1532,8 @@
                   <div class="te-editor-lower">
                   <div class="te-editor-body">
                     <p class="te-batch-hint" x-show="!tagEditorAllowsTagOps()" x-text="t('tagEditor.textModeHint')"></p>
-                    <div class="te-editor-tags" x-show="tagEditorAllowsTagOps() && tagEditorDetailView === 'chip'" @dragover.prevent="tagEditorDetailDragOver($event)" @drop="tagEditorDetailDrop($event)">
+                    <template x-if="tagEditorAllowsTagOps() && tagEditorDetailView === 'chip'">
+                    <div class="te-editor-tags" @dragover.prevent="tagEditorDetailDragOver($event)" @drop="tagEditorDetailDrop($event)">
                       <template x-for="(tag, ti) in tagEditorGetSelectedTags()" :key="tag + '-' + ti">
                         <span class="te-editor-tag" :draggable="!tagEditorQuickRemove && !tagEditorInlineEditMatches('image', tag, ti)" :data-ti="ti" :data-tag="tag" tabindex="0"
                           :style="tagEditorInlineEditStyle('image', tag, ti)"
@@ -1564,6 +1564,7 @@
                         </span>
                       </template>
                     </div>
+                    </template>
                     <textarea class="te-editor-textarea" x-show="tagEditorDetailView === 'text'" :aria-label="t('tagEditor.captionText')"
                       x-model="tagEditorDetailText" @input="tagEditorDetailTextChange($event)"
                       @compositionstart="_teDetailComposing = true"
@@ -1581,9 +1582,7 @@
               <!-- 所有标签输入共用一个补全列表；传送到 body，避免编辑面板裁切。 -->
               <template x-teleport="body">
                 <div class="te-suggest" x-show="tagEditorSuggestions.length > 0" x-cloak
-                  :style="_teSuggestCoords || {}"
-                  @resize.window="tagEditorRefreshSuggestPosition()"
-                  @scroll.window.capture="tagEditorRefreshSuggestPosition($event)">
+                  :style="_teSuggestCoords || {}">
                     <div id="te-tag-suggestions" role="listbox" :aria-label="t('tagEditor.addTagPlaceholder')">
                       <template x-for="(s, sIdx) in tagEditorSuggestions" :key="s.insert">
                         <div class="te-suggest-item te-dict-item" :class="{ active: sIdx === tagEditorSuggestIdx }"
@@ -1658,7 +1657,6 @@
                         <div class="anima-select anima-select--compact te-choice-select"
                              x-data="animaSelect(() => ({ options: [{v: 'all', l: t('tagEditor.allSelectedTags')}, {v: 'shared', l: t('tagEditor.sharedTags')}, {v: 'partial', l: t('tagEditor.partialTags')}] }), String(tagEditorBatchTagFilter), { align: 'right', compact: true, minWidth: 160 })"
                              x-effect="value = String(tagEditorBatchTagFilter)"
-                             @click.outside="close()"
                              @anima-select-change="tagEditorBatchTagFilter = $event.detail.value; tagEditorSelectedTagLimit = 200; _tdRequestChips()">
                           <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.selectedTags') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                             <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -1746,7 +1744,6 @@
               <div class="anima-select anima-select--compact te-choice-select te-page-size-select"
                    x-data="animaSelect({ options: [{v: '30', l: '30'}, {v: '60', l: '60'}, {v: '120', l: '120'}, {v: '240', l: '240'}] }, String(tagEditorPageSize), { align: 'right', compact: true, minWidth: 96 })"
                    x-effect="value = String(tagEditorPageSize)"
-                   @click.outside="close()"
                    @anima-select-change="tagEditorPageSize = $event.detail.value; tagEditorSchedulePageFetch(true)">
                 <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('tagEditor.perPage') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                   <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -1905,13 +1902,13 @@
 
 <!-- Near-fullscreen LyCORIS configuration panel. Fields bind directly to form. -->
 <dialog id="lycorisDialog" class="modal-overlay modal-overlay--morph lycoris-modal-overlay" data-dialog-fast-open data-dialog-scale-panel
-        x-dialog="lycorisModalOpen" @click.self="closeLycorisConfig()"
-        @dialog-close="closeLycorisConfig()" :aria-label="t('field.lycorisConfigTitle')" x-cloak>
+        x-dialog="lycorisModalOpen" x-effect="if (lycorisModalOpen) { lycorisModalMounted = true; _ensureLycorisPanel(); }" @click.self="closeLycorisConfig()"
+        @dialog-close="closeLycorisConfig()" @dialog-after-close="if (!lycorisModalOpen) lycorisModalMounted = false" :aria-label="t('field.lycorisConfigTitle')" x-cloak>
   <div class="modal lycoris-modal modal-workbench modal-workbench--lycoris">
     <div class="modal-header lycoris-modal-header">
       <div>
         <div class="lycoris-modal-title" x-text="t('field.lycorisConfigTitle')">LyCORIS configuration</div>
-        <div class="lycoris-modal-subtitle lycoris-summary-list" @click="handleLycorisSummaryClick($event)" x-html="lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true })"></div>
+        <div class="lycoris-modal-subtitle lycoris-summary-list" @click="handleLycorisSummaryClick($event)" x-html="lycorisModalMounted ? lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true }) : ''"></div>
       </div>
       <button type="button" class="btn-icon preview-close lycoris-modal-close" data-dialog-autofocus @click="closeLycorisConfig()" :aria-label="t('common.close')">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1921,12 +1918,12 @@
       <div class="lycoris-form-scroll" id="lycorisConfigContent"></div>
       <aside class="lycoris-preview-panel">
         <div class="lycoris-preview-title" x-text="t('field.lycorisPreviewTitle')">LyCORIS configuration</div>
-        <div class="panel-preview lycoris-config-preview" x-html="lycorisConfigPreviewHtml()"></div>
-        <div class="lycoris-preview-notes" x-show="lycorisConfigNotes()" x-text="lycorisConfigNotes()"></div>
+        <div class="panel-preview lycoris-config-preview" x-html="lycorisModalMounted ? lycorisConfigPreviewHtml() : ''"></div>
+        <div class="lycoris-preview-notes" x-show="lycorisModalMounted && lycorisConfigNotes()" x-text="lycorisModalMounted ? lycorisConfigNotes() : ''"></div>
       </aside>
     </div>
     <div class="modal-footer lycoris-modal-footer">
-      <div class="shape-estimate-metrics" x-show="shapePreviewSupported()" :title="shapeEstimateError || ''" x-html="shapeEstimateMetricsHtml()"></div>
+      <div class="shape-estimate-metrics" x-show="lycorisModalMounted && shapePreviewSupported()" :title="lycorisModalMounted ? (shapeEstimateError || '') : ''" x-html="lycorisModalMounted ? shapeEstimateMetricsHtml() : ''"></div>
       <div class="lycoris-modal-footer-actions">
         <button type="button" class="btn btn-ghost btn-sm" x-show="shapePreviewSupported()"
                 @click="closeLycorisConfig(() => openShapePreview())"
@@ -1988,7 +1985,6 @@
             <label class="control-field-label" x-text="t('control.promptSource')"></label>
             <div class="anima-select"
                  x-data="animaSelect(() => controlPromptSelectConfig, controlIndex)"
-                 @click.outside="close()"
                  @anima-select-change="selectControlPrompt($event.detail.value)">
               <input type="hidden" :value="controlIndex">
               <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('control.selectPrompt') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
@@ -2443,7 +2439,7 @@
     <button type="button" role="menuitem" @click="setPromptWorkbenchTrigger(promptWorkbenchTriggerMenu.tag,!promptWorkbenchIsTrigger(promptWorkbenchTriggerMenu.tag))"><svg aria-hidden="true"><use href="#pw-icon-trigger"></use></svg><span x-text="t(promptWorkbenchIsTrigger(promptWorkbenchTriggerMenu?.tag)?'promptWorkbench.unsetTrigger':'promptWorkbench.setTrigger')"></span></button>
     <button type="button" role="menuitem" x-show="promptWorkbenchTriggerHasOverride(promptWorkbenchTriggerMenu?.tag)" @click="setPromptWorkbenchTrigger(promptWorkbenchTriggerMenu.tag,null)"><svg aria-hidden="true"><use href="#te-icon-rescan"></use></svg><span x-text="t('promptWorkbench.resetTrigger')"></span></button>
   </div>
-  <div class="te-suggest pw-tag-suggest" x-show="promptWorkbenchTagSuggestions.length>0" :style="promptWorkbenchTagSuggestCoords||{}" @resize.window="positionPromptWorkbenchTagSuggestions()" @scroll.window.capture="positionPromptWorkbenchTagSuggestions($event)" x-cloak>
+  <div class="te-suggest pw-tag-suggest" x-show="promptWorkbenchTagSuggestions.length>0" :style="promptWorkbenchTagSuggestCoords||{}" x-cloak>
     <div id="pw-tag-suggestions" role="listbox" :aria-label="t('promptWorkbench.addTags')">
       <template x-for="(s,index) in promptWorkbenchTagSuggestions" :key="s.insert"><div class="te-suggest-item te-dict-item" :class="{active:promptWorkbenchTagSuggestIndex===index}" role="option" :id="'pw-tag-suggestion-'+index" :aria-selected="promptWorkbenchTagSuggestIndex===index" @mousedown.prevent @click.stop="addPromptWorkbenchTags(s)"><span class="te-dict-item-body"><span class="te-dict-item-line"><span class="te-dict-item-name" :class="tagDictionaryCategoryClass(s.cat)" x-text="tagDictionaryDisplayName(s.label)"></span><span class="te-dict-item-count" :title="t('tagEditor.dictPostCount')" x-show="s.count" x-text="tagDictionaryFormatCount(s.count)"></span></span><span class="te-dict-item-zh" x-text="tagDictionaryTranslationVisible()?s.sub:''"></span><span class="te-dict-item-alias" x-show="s.alias&&(tagDictionaryIsChinese()||!/[\u3400-\u9fff]/.test(s.alias))" x-text="s.alias?t('tagEditor.dictAliasHit').replace('{alias}',s.alias):''"></span></span></div></template>
     </div>

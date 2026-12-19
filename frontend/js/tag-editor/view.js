@@ -5,6 +5,7 @@ window.tagEditorView = {
   _teLayoutWidth: 0,
   tagEditorCompactLayout: false,
   _teResizeSide: 'right',
+  _teResizeDrag: null,
   tagEditorPreviewRatio: 0.5,
   _tePreviewDrag: null,
   tagEditorResizing: false,
@@ -30,31 +31,78 @@ window.tagEditorView = {
   _teSuggestLimit: 20,
   tagEditorSuggestHasMore: false,
   tagEditorSuggestLoading: false,
+  _teSuggestScrollHandler: null,
+  _teSuggestResizeHandler: null,
 
   tagEditorStartResize(e, side) {
     if (e.button !== undefined && e.button !== 0) return;
+    if (this._teResizeDrag && this._teResizeDrag.frame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._teResizeDrag.frame);
+    }
     this._teResizeSide = side || 'right';
     this.tagEditorResizing = true;
+    var main = document.querySelector('.te-main[data-te-main="active"]');
+    var rect = main ? main.getBoundingClientRect() : null;
+    this._teResizeDrag = rect ? {
+      side: this._teResizeSide,
+      left: rect.left,
+      right: rect.right,
+      clientWidth: main.clientWidth,
+      clientX: null,
+      frame: null,
+    } : null;
     document.body.classList.add('te-resizing');
+  },
+
+  _teApplyResizeDrag(drag) {
+    var width = drag.side === 'left' ? drag.clientX - drag.left : drag.right - drag.clientX;
+    this.tagEditorSetPanelWidth(drag.side, width, drag.clientWidth);
   },
 
   tagEditorResize(e) {
     if (!this.tagEditorResizing) return;
-    var main = document.querySelector('.te-main[data-te-main="active"]');
-    if (!main) return;
-    var rect = main.getBoundingClientRect();
-    var side = this._teResizeSide;
-    this.tagEditorSetPanelWidth(side, side === 'left' ? e.clientX - rect.left : rect.right - e.clientX);
+    var drag = this._teResizeDrag;
+    if (!drag) {
+      var main = document.querySelector('.te-main[data-te-main="active"]');
+      if (!main) return;
+      var rect = main.getBoundingClientRect();
+      this._teResizeDrag = {
+        side: this._teResizeSide,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: main.clientWidth,
+        clientX: null,
+        frame: null,
+      };
+      drag = this._teResizeDrag;
+    }
+    drag.clientX = e.clientX;
+    if (typeof requestAnimationFrame !== 'function') {
+      this._teApplyResizeDrag(drag);
+      return;
+    }
+    if (drag.frame === null) {
+      var self = this;
+      drag.frame = requestAnimationFrame(function() {
+        drag.frame = null;
+        if (!self.tagEditorResizing || self._teResizeDrag !== drag || drag.clientX === null) return;
+        self._teApplyResizeDrag(drag);
+      });
+    }
   },
 
-  tagEditorSetPanelWidth(side, width) {
+  tagEditorSetPanelWidth(side, width, cachedClientWidth) {
     var left = side === 'left';
-    var main = document.querySelector('.te-main[data-te-main="active"]');
+    var clientWidth = cachedClientWidth;
+    if (clientWidth === undefined) {
+      var main = document.querySelector('.te-main[data-te-main="active"]');
+      clientWidth = main ? main.clientWidth : 0;
+    }
     var layout = this.tagEditorPanelLayout();
     var other = left ? layout.right : (this.tagEditorLeftCollapsed || this.tagEditorCompactLayout ? 0 : layout.left);
     var min = left ? 180 : 280;
     var max = left ? 420 : 520;
-    if (main && main.clientWidth) max = Math.min(max, Math.max(min, main.clientWidth - other - 216));
+    if (clientWidth) max = Math.min(max, Math.max(min, clientWidth - other - 216));
     this[left ? 'tagEditorLeftWidth' : 'tagEditorRightWidth'] = Math.max(min, Math.min(max, width));
   },
 
@@ -100,6 +148,15 @@ window.tagEditorView = {
 
   tagEditorStopResize() {
     if (!this.tagEditorResizing) return;
+    var drag = this._teResizeDrag;
+    this._teResizeDrag = null;
+    if (drag) {
+      if (drag.frame !== null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(drag.frame);
+        drag.frame = null;
+      }
+      if (drag.clientX !== null) this._teApplyResizeDrag(drag);
+    }
     this.tagEditorResizing = false;
     document.body.classList.remove('te-resizing');
     try { localStorage.setItem('tagEditor_rightWidth', String(Math.round(this.tagEditorRightWidth))); } catch (e) {}
@@ -148,22 +205,47 @@ window.tagEditorView = {
     if (!height) return;
     event.preventDefault();
     this.tagDictionaryCloseHover();
-    this._tePreviewDrag = { y: event.clientY, height: height, preview: preview.clientHeight };
+    if (this._tePreviewDrag && this._tePreviewDrag.frame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._tePreviewDrag.frame);
+    }
+    this._tePreviewDrag = { y: event.clientY, height: height, preview: preview.clientHeight, clientY: null, frame: null };
     event.currentTarget.setPointerCapture(event.pointerId);
     document.body.classList.add('te-preview-resizing');
+  },
+
+  _teApplyPreviewDrag(drag) {
+    var minimum = Math.min(96 / drag.height, 0.5);
+    var ratio = (drag.preview + drag.clientY - drag.y) / drag.height;
+    this.tagEditorSetPreviewRatio(Math.max(minimum, Math.min(1 - minimum, ratio)), false);
   },
 
   tagEditorMovePreviewResize(event) {
     var drag = this._tePreviewDrag;
     if (!drag) return;
-    var minimum = Math.min(96 / drag.height, 0.5);
-    var ratio = (drag.preview + event.clientY - drag.y) / drag.height;
-    this.tagEditorSetPreviewRatio(Math.max(minimum, Math.min(1 - minimum, ratio)), false);
+    drag.clientY = event.clientY;
+    if (typeof requestAnimationFrame !== 'function') {
+      this._teApplyPreviewDrag(drag);
+      return;
+    }
+    if (drag.frame === null) {
+      var self = this;
+      drag.frame = requestAnimationFrame(function() {
+        drag.frame = null;
+        if (self._tePreviewDrag !== drag || drag.clientY === null) return;
+        self._teApplyPreviewDrag(drag);
+      });
+    }
   },
 
   tagEditorStopPreviewResize() {
-    if (!this._tePreviewDrag) return;
+    var drag = this._tePreviewDrag;
+    if (!drag) return;
     this._tePreviewDrag = null;
+    if (drag.frame !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(drag.frame);
+      drag.frame = null;
+    }
+    if (drag.clientY !== null) this._teApplyPreviewDrag(drag);
     document.body.classList.remove('te-preview-resizing');
     this.tagEditorSetPreviewRatio(this.tagEditorPreviewRatio, true);
     this.tagEditorRefreshSuggestPosition();
@@ -346,12 +428,30 @@ window.tagEditorView = {
     this._teSetSuggestions(this._teMergeSuggestions(reply ? reply.localTags : local, reply ? reply.results : [], limit + 1), limit);
   },
 
+  _teSyncSuggestListeners(active) {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (active) {
+      if (!this._teSuggestScrollHandler) {
+        this._teSuggestScrollHandler = event => this.tagEditorRefreshSuggestPosition(event);
+        this._teSuggestResizeHandler = () => this.tagEditorRefreshSuggestPosition();
+        window.addEventListener('scroll', this._teSuggestScrollHandler, { capture: true, passive: true });
+        window.addEventListener('resize', this._teSuggestResizeHandler);
+      }
+    } else if (this._teSuggestScrollHandler) {
+      window.removeEventListener('scroll', this._teSuggestScrollHandler, true);
+      window.removeEventListener('resize', this._teSuggestResizeHandler);
+      this._teSuggestScrollHandler = null;
+      this._teSuggestResizeHandler = null;
+    }
+  },
+
   _teSetSuggestions(items, limit) {
     var active = this.tagEditorSuggestions[this.tagEditorSuggestIdx];
     this.tagEditorSuggestHasMore = items.length > limit;
     this.tagEditorSuggestions = items.slice(0, limit);
     if (active) this.tagEditorSuggestIdx = this.tagEditorSuggestions.findIndex(function(item) { return item.insert === active.insert; });
     this._teSuggestCoords = items.length && this._teSuggestInputEl ? window.TagSuggestions.coords(this._teSuggestInputEl) : null;
+    this._teSyncSuggestListeners(this.tagEditorSuggestions.length > 0);
   },
 
   async tagEditorMoreSuggestions() {
@@ -361,7 +461,8 @@ window.tagEditorView = {
   },
 
   tagEditorRefreshSuggestPosition(event) {
-    if (event && event.target.closest && event.target.closest('.te-suggest')) return;
+    if (!this.tagEditorSuggestions.length || !this._teSuggestCoords || !this._teSuggestInputEl) return;
+    if (event && event.target && event.target.closest && event.target.closest('.te-suggest')) return;
     var self = this;
     this.$nextTick(function() {
       var el = self._teSuggestInputEl;
@@ -376,6 +477,7 @@ window.tagEditorView = {
   _teCloseSuggestions() {
     if (this._teSuggestTimer) { clearTimeout(this._teSuggestTimer); this._teSuggestTimer = null; }
     if (this._teBlurTimer) { clearTimeout(this._teBlurTimer); this._teBlurTimer = null; }
+    this._teSyncSuggestListeners(false);
     this._teSuggestSeq++;
     this.tagEditorSuggestions = [];
     this.tagEditorSuggestIdx = -1;

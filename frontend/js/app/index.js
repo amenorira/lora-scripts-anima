@@ -171,6 +171,12 @@ document.addEventListener('alpine:init', () => {
         }
       });
 
+      window.addEventListener('pagehide', () => {
+        if (this.currentRoute && this.currentRoute.startsWith('train-')) {
+          this._saveTrainingScrollPosition?.(this.currentRoute);
+        }
+      });
+
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
         if (this.theme === 'auto') this.resolveTheme();
       });
@@ -760,14 +766,39 @@ document.addEventListener('alpine:init', () => {
         localStorage.setItem(this._PANEL_STORAGE_KEY, String(width));
       });
 
-      const onMove = (e) => {
-        const panel = document.getElementById('rightPanel');
-        const panelRight = panel ? panel.getBoundingClientRect().right : window.innerWidth;
-        this._applyPanelWidth(clamp(panelRight - e.clientX));
+      let dragPanelRight = 0;
+      let dragMaxWidth = this._PANEL_MAX_W;
+      let dragClientX = null;
+      let dragFrame = null;
+      const clampDrag = (w) => Math.max(this._PANEL_MIN_W, Math.min(dragMaxWidth, w));
+      const flushDrag = () => {
+        dragFrame = null;
+        if (dragClientX === null) return;
+        this._applyPanelWidth(clampDrag(dragPanelRight - dragClientX));
       };
-      const onUp = () => {
+      const onMove = (e) => {
+        dragClientX = e.clientX;
+        if (typeof requestAnimationFrame !== 'function') {
+          flushDrag();
+          return;
+        }
+        if (dragFrame === null) {
+          dragFrame = requestAnimationFrame(flushDrag);
+        }
+      };
+      const onUp = (e) => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
+        window.removeEventListener?.('blur', onUp);
+        if (dragFrame !== null) {
+          cancelAnimationFrame(dragFrame);
+          dragFrame = null;
+        }
+        if (dragClientX !== null) {
+          const finalX = e && Number.isFinite(e.clientX) ? e.clientX : dragClientX;
+          this._applyPanelWidth(clampDrag(dragPanelRight - finalX));
+          dragClientX = null;
+        }
         document.body.classList.remove('panel-resizing');
         // 持久化最终宽度（从 CSS 变量读回，避免依赖 element style）
         const raw = getComputedStyle(document.documentElement).getPropertyValue('--panel-w').trim();
@@ -779,9 +810,14 @@ document.addEventListener('alpine:init', () => {
 
       resizer.addEventListener('mousedown', (e) => {
         e.preventDefault();
+        const currentPanel = document.getElementById('rightPanel');
+        dragPanelRight = currentPanel ? currentPanel.getBoundingClientRect().right : window.innerWidth;
+        dragMaxWidth = this._panelMaxWidth();
+        dragClientX = null;
         document.body.classList.add('panel-resizing');
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
+        window.addEventListener?.('blur', onUp);
       });
 
       // 双击手柄：清除自定义宽度，恢复 CSS 默认 clamp

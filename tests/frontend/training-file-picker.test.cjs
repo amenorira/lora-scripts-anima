@@ -201,3 +201,100 @@ test('refreshFilePicker rescans current picker, preserves filter, guards concurr
   assert.equal(app.pickerRefreshFeedback, false);
   assert.equal(app._pickerRefreshFeedbackTimer, null);
 });
+
+test('x-path-label shares one ResizeObserver and batches DOM reads and writes across fields', () => {
+  let initAlpine;
+  let directiveHandler;
+  const observers = [];
+  const log = [];
+  const frames = [];
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = new Set();
+      observers.push(this);
+    }
+    observe(target) { this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); }
+  }
+  const { window } = loadFrontend(['shared/utils', 'training/field-renderer'], {
+    window: {},
+    document: { addEventListener(type, cb) { if (type === 'alpine:init') initAlpine = cb; } },
+    Alpine: { directive(name, fn) { if (name === 'path-label') directiveHandler = fn; } },
+    ResizeObserver: MockResizeObserver,
+    requestAnimationFrame(cb) { frames.push(cb); return frames.length; },
+    cancelAnimationFrame() {},
+    getComputedStyle: () => ({ paddingLeft: '10px', fontSize: '13px' }),
+  });
+  initAlpine();
+
+  const makeField = (name, path) => {
+    const tail = {
+      set textContent(v) { this._text = v; log.push(`write:text:${name}`); },
+      get textContent() { return this._text; },
+    };
+    const input = {
+      value: path,
+      clientLeft: 1,
+      get clientWidth() { log.push(`read:clientWidth:${name}`); return 150; },
+      get scrollWidth() { log.push(`read:scrollWidth:${name}`); return 240; },
+      classList: {
+        toggle(cls, on) { input.truncated = on; log.push(`write:class:${name}`); },
+        contains: () => !!input.truncated,
+      },
+      style: {
+        removeProperty(prop) { delete this[prop]; log.push(`write:clearTail:${name}`); },
+        setProperty(prop, val) { this[prop] = val; log.push(`write:setTail:${name}`); },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const label = {
+      previousElementSibling: input,
+      firstElementChild: tail,
+      get offsetLeft() { log.push(`read:offsetLeft:${name}`); return 60; },
+      get offsetWidth() { log.push(`read:offsetWidth:${name}`); return 84; },
+    };
+    return { input, label, tail };
+  };
+
+  const f1 = makeField('a', 'D:\\models\\alpha-model-v1.safetensors');
+  const f2 = makeField('b', 'D:\\datasets\\beta\\train');
+  const cleanups = [];
+  directiveHandler(f1.label, { expression: 'form.a', modifiers: [] }, {
+    effect: fn => fn(),
+    evaluate: () => f1.input.value,
+    cleanup: fn => cleanups.push(fn),
+  });
+  directiveHandler(f2.label, { expression: 'form.b', modifiers: ['directory'] }, {
+    effect: fn => fn(),
+    evaluate: () => f2.input.value,
+    cleanup: fn => cleanups.push(fn),
+  });
+
+  assert.equal(observers.length, 1, 'multiple x-path-label controls share one ResizeObserver');
+  assert.equal(observers[0].targets.size, 2);
+  assert.equal(frames.length, 1, 'multiple effect triggers coalesce into one rAF batch');
+
+  // ResizeObserver callback flushes both entries in batched write -> read -> write -> read -> write order.
+  log.length = 0;
+  observers[0].cb([{ target: f1.input }, { target: f2.input }]);
+  const firstReadIdx = log.findIndex(item => item.startsWith('read:clientWidth'));
+  const lastClearIdx = log.findLastIndex(item => item.startsWith('write:clearTail'));
+  const lastWidthReadIdx = log.findLastIndex(item => item.startsWith('read:scrollWidth'));
+  const firstClassWriteIdx = log.findIndex(item => item.startsWith('write:class'));
+  const lastTextWriteIdx = log.findLastIndex(item => item.startsWith('write:text'));
+  const firstOffsetReadIdx = log.findIndex(item => item.startsWith('read:offsetLeft'));
+  const lastOffsetReadIdx = log.findLastIndex(item => item.startsWith('read:offsetWidth'));
+  const firstTailWriteIdx = log.findIndex(item => item.startsWith('write:setTail'));
+  assert.ok(lastClearIdx < firstReadIdx, 'clears --path-tail for all items before reading widths');
+  assert.ok(lastWidthReadIdx < firstClassWriteIdx, 'reads all clientWidth/scrollWidth before writing classes/text');
+  assert.ok(lastTextWriteIdx < firstOffsetReadIdx, 'writes all textContent before reading offsetLeft/offsetWidth');
+  assert.ok(lastOffsetReadIdx < firstTailWriteIdx, 'reads all offsetWidth before writing --path-tail');
+  assert.equal(f1.input.style['--path-tail'], '84px');
+  assert.equal(f2.input.style['--path-tail'], '84px');
+
+  cleanups.forEach(fn => fn());
+  assert.equal(observers[0].targets.size, 0, 'cleanup unobserves every input from shared ResizeObserver');
+});

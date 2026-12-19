@@ -329,9 +329,15 @@
   }
 
   function dismissPopups(root) {
-    for (const [element, close] of Array.from(popups)) {
-      if (!root || root.contains(element)) { popups.delete(element); close(); }
+    for (const [element, entry] of Array.from(popups)) {
+      if (!root || root.contains(element)) { popups.delete(element); entry.dismiss(); }
     }
+  }
+
+  function registerPopup(element, close, options) {
+    if (!element || typeof close !== 'function') return;
+    const onOutsideClick = typeof options?.onOutsideClick === 'function' ? options.onOutsideClick : null;
+    popups.set(element, { dismiss: close, onOutsideClick });
   }
 
   function settleDialog(anchor) {
@@ -532,7 +538,7 @@
 
   window.AnimaUI = {
     bindDialog, settleDialog, dismissPopups, setDialogOrigin, drawPreviewConnector,
-    registerPopup: (element, close) => popups.set(element, close),
+    registerPopup,
     unregisterPopup: element => popups.delete(element),
     topDialog: () => dialogs.at(-1) || null,
   };
@@ -541,6 +547,16 @@
     const opener = event.target.closest?.('[data-dialog-opens]');
     if (opener) setDialogOrigin(document.getElementById(opener.dataset.dialogOpens), opener);
   }, true);
+
+  // Single bubble-phase outside-click dispatcher for open menus and selects.
+  document.addEventListener('click', event => {
+    if (!popups.size || event.target?.isConnected === false) return;
+    for (const [element, entry] of Array.from(popups)) {
+      if (!entry.onOutsideClick) continue;
+      if (element.contains?.(event.target)) continue;
+      entry.onOutsideClick(event);
+    }
+  });
 
   document.addEventListener('alpine:init', () => {
     // Non-interactive straight leaders shared by chart and matrix previews.
@@ -663,7 +679,7 @@
         settleDialog(this.$el);
         if (activeMenu && activeMenu.$el !== this.$el) activeMenu.close(false, true);
         activeMenu = this;
-        window.AnimaUI.registerPopup(this.$el, () => this.close(false));
+        window.AnimaUI.registerPopup(this.$el, () => this.close(false), { onOutsideClick: () => this.close(false) });
         if (!this.open) this.positioned = false;
         this._keyboard = this._keyboard || focus;
         this.mounted = true;
@@ -693,6 +709,7 @@
         if (dialogMotions.has(this.$el.closest('dialog'))) return;
         this._hovered = true;
         clearTimeout(this._hoverTimer);
+        this._hoverTimer = null;
         if (!this.open) this.show();
       },
       hoverLeave() {
@@ -700,6 +717,7 @@
         clearTimeout(this._hoverTimer);
         // Bridge the 4px gap between the trigger and its floating menu.
         this._hoverTimer = setTimeout(() => {
+          this._hoverTimer = null;
           if (!this._hovered && !this._keyboard) this.close(false, true);
         }, 120);
       },
@@ -707,11 +725,13 @@
         if (!this.$el.contains(event.relatedTarget) && !this._hovered) this.close(false);
       },
       close(returnFocus = true, blur = false) {
+        if (!this.open && !this._hoverTimer && this._focusFrame === null && this._frame === null) return;
         const wasOpen = this.open;
         this.open = false;
         window.AnimaUI.unregisterPopup(this.$el);
         this._keyboard = false;
         clearTimeout(this._hoverTimer);
+        this._hoverTimer = null;
         if (this._focusFrame !== null) cancelAnimationFrame(this._focusFrame);
         this._focusFrame = null;
         window.removeEventListener('scroll', this._track, true);
