@@ -137,12 +137,12 @@ test('task restore accepts only a matching response when an unknown instance bec
       localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     });
     const app = composeMixins(window.taggerMixin, {
-      currentRoute: 'tagger', realtimeInstanceId: started, taggerSourceMode: 'folder', _taggerTasks: {}, _taggerModeStates: {},
+      currentRoute: 'tagger', realtimeInstanceId: started, taggerSourceMode: 'single', _taggerTasks: {}, _taggerModeStates: {},
       _saveRealtimeInstanceId() {}, refreshTaggerItems: async () => { itemReads++; }, toast() {}, t: key => key,
     });
     const restore = app.restoreTaggerTask('task-1');
     app.realtimeInstanceId = current;
-    pending.resolve(response({ status: 'done', engine: 'onnx', source_kind: 'folder', server_instance_id: returned }));
+    pending.resolve(response({ status: 'done', engine: 'onnx', source_kind: 'single', server_instance_id: returned }));
     assert.equal(await restore, accepted);
     assert.equal(app.taggerTaskId, accepted ? 'task-1' : null);
     assert.equal(app.realtimeInstanceId, finalInstance);
@@ -177,14 +177,14 @@ test('a failed item refresh remains retryable when the task version is unchanged
       : response({ total: 0, items: [] }),
   });
   const app = composeMixins(window.taggerMixin, {
-    currentRoute: 'tagger', taggerSourceMode: 'folder', taggerTaskId: 'task-1', _taggerModeStates: {},
-    _taggerTasks: { 'task-1': { status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 2 } },
+    currentRoute: 'tagger', taggerSourceMode: 'single', taggerTaskId: 'task-1', _taggerModeStates: {},
+    _taggerTasks: { 'task-1': { status: 'running', engine: 'onnx', source_kind: 'single', items_version: 2 } },
   });
   await app.refreshTaggerItems(true);
   assert.equal(app._taggerItemsError.taskId, 'task-1');
   assert.equal(app._taggerItemsError.reset, true);
   app._taggerLastItemsFetch = 0;
-  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', source_kind: 'folder', items_version: 2 }, '', 'task-1');
+  app.applyTaggerTaskSnapshot({ status: 'running', engine: 'onnx', source_kind: 'single', items_version: 2 }, '', 'task-1');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 2);
   assert.equal(app._taggerItemsError, null);
@@ -221,4 +221,81 @@ test('retry completed after navigation is recovered on re-entry even when no act
   assert.equal(app.taggerTaskId,'retry-A');
   assert.equal(app.taggerTask.status,'done');
   assert.equal(app.taggerTask.failed,0);
+});
+
+test('folder batch mode skips /items polling during restore and progress while keeping progress, failures and retry', async () => {
+  const storage = new Map([['anima-tagger-task-id', 'folder-task']]);
+  const requestedUrls = [];
+  const { window } = loadFrontend('tagger/index', {
+    window: {},
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: key => storage.get(key) || null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    fetch: async url => {
+      requestedUrls.push(url);
+      if (url === '/api/tagger/tasks/folder-task/status') {
+        return response({
+          status: 'running', engine: 'onnx', source_kind: 'folder',
+          source_token: 'src-folder', source_root: '/ds', current: 10, total: 100, failed: 0, items_version: 10,
+        });
+      }
+      if (url === '/api/tagger/tasks/folder-task/retry') {
+        return response({ task_id: 'folder-retry-task' });
+      }
+      assert.fail('unexpected request in folder mode: ' + url);
+    },
+  });
+  let setResultCalls = 0;
+  const app = composeMixins(window.taggerMixin, {
+    currentRoute: 'tagger',
+    taggerSourceMode: 'folder',
+    _taggerTasks: {},
+    _taggerModeStates: {},
+    realtimeSubscribe() {},
+    realtimeUnsubscribe() {},
+    setTaggerResult() { setResultCalls++; },
+    toast() {},
+    t: key => key,
+  });
+
+  assert.equal(await app.restoreTaggerTask('folder-task'), true);
+  assert.equal(app.taggerTaskId, 'folder-task');
+  assert.deepEqual(requestedUrls, ['/api/tagger/tasks/folder-task/status']);
+  assert.equal(app.taggerItems.length, 0);
+
+  app._taggerLastItemsFetch = 0;
+  app.applyTaggerTaskSnapshot({
+    status: 'running', engine: 'onnx', source_kind: 'folder',
+    current: 50, total: 100, failed: 2, items_version: 50,
+    current_result: { index: 0, tags: '1girl' },
+    logs: [{ event: 'progress', message: '50/100' }],
+  }, '', 'folder-task');
+  app.applyTaggerTaskSnapshot({
+    status: 'done', engine: 'onnx', source_kind: 'folder',
+    current: 100, total: 100, failed: 2, items_version: 100,
+  }, '', 'folder-task');
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(app._taggerItemsRefreshTimer, null);
+  assert.equal(setResultCalls, 0);
+  assert.equal(app.taggerItems.length, 0);
+  assert.equal(app.taggerTask.current, 100);
+  assert.equal(app.taggerTask.failed, 2);
+  assert.deepEqual(requestedUrls, ['/api/tagger/tasks/folder-task/status']);
+
+  // Explicit refreshTaggerItems in folder mode is a safe no-op.
+  await app.refreshTaggerItems(true);
+  assert.deepEqual(requestedUrls, ['/api/tagger/tasks/folder-task/status']);
+
+  // Retry failed remains functional in folder mode.
+  await app.retryFailedTagger();
+  assert.equal(app.taggerTaskId, 'folder-retry-task');
+  assert.deepEqual(requestedUrls, [
+    '/api/tagger/tasks/folder-task/status',
+    '/api/tagger/tasks/folder-task/retry',
+  ]);
 });

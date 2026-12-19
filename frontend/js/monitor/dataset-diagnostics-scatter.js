@@ -605,7 +605,7 @@
           wrap._ddAnimGeom = null;
           stage.classList?.remove?.('is-panning');
           this._ddStopTimestepMorphAnim?.(svg);
-          this._ddStopScatterDotChoreo?.(wrap, svg);
+          this._ddStopScatterDotChoreo?.(wrap, svg, { skipResync: true });
           this._ddStopScatterCameraAnim?.(wrap, svg);
           this._unpinDatasetDiagScatterCard?.(wrap);
           clearHover();
@@ -765,6 +765,49 @@
       return entries;
     },
 
+    _ddGetDotMaps(svg, wrap, dotsGroup) {
+      if (!dotsGroup) return null;
+      const cached = wrap?._ddDotBindings;
+      if (cached && cached.group === dotsGroup && cached.dotMap && cached.ringMap) {
+        return cached;
+      }
+      const children = dotsGroup.children;
+      if (!children || !children.length) return null;
+      const dotMap = new Map();
+      const ringMap = new Map();
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const id = child.dataset?.ddImageId;
+        if (!id) continue;
+        if (child.classList?.contains?.('m-dd-dot')) dotMap.set(id, child);
+        else if (child.classList?.contains?.('m-dd-dot-nan-ring')) ringMap.set(id, child);
+      }
+      if (!dotMap.size && !ringMap.size) return null;
+      const coords = wrap?._ddChartState?.coords;
+      if (wrap && Array.isArray(coords)) {
+        const entries = [];
+        for (const d of coords) {
+          const dotEl = dotMap.get(d.image_id) || null;
+          const ringEl = ringMap.get(d.image_id) || null;
+          if (dotEl || ringEl) {
+            entries.push({
+              id: d.image_id,
+              x: d.mean_residual,
+              y: d.slope,
+              cy: d.cy,
+              prevCy: d.prevCy ?? d.cy,
+              nextCy: d.cy,
+              dotEl,
+              ringEl,
+            });
+          }
+        }
+        wrap._ddDotBindings = { group: dotsGroup, dotMap, ringMap, entries, data: wrap._ddRenderedData || null };
+        return wrap._ddDotBindings;
+      }
+      return { group: dotsGroup, dotMap, ringMap };
+    },
+
     _rerenderDatasetDiagScatter(opts = {}) {
       const panel = globalThis.document?.querySelector?.('.m-tab-panel[data-tab="dataset"]');
       const wrap = panel?.querySelector?.('[data-dd-hero-wrap][data-mode="quadrant"]')
@@ -862,7 +905,7 @@
       }
       const t = k => this.tMonitor(k);
       const width = Math.max(260, Math.round(stage.clientWidth || 700));
-      this._ddStopScatterDotChoreo?.(wrap, svg);
+      this._ddStopScatterDotChoreo?.(wrap, svg, { skipResync: true });
       const cameraWasMoving = !!wrap?._ddZoomAnimRaf;
       const interruptedCam = this._ddStopScatterCameraAnim?.(wrap, svg) || wrap?._ddCurrentCamera || wrap?._ddCamera || null;
       const wantMotion = !!(options.animate && (!this._monitorMotionAllowed || this._monitorMotionAllowed()));
@@ -945,7 +988,7 @@
       };
     },
 
-    _ddStopScatterDotChoreo(wrap, svg) {
+    _ddStopScatterDotChoreo(wrap, svg, opts = null) {
       if (!wrap) return;
       wrap._ddDotChoreoToken = (wrap._ddDotChoreoToken || 0) + 1;
       if (wrap._ddDotChoreoRaf && typeof globalThis.cancelAnimationFrame === 'function') {
@@ -963,6 +1006,9 @@
       wrap._ddDotChoreoCommit = null;
       if (typeof commit === 'function') {
         try { commit(); } catch (_) {}
+        if (!opts?.skipResync) {
+          this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: true, skipPopReposition: true });
+        }
       } else {
         const trailsGroup = svg?.querySelector?.('.m-dd-trails');
         if (trailsGroup) trailsGroup.innerHTML = '';
@@ -1095,13 +1141,32 @@
       wrap._ddLiveDotCoords = liveCoordsMap;
       const entryById = new Map(movingEntries.map(e => [e.d.image_id, e]));
 
+      const syncBindingRing = (id, nextRing) => {
+        const entries = wrap._ddDotBindings?.entries;
+        if (!Array.isArray(entries)) return;
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].id === id) {
+            entries[i].ringEl = nextRing;
+            break;
+          }
+        }
+      };
+
       const applyEntryAppearance = entry => {
         const { d, dot } = entry;
         dot.setAttribute('class', d.cls || 'm-dd-dot');
         dot.setAttribute('data-dd-status', d.status || '');
         dot.setAttribute('r', d.r.toFixed(1));
         dot.style.fill = d.fill;
+        wrap._ddFilterMatchedIds?.delete?.(d.image_id);
         let ring = entry.ring ?? existingRings.get(d.image_id);
+        if (ring) {
+          ring.classList?.remove?.('is-matched', 'is-traj-active');
+        }
+        if (Array.isArray(wrap._ddTrajActiveEls)
+            && (wrap._ddTrajActiveEls.includes(dot) || (ring && wrap._ddTrajActiveEls.includes(ring)))) {
+          wrap._ddTrajActiveEls = null;
+        }
         if (d.status === 'non_finite') {
           if (!ring) {
             ring = globalThis.document.createElementNS(ns, 'circle');
@@ -1116,10 +1181,14 @@
           ring.setAttribute('r', (d.r + 3.2).toFixed(1));
           entry.ring = ring;
           existingRings.set(d.image_id, ring);
+          wrap._ddDotBindings?.ringMap?.set?.(d.image_id, ring);
+          syncBindingRing(d.image_id, ring);
         } else if (ring) {
           ring.remove();
           entry.ring = null;
           existingRings.delete(d.image_id);
+          wrap._ddDotBindings?.ringMap?.delete?.(d.image_id);
+          syncBindingRing(d.image_id, null);
         }
       };
 
@@ -1252,7 +1321,7 @@
     },
 
     _ddReconcileScatterDots(svg, wrap, coords, options) {
-      this._ddStopScatterDotChoreo?.(wrap, svg);
+      this._ddStopScatterDotChoreo?.(wrap, svg, { skipResync: true });
       const dotsGroup = svg.querySelector('.m-dd-dots');
       if (!dotsGroup) return;
       const ns = 'http://www.w3.org/2000/svg';
@@ -1372,6 +1441,20 @@
         this._ddSpawnScatterTrails(svg.querySelector('.m-dd-trails'), wrap, coords, options);
       }
       if (wrap) {
+        if (wrap._ddFilterMatchedIds?.size) {
+          for (const id of wrap._ddFilterMatchedIds) {
+            existingDots.get(id)?.classList?.remove?.('is-matched');
+            existingRings.get(id)?.classList?.remove?.('is-matched');
+          }
+        }
+        wrap._ddFilterMatchedIds = null;
+        wrap._ddFilterGroup = null;
+        if (Array.isArray(wrap._ddTrajActiveEls)) {
+          for (let i = 0; i < wrap._ddTrajActiveEls.length; i++) {
+            wrap._ddTrajActiveEls[i]?.classList?.remove?.('is-traj-active');
+          }
+        }
+        wrap._ddTrajActiveEls = null;
         wrap._ddPrevDotCoords = new Map(coords.map(d => [d.image_id, { cx: d.cx, cy: d.cy }]));
         const dotMap = new Map();
         const ringMap = new Map();
@@ -1481,28 +1564,97 @@
         matchedIds = active ? this._datasetDiagFilteredIdSet?.() : null;
       }
 
-      const dotsGroup = svg.querySelector?.('.m-dd-dots');
-      const matchedNodes = [];
-      svg.querySelectorAll?.('.m-dd-dot').forEach?.(dot => {
-        const id = dot.dataset?.ddImageId || '';
-        const isMatched = !active || !!matchedIds?.has(id);
-        dot.classList?.toggle('is-dimmed', active && !isMatched);
-        dot.classList?.toggle('is-matched', active && isMatched);
-        if (active && isMatched) matchedNodes.push(dot);
-      });
-      svg.querySelectorAll?.('.m-dd-dot-nan-ring').forEach?.(ring => {
-        const id = ring.dataset?.ddImageId || '';
-        const isMatched = !active || !!matchedIds?.has(id);
-        ring.classList?.toggle('is-dimmed', active && !isMatched);
-        ring.classList?.toggle('is-matched', active && isMatched);
-        if (active && isMatched) matchedNodes.push(ring);
-      });
+      const dotsGroup = (wrap._ddSvgRefs?.svg === svg ? wrap._ddSvgRefs.dotsGroup : null) || svg.querySelector?.('.m-dd-dots');
+      dotsGroup?.classList?.toggle?.('is-filtered', !!active);
+      const bindings = this._ddGetDotMaps(svg, wrap, dotsGroup);
+      let matchedNodes = [];
+      if (bindings) {
+        const prevMatched = wrap._ddFilterGroup === dotsGroup ? wrap._ddFilterMatchedIds : null;
+        const nextMatched = new Set();
+        const collectNodes = !opts.skipReorder && !!dotsGroup && typeof dotsGroup.appendChild === 'function';
+        if (active && matchedIds && matchedIds.size > 0) {
+          for (const id of matchedIds) {
+            const dotEl = bindings.dotMap.get(id);
+            const ringEl = bindings.ringMap.get(id);
+            if (!dotEl && !ringEl) continue;
+            nextMatched.add(id);
+            if (!prevMatched || !prevMatched.has(id)) {
+              dotEl?.classList?.add?.('is-matched');
+              ringEl?.classList?.add?.('is-matched');
+            }
+          }
+        }
+        if (prevMatched && prevMatched.size > 0) {
+          for (const id of prevMatched) {
+            if (!nextMatched.has(id)) {
+              bindings.dotMap.get(id)?.classList?.remove?.('is-matched');
+              bindings.ringMap.get(id)?.classList?.remove?.('is-matched');
+            }
+          }
+        }
+        wrap._ddFilterMatchedIds = nextMatched;
+        wrap._ddFilterGroup = dotsGroup;
+        if (collectNodes && nextMatched.size > 0) {
+          const matchedDots = [];
+          const matchedRings = [];
+          if (nextMatched.size === 1) {
+            const onlyId = nextMatched.values().next().value;
+            const dotEl = bindings.dotMap.get(onlyId);
+            const ringEl = bindings.ringMap.get(onlyId);
+            if (dotEl) matchedDots.push(dotEl);
+            if (ringEl) matchedRings.push(ringEl);
+          } else if (Array.isArray(bindings.entries) && bindings.entries.length) {
+            for (let i = 0; i < bindings.entries.length; i++) {
+              const entry = bindings.entries[i];
+              if (!nextMatched.has(entry.id)) continue;
+              if (entry.dotEl) matchedDots.push(entry.dotEl);
+              const ringEl = bindings.ringMap.get(entry.id);
+              if (ringEl) matchedRings.push(ringEl);
+            }
+          } else {
+            for (const id of nextMatched) {
+              const dotEl = bindings.dotMap.get(id);
+              const ringEl = bindings.ringMap.get(id);
+              if (dotEl) matchedDots.push(dotEl);
+              if (ringEl) matchedRings.push(ringEl);
+            }
+          }
+          matchedNodes = matchedDots.concat(matchedRings);
+        }
+      } else {
+        const matchedDots = [];
+        const matchedRings = [];
+        svg.querySelectorAll?.('.m-dd-dot')?.forEach?.(dot => {
+          const id = dot.dataset?.ddImageId || '';
+          const isMatched = !active || !!matchedIds?.has(id);
+          dot.classList?.toggle?.('is-matched', active && isMatched);
+          if (!dotsGroup) dot.classList?.toggle?.('is-dimmed', active && !isMatched);
+          if (active && isMatched) matchedDots.push(dot);
+        });
+        svg.querySelectorAll?.('.m-dd-dot-nan-ring')?.forEach?.(ring => {
+          const id = ring.dataset?.ddImageId || '';
+          const isMatched = !active || !!matchedIds?.has(id);
+          ring.classList?.toggle?.('is-matched', active && isMatched);
+          if (!dotsGroup) ring.classList?.toggle?.('is-dimmed', active && !isMatched);
+          if (active && isMatched) matchedRings.push(ring);
+        });
+        matchedNodes = matchedDots.concat(matchedRings);
+        wrap._ddFilterMatchedIds = null;
+        wrap._ddFilterGroup = null;
+      }
       if (dotsGroup && matchedNodes.length && !opts.skipReorder && typeof dotsGroup.appendChild === 'function') {
         const kids = Array.from(dotsGroup.children || []);
         const tailStart = kids.length - matchedNodes.length;
         const alreadyAtEnd = tailStart >= 0 && matchedNodes.every((node, idx) => kids[tailStart + idx] === node);
         if (!alreadyAtEnd) {
-          matchedNodes.forEach(node => dotsGroup.appendChild(node));
+          const doc = globalThis.document;
+          if (typeof doc?.createDocumentFragment === 'function') {
+            const frag = doc.createDocumentFragment();
+            for (let i = 0; i < matchedNodes.length; i++) frag.appendChild(matchedNodes[i]);
+            dotsGroup.appendChild(frag);
+          } else {
+            for (let i = 0; i < matchedNodes.length; i++) dotsGroup.appendChild(matchedNodes[i]);
+          }
         }
       }
 
@@ -3789,6 +3941,9 @@
         if (wrap) {
           wrap._ddSvgRefs = null;
           wrap._ddDotBindings = null;
+          wrap._ddFilterMatchedIds = null;
+          wrap._ddFilterGroup = null;
+          wrap._ddTrajActiveEls = null;
           wrap._ddRenderedData = null;
           wrap._ddPendingDataRefresh = false;
           wrap._ddPrevDotCoords = null;
@@ -4098,6 +4253,9 @@
       if (wrap) {
         wrap._ddSvgRefs = null;
         wrap._ddDotBindings = null;
+        wrap._ddFilterMatchedIds = null;
+        wrap._ddFilterGroup = null;
+        wrap._ddTrajActiveEls = null;
         wrap._ddRenderedData = data;
         if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
         wrap._ddCamera = targetCamera;
@@ -4153,6 +4311,9 @@
         if (wrap) {
           wrap._ddSvgRefs = null;
           wrap._ddDotBindings = null;
+          wrap._ddFilterMatchedIds = null;
+          wrap._ddFilterGroup = null;
+          wrap._ddTrajActiveEls = null;
           wrap._ddRenderedData = null;
           wrap._ddPendingDataRefresh = false;
           wrap._ddPrevDotCoords = null;
@@ -4419,6 +4580,9 @@
       if (wrap) {
         wrap._ddSvgRefs = null;
         wrap._ddDotBindings = null;
+        wrap._ddFilterMatchedIds = null;
+        wrap._ddFilterGroup = null;
+        wrap._ddTrajActiveEls = null;
         wrap._ddRenderedData = data;
         if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
         wrap._ddCamera = targetCamera;
@@ -5046,16 +5210,55 @@
         wrap._ddActiveTrajPixels = null;
         wrap._ddTrajRenderCache = null;
         historyGroup.innerHTML = '';
+        const hadFocus = svg.classList?.contains?.('has-traj-focus');
         svg.classList?.remove?.('has-traj-focus');
-        svg.querySelectorAll?.('.is-traj-active')?.forEach?.(el => el.classList?.remove?.('is-traj-active'));
+        const prevActive = wrap._ddTrajActiveEls;
+        if (Array.isArray(prevActive)) {
+          for (let i = 0; i < prevActive.length; i++) {
+            prevActive[i]?.classList?.remove?.('is-traj-active');
+          }
+          wrap._ddTrajActiveEls = null;
+        } else if (hadFocus || !svg.classList?.contains) {
+          svg.querySelectorAll?.('.is-traj-active')?.forEach?.(el => el.classList?.remove?.('is-traj-active'));
+        }
         return;
       }
 
       if (!opts?.skipDomScan) {
+        const hadFocus = !!svg.classList?.contains?.('has-traj-focus');
         svg.classList?.add?.('has-traj-focus');
-        svg.querySelectorAll?.('.m-dd-dot, .m-dd-dot-nan-ring')?.forEach?.(el => {
-          el.classList?.toggle?.('is-traj-active', el.dataset?.ddImageId === targetId);
-        });
+        const dotsGroup = (wrap._ddSvgRefs?.svg === svg ? wrap._ddSvgRefs.dotsGroup : null) || svg.querySelector?.('.m-dd-dots');
+        const bindings = this._ddGetDotMaps(svg, wrap, dotsGroup);
+        if (bindings) {
+          const nextActive = [];
+          const dotEl = bindings.dotMap.get(targetId);
+          const ringEl = bindings.ringMap.get(targetId);
+          if (dotEl) nextActive.push(dotEl);
+          if (ringEl) nextActive.push(ringEl);
+          const prevActive = wrap._ddTrajActiveEls;
+          if (Array.isArray(prevActive)) {
+            for (let i = 0; i < prevActive.length; i++) {
+              const el = prevActive[i];
+              if (el && el !== dotEl && el !== ringEl) el.classList?.remove?.('is-traj-active');
+            }
+          } else if (hadFocus || !svg.classList?.contains) {
+            svg.querySelectorAll?.('.is-traj-active')?.forEach?.(el => {
+              if (el !== dotEl && el !== ringEl) el.classList?.remove?.('is-traj-active');
+            });
+          }
+          for (let i = 0; i < nextActive.length; i++) {
+            nextActive[i].classList?.add?.('is-traj-active');
+          }
+          wrap._ddTrajActiveEls = nextActive;
+        } else {
+          const nextActive = [];
+          svg.querySelectorAll?.('.m-dd-dot, .m-dd-dot-nan-ring')?.forEach?.(el => {
+            const on = el.dataset?.ddImageId === targetId;
+            el.classList?.toggle?.('is-traj-active', on);
+            if (on) nextActive.push(el);
+          });
+          wrap._ddTrajActiveEls = nextActive;
+        }
       }
 
       const mapX = opts?.toX || st.liveScale?.toX || st.toX;

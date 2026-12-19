@@ -9,7 +9,7 @@ window.monitorCoreMixin = {
   monitorData: null, monitorDetailError: false,
   previewsVersion: 0, trainParamsVersion: 0,
   runDetailLoading: false, runDetailError: '',
-  gpuInfo: null, sysInfo: null, lossSeries: [], lossDataVersion: 0, trainParams: [],
+  gpuInfo: null, sysInfo: null, _hardwareBarDirty: false, lossSeries: [], lossDataVersion: 0, trainParams: [],
   previews: [], previewStep: 0, previewsLoading: false, historyItems: [], runningTask: null,
   // Refresh ownership and cacheable snapshot freshness advance independently.
   _previewRequestSeq: 0, _previewSnapshotSeq: 0, _previewRefreshPending: false,
@@ -701,6 +701,18 @@ window.monitorCoreMixin = {
     if (this.currentRoute === 'monitor-dashboard') this.scheduleRender();
   },
 
+  _renderActiveResourceBar() {
+    if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') {
+      this.renderMonitorResourceBar?.();
+    } else if (['tagger', 'ai-captioning'].includes(this.currentRoute)) {
+      this.renderTaggerResourceBar?.();
+    } else if (this.currentRoute === 'regularization') {
+      this.renderRegularizationResourceBar?.();
+    } else if (this.currentRoute === 'lora-resize') {
+      this.renderLoraResizeResourceBar?.();
+    }
+  },
+
   handleRealtimeHardware(data) {
     if (!data) return;
     const hw = data;
@@ -708,15 +720,19 @@ window.monitorCoreMixin = {
     this.gpuInfo = hw.gpu || null;
     this.sysInfo = hw.system || null;
 
-    if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') {
-      this.scheduleRender();
-    } else if (['tagger', 'ai-captioning'].includes(this.currentRoute)) {
-      this.renderTaggerResourceBar();
-    } else if (this.currentRoute === 'regularization') {
-      this.renderRegularizationResourceBar();
-    } else if (this.currentRoute === 'lora-resize') {
-      this.renderLoraResizeResourceBar?.();
+    if (typeof document !== 'undefined' && document.hidden) {
+      this._hardwareBarDirty = true;
+      return;
     }
+    this._hardwareBarDirty = false;
+    this._renderActiveResourceBar();
+  },
+
+  flushDeferredHardwareResourceBar() {
+    if (!this._hardwareBarDirty) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this._hardwareBarDirty = false;
+    this._renderActiveResourceBar();
   },
 
 

@@ -59,7 +59,10 @@ window.realtimeMixin = {
     this._loadRealtimeState();
     setInterval(() => this._checkRealtimeFreshness(), 500);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this._handleRealtimeWakeUp();
+      if (!document.hidden) {
+        this._handleRealtimeWakeUp();
+        this.flushDeferredHardwareResourceBar?.();
+      }
       this._handleDatasetDiagVisibilityChange?.();
     });
     window.addEventListener?.('online', () => this._handleRealtimeOnline());

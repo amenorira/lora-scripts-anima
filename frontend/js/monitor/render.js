@@ -318,11 +318,12 @@ window.monitorRenderMixin = {
         });
       }
       if ((this._outputFilesNeedsRefresh || (tabChanged && !this.outputFiles.length)) && !this.outputFilesLoading) this.loadOutputFiles();
-      const sig = ['out', this._shellLocale, this.outputFilesVersion, this.outputCanReveal, this.selectedOutputFiles.join('|'),
+      const sig = ['out', this._shellLocale, this.outputFilesVersion, this.outputCanReveal,
         !this.outputFiles.length && this.outputFilesLoading && !this._outputFilesLoaded ? 1 : 0,
         this.outputSearch, this.outputFilter, this.outputModelSortKey, this.outputModelSortDir,
         this.outputStateSortKey, this.outputStateSortDir, this.outputOtherSortKey, this.outputOtherSortDir,
         this.outputFilesError || '', d.artifact_available === false ? 0 : 1].join(':');
+      let freshlyRendered = false;
       if (panelEmpty || this._builtOutputsSig !== sig) {
         // Preserve scroll position across re-renders
         const scrollEl = panel.querySelector('.m-outputs-scroll');
@@ -341,6 +342,7 @@ window.monitorRenderMixin = {
         if (input) input.remove();
         panel._outputsMarqueeBinding?.clear();
         panel.innerHTML = this._renderOutputsTab(t);
+        freshlyRendered = true;
         const replacement = panel.querySelector('.ui-search input');
         if (input && replacement) {
           replacement.replaceWith(input);
@@ -355,6 +357,7 @@ window.monitorRenderMixin = {
         const newScrollEl = panel.querySelector('.m-outputs-scroll');
         if (newScrollEl) newScrollEl.scrollTop = scrollTop;
       }
+      this._patchOutputSelection?.(panel, t, freshlyRendered);
       return;
     }
     if (tab === 'dataset') {

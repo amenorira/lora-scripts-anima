@@ -744,12 +744,17 @@ window.tagDictionaryMixin = {
     var self = this;
     _tdSend({ type: 'LOOKUP_BATCH', tags: missing }).then(function (results) {
       if (generation !== state.generation) return;
+      var hasHit = false;
       missing.forEach(function (tag, i) {
         delete state.inflight[tag];
-        if (results) _tdLruSet(state.lookups, tag, results[i] || null, TD_LOOKUP_CACHE_MAX);
+        if (results) {
+          var hit = results[i] || null;
+          if (hit) hasHit = true;
+          _tdLruSet(state.lookups, tag, hit, TD_LOOKUP_CACHE_MAX);
+        }
       });
       if (results) {
-        self.tagDictionaryVersion++;
+        if (hasHit) self.tagDictionaryVersion++;
         self.refreshPromptWorkbenchTriggerGuesses?.();
       }
     });

@@ -151,6 +151,101 @@ window.monitorOutputsMixin = {
     this.renderDashboard();
   },
 
+  _renderOutputSelectionToolsHtml(t, {
+    selectedCount,
+    totalCount,
+    selectedBytes,
+    hiddenSelected,
+    runActive,
+    deletableSelectedCount,
+    canUseFiles,
+  }) {
+    let html = '';
+    if (selectedCount > 0) {
+      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + totalCount + ' · ' + this.esc(this._formatFileSize(selectedBytes));
+      if (hiddenSelected > 0) html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
+      html += '</span><button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">' + this.esc(t('clearSelection')) + '</button>';
+      if (!runActive) {
+        const deleteDisabled = this.outputFilesLoading || this.outputFilesDeleting || !deletableSelectedCount;
+        html += '<button type="button" id="outputDeleteSelected" class="btn btn-sm btn-secondary m-output-delete"' + (deleteDisabled ? ' disabled' : '') + ' @click="deleteSelectedOutputs()" :disabled="outputFilesLoading || outputFilesDeleting || !deletableSelectedOutputFiles.length">' + this.esc(t('deleteSelected')) + '</button>';
+      }
+    }
+    html += '<button type="button" id="outputDownload" class="btn btn-sm btn-primary m-output-download"' + (this.outputFilesLoading || !canUseFiles ? ' disabled' : '') + ' @click="' + (selectedCount ? 'downloadSelectedOutputs()' : 'downloadAllOutputs()') + '" :disabled="outputFilesLoading || ' + (!canUseFiles) + '"><span' + (selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadAll')) + '</span><span' + (!selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadSelected')) + '</span></button>';
+    return html;
+  },
+
+  _patchOutputSelection(panel, t, freshlyRendered = false) {
+    if (!panel) return;
+    const toolsEl = panel.querySelector?.('.m-output-selection-tools');
+    if (!toolsEl) {
+      panel._outputToolsSig = '';
+      panel._outputSelectionKey = '';
+      return;
+    }
+    const d = this.currentArtifactData();
+    const runDir = this.currentOutputRunDir;
+    const artifactUnavailable = !!runDir && (d.artifact_available === false || this.outputFilesError === 'artifactUnavailable');
+    const canUseFiles = !!runDir && !artifactUnavailable && this.outputFiles.length > 0;
+    const visibleFiles = this._visibleOutputFiles();
+    const selectedPaths = this.selectedOutputFiles;
+    const selectedCount = selectedPaths.length;
+    const selectedBytes = selectedCount > 0 ? this.selectedOutputBytes : 0;
+    const deletableSelectedCount = (this.deletableSelectedOutputFiles ?? selectedPaths).length;
+    const runActive = this._isOutputRunActive();
+    const hiddenSelected = selectedCount - visibleFiles.filter(f => this.outputFilesSelected[f.path]).length;
+    const toolsSig = [
+      this._shellLocale || '',
+      selectedCount,
+      this.outputFiles.length,
+      selectedBytes,
+      hiddenSelected,
+      runActive ? 1 : 0,
+      deletableSelectedCount,
+      this.outputFilesLoading ? 1 : 0,
+      this.outputFilesDeleting ? 1 : 0,
+      canUseFiles ? 1 : 0,
+    ].join(':');
+    const selectionKey = selectedPaths.join('\0');
+    if (freshlyRendered) {
+      panel._outputToolsSig = toolsSig;
+      panel._outputSelectionKey = selectionKey;
+      return;
+    }
+    if (panel._outputToolsSig !== toolsSig) {
+      panel._outputToolsSig = toolsSig;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeId = (activeEl && toolsEl.contains?.(activeEl)) ? activeEl.id : '';
+      toolsEl.innerHTML = this._renderOutputSelectionToolsHtml(t, {
+        selectedCount,
+        totalCount: this.outputFiles.length,
+        selectedBytes,
+        hiddenSelected,
+        runActive,
+        deletableSelectedCount,
+        canUseFiles,
+      });
+      if (activeId) {
+        const target = (typeof document !== 'undefined' && document.getElementById?.(activeId))
+          || toolsEl.querySelector?.('#' + activeId);
+        if (target && !target.disabled) target.focus?.({ preventScroll: true });
+        else panel.querySelector?.('.ui-search input')?.focus?.({ preventScroll: true });
+      }
+    }
+    if (panel._outputSelectionKey !== selectionKey) {
+      panel._outputSelectionKey = selectionKey;
+      const selectedIds = new Set(selectedPaths.map(path => 'outputSelect-' + encodeURIComponent(path)));
+      panel.querySelectorAll?.('.output-item')?.forEach?.(item => {
+        const checkbox = item.querySelector?.('input[type="checkbox"]');
+        if (!checkbox || !checkbox.id?.startsWith('outputSelect-')) return;
+        const isSelected = selectedIds.has(checkbox.id);
+        item.classList?.toggle?.('selected', isSelected);
+        if (checkbox.checked !== isSelected) checkbox.checked = isSelected;
+        if (isSelected) checkbox.setAttribute?.('checked', '');
+        else checkbox.removeAttribute?.('checked');
+      });
+    }
+  },
+
   _isOutputItemDeletable(item) {
     if (!item || item.deletable === false) return false;
     if (item.deletable === true) return true;

@@ -518,13 +518,16 @@ select.m-dd-select { width: auto; min-height: var(--control-h-sm); padding: 0 26
 .m-dd-dot.is-muted { fill-opacity: .46; }
 [data-theme="light"] .m-dd-dot.is-muted { fill-opacity: .56; }
 .m-dd-dot.is-matched { fill-opacity: .94; stroke-width: 1.35; transform: scale(1.14); }
-.m-dd-dot.is-dimmed { fill-opacity: .13 !important; stroke-opacity: .18 !important; }
-[data-theme="light"] .m-dd-dot.is-dimmed { fill-opacity: .16 !important; stroke-opacity: .20 !important; }
+.m-dd-dot.is-dimmed,
+.m-dd-dots.is-filtered .m-dd-dot:not(.is-matched) { fill-opacity: .13 !important; stroke-opacity: .18 !important; }
+[data-theme="light"] .m-dd-dot.is-dimmed,
+[data-theme="light"] .m-dd-dots.is-filtered .m-dd-dot:not(.is-matched) { fill-opacity: .16 !important; stroke-opacity: .20 !important; }
 .m-dd-dot-nan-ring { fill: none; stroke: var(--danger); stroke-width: 1.45; opacity: .92; pointer-events: none; transition: opacity var(--duration-slow) var(--ease-out), transform var(--duration-slow) var(--ease-out); }
 .m-dd-dot-nan-ring.is-matched { transform: scale(1.14); }
 .m-dd-dot,
 .m-dd-dot-nan-ring { transform-box: fill-box; transform-origin: center; }
-.m-dd-dot-nan-ring.is-dimmed { opacity: .14 !important; }
+.m-dd-dot-nan-ring.is-dimmed,
+.m-dd-dots.is-filtered .m-dd-dot-nan-ring:not(.is-matched) { opacity: .14 !important; }
 .m-dd-dot-focus { fill: none; stroke-width: 2; pointer-events: none; transition: cx var(--duration-fast) var(--ease-out), cy var(--duration-fast) var(--ease-out), r var(--duration-fast) var(--ease-out), stroke var(--duration-normal) var(--ease-out); }
 .m-dd-hero-svg.is-live-motion .m-dd-dot {
   transition: cx .28s var(--ease-out), cy .28s var(--ease-out), r .24s var(--ease-out), fill .24s var(--ease-out), fill-opacity var(--duration-slow) var(--ease-out), stroke-opacity var(--duration-slow) var(--ease-out), transform var(--duration-slow) var(--ease-out);
@@ -574,7 +577,8 @@ select.m-dd-select { width: auto; min-height: var(--control-h-sm); padding: 0 26
 .m-dd-hist-label { fill: var(--text-secondary); font: 500 9.5px/1 var(--font-mono); pointer-events: none; }
 .m-dd-hero-svg.has-traj-focus .m-dd-dot:not(.is-traj-active) { fill-opacity: .20; stroke-opacity: .24; }
 .m-dd-hero-svg.has-traj-focus .m-dd-dot-nan-ring:not(.is-traj-active) { opacity: .20; }
-.m-dd-hero-svg.has-traj-focus .m-dd-dot.is-dimmed:not(.is-traj-active) { fill-opacity: .10 !important; stroke-opacity: .14 !important; }
+.m-dd-hero-svg.has-traj-focus .m-dd-dot.is-dimmed:not(.is-traj-active),
+.m-dd-hero-svg.has-traj-focus .m-dd-dots.is-filtered .m-dd-dot:not(.is-matched):not(.is-traj-active) { fill-opacity: .10 !important; stroke-opacity: .14 !important; }
 .m-dd-pin-tether { fill: none; stroke: color-mix(in srgb, var(--text-secondary) 45%, transparent); stroke-width: 1; stroke-dasharray: 2.5 2.5; pointer-events: none; }
 .m-dd-hero-svg.is-live-motion .m-dd-ts-density-bar,
 .m-dd-hero-svg.is-live-motion .m-dd-ts-density-sel {
