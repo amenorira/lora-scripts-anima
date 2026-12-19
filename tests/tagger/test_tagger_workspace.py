@@ -226,6 +226,100 @@ class TaggerWorkspaceTests(unittest.TestCase):
             self.assertIsNotNone(reservation)
             tm.release_reserved(reservation)
 
+    def test_source_item_and_annotations_read_outside_annotation_lock(self):
+        from backend.tagger import workspace_sources
+        from backend.tagger.errors import TaggerIndexError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._image(root / "a.png")
+            self._image(root / "b.png")
+            (root / "a.txt").write_text("tag1, tag2", encoding="utf-8")
+            scanned = workspace.scan_source(str(root), True)
+            token = scanned["source_token"]
+            source = workspace._get_source(token)
+            self.assertIsInstance(source["paths"], tuple)
+
+            # Hold annotation_lock on another thread: source_item must not block.
+            acquired = threading.Event()
+            release = threading.Event()
+
+            def hold_lock():
+                with source["annotation_lock"]:
+                    acquired.set()
+                    release.wait(5)
+
+            holder = threading.Thread(target=hold_lock, daemon=True)
+            holder.start()
+            self.assertTrue(acquired.wait(5))
+            try:
+                self.assertEqual(workspace.source_item(token, 0), (root / "a.png").resolve())
+                with self.assertRaises(TaggerIndexError):
+                    workspace.source_item(token, 99)
+            finally:
+                release.set()
+                holder.join(timeout=5)
+
+            # annotations() must release annotation_lock before reading page caption files.
+            real_text = workspace_sources._annotation_text
+            lock_free_during_read = []
+
+            def spy_text(path, settings, state):
+                other_can_acquire = []
+
+                def probe():
+                    got = source["annotation_lock"].acquire(blocking=False)
+                    if got:
+                        source["annotation_lock"].release()
+                    other_can_acquire.append(got)
+
+                t = threading.Thread(target=probe)
+                t.start()
+                t.join(timeout=2)
+                lock_free_during_read.append(other_can_acquire[0])
+                return real_text(path, settings, state)
+
+            with patch.object(workspace_sources, "_annotation_text", side_effect=spy_text):
+                overview = workspace.annotations(token, refresh=True)
+            self.assertIsInstance(source["paths"], tuple)
+            self.assertEqual(overview["total"], 2)
+            self.assertTrue(lock_free_during_read)
+            self.assertTrue(all(lock_free_during_read))
+
+    def test_folder_write_mode_skips_hoarding_results_while_single_mode_retains_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._image(root / "01.png")
+            self._image(root / "02.png")
+            folder_source = workspace.scan_source(str(root), True)
+            with patch.object(workspace, "_load_local_model"), \
+                    patch.object(workspace, "_local_tags", return_value=(["cat", "blue"], {"general": {"tags": [["cat", 0.9]]}})):
+                folder_task_id = workspace.create_task(dict(
+                    source_token=folder_source["source_token"],
+                    conflict="copy",
+                    model_id="wd-vit-large-tagger-v3",
+                    write_captions=True,
+                ))
+                folder_snap = self._wait(folder_task_id)
+                self.assertEqual(folder_snap["status"], "done")
+                self.assertIsNotNone(folder_snap["current_result"])
+                self.assertEqual(workspace._tasks[folder_task_id]["results"], {})
+                self.assertEqual((root / "01.txt").read_text(encoding="utf-8"), "cat, blue")
+
+                single_source = workspace.scan_source(str(root / "01.png"), False)
+                single_task_id = workspace.create_task(dict(
+                    source_token=single_source["source_token"],
+                    conflict="copy",
+                    model_id="wd-vit-large-tagger-v3",
+                    write_captions=False,
+                ))
+                single_snap = self._wait(single_task_id)
+                self.assertEqual(single_snap["status"], "done")
+                single_items = workspace.task_items(single_task_id)["items"]
+                self.assertEqual(len(single_items), 1)
+                self.assertEqual(single_items[0]["result"]["tags"], ["cat", "blue"])
+                self.assertIn("general", single_items[0]["result"]["categories"])
+
 
 class TaggerAcceleratorTests(unittest.TestCase):
     def test_active_onnx_device_label_and_dynamic_provider_selection(self):

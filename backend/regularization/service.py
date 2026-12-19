@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 import psutil
@@ -107,19 +108,48 @@ def recover():
             threading.Thread(target=watch, daemon=True).start()
 
 
+@lru_cache(maxsize=16384)
+def _verify_image_cached(path_str: str, _st_dev: int, _st_ino: int, _st_mtime_ns: int, _st_size: int) -> None:
+    with Image.open(Path(path_str)) as image:
+        image.verify()
+
+
+@lru_cache(maxsize=16384)
+def _read_caption_line_cached(path_str: str, _st_dev: int, _st_ino: int, _st_mtime_ns: int, _st_size: int) -> str:
+    text = read_text(Path(path_str), encoding="utf-8-sig")
+    return text.splitlines()[0].strip() if text else ""
+
+
 def _validate_pairs(root, manifest):
     """Recover only valid image/txt pairs. A half-written pair is never complete."""
     invalid = []
     for item in manifest["items"]:
         if item["status"] == "excluded":
             continue
-        if item["status"] in {"pending", "failed"} and not storage.item_path(root, item).exists():
+        img_path = storage.item_path(root, item)
+        try:
+            img_stat = img_path.stat()
+        except FileNotFoundError:
+            if item["status"] in {"pending", "failed"}:
+                continue
+            item["status"] = "pending"
+            invalid.append(item)
+            continue
+        except OSError:
+            if item["status"] in {"pending", "failed"} and not img_path.exists():
+                continue
+            item["status"] = "pending"
+            invalid.append(item)
             continue
         try:
-            with Image.open(storage.item_path(root, item)) as image:
-                image.verify()
-            text = read_text(storage.item_path(root, item, ".txt"), encoding="utf-8-sig")
-            caption = text.splitlines()[0].strip() if text else ""
+            _verify_image_cached(
+                str(img_path), img_stat.st_dev, img_stat.st_ino, img_stat.st_mtime_ns, img_stat.st_size,
+            )
+            txt_path = storage.item_path(root, item, ".txt")
+            txt_stat = txt_path.stat()
+            caption = _read_caption_line_cached(
+                str(txt_path), txt_stat.st_dev, txt_stat.st_ino, txt_stat.st_mtime_ns, txt_stat.st_size,
+            )
             if not caption:
                 raise ValueError("Empty caption")
             if caption != item["caption"]:
@@ -416,6 +446,11 @@ def results(key, offset=0, limit=30, status="all"):
                 item["caption"] = text.splitlines()[0] if text else ""
             except OSError:
                 pass
+            try:
+                st = storage.item_path(root, item).stat()
+                item["image_version"] = f"{st.st_mtime_ns}-{st.st_size}"
+            except (OSError, ValueError):
+                item["image_version"] = ""
     return {"items": public_items, "total": len(items), "settings": dict(manifest["settings"], seed=str(manifest["settings"]["seed"])), "summary": summary(root)}
 
 

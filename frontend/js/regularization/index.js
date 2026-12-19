@@ -40,7 +40,7 @@ window.regularizationMixin = {
       label: plan ? this.regPreviewDirty ? this.regT('awaitValidation') : item.reason ? this.regT('invalid') : this.regT('imageCount') + ' ' + (item.count || 0) : this.regT(item.status),
       caption: item.caption || '—', dimensions: (item.width || '—') + ' × ' + (item.height || '—'),
       error: plan ? this.regReasonText(item) : item.error,
-      image: plan ? this.regSourceImage(index) : ['completed', 'excluded'].includes(item.status) ? this.regImage(item) : '',
+      image: plan ? this.regSourceImage(index, item) : ['completed', 'excluded'].includes(item.status) ? this.regImage(item) : '',
     }));
   },
   regGallery() {
@@ -777,7 +777,8 @@ window.regularizationMixin = {
     });
   },
   regImage(item, variant = 'thumb') {
-    const url = '/api/regularization/runs/' + encodeURIComponent(this.regRunKey) + '/preview/' + item.index + '?variant=' + variant;
+    const version = item?.image_version ? '&v=' + encodeURIComponent(item.image_version) : '';
+    const url = '/api/regularization/runs/' + encodeURIComponent(this.regRunKey) + '/preview/' + item.index + '?variant=' + variant + version;
     return window.animaUrl(url);
   },
   async regCopyOutputPath() {
@@ -808,8 +809,12 @@ window.regularizationMixin = {
       }
     });
   },
-  regSourceImage(index) {
-    const url = '/api/regularization/plans/' + this.regPlan?.token + '/preview/' + index + '?variant=thumb';
+  regSourceImage(index, item = this.regSources?.[index]) {
+    const stamp = Array.isArray(item?.stamp) ? item.stamp : null;
+    const version = stamp && stamp.length >= 3 && stamp[1] != null && stamp[2] != null
+      ? '&v=' + encodeURIComponent(stamp[2] + '-' + stamp[1])
+      : '';
+    const url = '/api/regularization/plans/' + this.regPlan?.token + '/preview/' + index + '?variant=thumb' + version;
     return window.animaUrl(url);
   },
   async regMutate(item, action) {

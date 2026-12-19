@@ -1,9 +1,10 @@
 """Estimate training steps with the same dataset batching rules as sd-scripts."""
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
-import sys
+import random
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from backend.constants import SD_SCRIPTS_DIR
 from backend.log import log
 from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
+from backend.utils.image_formats import training_image_suffixes
 
 
 class StepEstimateError(ValueError):
@@ -23,15 +25,220 @@ class StepEstimateError(ValueError):
         self.params = params
 
 
+_UNSET = object()
+
+
+def _make_bucket_resolutions(
+    max_reso: tuple[int, int],
+    min_size: int = 256,
+    max_size: int = 1024,
+    divisible: int = 64,
+) -> list[tuple[int, int]]:
+    """Pure-Python equivalent of sd-scripts library.model_util.make_bucket_resolutions."""
+    max_width, max_height = max_reso
+    max_area = max_width * max_height
+
+    resos: set[tuple[int, int]] = set()
+
+    width = int(math.sqrt(max_area) // divisible) * divisible
+    resos.add((width, width))
+
+    width = min_size
+    while width <= max_size:
+        height = min(max_size, int((max_area // width) // divisible) * divisible)
+        if height >= min_size:
+            resos.add((width, height))
+            resos.add((height, width))
+        width += divisible
+
+    sorted_resos = list(resos)
+    sorted_resos.sort()
+    return sorted_resos
+
+
+class BucketManager:
+    """Pure-Python equivalent of sd-scripts library.dataset.BucketManager without heavy imports."""
+
+    def __init__(self, no_upscale, max_reso, min_size, max_size, reso_steps) -> None:
+        if max_size is not None:
+            if max_reso is not None:
+                assert max_size >= max_reso[0], "the max_size should be larger than the width of max_reso"
+                assert max_size >= max_reso[1], "the max_size should be larger than the height of max_reso"
+            if min_size is not None:
+                assert max_size >= min_size, "the max_size should be larger than the min_size"
+
+        self.no_upscale = no_upscale
+        if max_reso is None:
+            self.max_reso = None
+            self.max_area = None
+        else:
+            self.max_reso = max_reso
+            self.max_area = max_reso[0] * max_reso[1]
+        self.min_size = min_size
+        self.max_size = max_size
+        self.reso_steps = reso_steps
+
+        self.resos: list[tuple[int, int]] = []
+        self.reso_to_id: dict[tuple[int, int], int] = {}
+        self.buckets: list[list[Any]] = []
+
+    def add_image(self, reso, image_or_info):
+        bucket_id = self.reso_to_id[reso]
+        self.buckets[bucket_id].append(image_or_info)
+
+    def shuffle(self):
+        for bucket in self.buckets:
+            random.shuffle(bucket)
+
+    def sort(self):
+        sorted_resos = self.resos.copy()
+        sorted_resos.sort()
+
+        sorted_buckets = []
+        sorted_reso_to_id = {}
+        for i, reso in enumerate(sorted_resos):
+            bucket_id = self.reso_to_id[reso]
+            sorted_buckets.append(self.buckets[bucket_id])
+            sorted_reso_to_id[reso] = i
+
+        self.resos = sorted_resos
+        self.buckets = sorted_buckets
+        self.reso_to_id = sorted_reso_to_id
+
+    def make_buckets(self):
+        resos = _make_bucket_resolutions(self.max_reso, self.min_size, self.max_size, self.reso_steps)
+        self.set_predefined_resos(resos)
+
+    def set_predefined_resos(self, resos):
+        self.predefined_resos = list(resos)
+        self.predefined_resos_set = set(self.predefined_resos)
+        self.predefined_aspect_ratios = [w / h for w, h in self.predefined_resos]
+
+    def add_if_new_reso(self, reso):
+        if reso not in self.reso_to_id:
+            bucket_id = len(self.resos)
+            self.reso_to_id[reso] = bucket_id
+            self.resos.append(reso)
+            self.buckets.append([])
+
+    def round_to_steps(self, x):
+        x = int(x + 0.5)
+        return x - x % self.reso_steps
+
+    def select_bucket(self, image_width, image_height):
+        aspect_ratio = image_width / image_height
+        if not self.no_upscale:
+            reso = (image_width, image_height)
+            if reso in self.predefined_resos_set:
+                pass
+            else:
+                predefined_bucket_id = min(
+                    range(len(self.predefined_aspect_ratios)),
+                    key=lambda i: abs(self.predefined_aspect_ratios[i] - aspect_ratio),
+                )
+                reso = self.predefined_resos[predefined_bucket_id]
+
+            ar_reso = reso[0] / reso[1]
+            if aspect_ratio > ar_reso:
+                scale = reso[1] / image_height
+            else:
+                scale = reso[0] / image_width
+
+            resized_size = (int(image_width * scale + 0.5), int(image_height * scale + 0.5))
+        else:
+            if image_width * image_height > self.max_area:
+                resized_width = math.sqrt(self.max_area * aspect_ratio)
+                resized_height = self.max_area / resized_width
+                assert abs(resized_width / resized_height - aspect_ratio) < 1e-2, "aspect is illegal"
+
+                b_width_rounded = self.round_to_steps(resized_width)
+                b_height_in_wr = self.round_to_steps(b_width_rounded / aspect_ratio)
+                ar_width_rounded = b_width_rounded / b_height_in_wr
+
+                b_height_rounded = self.round_to_steps(resized_height)
+                b_width_in_hr = self.round_to_steps(b_height_rounded * aspect_ratio)
+                ar_height_rounded = b_width_in_hr / b_height_rounded
+
+                if abs(ar_width_rounded - aspect_ratio) < abs(ar_height_rounded - aspect_ratio):
+                    resized_size = (b_width_rounded, int(b_width_rounded / aspect_ratio + 0.5))
+                else:
+                    resized_size = (int(b_height_rounded * aspect_ratio + 0.5), b_height_rounded)
+            else:
+                resized_size = (image_width, image_height)
+
+            bucket_width = resized_size[0] - resized_size[0] % self.reso_steps
+            bucket_height = resized_size[1] - resized_size[1] % self.reso_steps
+
+            reso = (bucket_width, bucket_height)
+
+        self.add_if_new_reso(reso)
+
+        ar_error = (reso[0] / reso[1]) - aspect_ratio
+        return reso, resized_size, ar_error
+
+    @staticmethod
+    def get_crop_ltrb(bucket_reso: tuple[int, int], image_size: tuple[int, int]):
+        bucket_ar = bucket_reso[0] / bucket_reso[1]
+        image_ar = image_size[0] / image_size[1]
+        if bucket_ar > image_ar:
+            resized_width = bucket_reso[1] * image_ar
+            resized_height = bucket_reso[1]
+        else:
+            resized_width = bucket_reso[0]
+            resized_height = bucket_reso[0] / image_ar
+        crop_left = (bucket_reso[0] - resized_width) // 2
+        crop_top = (bucket_reso[1] - resized_height) // 2
+        crop_right = crop_left + resized_width
+        crop_bottom = crop_top + resized_height
+        return crop_left, crop_top, crop_right, crop_bottom
+
+
+@lru_cache(maxsize=1)
+def _load_get_jxl_size():
+    jxl_util_path = SD_SCRIPTS_DIR / "library" / "jpeg_xl_util.py"
+    spec = importlib.util.spec_from_file_location("_anima_jpeg_xl_util", jxl_util_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load jpeg_xl_util from {jxl_util_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.get_jxl_size
+
+
+@lru_cache(maxsize=1)
+def _register_avif_decoder() -> None:
+    if importlib.util.find_spec("pillow_avif") is not None:
+        try:
+            import pillow_avif  # noqa: F401
+        except Exception:
+            pass
+
+
+def _get_image_size(self_or_path, image_path=_UNSET) -> tuple[int, int]:
+    """Pure-Python/PIL equivalent of BaseDataset.get_image_size(self, image_path)."""
+    path = self_or_path if image_path is _UNSET else image_path
+    path_str = os.fspath(path)
+    if path_str.endswith((".jxl", ".JXL")):
+        return _load_get_jxl_size()(path_str)
+    import imagesize
+
+    image_size = imagesize.get(path_str)
+    if image_size[0] <= 0:
+        from PIL import Image
+
+        if path_str.endswith((".avif", ".AVIF")):
+            _register_avif_decoder()
+        try:
+            with Image.open(path_str) as img:
+                image_size = img.size
+        except Exception as exc:
+            log.warning("failed to get image size: %s, error: %s", path_str, exc)
+            image_size = (0, 0)
+    return image_size
+
+
 @lru_cache(maxsize=1)
 def _sd_dataset_helpers():
-    sd_scripts_path = str(SD_SCRIPTS_DIR)
-    if sd_scripts_path not in sys.path:
-        sys.path.insert(0, sd_scripts_path)
-
-    from library.dataset import IMAGE_EXTENSIONS, BaseDataset, BucketManager
-
-    suffixes = tuple(os.path.normcase(ext) for ext in IMAGE_EXTENSIONS)
+    suffixes = training_image_suffixes(builtin_avif=False)
 
     def scan_images(directory):
         # Match glob_images("*") ordering and dotfile rules in one directory pass.
@@ -39,20 +246,14 @@ def _sd_dataset_helpers():
             return sorted(e.path for e in entries if not e.name.startswith(".")
                           and os.path.normcase(e.name).endswith(suffixes) and e.is_file())
 
-    return BucketManager, scan_images, BaseDataset.get_image_size
+    return BucketManager, scan_images, _get_image_size
 
 
 def warm_up() -> None:
-    """预热 sd-scripts 的 dataset 模块。
-
-    该模块首次导入会连带引入 torch / bitsandbytes / transformers / diffusers，实测约
-    5～8 秒，而真正的数据集扫描只要 10 毫秒量级（59 张图 9.7 ms，单张读尺寸 0.05 ms）。
-    放在启动阶段后台预热，用户第一次打开训练页就不必干等这笔一次性开销。
-    """
+    """兼容旧调用：轻量初始化步数估算辅助函数（不再导入重型训练依赖）。"""
     try:
         _sd_dataset_helpers()
     except Exception:
-        # 预热失败不影响主流程：首次估算时会重新走这条路径并正常报错。
         log.warning("Step estimator warm-up failed / 步数估算预热失败", exc_info=True)
 
 

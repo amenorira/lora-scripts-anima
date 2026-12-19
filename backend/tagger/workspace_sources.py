@@ -46,7 +46,7 @@ def scan_source(path_value: str, recursive: bool = True, caption_extension: str 
         "recursive": recursive,
         "caption_extension": caption_extension,
         "caption_options": settings,
-        "paths": images,
+        "paths": tuple(images),
         "created_at": time.time(),
         "annotation_lock": threading.RLock(),
         "annotation_cache": {},
@@ -87,8 +87,7 @@ def register_upload(path: Path) -> dict:
 
 def source_item(source_token: str, index: int) -> Path:
     source = _get_source(source_token)
-    with source["annotation_lock"]:
-        return _source_path(source, index)
+    return _source_path(source, index)
 
 def _source_path(source: dict, index: int) -> Path:
     paths = source["paths"]
@@ -169,47 +168,48 @@ def annotations(token: str, offset=0, limit=60, status="all", q="", refresh=Fals
     settings = captioning.output_options(options, options.get("caption_extension", ".txt")) if options is not None else source["caption_options"]
     with source["annotation_lock"]:
         if refresh and not source.get("subset"):
-            source["paths"] = _enumerate_images(Path(source["root"]), source["recursive"])
+            source["paths"] = tuple(_enumerate_images(Path(source["root"]), source["recursive"]))
             source["annotation_cache"] = {}
         states, counts = _annotation_states(source, settings, cached=cached and not refresh)
-        task_states = {}
-        if task_id:
-            with _tasks_lock:
-                task = _tasks.get(task_id)
-            if task and task["engine"] == "api" and task["source_root"] == source["root"]:
-                with task["lock"]:
-                    task_states = {os.path.normcase(item["path"]): {k: item[k] for k in ("status", "event", "error") if k in item} for item in task["items"]}
-        selected = []
-        root = Path(source["root"])
-        query = str(q).casefold()[:512]
-        for index, (path, state) in enumerate(zip(source["paths"], states)):
-            relative = path.relative_to(root).as_posix()
-            live = task_states.get(os.path.normcase(str(path)), {})
-            if query and query not in relative.casefold():
-                continue
-            if ((status == "missing" and state["caption_kind"] != "missing") or (status == "missing_json" and state["has_sidecar"] is not False)
-                    or (status == "invalid_json" and not state.get("sidecar_error"))
-                    or (status == "ordinary" and state["caption_kind"] != "ordinary") or (status == "failed" and live.get("status") != "failed")):
-                continue
-            selected.append((index, path, relative, state, live))
-        total = len(selected)
-        limit = max(1, min(int(limit), 60))
-        offset = max(0, min(int(offset), max(0, (total - 1) // limit * limit)))
-        items = []
-        for index, path, relative, state, live in selected[offset:offset + limit]:
-            item = {k: v for k, v in state.items() if k != "fingerprint"}
-            try:
-                content = _annotation_text(path, settings, state)
-                item.update(caption_excerpt=content["caption_excerpt"], candidate_lengths=content["candidate_lengths"])
-            except (OSError, ValueError) as exc:
-                item["read_error"] = str(exc)
-            try:
-                image_version = path.stat().st_mtime_ns
-            except OSError:
-                image_version = 0
-            items.append({"index": index, "name": path.name, "path": str(path), "relative": relative, "image_version": str(image_version), **item, "task": live})
-        return {"total": total, "offset": offset, "limit": limit, "counts": counts, "items": items,
-                "settings": settings, "scanned_at": time.time()}
+        paths = source["paths"]
+    task_states = {}
+    if task_id:
+        with _tasks_lock:
+            task = _tasks.get(task_id)
+        if task and task["engine"] == "api" and task["source_root"] == source["root"]:
+            with task["lock"]:
+                task_states = {os.path.normcase(item["path"]): {k: item[k] for k in ("status", "event", "error") if k in item} for item in task["items"]}
+    selected = []
+    root = Path(source["root"])
+    query = str(q).casefold()[:512]
+    for index, (path, state) in enumerate(zip(paths, states)):
+        relative = path.relative_to(root).as_posix()
+        live = task_states.get(os.path.normcase(str(path)), {})
+        if query and query not in relative.casefold():
+            continue
+        if ((status == "missing" and state["caption_kind"] != "missing") or (status == "missing_json" and state["has_sidecar"] is not False)
+                or (status == "invalid_json" and not state.get("sidecar_error"))
+                or (status == "ordinary" and state["caption_kind"] != "ordinary") or (status == "failed" and live.get("status") != "failed")):
+            continue
+        selected.append((index, path, relative, state, live))
+    total = len(selected)
+    limit = max(1, min(int(limit), 60))
+    offset = max(0, min(int(offset), max(0, (total - 1) // limit * limit)))
+    items = []
+    for index, path, relative, state, live in selected[offset:offset + limit]:
+        item = {k: v for k, v in state.items() if k != "fingerprint"}
+        try:
+            content = _annotation_text(path, settings, state)
+            item.update(caption_excerpt=content["caption_excerpt"], candidate_lengths=content["candidate_lengths"])
+        except (OSError, ValueError) as exc:
+            item["read_error"] = str(exc)
+        try:
+            image_version = path.stat().st_mtime_ns
+        except OSError:
+            image_version = 0
+        items.append({"index": index, "name": path.name, "path": str(path), "relative": relative, "image_version": str(image_version), **item, "task": live})
+    return {"total": total, "offset": offset, "limit": limit, "counts": counts, "items": items,
+            "settings": settings, "scanned_at": time.time()}
 
 def annotation_detail(token: str, index: int, options: dict | None = None) -> dict:
     source = _get_source(token)

@@ -1,6 +1,7 @@
 """Validate and adapt sd-scripts inputs before generating run files."""
 from dataclasses import dataclass
 import os
+import sys
 
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
@@ -143,6 +144,19 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     ), None
 
 
+def _convrot_int8_triton_available() -> bool:
+    from backend.constants import SD_SCRIPTS_DIR
+
+    sd_scripts_path = str(SD_SCRIPTS_DIR)
+    if sd_scripts_path not in sys.path:
+        sys.path.insert(0, sd_scripts_path)
+    try:
+        from library.convrot_int8_kernels import HAS_TRITON
+        return bool(HAS_TRITON)
+    except Exception:
+        return False
+
+
 def _check_cache_conflicts(subsets: list[dict]) -> dict | None:
     # sd-scripts 会按文件主名从旧缓存推断尺寸，原图尺寸不同也可能命中同一个缓存。
     for subset in subsets:
@@ -234,11 +248,7 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
             capabilities = get_accelerator_capabilities().get("capabilities") or {}
             has_triton = triton_available(capabilities.get("triton") or {})
             if has_triton:
-                try:
-                    from library.convrot_int8_kernels import HAS_TRITON
-                    has_triton = bool(HAS_TRITON)
-                except Exception:
-                    has_triton = False
+                has_triton = await _settled_to_thread(_convrot_int8_triton_available)
 
             if not has_triton:
                 return None, _training_error(

@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from backend.training.config.checkpoint_files import has_comfy_quant, numbered_shards, tensor_names
@@ -174,10 +175,14 @@ def _checkpoint_is_quantized(paths: list[Path]) -> bool:
 def validate_captions(config: dict[str, Any]) -> list[str]:
     if not config.get("enable_multiline_caption"):
         return []
+    from backend.constants import SD_SCRIPTS_DIR
     from backend.training.datasets.sd_dataset_config import build_sd_scripts_dataset_config
     from backend.training.datasets.step_estimator import _sd_dataset_helpers
 
     _, scan_images, _ = _sd_dataset_helpers()
+    sd_scripts_path = str(SD_SCRIPTS_DIR)
+    if sd_scripts_path not in sys.path:
+        sys.path.insert(0, sd_scripts_path)
     from library.dataset import split_caption_candidates
     from library.dreambooth_dataset import read_caption
 

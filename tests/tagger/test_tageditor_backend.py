@@ -137,6 +137,85 @@ class TagEditorSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.unreadable_paths, (str(nested / "broken.png"),))
         self.assertEqual(len(self.service.create(str(self.root), recursive=False).images), 1)
 
+    def test_parallel_session_read_matches_serial_order_including_unreadable(self):
+        from backend.tageditor import sessions as session_mod
+        from backend.tageditor.core import dataset_disk_state
+
+        for idx in range(70):
+            img = self.root / f"img_{idx:03d}.png"
+            img.touch()
+            if idx in (5, 33, 68):
+                img.with_suffix(".txt").write_bytes(b"\xff\xfe")
+            elif idx % 2 == 0:
+                img.with_suffix(".txt").write_text(f"tag_{idx}, shared", encoding="utf-8")
+
+        scan = {}
+        image_paths, _ = dataset_disk_state(self.root, True, scan=scan)
+        self.assertEqual(len(image_paths), 70)
+
+        parallel_images, parallel_unreadable = session_mod._read_session_images(self.root, image_paths, scan=scan)
+        with patch.object(session_mod, "_PARALLEL_READ_THRESHOLD", 10_000):
+            serial_images, serial_unreadable = session_mod._read_session_images(self.root, image_paths, scan=scan)
+
+        self.assertEqual(list(parallel_images.keys()), list(serial_images.keys()))
+        self.assertEqual(parallel_images, serial_images)
+        self.assertEqual(parallel_unreadable, serial_unreadable)
+        self.assertEqual(len(parallel_unreadable), 3)
+
+    def test_page_caption_overrides_cache_reuse_and_invalidation(self):
+        for idx in range(70):
+            img = self.root / f"img_{idx:03d}.png"
+            img.touch()
+            img.with_suffix(".txt").write_text(f"base_{idx}, common", encoding="utf-8")
+
+        session = self.service.create(str(self.root))
+        first_path = str(self.root / "img_000.png")
+        second_path = str(self.root / "img_001.png")
+
+        # 1. Non-tag query reuses session.queries and overlays caption_overrides only on returned page.
+        with patch.object(DatasetSessionService, "_filter_images", wraps=DatasetSessionService._filter_images) as spy_filter:
+            base_p1 = self.service.page(session.id, page=1, page_size=30, sort_by="name")
+            ov1_p1 = self.service.page(session.id, page=1, page_size=30, sort_by="name",
+                                       caption_overrides={first_path: "draft_one"})
+            ov1_p2 = self.service.page(session.id, page=2, page_size=30, sort_by="name",
+                                       caption_overrides={first_path: "draft_one"})
+            ov2_p1 = self.service.page(session.id, page=1, page_size=30, sort_by="name",
+                                       caption_overrides={first_path: "draft_two"})
+            after_base = self.service.page(session.id, page=1, page_size=30, sort_by="name")
+
+            self.assertEqual(spy_filter.call_count, 1)
+            self.assertEqual(base_p1["items"][0]["tags"], "base_0, common")
+            self.assertEqual(ov1_p1["items"][0]["tags"], "draft_one")
+            self.assertEqual(len(ov1_p2["items"]), 30)
+            self.assertEqual(ov2_p1["items"][0]["tags"], "draft_two")
+            self.assertEqual(after_base["items"][0]["tags"], "base_0, common")
+
+        # 2. Tag-dependent queries hit per-session override LRU across pages and invalidate immediately on change.
+        with patch.object(DatasetSessionService, "_filter_images", wraps=DatasetSessionService._filter_images) as spy_filter:
+            ov_a = {first_path: "alpha, beta, gamma, delta, epsilon"}
+            p1 = self.service.page(session.id, page=1, page_size=30, sort_by="tagCount", sort_asc=False,
+                                   caption_overrides=ov_a)
+            p2 = self.service.page(session.id, page=2, page_size=30, sort_by="tagCount", sort_asc=False,
+                                   caption_overrides=ov_a)
+            self.assertEqual(spy_filter.call_count, 1)
+            self.assertEqual(p1["items"][0]["path"], first_path)
+            self.assertEqual(len(p2["items"]), 30)
+
+            # Updating override invalidates the cached result immediately.
+            ov_b = {second_path: "a, b, c, d, e, f"}
+            p1_updated = self.service.page(session.id, page=1, page_size=30, sort_by="tagCount", sort_asc=False,
+                                           caption_overrides=ov_b)
+            self.assertEqual(spy_filter.call_count, 2)
+            self.assertEqual(p1_updated["items"][0]["path"], second_path)
+
+            # Secondary sort by tagCount and tag filters must also respect overrides.
+            filtered = self.service.page(session.id, page=1, page_size=30, include_tags=("epsilon",),
+                                         caption_overrides=ov_a)
+            self.assertEqual([item["path"] for item in filtered["items"]], [first_path])
+            notag = self.service.page(session.id, page=1, page_size=30, quick_filter="notag",
+                                      caption_overrides={first_path: ""})
+            self.assertEqual([item["path"] for item in notag["items"]], [first_path])
+
     async def test_save_refreshes_shared_caption_and_external_changes_without_reloading(self):
         a, b, removed = (self.root / name for name in ("same.png", "same.jpg", "gone.png"))
         for image in (a, b, removed):
