@@ -97,18 +97,22 @@ def newest_previews(
     limit: int = 0,
     force_refresh: bool = False,
     run_dir: str = "",
+    *,
+    bypass_ttl: bool = False,
 ) -> list[dict]:
     """扫描最新的训练样本图（扁平结构：run_dir/sample/ → run_dir/；兼容旧 outputs/sample/）
 
     limit: 返回的最新样本数量上限；0 表示返回全部（按训练生成顺序升序，最新在末尾）。
-    force_refresh: True 时跳过 5s 缓存，立即重新扫描磁盘并覆盖缓存。
+    force_refresh: True 时跳过 5s 缓存并驱逐批次文档/解析缓存，用于手动强制刷新。
+    bypass_ttl: True 时仅绕过 5s TTL 检查新文件与新 manifest，不驱逐未变动的批次缓存。
     """
     now = time.time()
-    metadata_version = sample_manifest_version(output_dir, force_refresh=force_refresh) if output_dir else ""
+    skip_ttl = bool(force_refresh or bypass_ttl)
+    metadata_version = sample_manifest_version(output_dir, force_refresh=skip_ttl) if output_dir else ""
     cache_key = f"{run_dir}|{output_dir or ''}"
     with _previews_cache_lock:
         cached = _previews_cache.get(cache_key)
-        if not force_refresh and cached and cached[1] == metadata_version and now - cached[0] < _PREVIEWS_CACHE_TTL:
+        if not skip_ttl and cached and cached[1] == metadata_version and now - cached[0] < _PREVIEWS_CACHE_TTL:
             _previews_cache.move_to_end(cache_key)
             return cached[2][-limit:] if limit else cached[2]
 
@@ -163,11 +167,15 @@ def newest_previews(
     for item in result:
         prior = previous.get(item["path"])
         if prior and prior["version"] == item["version"]:
-            if prior["sample"].get("metadata_source") != "recorded":
-                # Retry negative lookups on manifest changes or manual refresh.
-                continue
-            if prior["sample"].get("step_source") != "log":
-                recorded[item["path"]] = dict(prior["sample"])
+            prior_sample = prior["sample"]
+            if prior_sample.get("metadata_source") != "recorded":
+                if not skip_ttl:
+                    # Retry negative lookups on manifest changes, bypass_ttl, or manual refresh.
+                    continue
+            elif prior_sample.get("step_source") != "log" and (
+                not skip_ttl or prior_sample.get("batch_status") not in {"running", "unknown"}
+            ):
+                recorded[item["path"]] = dict(prior_sample)
                 continue
         unresolved[item["path"]] = item["version"]
     if unresolved:

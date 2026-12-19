@@ -97,6 +97,79 @@ class SystemCloudRoutesTests(unittest.TestCase):
         self.assertEqual(st["step"], 750)
         self.assertIsNone(st["epoch"])
 
+    def test_get_files_model_and_saved_model_exact_extensions_and_skip_noise_dirs(self):
+        # Populate SD_MODELS_DIR with valid models (including uppercase extension) and false-positive names.
+        for rel in (
+            "base.safetensors",
+            "UPPER.SAFETENSORS",
+            "legacy.ckpt",
+            "weights.pt",
+            "lora_legacy.pth",
+            "nested/sub/deep_model.pt",
+            "prompts.txt",
+            "optimizer.bin",
+            "caption.txt",
+            "concept_0001.png",
+            "backup.safetensors.bak",
+            "backup.pth.bak",
+        ):
+            target = self.models / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"data")
+
+        # Populate OUTPUT_DIR with models, noise files, skipped dirs (sample/log/logs/*-state), and deep custom subdir.
+        for rel in (
+            "run1/lora.safetensors",
+            "run1/lora_v2.pth",
+            "run1/UPPER.SAFETENSORS",
+            "run1/prompts.txt",
+            "run1/optimizer.bin",
+            "run1/caption.txt",
+            "run1/concept_0001.png",
+            "run1/sample/preview_fake.safetensors",
+            "run1/log/events_fake.pt",
+            "run1/logs/legacy_fake.ckpt",
+            "custom/a/b/c/d/deep_lora.safetensors",
+        ):
+            target = self.output / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"data")
+        state_dir = self.output / "run1" / "run1-000001-state"
+        _create_valid_state_dir(state_dir, step=100)
+        (state_dir / "model.safetensors").write_bytes(b"state-weights")
+        (state_dir / "scaler.pt").write_bytes(b"state-scaler")
+
+        with self._patch_roots():
+            r_models = self.client.get("/api/get_files", params={"pick_type": "model-file"})
+            r_saved = self.client.get("/api/get_files", params={"pick_type": "model-saved-file"})
+
+        self.assertEqual(r_models.status_code, 200)
+        model_names = {item["name"] for item in r_models.json()["data"]["files"]}
+        self.assertEqual(
+            model_names,
+            {"base.safetensors", "UPPER.SAFETENSORS", "legacy.ckpt", "weights.pt", "lora_legacy.pth", "deep_model.pt"},
+        )
+
+        self.assertEqual(r_saved.status_code, 200)
+        saved_names = {item["name"] for item in r_saved.json()["data"]["files"]}
+        self.assertEqual(
+            saved_names,
+            {"lora.safetensors", "lora_v2.pth", "UPPER.SAFETENSORS", "deep_lora.safetensors"},
+        )
+
+        captured_types = []
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(system_routes, "tk_is_available", return_value=True))
+            stack.enter_context(patch.object(
+                system_routes,
+                "open_file_selector",
+                side_effect=lambda _d, _t, ft: (captured_types.append(ft), "")[1],
+            ))
+            r_pick = self.client.get("/api/pick_file", params={"picker_type": "model-file"})
+        self.assertEqual(r_pick.status_code, 200)
+        self.assertEqual(len(captured_types), 1)
+        self.assertIn("*.pth", captured_types[0][0][1])
+
     def test_mkdir_defaults_to_train_dir_and_enforces_security(self):
         with self._patch_roots():
             # Default parent -> TRAIN_DIR

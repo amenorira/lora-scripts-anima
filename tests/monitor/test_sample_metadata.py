@@ -181,3 +181,160 @@ class SampleMetadataTests(unittest.TestCase):
         data["batch"].update(id="huge-process-count", order=1000)
         path.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(self.read()[self.relative]["batch_status"], "running")
+
+    def test_batch_cache_and_early_exit_preserve_batch_saved_conflicts_and_bypass_ttl(self):
+        img_a1 = self.image
+        img_a2 = self.root / "sample" / "demo_000200_01_20261114090001_43.png"
+        img_b1 = self.root / "sample" / "demo_000400_00_20261114090500_44.png"
+        Image.new("RGB", (64, 80)).save(img_a2)
+        Image.new("RGB", (64, 80)).save(img_b1)
+        rel_a1 = img_a1.relative_to(self.root).as_posix()
+        rel_a2 = img_a2.relative_to(self.root).as_posix()
+        rel_b1 = img_b1.relative_to(self.root).as_posix()
+
+        batch_a = {"id": "batch-a", "order": 200, "step": 200, "epoch": None, "expected": 2, "status": "complete"}
+        batch_b = {"id": "batch-b", "order": 400, "step": 400, "epoch": None, "expected": 1, "status": "complete"}
+        # Batch A has 2 items across 2 ranks, with a rank conflict on img_a2 only.
+        write_sample_batch(
+            self.root,
+            batch_a,
+            {
+                rel_a1: {"params": self.params, "prompt_index": 0},
+                rel_a2: {"params": self.params, "prompt_index": 1},
+            },
+            process_index=0,
+            num_processes=2,
+        )
+        write_sample_batch(
+            self.root,
+            batch_a,
+            {
+                rel_a2: {"params": {**self.params, "cfg_scale": 9.0}, "prompt_index": 1},
+            },
+            process_index=1,
+            num_processes=2,
+        )
+        batch_b_path = write_sample_batch(
+            self.root,
+            batch_b,
+            {rel_b1: {"params": self.params, "prompt_index": 0}},
+            process_index=0,
+            num_processes=1,
+        )
+
+        # 1. Batch-level early exit: requesting only Batch B skips Batch A completely (0 _safe_path for Batch A).
+        safe_calls: list[str] = []
+        orig_safe_path = sample_metadata._safe_path
+
+        def spy_safe_path(root, relative):
+            safe_calls.append(relative)
+            return orig_safe_path(root, relative)
+
+        with patch.object(sample_metadata, "_safe_path", side_effect=spy_safe_path):
+            only_b = read_sample_records(self.root, {rel_b1: file_version(img_b1)})
+        self.assertEqual(set(only_b), {rel_b1})
+        self.assertEqual(safe_calls, [rel_b1])
+
+        # 2. Requesting only rel_a1 still evaluates rel_a2 so batch_saved=2 and conflict -> status="failed" stay exact.
+        res_a = read_sample_records(self.root, {rel_a1: file_version(img_a1)})
+        self.assertEqual(set(res_a), {rel_a1})
+        self.assertEqual(res_a[rel_a1]["batch_saved"], 2)
+        self.assertEqual(res_a[rel_a1]["batch_status"], "failed")
+
+        # 3. Repeated query hits _batch_resolved_cache with 0 _safe_path / _normalize calls, and mutations never leak.
+        res_a[rel_a1]["batch_status"] = "mutated"
+        res_a[rel_a1]["params"]["prompt"] = "mutated"
+        with patch.object(sample_metadata, "_safe_path", side_effect=AssertionError("should hit batch cache")), \
+             patch.object(sample_metadata, "_normalize", side_effect=AssertionError("should hit batch cache")):
+            res_a_cached = read_sample_records(self.root, {rel_a1: file_version(img_a1)})
+        self.assertEqual(res_a_cached[rel_a1]["batch_saved"], 2)
+        self.assertEqual(res_a_cached[rel_a1]["batch_status"], "failed")
+        self.assertEqual(res_a_cached[rel_a1]["params"]["prompt"], "portrait")
+
+        # 4. bypass_ttl=True picks up new files without evicting unchanged _batch_doc_cache entries.
+        newest_previews(str(self.root), force_refresh=True)
+        img_c1 = self.root / "sample" / "demo_000600_00_20261114091000_45.png"
+        Image.new("RGB", (64, 80)).save(img_c1)
+        rel_c1 = img_c1.relative_to(self.root).as_posix()
+        batch_c = {"id": "batch-c", "order": 600, "step": 600, "epoch": None, "expected": 1, "status": "complete"}
+        batch_c_path = write_sample_batch(
+            self.root,
+            batch_c,
+            {rel_c1: {"params": self.params, "prompt_index": 0}},
+        )
+
+        read_files: list[Path] = []
+        orig_read_text = Path.read_text
+
+        def spy_read_text(path_self, *args, **kwargs):
+            read_files.append(path_self)
+            return orig_read_text(path_self, *args, **kwargs)
+
+        with patch.object(Path, "read_text", spy_read_text):
+            auto_previews = newest_previews(str(self.root), bypass_ttl=True)
+        self.assertEqual({p["path"] for p in auto_previews}, {rel_a1, rel_a2, rel_b1, rel_c1})
+        self.assertIn(batch_c_path, read_files)
+        self.assertNotIn(batch_b_path, read_files)
+
+        # Manual force_refresh=True still re-reads unchanged manifests from disk.
+        read_files.clear()
+        with patch.object(Path, "read_text", spy_read_text):
+            newest_previews(str(self.root), force_refresh=True)
+        self.assertIn(batch_b_path, read_files)
+
+    def test_bypass_ttl_recovers_from_transient_permission_error_single_and_multi_rank(self):
+        # Completed older batch stays cached while transient PermissionError retries recover.
+        img_done = self.root / "sample" / "demo_000100_00_20261114090000_11.png"
+        Image.new("RGB", (64, 80)).save(img_done)
+        rel_done = img_done.relative_to(self.root).as_posix()
+        done_path = write_sample_batch(
+            self.root,
+            {"id": "batch-done", "order": 100, "step": 100, "epoch": None, "expected": 1, "status": "complete"},
+            {rel_done: {"params": self.params, "prompt_index": 0}},
+        )
+        newest_previews(str(self.root), force_refresh=True)
+
+        # Dual-rank batch where rank 1 fails transiently with PermissionError on first read.
+        img_r0 = self.root / "sample" / "demo_000200_00_20261114090500_22.png"
+        img_r1 = self.root / "sample" / "demo_000200_01_20261114090500_23.png"
+        Image.new("RGB", (64, 80)).save(img_r0)
+        Image.new("RGB", (64, 80)).save(img_r1)
+        rel_r0 = img_r0.relative_to(self.root).as_posix()
+        rel_r1 = img_r1.relative_to(self.root).as_posix()
+        batch_multi = {"id": "batch-multi", "order": 200, "step": 200, "epoch": None, "expected": 2, "status": "complete"}
+        write_sample_batch(
+            self.root, batch_multi, {rel_r0: {"params": self.params, "prompt_index": 0}},
+            process_index=0, num_processes=2,
+        )
+        r1_path = write_sample_batch(
+            self.root, batch_multi, {rel_r1: {"params": self.params, "prompt_index": 1}},
+            process_index=1, num_processes=2,
+        )
+
+        orig_read_text = Path.read_text
+        fail_once = {"armed": True}
+        read_files: list[Path] = []
+
+        def flaky_read_text(path_self, *args, **kwargs):
+            read_files.append(path_self)
+            if fail_once["armed"] and path_self == r1_path:
+                fail_once["armed"] = False
+                raise PermissionError("locked by writer")
+            return orig_read_text(path_self, *args, **kwargs)
+
+        with patch.object(Path, "read_text", flaky_read_text):
+            first = {p["path"]: p["sample"] for p in newest_previews(str(self.root), bypass_ttl=True)}
+        self.assertEqual(first[rel_r0]["batch_status"], "running")
+        self.assertEqual(first[rel_r0]["batch_saved"], 1)
+        self.assertEqual(first[rel_r1]["metadata_source"], "filename")
+
+        # Next bypass_ttl=True retries both the failed rank and its running peer, without re-reading done_path.
+        read_files.clear()
+        with patch.object(Path, "read_text", flaky_read_text):
+            recovered = {p["path"]: p["sample"] for p in newest_previews(str(self.root), bypass_ttl=True)}
+        self.assertEqual(recovered[rel_r0]["batch_status"], "complete")
+        self.assertEqual(recovered[rel_r0]["batch_saved"], 2)
+        self.assertEqual(recovered[rel_r1]["metadata_source"], "recorded")
+        self.assertEqual(recovered[rel_r1]["batch_status"], "complete")
+        self.assertEqual(recovered[rel_r1]["batch_saved"], 2)
+        self.assertNotIn(done_path, read_files)

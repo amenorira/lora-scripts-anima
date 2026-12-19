@@ -326,3 +326,55 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(payload["status"], "error")
         self.assertEqual(payload["error_code"], "monitorDownloadFailed")
         self.assertIn(blocked.name, payload["message"])
+
+    def test_history_lru_sizes_and_result_json_cache_semantics(self):
+        self.assertEqual(run_registry._read_config_revision.cache_info().maxsize, 512)
+        self.assertEqual(run_registry._read_meta_revision.cache_info().maxsize, 512)
+        self.assertEqual(history._read_result_revision.cache_info().maxsize, 512)
+
+        run = self.make_run("cached_result")
+        result_file = run / "result.json"
+        payload = {"status": "completed", "duration_str": "0:05:00", "nested": {"tags": ["a"]}}
+        result_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        history._read_result_revision.cache_clear()
+        orig_read_text = Path.read_text
+        reads = 0
+
+        def counting_read(path_self, *args, **kwargs):
+            nonlocal reads
+            if path_self == result_file:
+                reads += 1
+            return orig_read_text(path_self, *args, **kwargs)
+
+        with patch.object(Path, "read_text", counting_read):
+            first = history.read_result_json(result_file)
+            second = history.read_result_json(result_file)
+            self.assertEqual(reads, 1)
+            self.assertEqual(first, payload)
+            self.assertEqual(second, payload)
+
+            # Mutating returned dict (top-level & nested) or routes._read_train_result adding ended_at must not pollute cache.
+            first["status"] = "mutated"
+            first["nested"]["tags"].append("polluted")
+            with_fallback = routes._read_train_result(run, allow_mtime_fallback=True)
+            self.assertIn("ended_at", with_fallback)
+            without_fallback = routes._read_train_result(run, allow_mtime_fallback=False)
+            self.assertNotIn("ended_at", without_fallback)
+            clean = history.read_result_json(result_file)
+            self.assertEqual(clean, payload)
+            self.assertEqual(reads, 1)
+
+            # Content change immediately invalidates cache.
+            updated = {"status": "failed", "duration_str": "0:06:30", "nested": {"tags": ["b"]}}
+            result_file.write_text(json.dumps(updated), encoding="utf-8")
+            after_edit = history.read_result_json(result_file)
+            self.assertEqual(after_edit, updated)
+            self.assertEqual(reads, 2)
+
+            # mtime-only change immediately invalidates cache.
+            st = result_file.stat()
+            os.utime(result_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            after_mtime = history.read_result_json(result_file)
+            self.assertEqual(after_mtime, updated)
+            self.assertEqual(reads, 3)

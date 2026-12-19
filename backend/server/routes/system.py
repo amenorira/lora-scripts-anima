@@ -134,7 +134,7 @@ async def pick_file(
         coro = asyncio.get_event_loop().run_in_executor(_tk_executor, open_directory_selector, "", title)
     else:
         pattern = {
-            "model-file": "*.safetensors;*.ckpt;*.pt",
+            "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
             "text-file": "*.txt;*.md",
             "image-file": ";".join("*" + ext for ext in SOURCE_IMAGE_EXTENSIONS),
         }.get(picker_type)
@@ -158,6 +158,7 @@ async def pick_file(
 
 
 _TEXT_FILE_EXTS = {".txt", ".md", ".json", ".toml", ".yaml", ".yml"}
+_MODEL_FILE_EXTS = {".safetensors", ".ckpt", ".pt", ".pth"}
 _STATE_SCAN_SKIP_DIRS = {"sample", "log", "logs"}
 
 
@@ -498,10 +499,10 @@ def _list_output_dirs(output_root: Path) -> list[dict]:
 @router.get("/get_files")
 async def get_files(pick_type) -> APIResponse:
     pick_preset = {
-        "model-file": {"type": "file", "path": SD_MODELS_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
-        "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
-        "train-dir": {"type": "folder", "path": TRAIN_DIR, "filter": None},
-        "reg-dir": {"type": "folder", "path": REGULARIZATION_OUTPUT_ROOT, "filter": None},
+        "model-file": {"type": "file", "path": SD_MODELS_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": False},
+        "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": True},
+        "train-dir": {"type": "folder", "path": TRAIN_DIR, "exts": None, "skip_output_noise": False},
+        "reg-dir": {"type": "folder", "path": REGULARIZATION_OUTPUT_ROOT, "exts": None, "skip_output_noise": False},
     }
     # 目录选择器里无意义的杂项目录
     hidden_dir_names = {".ipynb_checkpoints", ".DS_Store"}
@@ -509,14 +510,17 @@ async def get_files(pick_type) -> APIResponse:
     def list_path_or_files(preset_info):
         path = Path(preset_info["path"])
         file_type = preset_info["type"]
-        regex_filter = preset_info["filter"]
+        exts = preset_info["exts"]
+        skip_output_noise = bool(preset_info.get("skip_output_noise"))
         result_list = []
 
         if not path.exists():
             return result_list
 
         if file_type == "file":
-            pattern = re.compile(regex_filter) if regex_filter else None
+            is_training_state_dir = None
+            if skip_output_noise:
+                from backend.monitor.artifacts import _is_training_state_dir as is_training_state_dir
             pending: list[Path] = [path]
             while pending:
                 current = pending.pop()
@@ -526,10 +530,19 @@ async def get_files(pick_type) -> APIResponse:
                         for entry in entries:
                             try:
                                 if entry.is_dir(follow_symlinks=False):
-                                    if not entry.name.startswith((".", "__")):
+                                    if entry.name.startswith((".", "__")):
+                                        continue
+                                    if skip_output_noise:
+                                        if entry.name.lower() in _STATE_SCAN_SKIP_DIRS:
+                                            continue
+                                        sub_path = Path(entry.path)
+                                        if is_training_state_dir is not None and is_training_state_dir(sub_path):
+                                            continue
+                                        subdirs.append(sub_path)
+                                    else:
                                         subdirs.append(Path(entry.path))
                                     continue
-                                if pattern is not None and not pattern.search(entry.name):
+                                if exts is not None and os.path.splitext(entry.name)[1].lower() not in exts:
                                     continue
                                 if not entry.is_file():
                                     continue

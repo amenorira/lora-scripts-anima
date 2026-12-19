@@ -282,3 +282,115 @@ class SampleSourceLossTests(CrossDriveSandbox):
                                     if item["sample"]["loss_run_dir"] == f"output/{selected}"))
                 refreshed = asyncio.run(routes.monitor_previews(run_dir=f"output/{selected}", task_id="", refresh=1, limit=0))
                 self.assertEqual(refreshed["data"], items)
+
+
+class CheckpointLossLightweightPathTests(CrossDriveSandbox):
+    def _make_run_with_events(self, name: str, events: list[tuple[int, dict[str, float]]], *, log_text: str = "") -> tuple[Path, Path]:
+        run = self.output / name
+        art = self.external / name
+        art.mkdir(parents=True, exist_ok=True)
+        self._write_config(run / "config.toml", art, name)
+        run_registry.write_run_record(run, artifact_dir=art, task_id=f"{name}-task")
+        if log_text:
+            (run / "train_test.log").write_text(log_text, encoding="utf-8")
+        writer = EventFileWriter(str(run / "log"))
+        try:
+            for step, tag_values in events:
+                writer.add_event(Event(step=step, summary=Summary(value=[
+                    Summary.Value(tag=tag, simple_value=val) for tag, val in tag_values.items()
+                ])))
+            writer.flush()
+        finally:
+            writer.close()
+        self.addCleanup(lambda: training._tb_cache.pop(str(run / "log"), None))
+        self.addCleanup(lambda: training._tb_event_path_cache.pop(str(run / "log"), None))
+        return run, art
+
+    def test_lightweight_checkpoint_loss_matches_legacy_series_across_edge_cases(self):
+        import copy
+        from unittest.mock import patch
+        from backend.monitor.artifacts import list_output_files
+        from backend.monitor.checkpoints import enrich_model_files_with_loss, enrich_model_files_with_loss_events
+
+        log_text = (
+            "steps: 100%|██| 50/50 avr_loss=0.456\n"
+            "saving checkpoint: /tmp/demo-000009.safetensors\n"
+        )
+        run, art = self._make_run_with_events(
+            "mixed_tags",
+            [
+                (1, {"loss/epoch_average": math.nan, "loss/average": math.nan, "loss/current": 0.9, "lr/unet": 1e-4}),
+                (2, {"loss/epoch_average": 0.52, "loss/average": 0.50, "loss/current": 0.48, "lr/unet": 1e-4}),
+                (2, {"loss/epoch_average": 0.99}),
+                (10, {"loss/average": 0.40, "loss/current": 0.39, "lr/unet": 1e-4}),
+                (20, {"loss/average": math.nan, "loss/current": 0.31}),
+                (25, {"loss/average": 0.30, "loss/current": 0.28}),
+                (30, {"loss/average": math.inf, "loss/current": 0.22}),
+            ],
+            log_text=log_text,
+        )
+        for fname in (
+            "demo-000002.safetensors",
+            "demo-000009.safetensors",
+            "demo-step00000001.safetensors",
+            "demo-step00000010.safetensors",
+            "demo-step00000020.safetensors",
+            "demo-step00000028.safetensors",
+            "demo.safetensors",
+        ):
+            (art / fname).write_bytes(b"weights")
+
+        base_files = list_output_files(str(art), run)
+        legacy_files = copy.deepcopy(base_files)
+        light_files = copy.deepcopy(base_files)
+
+        tb_series = training.read_tensorboard_loss(downsample_to=0, run_dir=str(run))
+        enrich_model_files_with_loss(legacy_files, tb_series, str(run))
+
+        tb_events = training.read_tensorboard_checkpoint_events(str(run))
+        self.assertNotIn("lr/unet", tb_events)
+        enrich_model_files_with_loss_events(light_files, tb_events, str(run))
+        self.assertEqual(light_files, legacy_files)
+
+        # Case 2: loss/average is all non-finite -> must fall back to loss/current for step checkpoints.
+        run_cur, art_cur = self._make_run_with_events(
+            "fallback_current",
+            [
+                (5, {"loss/average": math.nan, "loss/current": 0.61}),
+                (10, {"loss/average": math.inf, "loss/current": 0.55}),
+                (15, {"loss/current": math.nan}),
+            ],
+        )
+        for fname in ("cur-step00000010.safetensors", "cur-step00000015.safetensors", "cur.safetensors"):
+            (art_cur / fname).write_bytes(b"weights")
+
+        cur_base = list_output_files(str(art_cur), run_cur)
+        cur_legacy = copy.deepcopy(cur_base)
+        cur_light = copy.deepcopy(cur_base)
+        enrich_model_files_with_loss(cur_legacy, training.read_tensorboard_loss(downsample_to=0, run_dir=str(run_cur)), str(run_cur))
+        enrich_model_files_with_loss_events(cur_light, training.read_tensorboard_checkpoint_events(str(run_cur)), str(run_cur))
+        self.assertEqual(cur_light, cur_legacy)
+        by_name = {item["name"]: item for item in cur_light}
+        self.assertEqual(by_name["cur-step00000010.safetensors"]["loss_source"], "loss/current")
+        self.assertEqual(by_name["cur-step00000015.safetensors"]["loss_step"], 10)
+        self.assertTrue(by_name["cur-step00000015.safetensors"]["loss_approximate"])
+        self.assertIsNone(by_name["cur.safetensors"]["ckpt_loss"])
+        self.assertEqual(by_name["cur.safetensors"]["loss_source"], "loss/average")
+
+        # Case 3: monitor_outputs skips TensorBoard completely when there are no model files.
+        run_nomodel = self.output / "no_models"
+        art_nomodel = self.external / "no_models"
+        art_nomodel.mkdir(parents=True, exist_ok=True)
+        self._write_config(run_nomodel / "config.toml", art_nomodel, "no_models")
+        run_registry.write_run_record(run_nomodel, artifact_dir=art_nomodel, task_id="no-models-task")
+        (art_nomodel / "notes.txt").write_text("only text", encoding="utf-8")
+
+        with patch.object(routes, "read_tensorboard_checkpoint_events", side_effect=AssertionError("TB must not be read")):
+            resp = asyncio.run(routes.monitor_outputs("output/no_models", ""))
+        self.assertEqual(resp["status"], "success")
+        self.assertEqual(len(resp["data"]), 1)
+
+        # Case 4: monitor_outputs with models produces identical results to legacy path.
+        resp_models = asyncio.run(routes.monitor_outputs("output/mixed_tags", ""))
+        self.assertEqual(resp_models["status"], "success")
+        self.assertEqual(resp_models["data"], legacy_files)

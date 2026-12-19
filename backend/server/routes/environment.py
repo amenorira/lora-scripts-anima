@@ -275,7 +275,7 @@ async def xformers_status() -> dict:
 
 @router.post("/xformers/install")
 async def xformers_install() -> dict:
-    status = _xformers_status_sync()
+    status = await asyncio.to_thread(_xformers_status_sync)
     if not status.get("can_install"):
         reason = status.get("reason") or "unsupported_backend"
         if reason == "rocm_unsupported":
@@ -307,7 +307,8 @@ async def xformers_install() -> dict:
         "on",
         f"xformers=={XFORMERS}",
     ]
-    cuda = torch_cuda_version(package_version("torch"))
+    torch_ver = await asyncio.to_thread(package_version, "torch")
+    cuda = torch_cuda_version(torch_ver)
     if cuda:
         command.extend(["--index-url", f"https://download.pytorch.org/whl/cu{cuda.replace('.', '')}"])
     return await _xformers_jobs.start(_pip_install, cmd=command, message="Installation started / 安装已启动")
@@ -413,7 +414,7 @@ async def triton_status() -> dict:
 
 @router.post("/triton/install")
 async def triton_install() -> dict:
-    status = _triton_status_sync()
+    status = await asyncio.to_thread(_triton_status_sync)
     if not status.get("can_install"):
         reason = status.get("reason") or "unsupported_backend"
         if reason == "bundled_with_rocm":
@@ -438,7 +439,7 @@ async def triton_install() -> dict:
             "message": message,
         }
 
-    triton_version = _matching_triton_spec()
+    triton_version = await asyncio.to_thread(_matching_triton_spec)
 
     package = "triton-windows" if sys.platform == "win32" else "triton"
     if triton_version:

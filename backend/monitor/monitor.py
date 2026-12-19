@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -35,6 +36,30 @@ from backend.monitor.run_registry import find_run_record_by_task_id, read_run_co
 from backend.tasks import tm
 
 logger = logging.getLogger(__name__)
+
+def _preview_signature_item(preview: dict) -> tuple:
+    sample = preview.get("sample") or {}
+    params = sample.get("params") or {}
+    epoch_loss = sample.get("epoch_loss")
+    epoch_loss_key = json.dumps(epoch_loss, sort_keys=True) if epoch_loss is not None else None
+    return (
+        preview.get("path"),
+        preview.get("version"),
+        sample.get("metadata_version"),
+        sample.get("metadata_source"),
+        sample.get("batch_status"),
+        sample.get("batch_version"),
+        sample.get("batch_saved"),
+        sample.get("sample_origin"),
+        sample.get("prompt_id"),
+        sample.get("prompt_label"),
+        params.get("prompt"),
+        sample.get("step"),
+        sample.get("epoch"),
+        sample.get("loss_run_dir"),
+        epoch_loss_key,
+    )
+
 
 _PROGRESS_FIELDS = (
     "step", "total_steps", "percent", "loss", "lr", "metrics_step", "epoch",
@@ -158,11 +183,16 @@ def _build_console_progress():
 class TaskMonitor:
     """任务监控器"""
 
+    _INTERVAL_REFRESH_TTL = 30.0
+
     def __init__(self):
         self._running = False
         self._tasks: list[asyncio.Task] = []
         self._sample_interval = resolve_monitor_interval()  # 真实采样间隔（秒）
         self._active_run_dir: Path | None = None
+        self._resolved_interval: float | None = None
+        self._resolved_interval_key: tuple[Path | None, float, str] | None = None
+        self._resolved_interval_at: float = 0.0
         self._last_status: dict[str, str] = {}  # task_id -> last_status
         self._last_progress: dict[str, dict[str, Any]] = {}  # task_id -> 最近一次有效字段
         self._live_logs: dict[str, LiveRunLog] = {}
@@ -335,12 +365,30 @@ class TaskMonitor:
             current[key] = value
         return dict(current)
     
+    async def _effective_sample_interval(self) -> float:
+        run_dir = self._active_run_dir
+        default = self._sample_interval
+        env_raw = os.environ.get("ANIMA_MONITOR_INTERVAL", "").strip()
+        key = (run_dir, default, env_raw)
+        now = time.monotonic()
+        if (
+            self._resolved_interval is not None
+            and self._resolved_interval_key == key
+            and now - self._resolved_interval_at < self._INTERVAL_REFRESH_TTL
+        ):
+            return self._resolved_interval
+        interval = await asyncio.to_thread(resolve_monitor_interval, run_dir, default=default)
+        self._resolved_interval = interval
+        self._resolved_interval_key = key
+        self._resolved_interval_at = time.monotonic()
+        return interval
+
     async def _monitor_loop(self, sample) -> None:
         """Sample each independent domain without accumulating overlapping work."""
         while self._running:
             try:
                 await sample()
-                interval = resolve_monitor_interval(self._active_run_dir, default=self._sample_interval)
+                interval = await self._effective_sample_interval()
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
                 break
@@ -557,7 +605,9 @@ class TaskMonitor:
                 root = str(record["artifact_path"])
                 previews_changed = "samples_generated" in events
                 if previews_changed:
-                    await asyncio.to_thread(newest_previews, root, 0, True, record.get("run_dir", ""))
+                    await asyncio.to_thread(
+                        newest_previews, root, 0, False, record.get("run_dir", ""), bypass_ttl=True,
+                    )
                 summary = await asyncio.to_thread(read_output_summary, root)
                 await realtime_hub.publish("artifacts", "task.artifacts", {
                     "task_id": task_id, "kind": "training", "output_count": summary["count"],
@@ -573,8 +623,14 @@ class TaskMonitor:
         previous = self._pending_artifact_signature.get(task_id)
         # An older preview can be added or removed inside the cache TTL.
         refresh = previous is not None and outputs["image_count"] != previous[2]
-        previews = await asyncio.to_thread(newest_previews, root, 0, refresh, record.get("run_dir", ""))
-        signature = (outputs["count"], outputs["models"], outputs["image_count"], previews)
+        previews = await asyncio.to_thread(
+            newest_previews, root, 0, False, record.get("run_dir", ""), bypass_ttl=refresh,
+        )
+        preview_sig = tuple(
+            _preview_signature_item(p)
+            for p in previews
+        )
+        signature = (outputs["count"], outputs["models"], outputs["image_count"], preview_sig)
         self._pending_artifact_signature[task_id] = signature
         last = self._last_artifact_signature.get(task_id)
         if previous != signature or signature == last:
@@ -584,7 +640,7 @@ class TaskMonitor:
             "task_id": task_id,
             "kind": "training",
             "output_count": outputs["count"],
-            "previews_changed": last is None or last[3] != previews,
+            "previews_changed": last is None or last[3] != preview_sig,
         })
 
     def _read_log_delta(self, task_id: str, output_dir_path: Path | None = None) -> dict | None:

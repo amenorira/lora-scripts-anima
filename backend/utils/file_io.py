@@ -121,12 +121,19 @@ def is_fuse_or_network_fs(path: str | Path) -> bool:
     if not mounts:
         return False
     target = Path(path)
-    cache_key = str(target.parent if not target.is_dir() else target)
+    target_key = str(target)
     now = time.monotonic()
     with _mount_cache_lock:
-        cached = _fs_detect_cache.get(cache_key)
+        cached = _fs_detect_cache.get(target_key)
         if cached is not None and now - cached[0] < _MOUNT_TABLE_TTL:
             return cached[1]
+    is_dir = target.is_dir()
+    cache_key = target_key if is_dir else str(target.parent)
+    if cache_key != target_key:
+        with _mount_cache_lock:
+            cached = _fs_detect_cache.get(cache_key)
+            if cached is not None and now - cached[0] < _MOUNT_TABLE_TTL:
+                return cached[1]
     resolved_str = _resolve_existing_ancestor(target)
     result = False
     for mount_point, fstype in mounts:

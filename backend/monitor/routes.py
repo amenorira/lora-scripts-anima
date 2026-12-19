@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,20 +21,21 @@ from backend.monitor.run_control import ControlRequest, saved_training_state
 from backend.utils.reveal import can_reveal_output as _can_reveal_output, reveal_in_explorer
 
 from backend.monitor.training import (
+    read_tensorboard_checkpoint_events,
     read_tensorboard_loss,
     extract_train_params,
 )
 from backend.monitor.artifacts import (
     newest_previews, list_output_files, read_output_summary,
 )
-from backend.monitor.checkpoints import enrich_model_files_with_loss
+from backend.monitor.checkpoints import enrich_model_files_with_loss_events
 from backend.monitor.dataset_diagnostics import (
     analyze_dataset_diagnostics,
     has_dataset_diagnostics,
     read_dataset_diagnostic_image,
 )
 from backend.training.checkpoint_state import is_distributed_state_member
-from backend.monitor.history import scan_history, summarize_run_config
+from backend.monitor.history import read_result_json, scan_history, summarize_run_config
 from backend.monitor.log_files import empty_log_slice, find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
 from backend.monitor.monitor import task_monitor
@@ -71,10 +71,12 @@ _LOG_DETAIL_TAIL_LINES = 5000
 def _read_train_result(run_dir_path: Path, *, allow_mtime_fallback: bool = True) -> dict | None:
     """读取 run 目录的 result.json；缺失或损坏时返回 None。"""
     result_file = run_dir_path / "result.json"
-    if not result_file.exists():
+    try:
+        stat = result_file.stat()
+    except OSError:
         return None
     try:
-        result = json.loads(result_file.read_text(encoding="utf-8"))
+        result = read_result_json(result_file, stat=stat)
         if not isinstance(result, dict):
             return None
         if (
@@ -83,7 +85,7 @@ def _read_train_result(run_dir_path: Path, *, allow_mtime_fallback: bool = True)
             and normalize_run_status(result.get("status")) != "unknown"
         ):
             result["ended_at"] = datetime.fromtimestamp(
-                result_file.stat().st_mtime, timezone.utc
+                stat.st_mtime, timezone.utc
             ).isoformat(timespec="seconds")
         return result
     except Exception:
@@ -544,12 +546,14 @@ async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), re
         }
     artifact_dir = Path(record["artifact_path"])
     internal_dir = Path(record["run_path"])
-    # 并发读取文件列表 + TensorBoard loss series，再合并给模型文件注入 ckpt_loss
-    files, tb_series = await asyncio.gather(
-        asyncio.to_thread(list_output_files, str(artifact_dir), internal_dir),
-        asyncio.to_thread(read_tensorboard_loss, downsample_to=0, run_dir=str(internal_dir)),
-    )
-    await asyncio.to_thread(enrich_model_files_with_loss, files, tb_series, str(internal_dir))
+    # 先扫描输出文件；无模型条目时完全跳过 TensorBoard 读取，有模型条目时仅取原始 loss events 匹配
+    files = await asyncio.to_thread(list_output_files, str(artifact_dir), internal_dir)
+    if any(f.get("category") == "model" for f in files):
+        def _enrich_outputs() -> None:
+            tb_events = read_tensorboard_checkpoint_events(str(internal_dir))
+            enrich_model_files_with_loss_events(files, tb_events, str(internal_dir))
+
+        await asyncio.to_thread(_enrich_outputs)
     return {
         "status": "success",
         "data": files,

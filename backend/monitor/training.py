@@ -82,6 +82,7 @@ _LOSS_TAGS = (
     "loss/timestep/epoch/low", "loss/timestep/epoch/mid", "loss/timestep/epoch/high",
 )
 _STEP_LOSS_TAGS = {"loss/average", "loss/current"}
+_CHECKPOINT_LOSS_TAGS = ("loss/epoch_average", "loss/average", "loss/current")
 
 
 def _is_epoch_loss_tag(tag: str) -> bool:
@@ -386,6 +387,57 @@ def read_tensorboard_loss(
             return series_list
 
     return []
+
+
+def _has_finite_scalar(events: list) -> bool:
+    for idx in range(len(events) - 1, -1, -1):
+        if math.isfinite(events[idx].value):
+            return True
+    return False
+
+
+def read_tensorboard_checkpoint_events(run_dir: str | None = None) -> dict[str, list]:
+    """仅读取检查点 loss 匹配所需的 3 个 tag 原始 ScalarEvent。
+
+    直接复用已缓存的 EventAccumulator，不扫描 LR tag、不构造 dict 列表、
+    也不做 50000 点截断；仅当 loss/average 无有效有限值时才读取 loss/current。
+    """
+    if not run_dir:
+        return {}
+    log_dirs = _resolve_tb_log_dirs(run_dir)
+    if not log_dirs:
+        return {}
+
+    log_dir = log_dirs[0]
+    holder = _get_tb_entry_lock("full", str(log_dir))
+    with holder.lock:
+        ea = _get_cached_accumulator(log_dir, epoch_only=False)
+        if ea is None:
+            return {}
+        try:
+            available = set(ea.Tags().get("scalars", []))
+        except Exception:
+            return {}
+
+        result: dict[str, list] = {}
+        primary_tags, fallback_tag = _CHECKPOINT_LOSS_TAGS[:2], _CHECKPOINT_LOSS_TAGS[2]
+        for tag in primary_tags:
+            if tag not in available:
+                continue
+            try:
+                events = list(ea.Scalars(tag))
+            except Exception:
+                continue
+            if events:
+                result[tag] = events
+        if fallback_tag in available and not _has_finite_scalar(result.get("loss/average", [])):
+            try:
+                events = list(ea.Scalars(fallback_tag))
+            except Exception:
+                events = []
+            if events:
+                result[fallback_tag] = events
+        return result
 
 
 def read_tensorboard_incremental(run_dir: str | None = None) -> dict[str, list[dict]]:

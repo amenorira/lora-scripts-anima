@@ -23,7 +23,11 @@ _nvml_ready = False
 
 _cpu_name_cache: str | None = None
 _samples: dict[str, tuple[float, dict | None]] = {}
-_sample_lock = threading.Lock()
+_sample_locks_guard = threading.Lock()
+_sample_locks: dict[str, threading.Lock] = {
+    "gpu": threading.Lock(),
+    "system": threading.Lock(),
+}
 _SAMPLE_TTL = 5.0
 
 _provider_lock = threading.Lock()
@@ -45,14 +49,28 @@ def _ensure_nvml() -> bool:
         return False
 
 
+def _get_sample_lock(kind: str) -> threading.Lock:
+    lock = _sample_locks.get(kind)
+    if lock is not None:
+        return lock
+    with _sample_locks_guard:
+        lock = _sample_locks.get(kind)
+        if lock is None:
+            lock = threading.Lock()
+            _sample_locks[kind] = lock
+        return lock
+
+
 def _read_sample(kind, reader, force):
     """Coalesce concurrent consumers; sample only while telemetry is requested."""
-    with _sample_lock:
+    with _get_sample_lock(kind):
         now = _time.monotonic()
         cached = _samples.get(kind)
         ttl = 1.0 if force else _SAMPLE_TTL
         if cached is None or now - cached[0] >= ttl:
-            cached = (now, reader())
+            value = reader()
+            sampled_at = _time.monotonic()
+            cached = (sampled_at, value)
             _samples[kind] = cached
         return cached[1]
 
@@ -1520,8 +1538,11 @@ def reset_gpu_provider_cache() -> None:
                 pass
         _active_gpu_provider = None
         _os_providers_probed = False
-    with _sample_lock:
-        _samples.clear()
+    with _sample_locks_guard:
+        lock_items = list(_sample_locks.items())
+    for kind, lock in lock_items:
+        with lock:
+            _samples.pop(kind, None)
 
 
 def _gpu_info_raw() -> dict | None:
@@ -1609,7 +1630,7 @@ def _sys_info_raw() -> dict | None:
         cpu = psutil.cpu_percent(interval=None)
         mem = psutil.virtual_memory()
         cpu_name = _get_cpu_name()
-        cgroup_mem = _read_cgroup_memory(host_total=mem.total)
+        cgroup_mem = _read_cgroup_memory(host_total=mem.total) if sys.platform == "linux" else None
         if cgroup_mem is not None:
             used_bytes, total_bytes = cgroup_mem
             ram_used_gb = round(used_bytes / (1024**3), 1)

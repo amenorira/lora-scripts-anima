@@ -5,6 +5,7 @@ Only parameters recorded for the saved image are eligible for strict pairing.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from collections import OrderedDict
 import json
@@ -34,6 +35,9 @@ _manifest_cache: OrderedDict[str, tuple[tuple, float, str]] = OrderedDict()
 _BATCH_DOC_CACHE_MAX = 512
 _batch_doc_cache_lock = threading.Lock()
 _batch_doc_cache: OrderedDict[tuple[str, int, int, int, int], dict] = OrderedDict()
+_BATCH_RESOLVED_CACHE_MAX = 512
+_batch_resolved_cache_lock = threading.Lock()
+_batch_resolved_cache: OrderedDict[tuple[str, str, tuple], dict[str, tuple[str, dict]] | None] = OrderedDict()
 
 
 def _digest(value) -> str:
@@ -291,8 +295,77 @@ def _load_batch_doc(path: Path, stat: os.stat_result, *, force_refresh: bool = F
     return doc
 
 
+def _resolve_batch(
+    root: Path,
+    batch_id: str,
+    parts: dict[int, tuple[dict, tuple[str, int, int], tuple[str, int, int, int, int]]],
+    *,
+    force_refresh: bool = False,
+) -> dict[str, tuple[str, dict]] | None:
+    part_stamps = tuple(sorted(stamp for _, _, stamp in parts.values()))
+    cache_key = (str(root), batch_id, part_stamps)
+    with _batch_resolved_cache_lock:
+        if force_refresh:
+            _batch_resolved_cache.pop(cache_key, None)
+        elif cache_key in _batch_resolved_cache:
+            _batch_resolved_cache.move_to_end(cache_key)
+            return _batch_resolved_cache[cache_key]
+
+    docs = [doc for doc, _, _ in parts.values()]
+    counts = {doc["num_processes"] for doc in docs}
+    try:
+        identities = {_digest({key: doc["batch"].get(key) for key in ("step", "epoch", "order", "expected")}) for doc in docs}
+    except (ValueError, TypeError, OverflowError):
+        resolved: dict[str, tuple[str, dict]] | None = None
+    else:
+        if len(counts) != 1 or len(identities) != 1:
+            resolved = None
+        else:
+            # This is optional context, not a batch identity. Preserve samples and
+            # fall back to an unknown epoch if ranks observed conflicting values.
+            observed_epochs = {_integer(doc["batch"].get("current_epoch"), 1) for doc in docs}
+            observed_epochs.discard(None)
+            current_epoch = next(iter(observed_epochs)) if len(observed_epochs) == 1 else None
+            expected_values = {doc["batch"].get("expected") for doc in docs if _integer(doc["batch"].get("expected")) is not None}
+            expected = next(iter(expected_values)) if len(expected_values) == 1 else None
+            statuses = {doc["batch"].get("status") if isinstance(doc["batch"].get("status"), str) else "unknown" for doc in docs}
+            all_ranks = len(parts) == next(iter(counts))
+            saved, conflicts = {}, set()
+            for doc in docs:
+                for relative, item in doc["items"].items():
+                    if not isinstance(item, dict) or not isinstance(item.get("file_version"), str) or _safe_path(root, relative) is None:
+                        continue
+                    if relative in saved and saved[relative][1] != item:
+                        conflicts.add(relative)
+                    saved[relative] = (doc["batch"], item)
+            ended = all_ranks and statuses == {"complete"}
+            status = ("failed" if "failed" in statuses or conflicts or (ended and expected is not None and len(saved) < expected)
+                      else "complete" if ended and expected is not None else "unknown" if ended else "running" if statuses <= {"running", "complete"} else "unknown")
+            batch_version = _digest(sorted(version for _, version, _ in parts.values()))
+            batch_saved = len(saved)
+            resolved = {}
+            for relative, (batch, item) in saved.items():
+                if relative in conflicts:
+                    continue
+                try:
+                    sample = _normalize({**batch, "current_epoch": current_epoch}, item, status, expected)
+                    sample.update(batch_version=batch_version, batch_saved=batch_saved)
+                    resolved[relative] = (item["file_version"], sample)
+                except (TypeError, ValueError, KeyError, OverflowError):
+                    continue
+
+    with _batch_resolved_cache_lock:
+        _batch_resolved_cache[cache_key] = resolved
+        _batch_resolved_cache.move_to_end(cache_key)
+        while len(_batch_resolved_cache) > _BATCH_RESOLVED_CACHE_MAX:
+            _batch_resolved_cache.popitem(last=False)
+    return resolved
+
+
 def read_sample_records(artifact_root, versions: dict[str, str], *, force_refresh: bool = False) -> dict[str, dict]:
     """Read small manifests only. Never decode every image or consult current config."""
+    if not versions:
+        return {}
     root = Path(artifact_root).resolve()
     grouped = {}
     for directory in (root / "sample" / ".anima-preview" / "batches", root / "outputs" / "sample" / ".anima-preview" / "batches"):
@@ -309,51 +382,23 @@ def read_sample_records(artifact_root, versions: dict[str, str], *, force_refres
                 grouped.setdefault(doc["batch"]["id"], {})[doc["process_index"]] = (
                     doc,
                     (path.name, stat.st_mtime_ns, stat.st_size),
+                    (path.name, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size),
                 )
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
     result = {}
-    for parts in grouped.values():
-        docs = [doc for doc, _ in parts.values()]
-        counts = {doc["num_processes"] for doc in docs}
-        try:
-            identities = {_digest({key: doc["batch"].get(key) for key in ("step", "epoch", "order", "expected")}) for doc in docs}
-        except (ValueError, TypeError, OverflowError):
+    for batch_id, parts in grouped.items():
+        if not any(rel in versions for doc, _, _ in parts.values() for rel in doc["items"]):
             continue
-        if len(counts) != 1 or len(identities) != 1:
+        resolved = _resolve_batch(root, batch_id, parts, force_refresh=force_refresh)
+        if not resolved:
             continue
-        # This is optional context, not a batch identity. Preserve samples and
-        # fall back to an unknown epoch if ranks observed conflicting values.
-        observed_epochs = {_integer(doc["batch"].get("current_epoch"), 1) for doc in docs}
-        observed_epochs.discard(None)
-        current_epoch = next(iter(observed_epochs)) if len(observed_epochs) == 1 else None
-        expected_values = {doc["batch"].get("expected") for doc in docs if _integer(doc["batch"].get("expected")) is not None}
-        expected = next(iter(expected_values)) if len(expected_values) == 1 else None
-        statuses = {doc["batch"].get("status") if isinstance(doc["batch"].get("status"), str) else "unknown" for doc in docs}
-        all_ranks = len(parts) == next(iter(counts))
-        saved, conflicts = {}, set()
-        for doc in docs:
-            for relative, item in doc["items"].items():
-                if not isinstance(item, dict) or not isinstance(item.get("file_version"), str) or _safe_path(root, relative) is None:
-                    continue
-                if relative in saved and saved[relative][1] != item:
-                    conflicts.add(relative)
-                saved[relative] = (doc["batch"], item)
-        ended = all_ranks and statuses == {"complete"}
-        status = ("failed" if "failed" in statuses or conflicts or (ended and expected is not None and len(saved) < expected)
-                  else "complete" if ended and expected is not None else "unknown" if ended else "running" if statuses <= {"running", "complete"} else "unknown")
-        batch_version = _digest(sorted(version for _, version in parts.values()))
-        for relative, (batch, item) in saved.items():
-            if relative in conflicts or relative not in versions or item.get("file_version") != versions[relative]:
+        for relative, (fv, sample) in resolved.items():
+            if relative not in versions or fv != versions[relative]:
                 continue
-            try:
-                sample = _normalize({**batch, "current_epoch": current_epoch}, item, status, expected)
-                sample.update(batch_version=batch_version, batch_saved=len(saved))
-                previous = result.get(relative)
-                if previous is None or sample["batch_order"] >= previous["batch_order"]:
-                    result[relative] = sample
-            except (TypeError, ValueError, KeyError, OverflowError):
-                continue
+            previous = result.get(relative)
+            if previous is None or sample["batch_order"] >= previous["batch_order"]:
+                result[relative] = copy.deepcopy(sample)
     return result
 
 

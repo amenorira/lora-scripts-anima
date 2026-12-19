@@ -211,6 +211,50 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
                     mock_fsync.assert_not_called()
                 self.assertEqual(target.read_text(encoding="utf-8"), "hello")
 
+    def test_is_fuse_or_network_fs_dir_cache_hit_skips_is_dir_and_preserves_mountpoint_semantics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            mnt = root / "mnt"
+            fuse_dir = mnt / "fuse_drive"
+            fuse_dir.mkdir(parents=True)
+            fuse_file = fuse_dir / "meta.json"
+            fuse_file.write_text("{}", encoding="utf-8")
+            local_file = mnt / "local.txt"
+            local_file.write_text("ok", encoding="utf-8")
+
+            fuse_mount = str(fuse_dir).replace("\\", "/")
+            mounts_file = root / "mounts"
+            mounts_file.write_text(
+                f"/dev/sda1 / ext4 rw,relatime 0 0\n"
+                f"drive {fuse_mount} fuse.drive rw,nosuid,nodev 0 0\n",
+                encoding="utf-8",
+            )
+            with patch.object(file_io, "_PROC_MOUNTS_PATH", mounts_file):
+                file_io.clear_fs_cache()
+                # Warm parent directory cache first (ext4 -> False).
+                self.assertFalse(file_io.is_fuse_or_network_fs(mnt))
+                # Mountpoint subdirectory MUST still detect FUSE (never inherit parent's False).
+                self.assertTrue(file_io.is_fuse_or_network_fs(fuse_dir))
+
+                # Second lookup on cached directory path must hit cache with 0 is_dir() calls.
+                orig_is_dir = Path.is_dir
+                is_dir_calls = 0
+
+                def counting_is_dir(path_self):
+                    nonlocal is_dir_calls
+                    is_dir_calls += 1
+                    return orig_is_dir(path_self)
+
+                with patch.object(Path, "is_dir", counting_is_dir):
+                    self.assertTrue(file_io.is_fuse_or_network_fs(fuse_dir))
+                    self.assertFalse(file_io.is_fuse_or_network_fs(mnt))
+                    self.assertEqual(is_dir_calls, 0)
+
+                    # File paths still classify via their parent directory.
+                    self.assertTrue(file_io.is_fuse_or_network_fs(fuse_file))
+                    self.assertFalse(file_io.is_fuse_or_network_fs(local_file))
+                    self.assertEqual(is_dir_calls, 2)
+
     def test_training_logging_flock_fallback_on_unsupported_fs(self):
         from tools.python_startup.training_logging import _OutputLock
 
