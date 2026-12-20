@@ -42,14 +42,14 @@
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | 在 AdamW 上增加内部更新 RMS 裁剪与 Kahan 补偿求和 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存高于 `AdamW8bit`；项目默认 `weight_decay=0` |
 | `ADOPT` | 用上一步二阶矩归一化当前梯度并按步数自动逐元素限幅 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存同 `AdamW`；第 1 步仅建立二阶统计，项目默认 `weight_decouple=True` |
-| `CAME` | 按行/列分解二阶状态，结合残差置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
+| `CAME` | 按行/列分解二阶与残差状态，结合置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
 | `AdaFactor` | 行列分解状态极省显存；默认手动学习率配合内部 RMS 裁剪 | `2e-5`（手动） | SDXL / MOSS / Krea 2：`1e-4`（手动） | `max_grad_norm` 锁定为 `0`；开启 `relative_step` 后改由步数自动计算步长并禁用 LoRA+ |
 
-**3. 前瞻差分、方差缩减与符号更新**
+**3. 动量差分与符号更新**
 
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
-| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 使用 3 个 beta；有效步长偏大，按 AdamW 半值起步 |
+| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 使用 3 个 beta，状态显存约为 `AdamW` 两倍；有效步长偏大，按 AdamW 半值起步 |
 | `MARS` | 利用相邻步梯度差分做方差缩减修正，抑制小批次与随机时间步波动 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 默认 `mars_type=adamw` 且 `optimize_1d=True`；切为 `lion` 时需下调学习率 |
 | `Lion` / `Lion8bit` / `PagedLion8bit` | 符号动量更新，仅维护一阶动量状态 | `5e-6` | SDXL / MOSS / Krea 2：`2e-5` | 可用学习率区间比 AdamW 小约 3～10 倍，需单独调参 |
 
@@ -61,8 +61,8 @@
 | `ProdigyPlusScheduleFree` | 自动估计步长 `D` 并内置平均权重调度 | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 锁定 `learning_rate=1.0` 与外部调度 `constant`；默认开启内部缩放并锁定 `max_grad_norm=0`；不支持 LoRA+ |
 | `RAdamScheduleFree` | 结合 RAdam 方差整流与权重平均，免预热且免外部衰减调度 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`、外部预热锁定为 `0`，无需配置内部预热步数 |
 | `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`，预热由内部 [`warmup_steps`](#schedulefree-warmup)（默认 `50`）控制 |
-| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
-| `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 实验性；要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
+| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
 
 **5. 矩阵结构更新**
 
@@ -288,7 +288,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 参数
 
-集成自 AI Toolkit 的实验性自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。
+集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |

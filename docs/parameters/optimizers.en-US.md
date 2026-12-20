@@ -42,14 +42,14 @@ The tables below list all 23 optimizers organized by the UI dropdown's five grou
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | AdamW with internal update RMS clipping and Kahan compensated summation | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses more state VRAM than `AdamW8bit`; project default `weight_decay=0` |
 | `ADOPT` | Normalizes current gradients with the previous second moment and bounds elements by step count | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Same state VRAM as `AdamW`; step 1 initializes squared stats; project default `weight_decouple=True` |
-| `CAME` | Row/column-factorized second moments with residual-confidence scaling and RMS clipping | `1.5e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses three betas; good low-state-memory comparison against `AdamW8bit` |
+| `CAME` | Row/column-factorized second moments and residuals with confidence scaling and RMS clipping | `1.5e-5` | SDXL / MOSS / Krea 2: `1e-4` | Uses three betas; good low-state-memory comparison against `AdamW8bit` |
 | `AdaFactor` | Factorized low-memory state; defaults to manual LR with internal RMS clipping | `2e-5` (manual) | SDXL / MOSS / Krea 2: `1e-4` (manual) | Locks `max_grad_norm=0`; enabling `relative_step` switches to step-based auto LR and disables LoRA+ |
 
-**3. Lookahead-difference, variance-reduced, and sign updates**
+**3. Momentum-difference and sign updates**
 
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
-| `Adan` | Nesterov momentum tracking both gradients and consecutive gradient differences | `1e-5` | SDXL / MOSS / Krea 2: `5e-5` | Uses three betas; larger effective step size, starting at half of AdamW |
+| `Adan` | Nesterov momentum tracking both gradients and consecutive gradient differences | `1e-5` | SDXL / MOSS / Krea 2: `5e-5` | Uses three betas with roughly 2× the state VRAM of `AdamW`; larger effective step size, starting at half of AdamW |
 | `MARS` | Variance-reduced gradient corrections from consecutive steps to dampen mini-batch/timestep noise | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Defaults to `mars_type=adamw` and `optimize_1d=True`; lower LR if switching to `lion` |
 | `Lion` / `Lion8bit` / `PagedLion8bit` | Sign-momentum updates keeping only first-moment state | `5e-6` | SDXL / MOSS / Krea 2: `2e-5` | Usable LR range is roughly 3–10× smaller than AdamW; sweep independently |
 
@@ -61,8 +61,8 @@ The tables below list all 23 optimizers organized by the UI dropdown's five grou
 | `ProdigyPlusScheduleFree` | Automatic `D` estimation with Schedule-Free weight averaging | `1.0` (locked) | SDXL / MOSS / Krea 2: `1.0` (locked) | Locks `learning_rate=1.0` and external scheduler to `constant`; locks `max_grad_norm=0` while internal scaling is active; incompatible with LoRA+ |
 | `RAdamScheduleFree` | RAdam variance rectification with Schedule-Free averaging; needs neither warmup nor decay schedule | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant` and external warmup to `0`; no internal warmup needed |
 | `AdamWScheduleFree` | Replaces external LR decay schedules with iterate averaging | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant`; internal [`warmup_steps`](#schedulefree-warmup) defaults to `50` |
-| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Experimental; locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
-| `EmoSens` | Loss-driven global automatic LR control with convergence notifications | `0.1` | MOSS / Krea 2: `0.1`; SDXL: `1.0` | Experimental; requires 1 GPU, accumulation `1`, and no `fp16`; locks scheduler to `constant`; ignores component LRs and incompatible with LoRA+ |
+| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
+| `EmoSens` | Loss-driven global automatic LR control with convergence notifications | `0.1` | MOSS / Krea 2: `0.1`; SDXL: `1.0` | Requires 1 GPU, accumulation `1`, and no `fp16`; locks scheduler to `constant`; ignores component LRs and incompatible with LoRA+ |
 
 **5. Matrix-structure updates**
 
@@ -288,7 +288,7 @@ BF16 stochastic rounding follows the library default without a separate form tog
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 parameters
 
-Experimental adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward).
+Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward).
 
 | Parameter | Default | Accepted range | Role and tuning guidance |
 | --- | ---: | --- | --- |

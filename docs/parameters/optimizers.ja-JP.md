@@ -42,14 +42,14 @@
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | AdamW に内部更新の RMS クリッピングと Kahan 補償加算を追加 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状態 VRAM は `AdamW8bit` より多い。本ツールの既定 `weight_decay=0` |
 | `ADOPT` | 前ステップの二次統計で勾配を正規化し、ステップ数に応じて要素別上限を適用 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状態 VRAM は `AdamW` と同等。1 ステップ目は統計初期化のみ。既定 `weight_decouple=True` |
-| `CAME` | 行・列に分解した二次統計、残差信頼度スケーリング、内部 RMS クリッピング | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 3 つの beta を使用。省メモリ条件での `AdamW8bit` との比較に適する |
+| `CAME` | 行・列に分解した二次統計と残差統計、信頼度スケーリング、内部 RMS クリッピング | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 3 つの beta を使用。省メモリ条件での `AdamW8bit` との比較に適する |
 | `AdaFactor` | 分解状態でメモリを節約し、既定では手動学習率と内部 RMS クリッピングを使用 | `2e-5`（手動） | SDXL / MOSS / Krea 2：`1e-4`（手動） | `max_grad_norm=0` に固定。`relative_step` をオンにすると自動ステップ幅に切り替わり LoRA+ は無効化 |
 
-**3. 先読み差分・分散低減・符号による更新**
+**3. モメンタム差分と符号による更新**
 
 | オプティマイザ | 仕組みと用途 | Anima 開始 LR | 他のモデル種別の開始 LR | 主な制約・補足 |
 | --- | --- | ---: | --- | --- |
-| `Adan` | 勾配と隣接ステップ間の勾配差分を併用する Nesterov モメンタム | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 3 つの beta を使用。実効更新幅が大きいため AdamW の半分から開始 |
+| `Adan` | 勾配と隣接ステップ間の勾配差分を併用する Nesterov モメンタム | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 3 つの beta を使用（状態 VRAM は `AdamW` の約 2 倍）。実効更新幅が大きいため AdamW の半分から開始 |
 | `MARS` | 隣接ステップの勾配差による分散低減補正で小バッチ・タイムステップの揺れを抑制 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 既定は `mars_type=adamw`・`optimize_1d=True`。`lion` 選択時は学習率を下げる |
 | `Lion` / `Lion8bit` / `PagedLion8bit` | 一次モメンタムのみを保持する符号ベースの更新 | `5e-6` | SDXL / MOSS / Krea 2：`2e-5` | 適正な学習率が AdamW の約 1/3〜1/10 と小さいため個別に調整する |
 
@@ -61,8 +61,8 @@
 | `ProdigyPlusScheduleFree` | `D` の自動推定と Schedule-Free 平均重みを統合 | `1.0`（固定） | SDXL / MOSS / Krea 2：`1.0`（固定） | `learning_rate=1.0` と外部スケジューラ `constant` に固定。内部補正が有効な間は `max_grad_norm=0` に固定。LoRA+ 非対応 |
 | `RAdamScheduleFree` | RAdam の分散補正と重み平均化を併用し、ウォームアップも減衰スケジュールも不要 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部スケジューラは `constant`、外部ウォームアップは `0` に固定。内部ウォームアップ指定も不要 |
 | `AdamWScheduleFree` | 重みの移動平均で外部の減衰スケジュールを代替する AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部スケジューラは `constant` に固定。内部 [`warmup_steps`](#schedulefree-warmup) の既定は `50` |
-| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 実験段階。外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
-| `EmoSens` | 損失の推移から全体の学習率を自動調整し、収束目安を通知 | `0.1` | MOSS / Krea 2：`0.1`、SDXL：`1.0` | 実験段階。GPU 1 枚・勾配累積 `1`・`fp16` 無効が必須。外部スケジューラは `constant` 固定。個別 LR と LoRA+ 非対応 |
+| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
+| `EmoSens` | 損失の推移から全体の学習率を自動調整し、収束目安を通知 | `0.1` | MOSS / Krea 2：`0.1`、SDXL：`1.0` | GPU 1 枚・勾配累積 `1`・`fp16` 無効が必須。外部スケジューラは `constant` 固定。個別 LR と LoRA+ 非対応 |
 
 **5. 行列構造を使う更新**
 
@@ -288,7 +288,7 @@ RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 のパラメータ
 
-AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。
+AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。
 
 | パラメータ | 初期値 | 許容範囲 | 役割と調整の目安 |
 | --- | ---: | --- | --- |
