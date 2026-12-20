@@ -102,7 +102,7 @@ window.trainingLrPreviewMixin = {
         raw,
         fraction: totalSteps > 0 ? Math.floor(raw * totalSteps) / totalSteps : raw,
         label: totalSteps > 0
-          ? `${this._lrPreviewFormatPercent(raw)} · ${Math.floor(raw * totalSteps).toLocaleString()} ${stepsUnit}`
+          ? `${this._lrPreviewFormatPercent(raw)} (${Math.floor(raw * totalSteps).toLocaleString()} ${stepsUnit})`
           : this._lrPreviewFormatPercent(raw),
         visible: true,
       };
@@ -323,7 +323,7 @@ window.trainingLrPreviewMixin = {
       components,
       rateSource: loraUp ? 'learning_rate × loraplus_lr_ratio'
         : chartUnet ? (unetRateText ? 'unet_lr' : 'learning_rate') : (textEncoderRateText ? 'text_encoder_lr' : 'learning_rate'),
-      chartLabel: `${this.t('lrPreview.learningRateAxis')} · ${chartComponent}`,
+      chartLabel: `${this.t('lrPreview.learningRateAxis')} (${chartComponent})`,
       totalSteps,
       totalStepsText: totalSteps > 0 ? Number(totalSteps).toLocaleString() : '',
       warmupVisible: !unavailable,

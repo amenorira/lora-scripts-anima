@@ -1,7 +1,10 @@
 """检查点命名解析与 TensorBoard、日志 loss 对应。"""
 from __future__ import annotations
 
+from bisect import bisect_right
+import math
 import re
+from typing import Any
 
 from backend.monitor.log_files import _tail_file
 from backend.monitor.run_registry import resolve_run_dir_path
@@ -101,6 +104,31 @@ def enrich_model_files_with_loss(files: list[dict], tb_series: list[dict], run_d
             loss = None
         f["ckpt_loss"] = loss
 
+    _apply_log_loss_fallback(files, run_dir)
+    return files
+
+
+def _last_finite_event(events: list) -> Any | None:
+    for idx in range(len(events) - 1, -1, -1):
+        event = events[idx]
+        if math.isfinite(event.value):
+            return event
+    return None
+
+
+def _match_step_event(events: list, target_step: int) -> Any | None:
+    if not events:
+        return None
+    idx = bisect_right(events, target_step, key=lambda e: int(e.step)) - 1
+    while idx >= 0:
+        event = events[idx]
+        if math.isfinite(event.value):
+            return event
+        idx -= 1
+    return None
+
+
+def _apply_log_loss_fallback(files: list[dict], run_dir: str) -> None:
     # 回退：TensorBoard 无数据时从训练日志提取
     if run_dir and any(f.get("category") == "model" and f.get("ckpt_loss") is None for f in files):
         log_losses = _parse_log_checkpoint_losses(run_dir)
@@ -113,6 +141,61 @@ def enrich_model_files_with_loss(files: list[dict], tb_series: list[dict], run_d
                 f["loss_source"] = "log"
                 f["loss_approximate"] = True
 
+
+def enrich_model_files_with_loss_events(files: list[dict], tb_events: dict[str, list], run_dir: str = "") -> list[dict]:
+    """直接基于 TensorBoard 原始 ScalarEvent 给 model 类文件补充对应 loss。
+
+    匹配语义与 :func:`enrich_model_files_with_loss` 保持 100% 一致，但跳过全量
+    dict 序列化，且不被 50000 点窗口截断早期步数。
+    """
+    if not files:
+        return files
+
+    epoch_map: dict[int, float] = {}
+    avg_latest: float | None = None
+    step_events: list = []
+    if tb_events:
+        for event in tb_events.get(_LOSS_EPOCH_AVG) or ():
+            if math.isfinite(event.value):
+                epoch_map.setdefault(int(event.step), float(event.value))
+        avg_events = tb_events.get("loss/average") or []
+        last_avg = _last_finite_event(avg_events)
+        if last_avg is not None:
+            avg_latest = float(last_avg.value)
+            step_events = avg_events
+        else:
+            cur_events = tb_events.get("loss/current") or []
+            if _last_finite_event(cur_events) is not None:
+                step_events = cur_events
+
+    for f in files:
+        if f.get("category") != "model":
+            continue
+        ckpt_type = f.get("ckpt_type")
+        loss = None
+        try:
+            if ckpt_type == "epoch" and f.get("ckpt_epoch") is not None and epoch_map:
+                ckpt_epoch = f["ckpt_epoch"]
+                if ckpt_epoch in epoch_map:
+                    loss = epoch_map[ckpt_epoch]
+                    f["loss_source"] = _LOSS_EPOCH_AVG
+                    f["loss_step"] = int(ckpt_epoch)
+            elif ckpt_type == "step" and f.get("ckpt_step") is not None:
+                point = _match_step_event(step_events, f["ckpt_step"])
+                if point is not None:
+                    point_step = int(point.step)
+                    loss = float(point.value)
+                    f["loss_step"] = point_step
+                    f["loss_approximate"] = point_step != f["ckpt_step"]
+                    f["loss_source"] = "loss/average" if avg_latest is not None else "loss/current"
+            elif ckpt_type == "final":
+                loss = avg_latest
+                f["loss_source"] = "loss/average"
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+            loss = None
+        f["ckpt_loss"] = loss
+
+    _apply_log_loss_fallback(files, run_dir)
     return files
 
 

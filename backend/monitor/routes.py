@@ -9,32 +9,33 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from backend.monitor.run_control import ControlRequest, saved_training_state
 from backend.utils.reveal import can_reveal_output as _can_reveal_output, reveal_in_explorer
 
 from backend.monitor.training import (
+    read_tensorboard_checkpoint_events,
     read_tensorboard_loss,
     extract_train_params,
 )
 from backend.monitor.artifacts import (
     newest_previews, list_output_files, read_output_summary,
 )
-from backend.monitor.checkpoints import enrich_model_files_with_loss
+from backend.monitor.checkpoints import enrich_model_files_with_loss_events
 from backend.monitor.dataset_diagnostics import (
     analyze_dataset_diagnostics,
     has_dataset_diagnostics,
     read_dataset_diagnostic_image,
 )
 from backend.training.checkpoint_state import is_distributed_state_member
-from backend.monitor.history import scan_history, summarize_run_config
+from backend.monitor.history import read_result_json, scan_history, summarize_run_config
 from backend.monitor.log_files import empty_log_slice, find_run_log_path, find_train_log_path, read_log_slice
 from backend.monitor.live_snapshot import read_run_log_progress
 from backend.monitor.monitor import task_monitor
@@ -70,10 +71,12 @@ _LOG_DETAIL_TAIL_LINES = 5000
 def _read_train_result(run_dir_path: Path, *, allow_mtime_fallback: bool = True) -> dict | None:
     """读取 run 目录的 result.json；缺失或损坏时返回 None。"""
     result_file = run_dir_path / "result.json"
-    if not result_file.exists():
+    try:
+        stat = result_file.stat()
+    except OSError:
         return None
     try:
-        result = json.loads(result_file.read_text(encoding="utf-8"))
+        result = read_result_json(result_file, stat=stat)
         if not isinstance(result, dict):
             return None
         if (
@@ -82,7 +85,7 @@ def _read_train_result(run_dir_path: Path, *, allow_mtime_fallback: bool = True)
             and normalize_run_status(result.get("status")) != "unknown"
         ):
             result["ended_at"] = datetime.fromtimestamp(
-                result_file.stat().st_mtime, timezone.utc
+                stat.st_mtime, timezone.utc
             ).isoformat(timespec="seconds")
         return result
     except Exception:
@@ -108,8 +111,10 @@ def _resolve_monitor_log_path(run_dir: str = "", task_id: str = "", *, allow_emp
     return find_run_log_path(run_path)
 
 
+# Explicit response types let FastAPI serialize large series and preview lists
+# directly, without walking every point and sample through jsonable_encoder.
 @router.get("/monitor/loss")
-async def monitor_loss(run_dir: str = Query("")):
+async def monitor_loss(run_dir: str = Query("")) -> dict[str, Any]:
     record = await asyncio.to_thread(load_run_record, run_dir) if run_dir else None
     if run_dir and record is None:
         return {"status": "success", "data": []}
@@ -127,7 +132,7 @@ async def monitor_previews(
     refresh: int = Query(0),
     # 0 means the complete metadata list. Media bytes are never included here.
     limit: int = Query(0, ge=0),
-):
+) -> dict[str, Any]:
     record = await asyncio.to_thread(_resolve_live_record, task_id, run_dir)
     output_dir = str(record["artifact_path"]) if record and record["artifact_available"] else None
     data = await asyncio.to_thread(
@@ -188,7 +193,7 @@ async def training_control_command(task_id: str, request: ControlRequest):
 
 
 @router.get("/monitor/history")
-async def monitor_history(refresh: bool = False):
+async def monitor_history(refresh: bool = False) -> dict[str, Any]:
     """训练记录：运行中任务 + 历史训练记录"""
     history = await asyncio.to_thread(scan_history, refresh=refresh)
 
@@ -292,7 +297,7 @@ async def delete_history_run(request: Request):
 
 
 @router.get("/monitor/run-detail")
-async def monitor_run_detail(run_dir: str = Query("")):
+async def monitor_run_detail(run_dir: str = Query("")) -> dict[str, Any]:
     """获取指定历史训练的详情：Loss/LR 图表 + 日志 + 配置参数 + 预览样本。
     run_dir 为相对于项目根的路径（如 output/my_lora_20260527-143021）"""
     if not run_dir:
@@ -365,7 +370,9 @@ async def monitor_run_detail(run_dir: str = Query("")):
 
     # ── 配置参数 ──
     if params:
-        result["config"] = params
+        # Imported TOML can contain native dates and timezone-aware times.
+        # Keep their existing ISO representations in the raw configuration.
+        result["config"] = jsonable_encoder(params)
         result["training_profile"] = params.get("model_train_type") or (record.get("extra") or {}).get("profile_id", "")
         result["train_params"] = extract_train_params(params, (record.get("extra") or {}).get("profile_id", ""))
 
@@ -405,7 +412,7 @@ async def monitor_log_slice(
     level: str = Query("all"),
     only_matches: bool = Query(False),
     match_idx: int | None = Query(None, ge=0),
-):
+) -> dict[str, Any]:
     """完整日志分页、级别筛选与全文件搜索。"""
     if not run_dir and not task_id:
         return {"status": "error", "message": "run_dir or task_id is required", "error_code": "monitorLogSourceMissing"}
@@ -521,7 +528,7 @@ async def monitor_preview_metadata(
 
 
 @router.get("/monitor/outputs")
-async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), request: Request = None):
+async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), request: Request = None) -> dict[str, Any]:
     """获取训练运行的输出文件列表。
 
     优先按 run_dir 解析（live 模式前端传 monitorData.output_dir，历史模式传 selectedRunDir）；
@@ -539,12 +546,14 @@ async def monitor_outputs(run_dir: str = Query(""), task_id: str = Query(""), re
         }
     artifact_dir = Path(record["artifact_path"])
     internal_dir = Path(record["run_path"])
-    # 并发读取文件列表 + TensorBoard loss series，再合并给模型文件注入 ckpt_loss
-    files, tb_series = await asyncio.gather(
-        asyncio.to_thread(list_output_files, str(artifact_dir), internal_dir),
-        asyncio.to_thread(read_tensorboard_loss, downsample_to=0, run_dir=str(internal_dir)),
-    )
-    await asyncio.to_thread(enrich_model_files_with_loss, files, tb_series, str(internal_dir))
+    # 先扫描输出文件；无模型条目时完全跳过 TensorBoard 读取，有模型条目时仅取原始 loss events 匹配
+    files = await asyncio.to_thread(list_output_files, str(artifact_dir), internal_dir)
+    if any(f.get("category") == "model" for f in files):
+        def _enrich_outputs() -> None:
+            tb_events = read_tensorboard_checkpoint_events(str(internal_dir))
+            enrich_model_files_with_loss_events(files, tb_events, str(internal_dir))
+
+        await asyncio.to_thread(_enrich_outputs)
     return {
         "status": "success",
         "data": files,

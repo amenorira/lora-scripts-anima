@@ -97,7 +97,7 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 | `shift` | 先按 `sigmoid` 抽样，再施加固定 [`discrete_flow_shift`](#flow-shift) 非线性偏移 | Anima、MOSS-Image、Krea 2 |
 | `sigma` | 从训练调度器的 1000 点离散噪声表抽取；可配合 [`logit_normal`](#logit-normal) 或 [`mode`](#mode) 改变索引密度 | Anima、MOSS-Image、Krea 2 |
 | `truncated_logit_normal` | 截断 logit-normal 重缩放后混入少量均匀样本并映射到离散网格（MOSS-Image 默认） | Anima、MOSS-Image |
-| `flux_shift` / `krea2_shift` | 按当前分桶 Latent 网格大小自动推导高噪偏移（像素越多越偏高噪，忽略固定 `discrete_flow_shift`） | `flux_shift`：Anima/MOSS；`krea2_shift`：Krea 2 |
+| `flux_shift` / `krea2_shift` | 按当前分桶 Latent 网格大小自动推导高噪偏移（像素越多越偏高噪，忽略固定 `discrete_flow_shift`） | `flux_shift`：Anima、MOSS-Image、Krea 2；`krea2_shift`：仅 Krea 2 |
 | `logsnr` | 按正态分布抽取对数信噪比（LogSNR）再换算为时间步 | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="Sigmoid 时间步采样公式">
@@ -122,8 +122,8 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LogSNR 时间步转换公式">
   <div class="doc-equation-kicker">Krea 2 logsnr 采样</div>
-  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><span class="doc-math-close">)</span> ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
-  <p><var>μ</var> 对应 <code>logit_mean</code>（默认 0，调大偏向低噪声，调小偏向高噪声）；<var>σ</var> 对应 <code>logit_std</code>（默认 1，调大向两端展开）。与 <code>sigma + logit_normal</code> 公式不同，切换后请通过分布预览重新核对曲线。</p>
+  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><sup>2</sup><span class="doc-math-close">)</span> ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
+  <p><var>μ</var> 对应 <code>logit_mean</code>（默认 0，调大偏向低噪声，调小偏向高噪声）；<var>σ</var> 对应标准差 <code>logit_std</code>（默认 1，调大向两端展开）。与 <code>sigma + logit_normal</code> 公式不同，切换后请通过分布预览重新核对曲线。</p>
 </div>
 
 <a name="sigmoid-scale"></a>
@@ -262,6 +262,6 @@ SDXL 使用传统扩散噪声时间步（默认均匀抽取 `0～999`），通�
 
 项目预览曲线解析与配置契约见 `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py` 及 `backend/training/config/musubi_krea2.py`；底层训练采样与权重分发见 `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py` 及 `vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py`。延伸参考：
 
-- [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [MOSS-Image 上游训练指南](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
-- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206) · [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
-- [sd-scripts SDXL Loss 权重实现](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py) · [sd-scripts 噪声增强实现](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)
+- [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)；[MOSS-Image 上游训练指南](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
+- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206)；[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
+- [sd-scripts SDXL Loss 权重实现](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py)；[sd-scripts 噪声增强实现](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)

@@ -19,7 +19,6 @@ window.environmentLoadingMixin = {
         if (outcome.ok) loader.apply(outcome.value);
         else if (loader.fail) loader.fail(outcome.error);
       } finally {
-        this.environmentLoadCompleted++;
         if (this.currentRoute === 'environment') this.renderEnvironment();
         await this._waitForEnvironmentPaint();
       }
@@ -139,8 +138,6 @@ window.environmentLoadingMixin = {
       }
 
       this.environmentLoading = true;
-      this.environmentLoadCompleted = 0;
-      this.environmentLoadTotal = loaders.length;
       this._environmentCommitChain = Promise.resolve();
       this.renderEnvironment();
       this._environmentLoadPromise = (async () => {

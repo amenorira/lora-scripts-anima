@@ -14,6 +14,106 @@ function app(overrides = {}) {
   }, overrides);
 }
 
+test('history search combines literal terms across columns and respects the result filter', () => {
+  const run = {name: 'City [2]', profile_label: 'Anima', optimizer: 'Automagic4', dataset: 'D:/art/City', status: 'completed'};
+  const a = app({historyItems: [run, {...run, optimizer: 'CAME'}, {...run, profile_label: 'SDXL', status: null}]});
+  a.historySearch = '  AUTOMAGIC4   Anima  ';
+  assert.deepEqual(a.filteredHistoryItems, [run]);
+  a.historySearch = '[2]  d:\\art\\city';
+  assert.equal(a.filteredHistoryItems.length, 3);
+  a.historyFilter = 'unknown';
+  assert.deepEqual(a.filteredHistoryItems, [a.historyItems[2]]);
+  a.historySearch = 'Anima';
+  assert.equal(a.filteredHistoryItems.length, 0);
+});
+
+test('history counts reflect page bounds including a single remaining item', () => {
+  const messages = {historyTotal: '{total}', historyCountSimple: '{shown}/{total}', historyRange: '{shown} of {total}', historyCount: '{shown}/{matched}/{total}'};
+  const a = app({historyPageSize: 30, historyItems: Array(61), historyFilteredCount: 61, historyPage: 2,
+    t: key => messages[key.split('.')[1]]});
+  assert.equal(a.historyCountText(), '31–60 of 61');
+  a.historyPage = 3;
+  assert.equal(a.historyCountText(), '61 of 61');
+  a.historyFilteredCount = 42;
+  a.historyPage = 2;
+  assert.equal(a.historyCountText(), '31–42/42/61');
+  a.historyPage = 1;
+  a.historyFilteredCount = 0;
+  assert.equal(a.historyCountText(), '0/61');
+  a.historyItems = [];
+  assert.equal(a.historyCountText(), '0');
+});
+
+test('history banner uses only the selected record while waiting, then prefers loaded details', () => {
+  const a = app({selectedRunDir: 'runs/1', historyItems: [
+    {run_dir: 'runs/2', status: 'failed', name: 'unrelated'},
+    {run_dir: 'runs/1', status: 'completed', name: 'saved', artifact_available: false},
+  ]});
+  const banner = () => a._historyBannerHtml(a.runDetailData || {}, key => key);
+  assert.match(banner(), /saved.*statusCompleted.*artifactOffline/);
+  a.selectedRunDir = 'runs/3';
+  assert.doesNotMatch(banner(), /statusUnknown|statusCompleted|unrelated|saved/);
+  a.selectedRunDir = 'runs/1';
+  a.runDetailData = {config: {output_name: 'updated'}, train_result: {status: 'ERROR'}};
+  assert.match(banner(), /updated.*statusFailed/);
+  assert.doesNotMatch(banner(), /statusCompleted|artifactOffline/);
+});
+
+test('forced termination stays highlighted in run details while loading and after load', () => {
+  const run = {run_dir: 'runs/1', name: 'Study', status: 'terminated'};
+  const a = app({selectedRunDir: run.run_dir, historyItems: [run]});
+  assert.match(a._historyStatusBadge(run.status, key => key), /m-badge-muted.*statusTerminated/);
+  for (const data of [null, {train_result: {status: 'TERMINATED'}}]) {
+    a.runDetailData = data;
+    assert.match(a._historyBannerHtml(data || {}, key => key), /m-badge-danger.*statusTerminated/);
+  }
+});
+
+test('same-name runs keep their actual timestamp and task suffix before and after loading', () => {
+  const a = app();
+  for (const dir of ['output/Study_20261210-130000_6619b3718bee', 'output\\Study_20261210-131400_64ec81986001\\']) {
+    a.selectedRunDir = dir;
+    a.historyItems = [{name: 'Study', run_dir: dir, status: 'completed'}];
+    const folder = dir.split(/[\\/]/).filter(Boolean).pop();
+    for (const data of [null, {config: {output_name: 'Study'}, train_result: {status: 'FINISHED'}}]) {
+      a.runDetailData = data;
+      const banner = a._historyBannerHtml(data || {}, key => key);
+      assert.ok(banner.includes('title="' + folder + '"'));
+      assert.ok(banner.replace(/<[^>]+>/g, '').includes(folder));
+      assert.match(banner, /statusCompleted/);
+    }
+  }
+});
+
+test('history keeps the configured output name and the exact run suffix when a folder name was sanitized', () => {
+  const name = 'Blue Lake (v2)', suffix = '_20261213-094000_43b2fd17';
+  const folder = 'Blue_Lake__v2' + suffix;
+  const a = app({selectedRunDir: 'runs/' + folder});
+  const text = () => a._historyBannerHtml(a.runDetailData || {}, key => key).replace(/<[^>]+>/g, '');
+  assert.ok(text().includes(folder));
+  a.historyItems = [{run_dir: a.selectedRunDir, name}];
+  assert.ok(text().includes(name + suffix));
+  a.runDetailData = {config: {output_name: name}};
+  assert.ok(text().includes(name + suffix));
+  assert.ok(a._historyBannerHtml(a.runDetailData, key => key).includes('title="' + folder + '"'));
+});
+
+test('history paths show the distinguishing ancestor even when several trailing directories match', () => {
+  const a = app();
+  for (const suffix of ['train', '训练/', '素材/批次三/图片/我取的名字']) {
+    const peers = new Set(['甲', '乙'].map(name => window.directoryPathKey('D:/Files/Collection/' + name + '/' + suffix)));
+    const path = ('D:/Files/Collection/甲/' + suffix).replaceAll('/', '\\');
+    const {prefix, context, common} = window.directoryPathParts(path, peers);
+    assert.ok(context.endsWith('甲'));
+    assert.equal(common, '\\' + suffix.replaceAll('/', '\\'));
+    assert.equal(prefix + context + common, path);
+    const html = a._historyDatasetPath(path, key => key, peers);
+    assert.ok(html.includes('title="' + path + '"'));
+    assert.ok(html.replace(/<[^>]+>/g, '').endsWith(path));
+  }
+  assert.doesNotMatch(a._historyDatasetPath('/data/<project>/train', key => key), /<project>/);
+});
+
 test('copy uses the converted form and undo restores both profile drafts', async () => {
   const original = {model_train_type: 'moss-image-lora', output_name: 'my draft'};
   const drafts = {'anima-lora': {output_name: 'saved anima'}, 'moss-image-lora': original};
@@ -48,12 +148,15 @@ test('an unidentifiable history configuration leaves the current draft untouched
   assert.equal(error, 'unknown profile');
 });
 
-test('leaving history cancels a pending copy without changing the draft', async () => {
-  const pending = deferred();
+test('leaving history cancels a pending copy even when the parallel field request fails', async t => {
+  const pending = deferred(), fields = deferred();
+  const readFields = t.mock.method(window, 'loadTrainingFields', () => fields.promise);
   global.fetch = () => pending.promise;
   const a = app({form: {output_name: 'keep'}, _routeTransitionSeq: 1});
   const request = a.reuseConfig('output/old');
+  assert.equal(readFields.mock.callCount(), 1);
   a.cancelHistoryInteractions();
+  fields.reject(new Error('offline'));
   pending.resolve(response({name: 'old', reuse_params: {output_name: 'replace'}}));
   await request;
   assert.equal(a.form.output_name, 'keep');

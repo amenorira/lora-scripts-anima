@@ -183,22 +183,7 @@
     },
 
     _ddSelectHtml(options, value, label, id, action, valueBinding = '', optionsBinding = '') {
-      if (typeof this._monitorSelectHtml === 'function') {
-        return this._monitorSelectHtml(options, value, label, id, action, 'm-dd-select', valueBinding, optionsBinding);
-      }
-      if (typeof window.previewSelectHtml === 'function') {
-        const handler = action.replaceAll('$event.target.value', '$event.detail')
-          + '; $nextTick(() => document.getElementById(' + JSON.stringify(id) + ')?.focus({ preventScroll: true }))';
-        const select = valueBinding || optionsBinding
-          ? window.previewSelectHtml(options, value, label, id, valueBinding, optionsBinding)
-          : window.previewSelectHtml(options, value, label, id);
-        return '<div class="m-sample-select m-compact-select m-dd-select" @preview-select="' + this.esc(handler) + '">' + select + '</div>';
-      }
-      return '<select id="' + this.esc(id) + '" class="m-compact-select m-dd-select m-dd-native-select" aria-label="' + this.esc(label) + '"'
-        + (valueBinding ? ' :value="' + this.esc(valueBinding) + '"' : '') + ' @change="' + this.esc(action) + '">'
-        + options.map(opt => '<option value="' + this.esc(opt.value) + '"' + (String(opt.value) === String(value) ? ' selected' : '') + '>'
-          + this.esc(opt.label) + '</option>').join('')
-        + '</select>';
+      return this._monitorSelectHtml(options, value, label, id, action, 'm-dd-select', valueBinding, optionsBinding);
     },
 
     _ddGaugeMetrics(residual, maxAbs = 0.6, options = {}) {
@@ -374,7 +359,7 @@
       if (minT < maxT && (minT > 0 || maxT < 1000)) {
         parts.push(`t = ${minT}–${maxT}`);
       }
-      return parts.join(' · ');
+      return parts.join(', ');
     },
 
     _renderDatasetDiagTab(t) {
@@ -791,7 +776,7 @@
       let html = this.esc(t('ddStatusTrainShare'))
         + ' <span class="m-dd-micro-v' + (isWarn ? ' is-warn' : '') + '">' + trainPct + '%</span>';
       if (regCount > 0) {
-        html += ' · ' + this.esc(t('ddStatusRegInline').replace('{n}', regCount));
+        html += ', ' + this.esc(t('ddStatusRegInline').replace('{n}', regCount));
       }
       return html;
     },
@@ -824,7 +809,7 @@
       if (Number(bucket?.regCount || 0) > 0) {
         parts.push(t('ddStatusTipReg').replace('{n}', bucket.regCount));
       }
-      return parts.filter(Boolean).join(' · ');
+      return parts.filter(Boolean).join(', ');
     },
 
     _ddStatusSegTitle(t, label, cnt) {
@@ -858,7 +843,6 @@
         + '<div class="m-dd-status-main">'
         + '<strong class="m-dd-status-count" data-dd-status-count>' + this.esc(cnt) + '</strong>'
         + '<span class="m-dd-status-unit">' + this.esc(t('ddStatusUnitImg')) + '</span>'
-        + '<span class="m-dd-status-sep" aria-hidden="true">·</span>'
         + '<span class="m-dd-status-pct" data-dd-status-pct>' + pct + '%</span>'
         + '</div>'
         + '<span class="m-dd-status-kv" data-dd-status-kv' + (metricInner ? '' : ' hidden') + '>' + metricInner + '</span>'
@@ -1548,7 +1532,7 @@
         shuffle_caption: t('ddAugShuffle'),
       };
       const names = augFlags.map(f => map[f] || f).filter(Boolean);
-      return names.length ? t('ddGroupAugPrefix').replace('{list}', names.join(' · ')) : '';
+      return names.length ? t('ddGroupAugPrefix').replace('{list}', names.join(', ')) : '';
     },
 
     _ddGroupMetaInfo(t, dim, row, dimTotalCount = 0) {
@@ -1600,7 +1584,7 @@
       }
       const augText = this._ddGroupAugText(t, row?.aug_flags);
       if (augText) tipParts.push(augText);
-      return { metaHtml, tooltip: tipParts.filter(Boolean).join(' · ') };
+      return { metaHtml, tooltip: tipParts.filter(Boolean).join(', ') };
     },
 
     _ddVisibleGroupDimensions(t, data) {

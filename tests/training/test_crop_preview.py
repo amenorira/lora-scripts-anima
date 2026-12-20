@@ -14,8 +14,12 @@ from backend.training.datasets.crop_preview import inspect_crops, resolve_previe
 
 class CropPreviewTests(unittest.TestCase):
     def test_sd_geometry_matches_real_crop_and_handles_bad_images(self):
-        from backend.training.datasets.step_estimator import _sd_dataset_helpers
-        _sd_dataset_helpers()
+        import sys
+        from backend.constants import SD_SCRIPTS_DIR
+
+        sd_scripts_path = str(SD_SCRIPTS_DIR)
+        if sd_scripts_path not in sys.path:
+            sys.path.insert(0, sd_scripts_path)
         from library.utils import load_image, trim_and_resize_if_required
 
         with tempfile.TemporaryDirectory() as directory:
@@ -100,6 +104,7 @@ class CropPreviewTests(unittest.TestCase):
                     with lock:
                         active -= 1
 
+            Image.init()
             with patch.object(Image.Image, 'load', side_effect=AssertionError('Geometry decoded pixels')):
                 result = inspect_crops(dict(
                     train_data_dir=str(root),

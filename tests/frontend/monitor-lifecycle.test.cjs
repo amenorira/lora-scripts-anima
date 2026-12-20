@@ -106,3 +106,80 @@ test('live epoch loss retains the oldest sample value beyond 5000 points while s
     if (epoch) assert.equal(index.get(series.tag).get(1), .1, 'the first sample still resolves its epoch loss');
   }
 });
+
+test('handleRealtimeHardware refreshes resource bars directly without scheduling full dashboard renders', () => {
+  const prevHidden = global.document.hidden;
+  try {
+    global.document.hidden = false;
+    const calls = { schedule: 0, monitor: 0, tagger: 0, reg: 0, lora: 0 };
+    const a = app({
+      currentRoute: 'monitor-dashboard',
+      selectedRunDir: null,
+      scheduleRender() { calls.schedule++; },
+      renderMonitorResourceBar() { calls.monitor++; },
+      renderTaggerResourceBar() { calls.tagger++; },
+      renderRegularizationResourceBar() { calls.reg++; },
+      renderLoraResizeResourceBar() { calls.lora++; },
+    });
+
+    const gpu1 = { devices: [{ name: 'RTX', util: 88 }] };
+    const sys1 = { cpu_percent: 42 };
+    a.handleRealtimeHardware({ gpu: gpu1, system: sys1 });
+    assert.deepEqual(a.gpuInfo, gpu1);
+    assert.deepEqual(a.sysInfo, sys1);
+    assert.equal(calls.monitor, 1);
+    assert.equal(calls.schedule, 0);
+
+    // History view skips live resource bar refresh and still avoids scheduleRender.
+    a.selectedRunDir = 'output/history';
+    a.handleRealtimeHardware({ gpu: { devices: [] }, system: { cpu_percent: 10 } });
+    assert.equal(calls.monitor, 1);
+    assert.equal(calls.schedule, 0);
+    a.selectedRunDir = null;
+
+    // Hidden tabs still update gpuInfo/sysInfo state without touching any DOM resource bar.
+    global.document.hidden = true;
+    const gpu2 = { devices: [{ name: 'RTX', util: 55 }] };
+    const sys2 = { cpu_percent: 25 };
+    for (const route of ['monitor-dashboard', 'tagger', 'ai-captioning', 'regularization', 'lora-resize']) {
+      a.currentRoute = route;
+      a.handleRealtimeHardware({ gpu: gpu2, system: sys2 });
+    }
+    assert.deepEqual(a.gpuInfo, gpu2);
+    assert.deepEqual(a.sysInfo, sys2);
+    assert.equal(a._hardwareBarDirty, true);
+    assert.deepEqual(calls, { schedule: 0, monitor: 1, tagger: 0, reg: 0, lora: 0 });
+
+    // Flushing while still hidden is a no-op and preserves the dirty flag.
+    a.flushDeferredHardwareResourceBar();
+    assert.equal(a._hardwareBarDirty, true);
+    assert.deepEqual(calls, { schedule: 0, monitor: 1, tagger: 0, reg: 0, lora: 0 });
+
+    // Returning to foreground flushes the deferred resource bar update once.
+    global.document.hidden = false;
+    a.currentRoute = 'lora-resize';
+    a.flushDeferredHardwareResourceBar();
+    assert.equal(a._hardwareBarDirty, false);
+    assert.deepEqual(calls, { schedule: 0, monitor: 1, tagger: 0, reg: 0, lora: 1 });
+    a.flushDeferredHardwareResourceBar();
+    assert.deepEqual(calls, { schedule: 0, monitor: 1, tagger: 0, reg: 0, lora: 1 });
+
+    // Visible tool routes refresh only their own resource bar.
+    a.currentRoute = 'tagger';
+    a.handleRealtimeHardware({ gpu: gpu2, system: sys2 });
+    a.currentRoute = 'ai-captioning';
+    a.handleRealtimeHardware({ gpu: gpu2, system: sys2 });
+    a.currentRoute = 'regularization';
+    a.handleRealtimeHardware({ gpu: gpu2, system: sys2 });
+    a.currentRoute = 'lora-resize';
+    a.handleRealtimeHardware({ gpu: gpu2, system: sys2 });
+    assert.deepEqual(calls, { schedule: 0, monitor: 1, tagger: 2, reg: 1, lora: 2 });
+
+    // Missing render methods on partial harnesses (core-only) do not throw.
+    const partial = app({ currentRoute: 'monitor-dashboard', selectedRunDir: null });
+    assert.doesNotThrow(() => partial.handleRealtimeHardware({ gpu: gpu1, system: sys1 }));
+  } finally {
+    if (prevHidden === undefined) delete global.document.hidden;
+    else global.document.hidden = prevHidden;
+  }
+});

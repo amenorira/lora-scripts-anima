@@ -508,20 +508,24 @@ def create_task(payload: dict) -> str:
         source = _sources.get(source_token)
         if not source:
             raise TaggerUserError("taggerSourceExpired", "Source expired or not found / 输入源已过期或不存在")
-    with source["annotation_lock"]:
-        paths = list(source["paths"])
-        source_kind = source["kind"]
-        source_root = source["root"]
-        overview_source_token = source.get("overview_source_token", source_token)
-        if engine == "api" and source_kind != "folder":
-            raise TaggerUserError("taggerMossRequiresDirectory", "MOSS requires an image directory / MOSS 标注请选择图片目录")
-        if not paths:
-            raise TaggerUserError("taggerNoSupportedImages", "No supported images found / 没有找到支持的图片")
-        if engine == "api":
+    source_kind = source["kind"]
+    source_root = source["root"]
+    overview_source_token = source.get("overview_source_token", source_token)
+    if engine == "api" and source_kind != "folder":
+        raise TaggerUserError("taggerMossRequiresDirectory", "MOSS requires an image directory / MOSS 标注请选择图片目录")
+    if engine == "api":
+        with source["annotation_lock"]:
+            paths = list(source["paths"])
+            if not paths:
+                raise TaggerUserError("taggerNoSupportedImages", "No supported images found / 没有找到支持的图片")
             # The uncached scan checks every parent and follows reparse points.
             states, _ = _annotation_states(source, options["captioning"])
-            captioning.validate_output_targets(paths, options["captioning"], states)
-        elif bool(payload.get("write_captions", source_kind == "folder")):
+        captioning.validate_output_targets(paths, options["captioning"], states)
+    else:
+        paths = list(source["paths"])
+        if not paths:
+            raise TaggerUserError("taggerNoSupportedImages", "No supported images found / 没有找到支持的图片")
+        if bool(payload.get("write_captions", source_kind == "folder")):
             targets = []
             resolve = captioning.batch_resolver()
             for path in paths:
@@ -649,7 +653,7 @@ def retry_failed_task(task_id: str) -> str:
             "root": source_root,
             "kind": source_kind,
             "recursive": True,
-            "paths": failed_paths,
+            "paths": tuple(failed_paths),
             "created_at": time.time(),
             "subset": True,
             "overview_source_token": overview_source_token,

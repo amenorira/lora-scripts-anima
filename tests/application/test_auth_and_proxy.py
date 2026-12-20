@@ -283,6 +283,157 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         )
         self.assertEqual(preview_headers["cache-control"], "private, max-age=86400, immutable")
 
+        reg_headers = MutableHeaders({"Cache-Control": "public, max-age=86400, immutable"})
+        application.apply_cache_policy(
+            URL("http://test/api/regularization/runs/reg_demo/preview/1?variant=thumb&v=100-200"),
+            reg_headers,
+            auth_enabled=True,
+        )
+        self.assertEqual(reg_headers["cache-control"], "private, max-age=86400, immutable")
+
+    def test_regularization_preview_cache_policy_headers_and_404_no_store(self):
+        from fastapi import FastAPI
+        from PIL import Image
+        from backend.regularization import service as reg_service
+        from backend.server.routes.regularization import router as reg_router
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            img = root / "sample.png"
+            Image.new("RGB", (64, 64), "blue").save(img)
+
+            probe = FastAPI()
+            probe.add_middleware(application.CachePolicyMiddleware, auth_enabled=True)
+            probe.include_router(reg_router, prefix="/api")
+
+            def fake_source_preview(token: str, index: int) -> Path:
+                if token == "tok1" and index == 0:
+                    return img
+                raise ValueError("Source not found")
+
+            def fake_result_image(key: str, index: int) -> Path:
+                if key == "reg_demo" and index == 1:
+                    return img
+                raise ValueError("Image not available")
+
+            with patch.object(reg_service, "source_preview", side_effect=fake_source_preview), \
+                    patch.object(reg_service, "result_image", side_effect=fake_result_image), \
+                    closing(TestClient(probe)) as client:
+                for base_path in (
+                    "/api/regularization/plans/tok1/preview/0",
+                    "/api/regularization/runs/reg_demo/preview/1",
+                ):
+                    with self.subTest(path=base_path):
+                        versioned = client.get(f"{base_path}?variant=thumb&v=12345-678")
+                        self.assertEqual(versioned.status_code, 200)
+                        self.assertEqual(versioned.headers["cache-control"], "private, max-age=86400, immutable")
+
+                        unversioned = client.get(f"{base_path}?variant=thumb")
+                        self.assertEqual(unversioned.status_code, 200)
+                        self.assertEqual(unversioned.headers["cache-control"], "private, no-cache")
+
+                for missing_path in (
+                    "/api/regularization/plans/tok1/preview/99?variant=thumb&v=12345-678",
+                    "/api/regularization/runs/reg_missing/preview/1?variant=thumb&v=12345-678",
+                ):
+                    with self.subTest(missing=missing_path):
+                        missing = client.get(missing_path)
+                        self.assertEqual(missing.status_code, 404)
+                        self.assertEqual(missing.headers["cache-control"], "no-store")
+
+    def test_lifespan_shutdown_cancels_background_warmup_and_closes_preview_pool(self):
+        import asyncio
+        from fastapi import FastAPI
+        from backend.training import shape_preview
+
+        events: list[str] = []
+        cache_started = asyncio.Event()
+        shape_started = asyncio.Event()
+
+        async def slow_cache():
+            cache_started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                events.append("cache_cancelled")
+                raise
+
+        async def slow_shape():
+            shape_started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                events.append("shape_cancelled")
+                raise
+
+        async def noop_async(*_a, **_kw):
+            return None
+
+        async def stop_tb():
+            events.append("tb_stop")
+
+        async def stop_monitor():
+            events.append("monitor_stop")
+
+        async def exercise():
+            with (
+                patch("backend.regularization.service.recover"),
+                patch("backend.regularization.service.runs", return_value=[]),
+                patch.object(application.tensorboard, "start"),
+                patch.object(application.tensorboard, "stop", side_effect=stop_tb),
+                patch.object(application.task_monitor, "start", side_effect=noop_async),
+                patch.object(application.task_monitor, "stop", side_effect=stop_monitor),
+                patch.object(application, "report_runtime_banner", side_effect=noop_async),
+                patch.object(application, "warm_startup_caches", side_effect=slow_cache),
+                patch.object(application, "warm_shape_preview", side_effect=slow_shape),
+                patch.object(shape_preview, "close_preview_pool", side_effect=lambda: events.append("close_pool")),
+            ):
+                async with application._application_lifespan(FastAPI()):
+                    await asyncio.wait_for(asyncio.gather(cache_started.wait(), shape_started.wait()), timeout=2.0)
+
+        asyncio.run(exercise())
+        self.assertIn("cache_cancelled", events)
+        self.assertIn("shape_cancelled", events)
+        self.assertIn("monitor_stop", events)
+        self.assertIn("tb_stop", events)
+        self.assertIn("close_pool", events)
+        self.assertLess(events.index("shape_cancelled"), events.index("close_pool"))
+
+    def test_lifespan_shutdown_swallows_background_warmup_exceptions(self):
+        import asyncio
+        from fastapi import FastAPI
+        from backend.training import shape_preview
+
+        closed = []
+
+        async def broken_cache():
+            raise RuntimeError("cache boom")
+
+        async def broken_shape():
+            raise RuntimeError("shape boom")
+
+        async def noop_async(*_a, **_kw):
+            return None
+
+        async def exercise():
+            with (
+                patch("backend.regularization.service.recover"),
+                patch("backend.regularization.service.runs", return_value=[]),
+                patch.object(application.tensorboard, "start"),
+                patch.object(application.tensorboard, "stop", side_effect=noop_async),
+                patch.object(application.task_monitor, "start", side_effect=noop_async),
+                patch.object(application.task_monitor, "stop", side_effect=noop_async),
+                patch.object(application, "report_runtime_banner", side_effect=noop_async),
+                patch.object(application, "warm_startup_caches", side_effect=broken_cache),
+                patch.object(application, "warm_shape_preview", side_effect=broken_shape),
+                patch.object(shape_preview, "close_preview_pool", side_effect=lambda: closed.append(True)),
+            ):
+                async with application._application_lifespan(FastAPI()):
+                    await asyncio.sleep(0)
+
+        asyncio.run(exercise())
+        self.assertEqual(closed, [True])
+
 
 class RootPathAndProxyTests(unittest.TestCase):
     def test_tensorboard_forward_rewrites_location_with_root_path(self):

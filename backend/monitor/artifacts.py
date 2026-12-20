@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 from backend.constants import with_root_path
 from backend.image_preview import build_image_preview_url
@@ -97,18 +97,22 @@ def newest_previews(
     limit: int = 0,
     force_refresh: bool = False,
     run_dir: str = "",
+    *,
+    bypass_ttl: bool = False,
 ) -> list[dict]:
     """扫描最新的训练样本图（扁平结构：run_dir/sample/ → run_dir/；兼容旧 outputs/sample/）
 
     limit: 返回的最新样本数量上限；0 表示返回全部（按训练生成顺序升序，最新在末尾）。
-    force_refresh: True 时跳过 5s 缓存，立即重新扫描磁盘并覆盖缓存。
+    force_refresh: True 时跳过 5s 缓存并驱逐批次文档/解析缓存，用于手动强制刷新。
+    bypass_ttl: True 时仅绕过 5s TTL 检查新文件与新 manifest，不驱逐未变动的批次缓存。
     """
     now = time.time()
-    metadata_version = sample_manifest_version(output_dir, force_refresh=force_refresh) if output_dir else ""
+    skip_ttl = bool(force_refresh or bypass_ttl)
+    metadata_version = sample_manifest_version(output_dir, force_refresh=skip_ttl) if output_dir else ""
     cache_key = f"{run_dir}|{output_dir or ''}"
     with _previews_cache_lock:
         cached = _previews_cache.get(cache_key)
-        if not force_refresh and cached and cached[1] == metadata_version and now - cached[0] < _PREVIEWS_CACHE_TTL:
+        if not skip_ttl and cached and cached[1] == metadata_version and now - cached[0] < _PREVIEWS_CACHE_TTL:
             _previews_cache.move_to_end(cache_key)
             return cached[2][-limit:] if limit else cached[2]
 
@@ -123,9 +127,8 @@ def newest_previews(
 
     ordered = []
     seen: set[Path] = set()
-    for root, recursive in ((od / "sample", True), (od / "outputs" / "sample", True),
-                            (od, False), (od / "outputs", False)):
-        for entry, _ in _iter_files(root, recursive=recursive):
+    for prefix, recursive in (("sample/", True), ("outputs/sample/", True), ("", False), ("outputs/", False)):
+        for entry, relative in _iter_files(od / prefix, recursive=recursive):
             if os.path.splitext(entry.name)[1].lower() not in IMAGE_EXTENSIONS:
                 continue
             path = Path(entry.path)
@@ -133,23 +136,28 @@ def newest_previews(
                 continue
             seen.add(path)
             try:
-                ordered.append((path, entry.stat()))
+                ordered.append((path, entry.stat(), prefix + relative))
             except OSError:
                 continue
     ordered.sort(key=lambda item: _preview_sort_key(item[0], item[1]))
+    # All variants share the same path and run. Keep the query order and
+    # escaping of build_image_preview_url so existing browser caches still hit.
+    original = build_image_preview_url(scope="artifact", variant="original")
+    inspect = build_image_preview_url(scope="artifact", variant="inspect")
+    thumb = build_image_preview_url(scope="artifact", variant="thumb")
+    run_query = f"&run_dir={quote_plus(run_dir)}" if run_dir else ""
+    metadata = with_root_path(f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}")
     result = []
-    for p, stat in ordered:
-        rel = p.relative_to(od).as_posix()
+    for p, stat, rel in ordered:
         version = f"{stat.st_mtime_ns}-{stat.st_size}"
+        query = f"&path={quote_plus(rel)}{run_query}"
         result.append({
             "name": p.name,
             "path": rel,
-            "url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="original", version=version),
-            "inspect_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="inspect", version=version),
-            "thumb_url": build_image_preview_url(scope="artifact", run_dir=run_dir, path=rel, variant="thumb", size=320, version=version),
-            "metadata_url": with_root_path(
-                f"/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}&path={quote(rel, safe='/')}&v={version}"
-            ),
+            "url": f"{original}{query}&v={version}",
+            "inspect_url": f"{inspect}{query}&v={version}",
+            "thumb_url": f"{thumb}{query}&size=320&v={version}",
+            "metadata_url": f"{metadata}&path={quote(rel, safe='/')}&v={version}",
             "size": stat.st_size,
             "version": version,
         })
@@ -159,11 +167,15 @@ def newest_previews(
     for item in result:
         prior = previous.get(item["path"])
         if prior and prior["version"] == item["version"]:
-            if prior["sample"].get("metadata_source") != "recorded":
-                # Retry negative lookups on manifest changes or manual refresh.
-                continue
-            if prior["sample"].get("step_source") != "log":
-                recorded[item["path"]] = dict(prior["sample"])
+            prior_sample = prior["sample"]
+            if prior_sample.get("metadata_source") != "recorded":
+                if not skip_ttl:
+                    # Retry negative lookups on manifest changes, bypass_ttl, or manual refresh.
+                    continue
+            elif prior_sample.get("step_source") != "log" and (
+                not skip_ttl or prior_sample.get("batch_status") not in {"running", "unknown"}
+            ):
+                recorded[item["path"]] = dict(prior_sample)
                 continue
         unresolved[item["path"]] = item["version"]
     if unresolved:

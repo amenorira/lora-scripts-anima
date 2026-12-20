@@ -3,6 +3,15 @@
   const _ddNoiseBinsCache = new WeakMap();
   const _ddTheoSharesCache = new WeakMap();
 
+  function resolutionBucket(resolution, count, offset) {
+    const match = /^(\d+)\s*[xX×,]\s*(\d+)$/.exec(String(resolution || '').trim());
+    const weight = Number(count);
+    if (!match || !(weight > 0)) return null;
+    const w = Number(match[1]), h = Number(match[2]);
+    if (!(w > 0 && h > 0)) return null;
+    return { resolution: w + ',' + h, weight, offset };
+  }
+
   function theoreticalPath(coords) {
     const segments = [];
     let span = [];
@@ -219,74 +228,34 @@
         ? { scope: 'overall', subsets: allSubsets, allSubsets, subsetOffsets }
         : { scope: 'base' };
 
-      const sampling = String(cfg.timestep_sampling || '');
-      const isShiftSampling = ['flux_shift', 'krea2_shift'].includes(sampling);
-      const jointBuckets = isShiftSampling
-        ? rawJointOffsets
-          .map(entry => {
-            const m = /^(\d+)\s*[xX×,]\s*(\d+)$/.exec(String(entry?.resolution || '').trim());
-            const c = Number(entry?.count || 0);
-            const off = Number(entry?.offset || 0);
-            if (!m || !(c > 0)) return null;
-            const w = Number(m[1]), h = Number(m[2]);
-            return (w > 0 && h > 0)
-              ? { resolution: `${w},${h}`, weight: c, offset: Number.isFinite(off) ? off : 0 }
-              : null;
-          })
-          .filter(Boolean)
-        : [];
-      const resBuckets = (isShiftSampling && !jointBuckets.length)
-        ? rawReso
-          .map(r => {
-            const m = /^(\d+)\s*[xX×,]\s*(\d+)$/.exec(String(r?.key || '').trim());
-            const c = Number(r?.count || 0);
-            if (!m || !(c > 0)) return null;
-            const w = Number(m[1]), h = Number(m[2]);
-            return (w > 0 && h > 0) ? { resolution: `${w},${h}`, weight: c } : null;
-          })
-          .filter(Boolean)
-        : [];
+      let buckets = [];
+      if (['flux_shift', 'krea2_shift'].includes(String(cfg.timestep_sampling || ''))) {
+        buckets = rawJointOffsets.map(entry => {
+          const offset = Number(entry?.offset);
+          return resolutionBucket(entry?.resolution, entry?.count, Number.isFinite(offset) ? offset : 0);
+        }).filter(Boolean);
+        if (!buckets.length) {
+          buckets = rawReso.map(r => resolutionBucket(r?.key, r?.count)).filter(Boolean);
+        }
+      }
 
-      const baseSource = {
-        ...cfg,
-        model_train_type: cfg.model_train_type || data?.profile || '',
-        ...(hasOffsets ? { subset_timestep_offsets: subsetOffsets } : {}),
-      };
+      const modelSource = { ...cfg, model_train_type: cfg.model_train_type || data?.profile || '' };
+      const baseSource = hasOffsets ? { ...modelSource, subset_timestep_offsets: subsetOffsets } : modelSource;
 
       let combinedDensities = null;
-      if (jointBuckets.length) {
+      if (buckets.length) {
         let totalWeight = 0;
-        for (const bucket of jointBuckets) {
-          const hasOff = Math.abs(bucket.offset) > 1e-9;
-          const itemSource = hasOff
-            ? { ...cfg, model_train_type: baseSource.model_train_type, resolution: bucket.resolution, subset_timestep_offsets: { __s: bucket.offset } }
-            : { ...cfg, model_train_type: baseSource.model_train_type, resolution: bucket.resolution };
-          const itemOpts = hasOff
-            ? {
-              scope: '__s',
-              subsets: [{ name: '__s', sample_count: bucket.weight, is_reg: false }],
-              allSubsets: [{ name: '__s', sample_count: bucket.weight, is_reg: false }],
-              subsetOffsets: { __s: bucket.offset },
-            }
-            : { scope: 'base' };
-          const m = previewLib.build(itemSource, itemOpts);
-          if (!m || !Array.isArray(m.densities) || !m.densities.length || m.fixedTimestep != null) continue;
-          if (!combinedDensities) combinedDensities = new Array(m.densities.length).fill(0);
-          if (combinedDensities.length !== m.densities.length) continue;
-          for (let i = 0; i < m.densities.length; i++) {
-            combinedDensities[i] += Math.max(0, Number(m.densities[i] || 0)) * bucket.weight;
+        for (const bucket of buckets) {
+          // 只有按分辨率统计时才继承子集偏移，联合统计中显式的 0 表示使用基础曲线。
+          const joint = bucket.offset !== undefined;
+          const source = { ...(joint ? modelSource : baseSource), resolution: bucket.resolution };
+          let opts = joint ? { scope: 'base' } : previewOpts;
+          if (joint && Math.abs(bucket.offset) > 1e-9) {
+            const subsets = [{ name: '__s', sample_count: bucket.weight, is_reg: false }];
+            source.subset_timestep_offsets = { __s: bucket.offset };
+            opts = { scope: '__s', subsets, allSubsets: subsets, subsetOffsets: source.subset_timestep_offsets };
           }
-          totalWeight += bucket.weight;
-        }
-        if (combinedDensities && totalWeight > 0) {
-          combinedDensities = combinedDensities.map(v => v / totalWeight);
-        } else {
-          combinedDensities = null;
-        }
-      } else if (resBuckets.length) {
-        let totalWeight = 0;
-        for (const bucket of resBuckets) {
-          const m = previewLib.build({ ...baseSource, resolution: bucket.resolution }, previewOpts);
+          const m = previewLib.build(source, opts);
           if (!m || !Array.isArray(m.densities) || !m.densities.length || m.fixedTimestep != null) continue;
           if (!combinedDensities) combinedDensities = new Array(m.densities.length).fill(0);
           if (combinedDensities.length !== m.densities.length) continue;
@@ -582,7 +551,7 @@
         const sharePct = count > 0 ? Math.round(Number(z.share || 0) * 100) : 0;
         const trend = z?.trend != null && Number.isFinite(Number(z.trend)) ? Number(z.trend) : null;
         return {
-          topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} · ${sharePct}%` : '—',
+          topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} (${sharePct}%)` : '—',
           primary: count > 0 ? this._ddFormatLoss(z.mean_loss) : '—',
           color: count > 0 ? '' : 'var(--text-tertiary)',
           delta: count > 0 && trend != null ? this._ddFormatZoneTrend(trend) : '',
@@ -593,7 +562,7 @@
       const count = Number(cz?.count || 0);
       const sharePct = (count > 0 && compTotal > 0) ? Math.round((count / compTotal) * 100) : 0;
       return {
-        topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} · ${sharePct}%` : '—',
+        topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} (${sharePct}%)` : '—',
         primary: (cz?.mean_residual != null) ? this._ddFormatResidual(cz.mean_residual) : '—',
         color: (cz?.mean_residual != null) ? this._ddResidualColor(cz.mean_residual, { scale: comp?.kind === 'group' ? 'group' : 'image' }) : 'var(--text-tertiary)',
         delta: '',

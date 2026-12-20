@@ -134,7 +134,7 @@ async def pick_file(
         coro = asyncio.get_event_loop().run_in_executor(_tk_executor, open_directory_selector, "", title)
     else:
         pattern = {
-            "model-file": "*.safetensors;*.ckpt;*.pt",
+            "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
             "text-file": "*.txt;*.md",
             "image-file": ";".join("*" + ext for ext in SOURCE_IMAGE_EXTENSIONS),
         }.get(picker_type)
@@ -158,6 +158,7 @@ async def pick_file(
 
 
 _TEXT_FILE_EXTS = {".txt", ".md", ".json", ".toml", ".yaml", ".yml"}
+_MODEL_FILE_EXTS = {".safetensors", ".ckpt", ".pt", ".pth"}
 _STATE_SCAN_SKIP_DIRS = {"sample", "log", "logs"}
 
 
@@ -498,10 +499,10 @@ def _list_output_dirs(output_root: Path) -> list[dict]:
 @router.get("/get_files")
 async def get_files(pick_type) -> APIResponse:
     pick_preset = {
-        "model-file": {"type": "file", "path": SD_MODELS_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
-        "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "filter": "(.safetensors|.ckpt|.pt)"},
-        "train-dir": {"type": "folder", "path": TRAIN_DIR, "filter": None},
-        "reg-dir": {"type": "folder", "path": REGULARIZATION_OUTPUT_ROOT, "filter": None},
+        "model-file": {"type": "file", "path": SD_MODELS_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": False},
+        "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": True},
+        "train-dir": {"type": "folder", "path": TRAIN_DIR, "exts": None, "skip_output_noise": False},
+        "reg-dir": {"type": "folder", "path": REGULARIZATION_OUTPUT_ROOT, "exts": None, "skip_output_noise": False},
     }
     # 目录选择器里无意义的杂项目录
     hidden_dir_names = {".ipynb_checkpoints", ".DS_Store"}
@@ -509,14 +510,17 @@ async def get_files(pick_type) -> APIResponse:
     def list_path_or_files(preset_info):
         path = Path(preset_info["path"])
         file_type = preset_info["type"]
-        regex_filter = preset_info["filter"]
+        exts = preset_info["exts"]
+        skip_output_noise = bool(preset_info.get("skip_output_noise"))
         result_list = []
 
         if not path.exists():
             return result_list
 
         if file_type == "file":
-            pattern = re.compile(regex_filter) if regex_filter else None
+            is_training_state_dir = None
+            if skip_output_noise:
+                from backend.monitor.artifacts import _is_training_state_dir as is_training_state_dir
             pending: list[Path] = [path]
             while pending:
                 current = pending.pop()
@@ -526,10 +530,19 @@ async def get_files(pick_type) -> APIResponse:
                         for entry in entries:
                             try:
                                 if entry.is_dir(follow_symlinks=False):
-                                    if not entry.name.startswith((".", "__")):
+                                    if entry.name.startswith((".", "__")):
+                                        continue
+                                    if skip_output_noise:
+                                        if entry.name.lower() in _STATE_SCAN_SKIP_DIRS:
+                                            continue
+                                        sub_path = Path(entry.path)
+                                        if is_training_state_dir is not None and is_training_state_dir(sub_path):
+                                            continue
+                                        subdirs.append(sub_path)
+                                    else:
                                         subdirs.append(Path(entry.path))
                                     continue
-                                if pattern is not None and not pattern.search(entry.name):
+                                if exts is not None and os.path.splitext(entry.name)[1].lower() not in exts:
                                     continue
                                 if not entry.is_file():
                                     continue
@@ -805,100 +818,50 @@ async def sd_scripts_status() -> dict:
     return {"local": info, "repo_url": f"https://github.com/{owner}/{repo_name}"}
 
 
+def _ui_state_response(body: APIResponse, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        content=body.model_dump(),
+        status_code=status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/ui-state")
 async def get_ui_state():
     """读取持久化在 CONFIG_DIR/ui_state.json 的界面与表单配置。"""
     data = await asyncio.to_thread(ui_state.load_ui_state)
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return _ui_state_response(APIResponseSuccess(data=data))
+
+
+async def _save_ui_state(request: Request, *, replace: bool) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return _ui_state_response(APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体"), 400)
+    if not isinstance(payload, dict):
+        return _ui_state_response(APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象"), 400)
+    try:
+        data = await asyncio.to_thread(
+            ui_state.patch_ui_state,
+            payload.get("entries" if replace else "set"),
+            None if replace else payload.get("remove"),
+            replace=replace,
+            only_if_missing=replace and bool(payload.get("only_if_missing")),
+        )
+    except ValueError as exc:
+        return _ui_state_response(APIResponseFail(message=str(exc)), 400)
+    except OSError as exc:
+        return _ui_state_response(APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}"), 500)
+    return _ui_state_response(APIResponseSuccess(data=data))
 
 
 @router.patch("/ui-state")
 async def update_ui_state(request: Request):
     """增量更新界面与表单配置（写入 CONFIG_DIR/ui_state.json）。"""
-    try:
-        payload = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    if not isinstance(payload, dict):
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    try:
-        data = await asyncio.to_thread(
-            ui_state.patch_ui_state,
-            payload.get("set"),
-            payload.get("remove"),
-            replace=False,
-        )
-    except ValueError as exc:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message=str(exc)).model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    except OSError as exc:
-        return JSONResponse(
-            status_code=500,
-            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return await _save_ui_state(request, replace=False)
 
 
 @router.put("/ui-state")
 async def replace_ui_state(request: Request):
     """写入完整界面与表单配置（支持仅在配置文件不存在时初始化迁移）。"""
-    try:
-        payload = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Invalid JSON body / 无效的 JSON 请求体").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    if not isinstance(payload, dict):
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message="Payload must be a JSON object / 请求体必须是 JSON 对象").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    entries = payload.get("entries")
-    if entries is None:
-        entries = {}
-    only_if_missing = bool(payload.get("only_if_missing", False))
-    try:
-        data = await asyncio.to_thread(
-            ui_state.patch_ui_state,
-            entries,
-            None,
-            replace=True,
-            only_if_missing=only_if_missing,
-        )
-    except ValueError as exc:
-        return JSONResponse(
-            status_code=400,
-            content=APIResponseFail(message=str(exc)).model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    except OSError as exc:
-        return JSONResponse(
-            status_code=500,
-            content=APIResponseFail(message=f"Failed to save UI state / 保存界面配置失败: {exc}").model_dump(),
-            headers={"Cache-Control": "no-store"},
-        )
-    return JSONResponse(
-        content=APIResponseSuccess(data=data).model_dump(),
-        headers={"Cache-Control": "no-store"},
-    )
+    return await _save_ui_state(request, replace=True)

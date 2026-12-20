@@ -42,14 +42,14 @@
 | --- | --- | ---: | --- | --- |
 | `StableAdamW` | 在 AdamW 上增加内部更新 RMS 裁剪与 Kahan 补偿求和 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存高于 `AdamW8bit`；项目默认 `weight_decay=0` |
 | `ADOPT` | 用上一步二阶矩归一化当前梯度并按步数自动逐元素限幅 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 状态显存同 `AdamW`；第 1 步仅建立二阶统计，项目默认 `weight_decouple=True` |
-| `CAME` | 按行/列分解二阶状态，结合残差置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
+| `CAME` | 按行/列分解二阶与残差状态，结合置信度缩放与内部 RMS 裁剪 | `1.5e-5` | SDXL / MOSS / Krea 2：`1e-4` | 使用 3 个 beta；适合显存受限时与 `AdamW8bit` 对照 |
 | `AdaFactor` | 行列分解状态极省显存；默认手动学习率配合内部 RMS 裁剪 | `2e-5`（手动） | SDXL / MOSS / Krea 2：`1e-4`（手动） | `max_grad_norm` 锁定为 `0`；开启 `relative_step` 后改由步数自动计算步长并禁用 LoRA+ |
 
-**3. 前瞻差分、方差缩减与符号更新**
+**3. 动量差分与符号更新**
 
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
-| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 使用 3 个 beta；有效步长偏大，按 AdamW 半值起步 |
+| `Adan` | 同时跟踪梯度与相邻步梯度差分的 Nesterov 动量 | `1e-5` | SDXL / MOSS / Krea 2：`5e-5` | 使用 3 个 beta，状态显存约为 `AdamW` 两倍；有效步长偏大，按 AdamW 半值起步 |
 | `MARS` | 利用相邻步梯度差分做方差缩减修正，抑制小批次与随机时间步波动 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 默认 `mars_type=adamw` 且 `optimize_1d=True`；切为 `lion` 时需下调学习率 |
 | `Lion` / `Lion8bit` / `PagedLion8bit` | 符号动量更新，仅维护一阶动量状态 | `5e-6` | SDXL / MOSS / Krea 2：`2e-5` | 可用学习率区间比 AdamW 小约 3～10 倍，需单独调参 |
 
@@ -61,8 +61,8 @@
 | `ProdigyPlusScheduleFree` | 自动估计步长 `D` 并内置平均权重调度 | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 锁定 `learning_rate=1.0` 与外部调度 `constant`；默认开启内部缩放并锁定 `max_grad_norm=0`；不支持 LoRA+ |
 | `RAdamScheduleFree` | 结合 RAdam 方差整流与权重平均，免预热且免外部衰减调度 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`、外部预热锁定为 `0`，无需配置内部预热步数 |
 | `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`，预热由内部 [`warmup_steps`](#schedulefree-warmup)（默认 `50`）控制 |
-| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 实验性；锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
-| `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 实验性；要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
+| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
 
 **5. 矩阵结构更新**
 
@@ -132,7 +132,7 @@
 - **默认 `0.01`**：`AdamW`、`AdamW8bit`、`PagedAdamW8bit`、`Adan`（覆盖库默认 `0`）、`EmoSens`。
 - **默认 `0`**：`StableAdamW`（覆盖库默认 `0.01`）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4`、`Muon`（覆盖 PyTorch 默认 `0.1`）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（覆盖库默认 `0.01`）。
 
-人物 LoRA 建议先保留项目默认值；做跨优化器纯净算法对比时（如 `AdamW8bit` 对照 `StableAdamW`），请将两组的 `weight_decay` 设为同一数值。
+人物 LoRA 建议先保留项目默认值；做跨优化器对比时（如 `AdamW8bit` 对照 `StableAdamW`），若要只对比算法差异，请将两组的 `weight_decay` 设为同一数值。
 
 <a name="betas"></a>
 ### 动量系数（betas）
@@ -197,7 +197,7 @@
 <a name="adopt-options"></a>
 ### ADOPT 参数
 
-ADOPT 改用**上一步**的二阶矩 $\sqrt{v_{t-1}}$ 归一化当前梯度（第 1 步仅采集梯度平方统计，第 2 步起更新权重），并按步数以 $t^{0.25}$ 自动限幅归一化梯度，在小批次与高噪声时间步下抑制梯度尖峰：
+ADOPT 改用**上一步**的二阶矩 √<i>v</i><sub><i>t</i>−1</sub> 归一化当前梯度（第 1 步仅采集梯度平方统计，第 2 步起更新权重），并按步数以 <i>t</i><sup>0.25</sup> 自动限幅归一化梯度，在小批次与高噪声时间步下抑制梯度尖峰：
 
 - **解耦权重衰减**（`weight_decouple`，项目默认开启）：覆盖库默认 `False`，保证非零 `weight_decay` 按 AdamW 解耦方式生效。
 - **谨慎更新**（`cautious`，默认关闭）：开启后仅保留与当前归一化梯度同向的动量分量。
@@ -249,20 +249,20 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 - **`d_coef`**（默认 `1.0`）与 **`d0`**（默认 `1e-6`）：含义同 `Prodigy`，调自动步长幅度优先改 `d_coef`。
 - **`schedulefree_c`**（默认 `0`）：设为 `0` 使用标准全局平均；填正整数启用窗口化权重平均，数值越大越快反映近期学到的细节，越小平滑越强。
 - **`prodigy_steps`**（默认 `0`）：到达指定步数后冻结 `D` 并释放估计缓存，适合确认前半程 `D` 收敛稳定后固定后半程步长；`0` 全程持续估计。
-- **`d_limiter`**（默认开启）：`d_coef=1` 时限制单步 `D` 最大涨幅约 `19%`，防止早期步长暴冲。
+- **`d_limiter`**（默认开启）：`d_coef=1` 时限制单步 `D` 最大涨幅约 `19%`，防止早期步长激增。
 
 **排障与实验开关（常规训练保持默认即可）：**
 
 | 参数 | 默认 | 何时调整 |
 | --- | --- | --- |
-| `use_stableadamw`（界面为 `prodigyplus_use_stableadamw`） | 开启 | 按更新 RMS 限幅并将 `max_grad_norm` 锁定为 `0`；仅在排查步长异常压制时关闭对照 |
+| `use_stableadamw`（界面为 `prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw`） | 开启 | 按更新 RMS 限幅并将 `max_grad_norm` 锁定为 `0`；仅在排查步长过度压低时关闭对照 |
 | `factored` / `factored_fp32` | 开启 / 开启 | 行列分解二阶矩节省显存并以 FP32 存储；遇 NaN 或 `D` 长期卡死不涨时可关闭 `factored` 测试完整二阶矩 |
 | `split_groups` / `split_groups_mean` | 开启 / 关闭 | 默认各参数组（如 DiT 与文本编码器）独立估计 `D`；开启 `split_groups_mean` 改为共用各组 `D` 的调和平均值 |
 | `weight_decay_by_lr` | 开启 | 让权重衰减乘上自适应步长；切换后数值量级变化，需重设 `weight_decay` |
 | `use_bias_correction` | 关闭 | 启用 RAdam 式偏差校正与自动预热，会减缓 `D` 爬升；开启后若 `D` 不增长请关回 |
-| `use_speed` / `use_cautious` / `use_orthograd` | 关闭 | 实验性变体：SPEED 方向峰值估计（非零衰减时上游会告警）、同向更新掩码、权重正交梯度投影 |
+| `use_speed` / `use_cautious` / `use_orthograd` | 关闭 | 实验性变体：SPEED 方向峰值估计（非零衰减时上游会告警）、同向更新掩码、权重正交梯度投影；仅在复现实验或特定上游配方时按需开启，常规训练保持关闭 |
 
-库内置 BF16 随机舍入按默认行为运行，无需额外开关；`use_grams`、`use_adopt`、`use_focus`、`beta3` 等可通过自定义 `optimizer_args` 传入（禁用 `fused_back_pass`）。
+库内置 BF16 随机舍入按默认行为运行，无需额外开关；`use_grams`、`use_adopt`、`use_focus`、`beta3` 等可通过自定义 `optimizer_args` 传入（不支持 `fused_back_pass`）。
 
 <a name="radam-schedulefree-options"></a>
 ### RAdamScheduleFree 参数
@@ -288,7 +288,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 参数
 
-集成自 AI Toolkit 的实验性自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。
+集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |
@@ -328,9 +328,9 @@ Muon 对二维矩阵的一阶动量执行 Newton-Schulz 多项式正交化，分
 <a name="lora-muon-options"></a>
 ### LoRA-Muon 参数
 
-普通 Muon 独立更新 `lora_down` 和 `lora_up`，当两侧因子数值尺度一太一小时会影响更新效率。LoRA-Muon 将同一层的 `down/up` 作为配对整体，通过对方因子的 Gram 统计校正方向尺度后再做矩阵正交化更新，在因子尺度不均或追求更快早期特征成型时可与 `AdamW8bit` / `Muon` 对照。
+普通 Muon 独立更新 `lora_down` 和 `lora_up`，当两侧因子数值尺度一大一小时会影响更新效率。LoRA-Muon 将同一层的 `down/up` 作为配对整体，通过对方因子的 Gram 统计校正方向尺度后再做矩阵正交化更新，在因子尺度不均或追求更快早期特征成型时可与 `AdamW8bit` / `Muon` 对照。
 
-**调参体感与过拟合信号**：Anima 从 `0.02`、Krea 2 从 `0.1` 起步（若填写了 `unet_lr` 会覆盖主干组的 `learning_rate`）。若几百步内 Loss 剧烈跳变、预览画面迅速锁死训练图姿势或高饱和色块溢出，说明学习率偏高，按 `0.5×` 递减测试；网络 `network_alpha / network_dim` 比例改变后也须重新校准学习率。
+**调参经验与过拟合信号**：Anima 从 `0.02`、Krea 2 从 `0.1` 起步（若填写了 `unet_lr` 会覆盖主干组的 `learning_rate`）。若几百步内 Loss 剧烈跳变、预览画面迅速锁死训练图姿势或高饱和色块溢出，说明学习率偏高，按 `0.5×` 递减测试；网络 `network_alpha / network_dim` 比例改变后也须重新校准学习率。
 
 | 参数 | 默认值 | 有效范围 | 作用与建议 |
 | --- | ---: | --- | --- |
@@ -358,7 +358,7 @@ SOAP 每隔若干步统计梯度协方差以更新旋转特征基，在去相关
 
 | 参数 | 默认值 | 作用与显存/算力权衡 |
 | --- | --- | --- |
-| `max_precondition_dim` | `256` | 参与矩阵预条件的最大轴长（覆盖库默认 `10000`）；超过此长度的轴仅做逐元素缩放。FP32 下单轴两张矩阵在 512 维约占 2 MiB、1024 维约 8 MiB，调高会显著增加显存与特征分解耗时 |
+| `max_precondition_dim` | `256` | 参与矩阵预条件的最大轴长（覆盖库默认 `10000`）；超过此长度的轴仅做逐元素缩放。FP32 下单个轴的一对矩阵在 512 维约占 2 MiB、1024 维约 8 MiB，调高会显著增加显存与特征分解耗时 |
 | `precondition_frequency` | `10` | 重算旋转坐标系的步数间隔；调大省算力，调小更快追踪梯度方向变化 |
 | `shampoo_beta` | 留空（跟随第 2 个 beta） | 预条件统计的移动平均系数；默认 `betas=(0.95, 0.95)` |
 | `normalize_gradient` / `correct_bias` / `precondition_1d` | 关 / 开 / 关 | RMS 归一化更新张量、修正零初始化偏差、对上限内的一维参数（如 `train_norm`）建立预条件 |
@@ -401,9 +401,9 @@ SOAP 每隔若干步统计梯度协方差以更新旋转特征基，在去相关
 
 项目默认值、自动填值与参数契约定义见 `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py` 及 `backend/training/fields/krea2_fields.py`；`LoRA-Muon` 实现说明见 `vendor/lora_muon/SOURCE.md`。主要算法与上游参考：
 
-- [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [sd-scripts Anima 训练文档](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
-- [pytorch-optimizer 实现](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8) · [bitsandbytes 优化器实现](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29) · [Transformers 调度器实现](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
-- [CAME 论文](https://arxiv.org/abs/2307.02047) 与 [官方实现](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610) · [Lion 论文](https://arxiv.org/abs/2302.06675) 与 [官方实现](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
-- [Prodigy 论文](https://arxiv.org/abs/2306.06101) · [Schedule-Free 论文](https://arxiv.org/abs/2405.15682) 与 [官方实现](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
-- [Adan 论文](https://arxiv.org/abs/2208.06677) · [ADOPT 论文](https://arxiv.org/abs/2411.02853) · [MARS 论文](https://arxiv.org/abs/2411.10438) · [LoRA+ 论文](https://arxiv.org/abs/2402.12354)
-- [LoRA-RITE 论文](https://arxiv.org/abs/2410.20625) 与 [官方实现](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc) · [LoRA-Muon 论文](https://arxiv.org/abs/2606.12921)
+- [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)；[sd-scripts Anima 训练文档](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
+- [pytorch-optimizer 实现](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8)；[bitsandbytes 优化器实现](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29)；[Transformers 调度器实现](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
+- [CAME 论文](https://arxiv.org/abs/2307.02047) 与 [官方实现](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610)；[Lion 论文](https://arxiv.org/abs/2302.06675) 与 [官方实现](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
+- [Prodigy 论文](https://arxiv.org/abs/2306.06101)；[Schedule-Free 论文](https://arxiv.org/abs/2405.15682) 与 [官方实现](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
+- [Adan 论文](https://arxiv.org/abs/2208.06677)；[ADOPT 论文](https://arxiv.org/abs/2411.02853)；[MARS 论文](https://arxiv.org/abs/2411.10438)；[LoRA+ 论文](https://arxiv.org/abs/2402.12354)
+- [LoRA-RITE 论文](https://arxiv.org/abs/2410.20625) 与 [官方实现](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc)；[LoRA-Muon 论文](https://arxiv.org/abs/2606.12921)

@@ -1,10 +1,16 @@
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 import zipfile
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.image_preview import build_image_preview_url
 from backend.monitor import history, routes, run_registry
 from tests.helpers import json_request
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
@@ -70,6 +76,36 @@ class HistoryTests(CrossDriveSandbox):
                 self.assertEqual(response["status"], "success")
                 self.assertEqual(response["data"]["task_id"], f"{name}-task")
                 self.assertEqual(response["data"]["artifact_dir"], str(self.external))
+
+    def test_detail_and_preview_refresh_preserve_paths_urls_and_config_values(self):
+        name = "测试 + 50% & #1"
+        run_dir = f"output/{name}"
+        run = self.make_run(name)
+        with (run / "config.toml").open("a", encoding="utf-8") as config:
+            config.write("timestamp = 2026-01-02T03:04:05Z\n")
+        paths = ["a.png", "sample/子 目录/1+2&3.png", "outputs/图 #4.png", "outputs/sample/5%.png"]
+        for relative in paths:
+            image = self.external / relative
+            image.parent.mkdir(exist_ok=True, parents=True)
+            image.touch()
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch.dict(os.environ, ANIMA_ROOT_PATH="/proxy"), TestClient(app) as client:
+            detail = client.get("/monitor/run-detail", params={"run_dir": run_dir}).json()["data"]
+            refreshed = client.get("/monitor/previews", params={"run_dir": run_dir, "refresh": 1}).json()["data"]
+            self.assertEqual(detail["config"]["timestamp"], "2026-01-02T03:04:05+00:00")
+            self.assertEqual(detail["previews"], refreshed)
+            self.assertCountEqual([item["path"] for item in refreshed], paths)
+            for item in refreshed:
+                for key, variant, size in (("url", "original", None), ("inspect_url", "inspect", None),
+                                           ("thumb_url", "thumb", 320)):
+                    self.assertEqual(item[key], build_image_preview_url(
+                        scope="artifact", run_dir=run_dir, path=item["path"], variant=variant,
+                        size=size, version=item["version"],
+                    ))
+                self.assertEqual(item["metadata_url"],
+                                 f"/proxy/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}"
+                                 f"&path={quote(item['path'])}&v={item['version']}")
 
     def test_moved_state_only_run_can_resume_after_an_unrecorded_exit(self):
         import torch
@@ -290,3 +326,55 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(payload["status"], "error")
         self.assertEqual(payload["error_code"], "monitorDownloadFailed")
         self.assertIn(blocked.name, payload["message"])
+
+    def test_history_lru_sizes_and_result_json_cache_semantics(self):
+        self.assertEqual(run_registry._read_config_revision.cache_info().maxsize, 512)
+        self.assertEqual(run_registry._read_meta_revision.cache_info().maxsize, 512)
+        self.assertEqual(history._read_result_revision.cache_info().maxsize, 512)
+
+        run = self.make_run("cached_result")
+        result_file = run / "result.json"
+        payload = {"status": "completed", "duration_str": "0:05:00", "nested": {"tags": ["a"]}}
+        result_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        history._read_result_revision.cache_clear()
+        orig_read_text = Path.read_text
+        reads = 0
+
+        def counting_read(path_self, *args, **kwargs):
+            nonlocal reads
+            if path_self == result_file:
+                reads += 1
+            return orig_read_text(path_self, *args, **kwargs)
+
+        with patch.object(Path, "read_text", counting_read):
+            first = history.read_result_json(result_file)
+            second = history.read_result_json(result_file)
+            self.assertEqual(reads, 1)
+            self.assertEqual(first, payload)
+            self.assertEqual(second, payload)
+
+            # Mutating returned dict (top-level & nested) or routes._read_train_result adding ended_at must not pollute cache.
+            first["status"] = "mutated"
+            first["nested"]["tags"].append("polluted")
+            with_fallback = routes._read_train_result(run, allow_mtime_fallback=True)
+            self.assertIn("ended_at", with_fallback)
+            without_fallback = routes._read_train_result(run, allow_mtime_fallback=False)
+            self.assertNotIn("ended_at", without_fallback)
+            clean = history.read_result_json(result_file)
+            self.assertEqual(clean, payload)
+            self.assertEqual(reads, 1)
+
+            # Content change immediately invalidates cache.
+            updated = {"status": "failed", "duration_str": "0:06:30", "nested": {"tags": ["b"]}}
+            result_file.write_text(json.dumps(updated), encoding="utf-8")
+            after_edit = history.read_result_json(result_file)
+            self.assertEqual(after_edit, updated)
+            self.assertEqual(reads, 2)
+
+            # mtime-only change immediately invalidates cache.
+            st = result_file.stat()
+            os.utime(result_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            after_mtime = history.read_result_json(result_file)
+            self.assertEqual(after_mtime, updated)
+            self.assertEqual(reads, 3)

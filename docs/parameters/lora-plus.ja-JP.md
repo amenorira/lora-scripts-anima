@@ -14,7 +14,7 @@ SDXL・Anima・MOSS-Image の[対応ネットワークモジュール](#support)
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LoRA+ の学習率の式">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>down</sub> = <span class="doc-math-var">LR</span><sub>base</sub></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> · <span class="doc-math-var">ratio</span></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> × <span class="doc-math-var">ratio</span></div>
 </div>
 
 基本学習率が `2e-5` の例（基本学習率自体を上げると両群が同時に強まりますが、倍率を上げると `lora_up` だけを加速できます）：
@@ -28,9 +28,9 @@ SDXL・Anima・MOSS-Image の[対応ネットワークモジュール](#support)
 <div id="good-cases"></div>
 <div id="ratio-guidance"></div>
 
-- **試す場面**：安全な基本学習率（`2e-5–1e-4` など）で顔立ち・衣装の細部・画風の収束が遅く、全体の学習率を引き上げるとベースモデルの破綻やノイズが出る場合に、基本学習率を据え置いたまま特徴の立ち上がりを早められます。
-- **推奨倍率（`2.0–4.0`）**：まず既定の `2.0` をオフ（`1.0` 相当）と同一学習率・同一シードで比較してください。Krea 2 では `0.01–1.0` の正の倍率を指定して `lora_up` を基本学習率より低く抑えることも可能です。
-- **過大な倍率（論文例の `16` など）への注意**：元論文や `sd-scripts` 文書にある `16` は、言語モデルやごく低い基本学習率（`~1e-5`）での実験値です。画像 LoRA の一般的な学習率（`5e-5–1e-4`）に `16` を掛けると `lora_up` が `8e-4–1.6e-3` に達し、序盤での色飽和・ポーズや背景の固定・トリガー以外のプロンプト追従低下を招きやすくなります。
+- **試す場面**：安全な基本学習率（`2e-5〜1e-4` など）で顔立ち・衣装の細部・画風の収束が遅く、全体の学習率を引き上げるとベースモデルの破綻やノイズが出る場合に、基本学習率を据え置いたまま特徴の立ち上がりを早められます。
+- **推奨倍率（`2.0〜4.0`）**：まず既定の `2.0` をオフ（`1.0` 相当）と同一学習率・同一シードで比較してください。Krea 2 では `0.01〜1.0` の正の倍率を指定して `lora_up` を基本学習率より低く抑えることも可能です。
+- **過大な倍率（論文例の `16` など）への注意**：元論文や `sd-scripts` 文書にある `16` は、言語モデルやごく低い基本学習率（`~1e-5`）での実験値です。画像 LoRA の一般的な学習率（`5e-5〜1e-4`）に `16` を掛けると `lora_up` が `8e-4〜1.6e-3` に達し、序盤での色飽和・ポーズや背景の固定・トリガー以外のプロンプト追従低下を招きやすくなります。
 
 <a name="parameters"></a>
 ## 設定項目と実効学習率
@@ -81,7 +81,7 @@ network_args = [
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="UNet の LoRA+ 実効学習率の例">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>base</sub> = 8 × 10<sup>−5</sup></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> · 2 = 1.6 × 10<sup>−4</sup></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> × 2 = 1.6 × 10<sup>−4</sup></div>
 </div>
 
 <a name="optimizer-compatibility"></a>
@@ -96,7 +96,7 @@ network_args = [
 | StableAdamW・ADOPT・Muon・Adan・MARS・SOAP | 対応 | パラメータ群ごとの学習率を保持 |
 | RAdamScheduleFree・AdamWScheduleFree | 対応 | グループ分けは保持しつつ、内部調整で実効更新幅が変化 |
 | Automagic3 / Automagic4 | 条件付き | 倍率適用後の `plus` 群を含む全グループの初期学習率を `min_lr`〜`max_lr` 内に収める必要あり。学習中は各群が独立に調整される |
-| AdaFactor | 手動学習率（既定） | 既定の `relative_step=False`・`warmup_init=False` ではそのまま利用可能。相対ステップ有効時は画面で LoRA+ をロック |
+| AdaFactor | 手動学習率（既定） | 既定の `relative_step=False`・`warmup_init=False` ではそのまま利用可能。相対ステップ有効時は画面で LoRA+ をロック。手書きの `optimizer_args` や API で `relative_step` を省略（バックエンドは既定で `True` 扱い）したり `warmup_init=True` を指定（自動で `relative_step=True` が連動有効化）したりするとバックエンドで拒否されます |
 | Prodigy・ProdigyPlusScheduleFree | 未対応 | 群別の学習率比率を確実に維持できないため、Krea 2 を含む全モデル種別で画面・バックエンドとも併用不可 |
 | EmoSens | 未対応 | 単一の `emoPulse` で全パラメータを更新し、毎ステップ全群を同じ学習率へ戻すため倍率が失われる |
 | LoRA-Muon・LoRA-RITE | 未対応 | 因子対の共同更新に完全な低ランク行列ペアが必要で、LoRA+ のグループ分割と非互換 |
@@ -114,7 +114,7 @@ Automagic では上限チェックに注意してください。たとえば開�
 | `networks.lora_krea2` | `lora_up` | Krea 2 ネイティブ LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` ネイティブ LoHa の拡張グループ分け |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` ネイティブ LoKr の拡張グループ分け |
-| `lycoris.kohya`（LoCon / `lora` のみ） | `lora_up` など | Anima・Krea 2 の LyCORIS は LoCon モードのみ対応 |
+| `lycoris.kohya`（LoCon / `lora` のみ） | `lora_up` など | SDXL・Anima・Krea 2 の LyCORIS は LoCon モードのみ LoRA+ に対応します（MOSS-Image は LyCORIS 非対応） |
 
 <a name="testing"></a>
 ## 効果の評価・ログ確認・トラブルシューティング
@@ -132,7 +132,7 @@ Automagic では上限チェックに注意してください。たとえば開�
 
 <div id="faq"></div>
 
-過学習が早まったり焼き付きが出たりした場合は、まず早いエポックのチェックポイントを確認し、改善しなければ倍率を `1.0–2.0` に戻したうえで基本学習率やデータセットの繰り返し数を見直してください。
+過学習が早まったり焼き付きが出たりした場合は、まず早いエポックのチェックポイントを確認し、改善しなければ倍率を `1.0〜2.0` に戻したうえで基本学習率やデータセットの繰り返し数を見直してください。
 
 <a name="tensorboard"></a>
 ### TensorBoard での確認
@@ -141,10 +141,10 @@ TensorBoard 記録を有効にすると、倍率を適用したパラメータ�
 
 - **SDXL（バックボーン + テキストエンコーダ）**：`lr/unet`、`lr/unet plus`、`lr/textencoder`、`lr/textencoder plus` を記録。
 - **Krea 2 / DiT のみの学習**：`lr/unet` と `lr/unet plus` を記録。
-- **Anima（テキストエンコーダ学習時）**：番号付きの `lr/textencoder 1` と `lr/textencoder 1 plus` を記録（ブロック別学習率などの併用時はさらに曲線が増えます）。
+- **Anima（テキストエンコーダ学習時）**：`lr/unet` と `lr/unet plus` に加え、番号付きの `lr/textencoder 1` と `lr/textencoder 1 plus` を記録（ブロック別学習率などの併用時はさらに曲線が増えます）。
 
 通常のオプティマイザでは、学習率が非ゼロの区間で `plus / base` の比率が設定倍率と一致しているかを確認できます。内部で自動調整するオプティマイザでは群ごとに曲線が変化するため、生成サンプルとあわせて判断してください。
 
 <div id="references"></div>
 
-参考：[LoRA+ 原論文（arXiv:2402.12354）](https://arxiv.org/abs/2402.12354) · [sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md) · [sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)
+参考：[LoRA+ 原論文（arXiv:2402.12354）](https://arxiv.org/abs/2402.12354)・[sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md)・[sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)

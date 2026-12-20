@@ -139,7 +139,7 @@ window.taggerTasksMixin = {
         }
       }
       if (this.taggerTaskActive(taskId)) this._setTaggerRealtimeTask(taskId);
-      if (body.data.engine !== 'api' && mode === this.taggerSourceMode) await this.refreshTaggerItems(true);
+      if (body.data.engine !== 'api' && mode === 'single' && mode === this.taggerSourceMode) await this.refreshTaggerItems(true);
       return true;
     } catch (_) { return false; }
   },
@@ -232,19 +232,19 @@ window.taggerTasksMixin = {
         model.status = 'ready';
       }
     }
-    if (current && data.engine !== 'api' && data.current_result && data.current_result.index === this.taggerSelectedIndex) {
+    if (current && mode === 'single' && data.engine !== 'api' && data.current_result && data.current_result.index === this.taggerSelectedIndex) {
       this.setTaggerResult(data.current_result, false);
     }
     const failedItems = this._taggerItemsError?.taskId === taskId;
     const itemsChanged = data.items_version !== previous?.items_version || (terminal && previous?.status !== status) || failedItems;
-    if (refreshItems && current && this.currentRoute === 'tagger' && data.engine !== 'api' && itemsChanged) {
+    if (refreshItems && current && mode === 'single' && this.currentRoute === 'tagger' && data.engine !== 'api' && itemsChanged) {
       clearTimeout(this._taggerItemsRefreshTimer);
       const delay = terminal ? 0 : Math.max(0, 800 - (Date.now() - this._taggerLastItemsFetch));
       const reset = failedItems && this._taggerItemsError.reset;
       if (delay) {
         this._taggerItemsRefreshTimer = setTimeout(() => {
           this._taggerItemsRefreshTimer = null;
-          if (this.currentRoute === 'tagger' && this.taggerTaskId === taskId && this.taggerSourceMode === mode) void this.refreshTaggerItems(reset);
+          if (this.currentRoute === 'tagger' && this.taggerTaskId === taskId && this.taggerSourceMode === 'single') void this.refreshTaggerItems(reset);
         }, delay);
       } else void this.refreshTaggerItems(reset);
     }
@@ -257,7 +257,7 @@ window.taggerTasksMixin = {
   },
 
   async refreshTaggerItems(reset) {
-    if (!this.taggerTaskId) return;
+    if (!this.taggerTaskId || this.taggerSourceMode !== 'single') return;
     clearTimeout(this._taggerItemsRefreshTimer);
     this._taggerItemsRefreshTimer = null;
     this._taggerLastItemsFetch = Date.now();

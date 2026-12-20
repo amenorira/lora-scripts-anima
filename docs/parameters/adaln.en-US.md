@@ -6,7 +6,7 @@
 
 AdaLN (Adaptive Layer Normalization) adjusts internal feature scales, shifts, and residual gate strengths based on the current noise timestep, shaping how each Transformer block responds across coarse high-noise layout stages and fine low-noise detail stages.
 
-Native Anima networks exclude these layers by default. Enabling **Train AdaLN layers** adds adapters to all three modulation Linear projections in every main block alongside attention and MLPs, increasing parameter count and file size substantially (shown below for 28-block Anima-Preview with standard LoRA at Rank `32` in `bf16`; 40-block Anima-2.9B scales proportionally from `400` to `640` layers):
+Native Anima networks exclude these layers by default. Enabling **Train AdaLN layers** adds adapters to all three modulation branches per main block (2 Linear layers each, 6 per block) alongside attention and MLPs, increasing parameter count and file size substantially (shown below for 28-block Anima-Preview with standard LoRA at Rank `32` in `bf16`; 40-block Anima-2.9B scales proportionally from `400` to `640` layers):
 
 | Setting | Target Linear layers | Trainable parameters | Estimated file size (`bf16`) |
 | --- | --- | --- | --- |

@@ -52,15 +52,19 @@ window.monitorArtifactsRenderMixin = {
       + '<span>' + this.esc(t('refresh')) + '</span><span class="m-number-accessible" role="status" aria-live="polite" x-text="' + loading + ' ? t(\'monitor.loading\') : \'\'"></span></button>';
   },
 
-  // ═══════════════════════════════════════════════════════════
-  //  样本标签
-  // ═══════════════════════════════════════════════════════════
+  _monitorSearchHtml(label, value, onInput, debounce = true) {
+    const text = this.esc(label);
+    const event = debounce ? '@input.debounce.180ms' : '@input';
+    return '<label class="ui-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
+      + '<input type="search" value="' + this.esc(value) + '" aria-label="' + text + '" placeholder="' + text + '" '
+      + event + '="' + this.esc(onInput) + '"></label>';
+  },
+
   _monitorSelectHtml(options, value, label, id, action, className = '', valueBinding = '', optionsBinding = '') {
     if (typeof window.previewSelectHtml === 'function') {
       const handler = action.replaceAll('$event.target.value', '$event.detail')
         + '; $nextTick(() => document.getElementById(' + JSON.stringify(id) + ')?.focus({ preventScroll: true }))';
-      const select = valueBinding || optionsBinding ? window.previewSelectHtml(options, value, label, id, valueBinding, optionsBinding)
-        : window.previewSelectHtml(options, value, label, id);
+      const select = window.previewSelectHtml(options, value, label, id, valueBinding, optionsBinding);
       const cls = ['m-sample-select', 'm-compact-select', className].filter(Boolean).join(' ');
       return '<div class="' + this.esc(cls) + '" @preview-select="' + this.esc(handler) + '">'
         + select + '</div>';
@@ -72,10 +76,9 @@ window.monitorArtifactsRenderMixin = {
       + options.map(option => '<option value="' + this.esc(option.value) + '"' + (String(option.value) === String(value) ? ' selected' : '') + '>' + this.esc(option.label) + '</option>').join('') + '</select>';
   },
 
-  _sampleSelectHtml(options, value, label, id, action, className = '', valueBinding = '', optionsBinding = '') {
-    return this._monitorSelectHtml(options, value, label, id, action, className, valueBinding, optionsBinding);
-  },
-
+  // ═══════════════════════════════════════════════════════════
+  //  样本标签
+  // ═══════════════════════════════════════════════════════════
   _parseSampleStage(label) {
     const stage = String(label || '').match(/^(Epoch|Step)\s+(\d+)(?:\s*·\s*Step\s+(\d+))?(\s+\(\d+\))?$/);
     if (!stage) return null;
@@ -101,7 +104,7 @@ window.monitorArtifactsRenderMixin = {
   _sampleLossControlHtml(id) {
     const label = this.t('monitor.sampleShowLoss');
     return '<div class="m-samples-loss-control"><span>' + this.esc(label) + '</span>'
-      + this._sampleSelectHtml(this._sampleLossOptions(), this.sampleEffectiveLossMode, label, id,
+      + this._monitorSelectHtml(this._sampleLossOptions(), this.sampleEffectiveLossMode, label, id,
         'setSampleLossMode($event.target.value)', '', 'sampleEffectiveLossMode', '_sampleLossOptions()') + '</div>';
   },
 
@@ -135,7 +138,7 @@ window.monitorArtifactsRenderMixin = {
   _sampleSortControlHtml(id) {
     const label = this.t('monitor.sampleOrder');
     return '<div class="m-samples-sort"><span>' + this.esc(label) + '</span>'
-      + this._sampleSelectHtml(this._sampleSortOptions(), this.sampleEffectiveBatchSort, label, id,
+      + this._monitorSelectHtml(this._sampleSortOptions(), this.sampleEffectiveBatchSort, label, id,
         'setSampleBatchSort($event.target.value)', '', 'sampleEffectiveBatchSort', '_sampleSortOptions()')
       + '</div>';
   },
@@ -198,7 +201,7 @@ window.monitorArtifactsRenderMixin = {
     const loss = this._sampleBatchEpochLoss(batch), stage = this._sampleStageParts(batch.label);
     const keys = mode === 'detailed' ? ['overall', 'high', 'mid', 'low'] : ['overall'];
     const label = key => this.t('monitor.sampleLoss' + key[0].toUpperCase() + key.slice(1));
-    const title = description + '\nloss/epoch · ' + keys.map(key => label(key) + ' ' + this._sampleLossNumber(loss.values[key])).join(' · ')
+    const title = description + '\nloss/epoch: ' + keys.map(key => label(key) + ' ' + this._sampleLossNumber(loss.values[key])).join(', ')
       + (loss.values.overall === null ? '\n' + this.t('monitor.sampleLossUnavailable') : '');
     const headingDetail = mode === 'detailed' && !status ? stage.secondary : detail;
     let html = '<span class="preview-grid-item-label m-sample-loss-caption' + (detail ? ' has-detail' : '')
@@ -1207,7 +1210,7 @@ window.monitorArtifactsRenderMixin = {
       + '<a class="btn btn-sm btn-ghost preview-tool-action" id="previewLightboxOriginal" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
       + '<div class="preview-lightbox-zoom">'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale / 1.18)" :disabled="previewViewAtFit()" title="' + this.esc(this.t('tagEditor.zoomOut')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomOut')) + '">' + zoomOut + '</button>'
-      + '<button type="button" class="preview-zoom-value" @click="resetPreviewView(true)" :title="previewViewZoomLabel() + \' · \' + t(\'imageViewer.zoomHint\')" aria-keyshortcuts="0" x-text="previewViewZoomLabel()"></button>'
+      + '<button type="button" class="preview-zoom-value" @click="resetPreviewView(true)" :title="previewViewZoomLabel() + \', \' + t(\'imageViewer.zoomHint\')" aria-keyshortcuts="0" x-text="previewViewZoomLabel()"></button>'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale * 1.18)" :disabled="previewViewScale >= 8" title="' + this.esc(this.t('tagEditor.zoomIn')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomIn')) + '">' + zoomIn + '</button></div>'
       + '<button type="button" class="btn-icon preview-icon-button preview-close" data-dialog-autofocus @click="closePreviewLightbox()" title="' + this.esc(this.t('imageViewer.closeHint')) + '" aria-label="' + this.esc(t('close')) + '" aria-keyshortcuts="Escape">' + close + '</button></div></div>'
       + '<div class="preview-lightbox-body"><div id="previewLightboxCanvas" class="preview-lightbox-canvas">'
@@ -1220,7 +1223,7 @@ window.monitorArtifactsRenderMixin = {
       + this._previewPromptBarArrowHtml(t, 1)
       + '<div class="preview-lightbox-bar-controls" x-effect="previewCompareActive; $nextTick(() => syncPreviewPromptBar())">'
       + this._sampleLossControlHtml('previewLossMode') + '<div x-show="previewCompareActive" x-cloak>'
-      + this._sampleSelectHtml([{value: 'horizontal', label: t('sampleCompareHorizontal')}, {value: 'vertical', label: t('sampleCompareVertical')}], this.previewComparisonLayout, t('sampleCompareLayout'), 'previewComparisonLayout', 'setPreviewComparisonLayout($event.target.value)')
+      + this._monitorSelectHtml([{value: 'horizontal', label: t('sampleCompareHorizontal')}, {value: 'vertical', label: t('sampleCompareVertical')}], this.previewComparisonLayout, t('sampleCompareLayout'), 'previewComparisonLayout', 'setPreviewComparisonLayout($event.target.value)')
       + '</div><div x-show="previewViewTimelineAvailable" x-cloak>' + this._sampleSortControlHtml('previewViewerSort') + '</div>'
       + '<div class="m-sample-view-toggle" x-show="previewViewTimelineAvailable"><span id="previewTimelineToggleLabel">' + this.esc(t('sampleThumbnails')) + '</span><label class="toggle"><input type="checkbox" role="switch" :checked="previewViewTimelineVisible" aria-labelledby="previewTimelineToggleLabel" aria-controls="previewLightboxTimelineFrame" @change="togglePreviewViewTimeline($event)"><span class="toggle-track"><span class="toggle-thumb"></span></span></label></div>'
       + this._previewTimelineLocateHtml(t) + '</div></div>'
@@ -3442,18 +3445,18 @@ window.monitorArtifactsRenderMixin = {
     html += '<div class="m-view-header"><div class="m-output-toolbar-top"><div class="m-view-heading"><span class="m-view-title">' + this.esc(t('outputs')) + '</span>' + (this.outputFiles.length ? '<span class="m-logs-count">' + this.outputFiles.length + '</span>' : '') + '</div>';
     html += this._monitorRefreshButtonHtml(t, 'output');
     html += '<div class="m-output-selection-tools">';
-    if (selectedCount > 0) {
-      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + this.outputFiles.length + ' · ' + this.esc(this._formatFileSize(selectedBytes));
-      if (hiddenSelected > 0) html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
-      html += '</span><button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">' + this.esc(t('clearSelection')) + '</button>';
-      if (!runActive) {
-        const deleteDisabled = this.outputFilesLoading || this.outputFilesDeleting || !deletableSelectedCount;
-        html += '<button type="button" id="outputDeleteSelected" class="btn btn-sm btn-secondary m-output-delete"' + (deleteDisabled ? ' disabled' : '') + ' @click="deleteSelectedOutputs()" :disabled="outputFilesLoading || outputFilesDeleting || !deletableSelectedOutputFiles.length">' + this.esc(t('deleteSelected')) + '</button>';
-      }
-    }
-    html += '<button type="button" id="outputDownload" class="btn btn-sm btn-primary m-output-download"' + (this.outputFilesLoading || !canUseFiles ? ' disabled' : '') + ' @click="' + (selectedCount ? 'downloadSelectedOutputs()' : 'downloadAllOutputs()') + '" :disabled="outputFilesLoading || ' + (!canUseFiles) + '"><span' + (selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadAll')) + '</span><span' + (!selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadSelected')) + '</span></button></div></div>';
+    html += this._renderOutputSelectionToolsHtml(t, {
+      selectedCount,
+      totalCount: this.outputFiles.length,
+      selectedBytes,
+      hiddenSelected,
+      runActive,
+      deletableSelectedCount,
+      canUseFiles,
+    });
+    html += '</div></div>';
     html += '<div class="m-view-actions m-output-toolbar-filters">';
-    html += '<label class="m-output-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input class="m-output-search-input" type="search" value="' + this.esc(this.outputSearch) + '" aria-label="' + this.esc(t('searchOutputs')) + '" placeholder="' + this.esc(t('searchOutputs')) + '" @input.debounce.180ms="setOutputSearch($event.target.value)"></label>';
+    html += this._monitorSearchHtml(t('searchOutputs'), this.outputSearch, 'setOutputSearch($event.target.value)');
     html += '<div class="m-segmented" role="group" aria-label="' + this.esc(t('outputFilter')) + '">';
     const filterItems = [['all', t('filterAll')], ['models', t('filterModels')]];
     if (hasStates) filterItems.push(['states', t('filterStates')]);
@@ -3519,7 +3522,10 @@ window.monitorArtifactsRenderMixin = {
           const numericLoss = Number(f.ckpt_loss);
           const hasLoss = f.ckpt_loss != null && Number.isFinite(numericLoss);
           const lossTxt = hasLoss ? (f.loss_approximate ? '≈ ' : '') + numericLoss.toFixed(4) : '--';
-          html += '<span title="' + this.esc((f.loss_source || '') + (f.loss_step != null ? ' · step ' + f.loss_step : '')) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>';
+          const lossTitle = f.loss_source
+            ? (f.loss_step != null ? f.loss_source + ' (step ' + f.loss_step + ')' : f.loss_source)
+            : (f.loss_step != null ? 'step ' + f.loss_step : '');
+          html += '<span title="' + this.esc(lossTitle) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>';
           html += '<span class="output-size">' + this._formatFileSize(f.size) + '</span>';
           html += '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>';
           html += this._outputRowActionsHtml(f, fpJs, t);

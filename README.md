@@ -4,7 +4,7 @@
 
 _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
-支持 **Windows / Linux** · **NVIDIA CUDA & AMD ROCm** · **中 / 英 / 日三语界面**
+支持 **Windows / Linux** | **NVIDIA CUDA & AMD ROCm** | **中 / 英 / 日三语界面**
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub 仓库星标" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
@@ -12,16 +12,16 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 </p>
 
 <p>
-  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README-en.md">English</a> ·
+  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README-en.md">English</a> |
   <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README-ja.md">日本語</a>
 </p>
 
 <p>
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#支持的模型与参考显存">支持模型</a> ·
-  <a href="#核心功能与界面一览">核心功能</a> ·
-  <a href="#pre-training-previews">训练前预览</a> ·
-  <a href="#训练参数指南">参数指南</a> ·
+  <a href="#快速开始">快速开始</a> |
+  <a href="#支持的模型与参考显存">支持模型</a> |
+  <a href="#核心功能与界面一览">核心功能</a> |
+  <a href="#pre-training-previews">训练前预览</a> |
+  <a href="#训练参数指南">参数指南</a> |
   <a href="#启动参数与目录结构">启动参数</a>
 </p>
 
@@ -31,7 +31,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 | :---: | :---: |
 | ![训练表单与训练步数计算](docs/images/training-form.zh-CN.jpg) | ![训练集诊断总览](docs/images/dataset-diagnostics.zh-CN.jpg) |
 
-<sub>一站式覆盖模型断点下载、自动打标、AI 标注、标签编辑、正则图生成、LoRA Rank 调整、开训前可视化预览与训练中实时监控（图中样本与诊断为演示数据）。</sub>
+<sub>覆盖模型断点下载、自动打标、AI 标注、标签编辑、正则图生成、LoRA Rank 调整、开训前可视化预览与训练中实时监控（图中样本与诊断为演示数据）。</sub>
 
 </div>
 
@@ -44,7 +44,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 | 平台 | 获取方式 | 启动命令 |
 |------|----------|----------|
 | Windows（新手推荐） | 在 GitHub 点击 **Code → Download ZIP** 并完整解压 | 双击 `start.bat`（或终端运行 `.\start.bat`） |
-| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows：`.\start.bat` · Linux：`bash start.sh` |
+| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows：`.\start.bat`<br>Linux：`bash start.sh` |
 
 首次启动会自动探测本机显卡环境并列出具体安装包清单，确认后创建 `venv` 并完成安装（附加 `--quiet` / `-q` 可免交互自动安装）。终端打印 `READY / 服务已就绪` 后，在浏览器打开 **[http://127.0.0.1:12333](http://127.0.0.1:12333)**（若 12333 端口被占用，将自动改用 `30000–30020` 并在终端提示实际地址）。
 
@@ -59,7 +59,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 <details>
 <summary>ZIP 仓库初始化、切换 dev 分支与环境重建说明</summary>
 
-- **Windows ZIP 自动转 Git 仓库**：若目录中没有 `.git`，`start.bat` 会询问是否安装 Git for Windows 并初始化为跟踪 `main` 分支的可更新仓库（选推荐项即可）。有差异的旧源码会先备份至 `bootstrap-backups/<时间>.zip`，`venv`、`models`、`output`、`config`、`cache`、`logs` 等用户目录受保护不会被覆盖或清理；同步完成后启动器会自动重启一次并继续部署环境。同步开始前的失败不影响原 ZIP 启动，同步中途中断则会停止启动并保留备份记录以便重试。
+- **Windows ZIP 自动转 Git 仓库**：若目录中没有 `.git`，`start.bat` 会询问是否安装 Git for Windows 并初始化为跟踪 `main` 分支的可更新仓库（选推荐项即可）。有差异的旧源码会先备份至 `bootstrap-backups/<时间>.zip`，`venv`、`models`、`output`、`config`、`cache`、`logs` 等用户目录受保护不会被覆盖或清理；同步完成后启动器会自动重启一次并继续部署环境。同步开始前失败仅显示警告并继续启动；同步中途失败会停止启动并保留备份记录以便重试。
 - **切换到 `dev` 分支**：浅克隆后首次切换到 `dev` 可执行：
   ```sh
   git remote set-branches --add origin dev
@@ -67,7 +67,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
   git switch --track origin/dev
   ```
   后续可用 `git switch main` / `git switch dev` 切换；需要完整历史或标签时运行 `git fetch --unshallow` 或 `git fetch --tags`。
-- **重建虚拟环境**：若现有 `venv` 由不兼容的 Python 版本创建，或将项目目录复制到不同显卡厂商的机器（如从 NVIDIA 机器复制到 AMD 机器）导致后端不匹配，重命名或删除项目下的 `venv` 目录后重新运行启动脚本即可重建干净环境（启动器会主动提示而不原地混装）。Krea 2 与 `sd-scripts` 共用主 `venv`（公共依赖见[项目依赖清单](requirements.txt)，厂商专属包由 `tools/runtime_profiles.py` 按后端管理），旧版遗留的 `venv/cores/musubi` 在确认训练正常后可手动删除。
+- **重建虚拟环境**：若现有 `venv` 由不兼容的 Python 版本创建，或将项目目录复制到不同显卡厂商的机器（如从 NVIDIA 机器复制到 AMD 机器）导致后端不匹配，重命名或删除项目下的 `venv` 目录后重新运行启动脚本即可重建干净环境（启动器会发出警告并停止启动，不会原地混装）。Krea 2 与 `sd-scripts` 共用主 `venv`（公共依赖见[项目依赖清单](requirements.txt)，厂商专属包由 `tools/runtime_profiles.py` 按后端管理），旧版遗留的 `venv/cores/musubi` 在确认训练正常后可手动删除。
 
 </details>
 
@@ -91,7 +91,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 - **分组表单与配置管理**：实时计算每轮样本与总步数并预览训练 TOML；支持导出 YAML 配置、导入 YAML 与旧版扁平 TOML（自动忽略不支持的字段并提示），并可在 **训练记录** 回看历史运行与产物。
 - **LyCORIS 适配器弹窗**：支持 LoCon / LoHa / LoKr，按算法动态展示专属参数，可选内核后端（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA 及按模块筛选训练目标（注意力、MLP、AdaLN 等）。
-- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP，以及内置的 LoRA-RITE、Automagic3 / Automagic4、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，按 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认 LR `1.0`，Anima / MOSS-Image 默认 `0.1`，`constant` 调度，`max_grad_norm=0`），切换优化器时自动填入对应起始值并提示约束。
+- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE，以及内置的 Automagic3 / Automagic4、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，按 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认 LR `1.0`，Anima / MOSS-Image / Krea 2 默认 `0.1`，`constant` 调度、预热 `0`，要求单卡、梯度累积 `1`、禁用 fp16，不支持 LoRA+ 与分量学习率），切换优化器时自动填入对应起始值并提示约束。
 - **预览提示词编排**：采样预览支持设置质量词、正负向提示词，或直接从训练集标签中勾选编排。
 
 | 预览采样与提示词设置 | 从训练集标签编排预览提示词 |
@@ -116,7 +116,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 - **硬件与曲线监控**：实时采集 NVIDIA / AMD GPU 利用率、显存、温度、功耗及 CPU / RAM 占用，集成 Loss 趋势分析、实时日志与内置 TensorBoard。
 - **训练中运行控制**：`sd-scripts`（SDXL / Anima / MOSS-Image）训练途中可随时暂停 / 恢复、立即保存权重或训练状态、手动触发预览采样；全部四种模型均支持从存档续训。
-- **样本对比与训练集诊断**：按批次浏览并固定不同阶段的预览图进行横排对比；基于逐样本 Loss 记录按同时间步区间的**残差**与每轮下降斜率定位难学、漏标错标或裁切不当的异常图片，支持单图审片并直达标签编辑器。
+- **样本对比与训练集诊断**：按批次浏览并固定不同阶段的预览图进行横排对比；基于逐样本 Loss 记录（`sd-scripts`）按同时间步区间的**残差**与每轮下降斜率定位难学、漏标错标或裁切不当的异常图片，支持单图审片并直达标签编辑器。
 
 | 训练样本浏览与生成信息 | 不同训练阶段的样本固定对比 |
 | --- | --- |
@@ -136,7 +136,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 - **运行环境与模型库**：查看 Python / PyTorch / GPU 后端（CUDA / ROCm）及 `sd-scripts`、`LyCORIS`、`musubi-tuner` 就绪状态，一键下载基础模型与离线标签词典。
 - **注意力与训练加速**：
-  - **Anima / MOSS-Image**：`attn_mode` 默认使用 `torch`（PyTorch SDPA；AMD ROCm 已通过内置 SDPA / AOTriton 提供 FlashAttention 加速，Windows ROCm 训练时自动启用 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`）。NVIDIA CUDA 用户如需独立加速包，可在环境管理页一键安装 FlashAttention 2、xformers 或 **MOSS 文本加速（FLA + Conv1D）**（AMD ROCm 自动回退纯 PyTorch 原生实现，可正常训练）。
+  - **Anima / MOSS-Image**：`attn_mode` 默认使用 `torch`（PyTorch SDPA；AMD ROCm 已通过内置 SDPA / AOTriton 提供 FlashAttention 加速，Windows ROCm 训练时自动启用 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`）。NVIDIA CUDA 用户如需独立加速包，可在环境管理页一键安装 FlashAttention 2、xFormers 或 **MOSS 文本加速（FLA + Conv1D）**（AMD ROCm 自动回退纯 PyTorch 原生实现，可正常训练）。
   - **Krea 2**：注意力实现默认使用 `SDPA`（NVIDIA CUDA / AMD ROCm 通用），NVIDIA CUDA 下也可切换为 `FlashAttention` 或 `xFormers`（使用 `xFormers` 时需启用拆分注意力）。
   - **SDXL**：可在性能优化中按环境启用 `sdpa`（AMD ROCm 默认）或 `xformers`（NVIDIA CUDA）。
 - **多语言与桌面主题**：支持简体中文、English、日本語界面与内置参数说明（自动识别浏览器语言并保存偏好），提供浅色、深色、ComfyUI 三种主题及后端连接状态指示。
@@ -149,7 +149,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 - [LoRA+ 指南](docs/parameters/lora-plus.zh-CN.md)：上下矩阵分设学习率的原理、推荐倍率、优化器兼容性与效果判断
 - [AdaLN 调制层指南](docs/parameters/adaln.zh-CN.md)：调制层作用、原生网络与 LyCORIS 默认包含范围差异及适用场景
 - [矩阵结构与文件大小指南](docs/parameters/matrix-preview.zh-CN.md)：逐模块矩阵形状、参数量对齐方法、支持边界与保存体积估算
-- [优化器与学习率调度指南](docs/parameters/optimizers.zh-CN.md)：6 大分组快速选型、各底模初始学习率、调度器对比与专属参数
+- [优化器与学习率调度指南](docs/parameters/optimizers.zh-CN.md)：5 个分组快速选型、各底模初始学习率、调度器对比与专属参数
 - [时间步指南](docs/parameters/timesteps.zh-CN.md)：流匹配时间步采样、高 / 中 / 低噪学习目标、Loss 权重与子集采样偏移
 - [显存与速度实测指南](docs/parameters/memory-optimization.zh-CN.md)：不同显存档位推荐配置、梯度检查点跳过块数、限制显存占用、ConvRot INT8 与块交换实测
 - [训练集诊断指南](docs/parameters/dataset-diagnostics.zh-CN.md)：逐样本残差与斜率 6 态判定、区域着色筛选与异常图片排查流程
@@ -189,7 +189,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 | `--strict-port` | 后端服务 | bool | `false` | 目标端口被占用时直接报错退出，不自动回退 |
 | `--listen` | 后端服务 | bool | `false` | 监听 `0.0.0.0`，允许局域网或外部访问 |
 | `--auth` | 后端服务 | str | 未启用 | 为面板、API、WebSocket 和 TensorBoard 代理启用 HTTP Basic 认证。格式为 `用户名:密码`，适用于所有监听地址 |
-| `--auth-file` | 后端服务 | str | 未启用 | 从文件首行读取 `用户名:密码` 作为 HTTP Basic 认证凭据 |
+| `--auth-file` | 后端服务 | str | 未启用 | 从文件首个非空行读取 `用户名:密码` 作为 HTTP Basic 认证凭据 |
 | `--data-dir` | 后端服务 | str | 项目根目录 | 指定 `models`、`train`、`output`、`config`、`logs` 的外部数据根目录（也可用环境变量 `ANIMA_DATA_DIR`） |
 | `--root-path` | 后端服务 | str | 空 | 反向代理子路径前缀，如 `/proxy/12333`（也可用环境变量 `ANIMA_ROOT_PATH`） |
 | `--forwarded-allow-ips` | 后端服务 | str | `"127.0.0.1"` | 信任 `X-Forwarded-*` 请求头的代理 IP（也可用环境变量 `ANIMA_FORWARDED_ALLOW_IPS`） |
@@ -221,8 +221,8 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 ```text
 lora-scripts-anima/
-├── models/ · train/ · output/  ← 模型、训练集与训练输出目录（受保护用户数据）
-├── config/ · logs/             ← 本地配置草稿与运行日志
+├── models/ / train/ / output/  ← 模型、训练集与训练输出目录（受保护用户数据）
+├── config/ / logs/             ← 本地配置草稿与运行日志
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image 训练引擎（固定上游快照）
 │   ├── musubi-tuner/           ← Krea 2 训练核心（固定上游快照）
@@ -245,7 +245,7 @@ lora-scripts-anima/
 │   ├── js/                     ← 按模块组织的脚本（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← 按需加载的工作区 HTML 模板
 │   ├── tensorboard/            ← TensorBoard 启动、主题与时间步图表
-│   └── css/ · i18n/ · assets/   ← 样式、三语词条与静态资源
+│   └── css/ / i18n/ / assets/   ← 样式、三语词条与静态资源
 ├── docs/                       ← 内置参数指南（docs/parameters/）与界面截图
 ├── tools/                      ← 启动引导、运行时 Profile、加速器安装与工具（开发脚本位于 tools/dev/）
 ├── tests/                      ← 后端回归与前端交互测试

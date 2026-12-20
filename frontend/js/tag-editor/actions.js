@@ -249,7 +249,7 @@ window.tagEditorActions = {
     });
     if (added.length > 0) {
       self._teUpdateImageTags(img, existing.join(', '));
-      this._tePushHistory({ type: 'add', desc: '+ ' + added.join(', ') + ' · ' + this._teImageLabel(img), affected: 1 });
+      this._tePushHistory({ type: 'add', desc: '+ ' + added.join(', ') + ' (' + this._teImageLabel(img) + ')', affected: 1 });
     }
     this.tagEditorAddInput = '';
     this._teCloseSuggestions();
@@ -265,7 +265,7 @@ window.tagEditorActions = {
     if (idx !== -1) {
       tags.splice(idx, 1);
       this._teUpdateImageTags(img, tags.join(', '));
-      this._tePushHistory({ type: 'remove', desc: '− ' + tag + ' · ' + this._teImageLabel(img), affected: 1 });
+      this._tePushHistory({ type: 'remove', desc: '− ' + tag + ' (' + this._teImageLabel(img) + ')', affected: 1 });
     }
   },
 
@@ -282,7 +282,7 @@ window.tagEditorActions = {
     var orig = this.tagEditorOriginal[img.path];
     if (orig === undefined || img.tags === orig) return; // 未修改或无原始可还原
     this._teUpdateImageTags(img, orig);
-    this._tePushHistory({ type: 'replace', desc: this.t('tagEditor.revertImage') + ' · ' + this._teImageLabel(img), affected: 1 });
+    this._tePushHistory({ type: 'replace', desc: this.t('tagEditor.revertImage') + ' (' + this._teImageLabel(img) + ')', affected: 1 });
     this.toast(this.t('tagEditor.imageReverted'));
   },
 
@@ -367,7 +367,7 @@ window.tagEditorActions = {
     tags.splice(destIdx, 0, moving);
     if (tags.every((tag, index) => tag === originalTags[index])) return;
     this._teUpdateImageTags(img, tags.join(', '));
-    this._tePushHistory({ type: 'reorder', desc: this.t('tagEditor.historyStepReorder') + ' · ' + moving + ' @' + this._teImageLabel(img), affected: 1 });
+    this._tePushHistory({ type: 'reorder', desc: this.t('tagEditor.historyStepReorder') + ': ' + moving + ' @' + this._teImageLabel(img), affected: 1 });
   },
 
   tagEditorDetailTextChange(event) {
@@ -416,7 +416,7 @@ window.tagEditorActions = {
     });
     if (added.length > 0) {
       self._teUpdateImageTags(img, existing.join(', '));
-      this._tePushHistory({ type: 'add', desc: '+ ' + this.t('tagEditor.dictTagCount').replace('{n}', added.length) + ' · ' + this._teImageLabel(img), affected: 1 });
+      this._tePushHistory({ type: 'add', desc: '+ ' + this.t('tagEditor.dictTagCount').replace('{n}', added.length) + ' (' + this._teImageLabel(img) + ')', affected: 1 });
       this.toast(this.t('tagEditor.tagsPasted').replace('{n}', added.length));
     }
   },
@@ -687,7 +687,7 @@ window.tagEditorActions = {
         var renamed = _teRenameTagText(before, oldTag, [newTag], edit.index);
         if (renamed === before) return;
         this._teUpdateImageTags(img, renamed);
-        this._tePushHistory({ type: 'rename', desc: oldTag + ' → ' + newTag + ' · ' + this._teImageLabel(img), affected: 1 });
+        this._tePushHistory({ type: 'rename', desc: oldTag + ' → ' + newTag + ' (' + this._teImageLabel(img) + ')', affected: 1 });
         if (event?.type === 'keydown') this.$nextTick(() => {
           if (this.tagEditorSelected.length === 1 && this.tagEditorSelected[0] === edit.selected[0]) {
             var renamedTags = _teParseTags(renamed);
@@ -750,7 +750,7 @@ window.tagEditorActions = {
       return { img: img, before: img.tags, after: transform(img.tags) };
     }).filter(function(change) { return change.before !== change.after; });
     if (!changes.length) { this.toast(this.t('tagEditor.batchNoChanges')); return; }
-    msg += '\n' + this.t('tagEditor.batchPreviewDiff').replace('{n}', changes.length) + ' · ' + description;
+    msg += '\n' + this.t('tagEditor.batchPreviewDiff').replace('{n}', changes.length) + ': ' + description;
     msg += this._teOutsidePageHint(targets.map(img => img.path));
     var self = this;
     this._teConfirmTagBatch(msg, function() {
@@ -760,7 +760,7 @@ window.tagEditorActions = {
       }
       changes.forEach(function(change) { self._teUpdateImageTags(change.img, change.after, { deferDictionarySync: true }); });
       self.tagDictionarySyncChips();
-      self._tePushHistory({ type: type, desc: description + ' · ' + self.t('tagEditor.historyStepImages').replace('{n}', changes.length), affected: changes.length });
+      self._tePushHistory({ type: type, desc: description + ' (' + self.t('tagEditor.historyStepImages').replace('{n}', changes.length) + ')', affected: changes.length });
       onDone?.();
       self.toast(self.t('tagEditor.batchDone'));
     }, { actionLabel: actionLabel });

@@ -3,6 +3,7 @@
  */
 window.trainingNetworkPanel = {
   lycorisModalOpen: false,
+  lycorisModalMounted: false,
   _lycorisPanelFields() {
     const trainType = this.form.model_train_type || 'anima-lora';
     const sections = window.getVisibleSections(trainType) || [];
@@ -45,12 +46,36 @@ window.trainingNetworkPanel = {
     html += '</div>';
     this._replaceTrainingFormHtml(root, html);
     this._syncAllConditionalFields();
+    this.updateReadonlyStates?.();
+  },
+
+  _clearLycorisPanel() {
+    const root = typeof document !== 'undefined' ? document.getElementById?.('lycorisConfigContent') : null;
+    if (!root) return;
+    this._releaseTrainingControlReferences?.(root);
+    delete root._conditionalRows;
+    const alpine = window.Alpine;
+    const clear = () => {
+      if (alpine && typeof alpine.destroyTree === 'function') {
+        Array.from(root.children || []).forEach(child => alpine.destroyTree(child));
+      }
+      if (typeof root.replaceChildren === 'function') root.replaceChildren();
+      else root.innerHTML = '';
+    };
+    if (typeof this._mutateTrainingPanels === 'function') this._mutateTrainingPanels(clear);
+    else clear();
+  },
+
+  _ensureLycorisPanel() {
+    if (this.form.network_module !== 'lycoris.kohya') return;
+    // 首次打开或切换训练类型后按需渲染面板；再次打开保留绑定和滚动位置。
+    if (!document.getElementById('lycorisConfigContent')?.firstElementChild) this.renderLycorisPanel();
   },
 
   openLycorisConfig() {
     if (this.form.network_module !== 'lycoris.kohya') return;
-    // 训练表单已在构建和切换类型时挂载面板，打开时保留绑定和滚动位置。
-    if (!document.getElementById('lycorisConfigContent')?.firstElementChild) this.renderLycorisPanel();
+    this._ensureLycorisPanel();
+    this.lycorisModalMounted = true;
     this._openManagedModal('lycorisModalOpen');
   },
 
@@ -146,12 +171,12 @@ window.trainingNetworkPanel = {
       pushPair('Conv', `${f.conv_dim}${convAlpha}`, 'conv_dim');
     }
     if (algo === 'lokr' && hasField('full_matrix') && f.full_matrix === true) {
-      pushText('Full Matrix', 'full_matrix');
+      pushText(this.t('field.lycorisSummaryFullMatrix'), 'full_matrix');
     } else if (algo === 'lokr' && hasField('decompose_both') && f.decompose_both === true) {
-      pushText('Decompose Both', 'decompose_both');
+      pushText(this.t('field.lycorisSummaryDecomposeBoth'), 'decompose_both');
     }
     if (algo === 'lokr' && hasField('unbalanced_factorization') && f.unbalanced_factorization === true) {
-      pushText('Unbalanced', 'unbalanced_factorization');
+      pushText(this.t('field.lycorisSummaryUnbalanced'), 'unbalanced_factorization');
     }
     if (okBasic && hasField('dora_wd') && f.dora_wd === true) {
       pushText(f.wd_on_output === false ? this.t('field.lycorisSummaryDoraInput') : 'DoRA', 'dora_wd');
@@ -160,7 +185,7 @@ window.trainingNetworkPanel = {
       pushText('rsLoRA', 'rs_lora');
     }
     if (algo !== 'full' && hasField('bypass_mode') && f.bypass_mode === true) {
-      pushText('Bypass', 'bypass_mode');
+      pushText(this.t('field.lycorisSummaryBypass'), 'bypass_mode');
     }
     if (okBasic && hasField('use_tucker') && f.use_tucker === true) {
       pushText('Tucker', 'use_tucker');
@@ -185,10 +210,10 @@ window.trainingNetworkPanel = {
       pushPair('Dropout', f.dropout, 'dropout');
     }
     if (hasField('rank_dropout') && rankDropoutEffective && nonEmpty(f.rank_dropout) && Number(f.rank_dropout) > 0) {
-      pushPair('Rank Dropout', f.rank_dropout, 'rank_dropout');
+      pushPair(this.t('field.lycorisSummaryRankDropout'), f.rank_dropout, 'rank_dropout');
     }
     if (hasField('module_dropout') && nonEmpty(f.module_dropout) && Number(f.module_dropout) > 0) {
-      pushPair('Module Dropout', f.module_dropout, 'module_dropout');
+      pushPair(this.t('field.lycorisSummaryModuleDropout'), f.module_dropout, 'module_dropout');
     }
 
     return entries;
@@ -244,7 +269,7 @@ window.trainingNetworkPanel = {
         <div class="field-control">
           <button type="button" class="btn btn-preview lycoris-config-button" data-dialog-opens="lycorisDialog" @click="openLycorisConfig()">${layersSvg}${this.trainingText('field.configureLycoris')}</button>
         </div>
-        <div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @click.outside="close(false)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
+        <div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
           <button type="button" class="btn-menu" x-ref="trigger" :disabled="!lycorisHasChanges()" :aria-label="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="mounted ? $id('field-menu') : null" @click="toggle()">${dotsSvg}</button>
           <template x-if="mounted"><div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('field-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak><button type="button" role="menuitem" tabindex="-1" @click="resetLycorisFields();close()">${resetSvg}<span x-text="t('field.resetLycoris')"></span></button></div></template>
         </div>

@@ -733,7 +733,6 @@ window.tagEditorSession = {
   },
   _teApplyTagFreq(tags) {
     this.tagEditorTagFreq = tags.map(item => ({ ...item }));
-    this.tagEditorMaxFreq = tags.length ? tags[0].count : 0;
     this._teRebuildFreqIndex();
     this._teGetModified().forEach(img => {
       if (!img._teMissingOnDisk) this._teUpdateFreq(this.tagEditorOriginal[img.path] || '', img.tags);

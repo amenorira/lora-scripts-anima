@@ -31,7 +31,9 @@ def _record_task_item(task: dict, index: int, outcome: dict) -> None:
         task["items_version"] += 1
         task["current_file"] = item["name"]
         if "result" in outcome:
-            task["current_result"] = task["results"][index] = outcome["result"]
+            task["current_result"] = outcome["result"]
+            if not (task.get("write_captions") and task.get("source_kind") == "folder"):
+                task["results"][index] = outcome["result"]
         event = outcome.get("event") or ("written" if status == "success" and task["write_captions"] else status)
         if event in {"caption_written", "reused", "written"}:
             task["written"] += 1

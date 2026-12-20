@@ -1,4 +1,8 @@
 import asyncio
+from pathlib import Path
+import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -131,3 +135,111 @@ class MonitorSamplingTests(unittest.IsolatedAsyncioTestCase):
             await instance._check_all_tasks()
             await instance._check_all_tasks()
         self.assertEqual(order, ["final-data", "task.status", "server.tasks", "task.result"])
+
+    async def test_effective_sample_interval_offloads_on_change_and_ttl(self):
+        instance = monitor.TaskMonitor()
+        instance._sample_interval = 1.0
+        loop_tid = threading.get_ident()
+        seen: list[tuple[Path | None, int]] = []
+        clock = [100.0]
+
+        def fake_resolve(run_dir=None, *, default=1.0):
+            seen.append((run_dir, threading.get_ident()))
+            return 2.0 if run_dir is not None else default
+
+        with patch.object(monitor, "resolve_monitor_interval", side_effect=fake_resolve), \
+             patch.object(monitor, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)):
+            self.assertEqual(await instance._effective_sample_interval(), 1.0)
+            self.assertEqual(await instance._effective_sample_interval(), 1.0)
+            self.assertEqual(len(seen), 1)
+
+            # Changing _active_run_dir triggers a threaded refresh immediately.
+            run_a = Path("output/run_a")
+            instance._active_run_dir = run_a
+            self.assertEqual(await instance._effective_sample_interval(), 2.0)
+            self.assertEqual(len(seen), 2)
+
+            # Advancing past TTL triggers another threaded refresh.
+            clock[0] += instance._INTERVAL_REFRESH_TTL + 1.0
+            self.assertEqual(await instance._effective_sample_interval(), 2.0)
+            self.assertEqual(len(seen), 3)
+
+        for _, tid in seen:
+            self.assertNotEqual(tid, loop_tid)
+
+    async def test_collect_artifact_update_uses_bypass_ttl_and_lightweight_preview_signature(self):
+        instance = monitor.TaskMonitor()
+        record = {"artifact_available": True, "artifact_path": "output/demo", "run_dir": "output/demo"}
+        preview_v1 = [{
+            "path": "sample/a.png", "version": "100-10",
+            "sample": {
+                "metadata_version": "mv1", "metadata_source": "recorded",
+                "sample_origin": "scheduled", "prompt_label": "Prompt 1",
+                "params": {"prompt": "hi"},
+            },
+        }]
+        preview_v2 = [{
+            "path": "sample/a.png", "version": "100-10",
+            "sample": {
+                "metadata_version": "mv2", "metadata_source": "recorded",
+                "sample_origin": "scheduled", "prompt_label": "Prompt 1",
+                "params": {"prompt": "hi"},
+            },
+        }]
+        # Same metadata_version, but delayed manual command completion / epoch_loss update.
+        preview_v3 = [{
+            "path": "sample/a.png", "version": "100-10",
+            "sample": {
+                "metadata_version": "mv2", "metadata_source": "recorded",
+                "sample_origin": "manual", "prompt_label": "a cute cat",
+                "params": {"prompt": "a cute cat"},
+                "epoch_loss": {"value": 0.123, "epoch": 1},
+            },
+        }]
+        preview_calls: list[tuple] = []
+
+        def fake_previews(root, limit, force_refresh, run_dir, *, bypass_ttl=False):
+            preview_calls.append((force_refresh, bypass_ttl))
+            if len(preview_calls) <= 2:
+                return preview_v1
+            if len(preview_calls) <= 4:
+                return preview_v2
+            return preview_v3
+
+        outputs = {"count": 1, "models": [], "image_count": 1}
+        clock = [10.0]
+
+        def next_tick() -> float:
+            clock[0] += 10.0
+            return clock[0]
+
+        with (
+            patch.object(monitor.realtime_hub, "subscriber_count", new_callable=AsyncMock, return_value=1),
+            patch.object(monitor.realtime_hub, "publish", new_callable=AsyncMock) as publish,
+            patch.object(monitor.tm, "get_task", return_value=None),
+            patch.object(monitor, "read_output_summary", return_value=outputs),
+            patch.object(monitor, "newest_previews", side_effect=fake_previews),
+            patch.object(monitor, "time", SimpleNamespace(monotonic=next_tick, time=time.time)),
+        ):
+            # Two consecutive polls stabilize signature and publish once.
+            await instance._collect_artifact_update("t1", record)
+            await instance._collect_artifact_update("t1", record)
+            self.assertEqual(publish.await_count, 1)
+            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v1[0]),))
+
+            # Metadata version change is detected via the lightweight tuple signature.
+            await instance._collect_artifact_update("t1", record)
+            await instance._collect_artifact_update("t1", record)
+            self.assertEqual(publish.await_count, 2)
+            self.assertTrue(publish.await_args.args[2]["previews_changed"])
+            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v2[0]),))
+
+            # Same metadata_version with manual origin / prompt / epoch_loss update must still publish.
+            await instance._collect_artifact_update("t1", record)
+            await instance._collect_artifact_update("t1", record)
+            self.assertEqual(publish.await_count, 3)
+            self.assertTrue(publish.await_args.args[2]["previews_changed"])
+            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v3[0]),))
+
+        # Auto-polling must never pass force_refresh=True.
+        self.assertTrue(all(force_refresh is False for force_refresh, _ in preview_calls))

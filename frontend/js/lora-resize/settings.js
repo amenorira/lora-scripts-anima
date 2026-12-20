@@ -186,7 +186,7 @@
       if (!sim) return '';
       const red = sim.sizeReductionPercent;
       const sign = red >= 0 ? '-' : '+';
-      return `${sign}${Math.abs(red).toFixed(0)}% · ${this.loraResizeFormatPct(sim.avgFroRetained, 1)}`;
+      return `${sign}${Math.abs(red).toFixed(0)}% (${this.loraResizeFormatPct(sim.avgFroRetained, 1)})`;
     },
 
     loraResizeApplyPreset(preset) {

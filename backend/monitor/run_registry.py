@@ -222,12 +222,12 @@ def _config_output_dir(run_dir: Path) -> str | None:
     return str(value) if value else None
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=512)
 def _read_config_revision(path: Path, mtime_ns: int, size: int) -> dict:
     return tomllib.loads(path.read_text(encoding="utf-8-sig"))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=512)
 def _read_meta_revision(path: Path, revision: tuple[int, int, int, int]) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}

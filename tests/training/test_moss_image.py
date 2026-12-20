@@ -174,3 +174,93 @@ class MossImageLaunchTests(unittest.IsolatedAsyncioTestCase):
             dataset = tomllib.loads(dataset_path.read_text(encoding="utf-8"))
             self.assertEqual(dataset["datasets"][0]["subsets"][0]["custom_attributes"]["timestep_sampling"]["offset"], 0.25)
             self.assertEqual(launch.call_args.kwargs["run_metadata"]["profile_id"], PROFILE_ID)
+
+    async def test_convrot_int8_bwd_preflight_adds_sd_scripts_to_sys_path_and_runs_in_thread(self):
+        import importlib
+        import os
+        import sys
+        from backend import constants
+        from backend.training.execution import sd_scripts_preflight
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_sd_scripts = root / "fake_sd_scripts"
+            fake_lib = fake_sd_scripts / "library"
+            fake_lib.mkdir(parents=True)
+            (fake_lib / "__init__.py").write_text("", encoding="utf-8")
+            kernels_file = fake_lib / "convrot_int8_kernels.py"
+            kernels_file.write_text("HAS_TRITON = True\n", encoding="utf-8")
+
+            subset = root / "1_img"
+            subset.mkdir()
+            img = subset / "sample.png"
+            Image.new("RGB", (64, 64)).save(img)
+            dit = root / "dit.safetensors"
+            dit.write_bytes(b"ok")
+
+            config = moss_config(
+                pretrained_model_name_or_path=str(dit),
+                train_data_dir=str(root),
+                enable_multiline_caption=False,
+                convrot_int8_bwd="int8",
+            )
+            subsets = [{"image_paths": [str(img)], "image_count": 1, "is_reg": False}]
+
+            sd_scripts_path = str(fake_sd_scripts)
+            orig_path = list(sys.path)
+            saved_modules = {
+                name: sys.modules.get(name)
+                for name in list(sys.modules)
+                if name == "library" or name.startswith("library.")
+            }
+            threaded_calls = []
+
+            async def _spy_to_thread(func, /, *args, **kwargs):
+                threaded_calls.append(getattr(func, "__name__", ""))
+                return func(*args, **kwargs)
+
+            def _restore_library_modules():
+                for name in list(sys.modules):
+                    if name == "library" or name.startswith("library."):
+                        sys.modules.pop(name, None)
+                for name, mod in saved_modules.items():
+                    if mod is not None:
+                        sys.modules[name] = mod
+                importlib.invalidate_caches()
+
+            with ExitStack() as stack:
+                sys.path[:] = [
+                    p for p in sys.path
+                    if os.path.normcase(p) not in {
+                        os.path.normcase(sd_scripts_path),
+                        os.path.normcase(str(constants.SD_SCRIPTS_DIR)),
+                    }
+                ]
+                for name in list(saved_modules):
+                    sys.modules.pop(name, None)
+                importlib.invalidate_caches()
+                stack.callback(_restore_library_modules)
+                stack.callback(lambda: sys.path.__setitem__(slice(None), orig_path))
+                stack.enter_context(patch.object(constants, "SD_SCRIPTS_DIR", fake_sd_scripts))
+                stack.enter_context(patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=_spy_to_thread))
+                stack.enter_context(patch.object(sd_scripts_preflight.train_utils, "validate_model", return_value=(True, "")))
+                stack.enter_context(patch("backend.training.config.moss_image.validate_model_files", return_value=[]))
+                stack.enter_context(patch.object(
+                    sd_scripts_preflight,
+                    "get_accelerator_capabilities",
+                    return_value={"capabilities": {"triton": {"installed": True, "available": True}}},
+                ))
+
+                # Cold import must succeed solely by inserting SD_SCRIPTS_DIR into sys.path before importing.
+                _, err = await sd_scripts_preflight.check_input_files(config, PROFILE_ID, subsets=subsets)
+                self.assertIsNone(err)
+                self.assertIn(sd_scripts_path, sys.path)
+                self.assertIn("_convrot_int8_triton_available", threaded_calls)
+
+                # When HAS_TRITON is False, preflight rejects with int8BackwardUnavailable.
+                kernels_file.write_text("HAS_TRITON = False\n", encoding="utf-8")
+                sys.modules.pop("library.convrot_int8_kernels", None)
+                importlib.invalidate_caches()
+                _, err_false = await sd_scripts_preflight.check_input_files(config, PROFILE_ID, subsets=subsets)
+                self.assertIsNotNone(err_false)
+                self.assertEqual(err_false["data"]["errorCode"], "int8BackwardUnavailable")

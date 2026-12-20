@@ -4,6 +4,32 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1220.0d160 - 2026-12-20
+
+This release introduces **unified multi-keyword list search**, refines **training type and history displays**, updates **optimizer descriptions, badges, and trilingual guides**, and delivers broad **startup, training form, monitor refresh, and large-dataset I/O performance optimizations**.
+
+### Search & UI Improvements
+
+- **Unified multi-keyword list search:** Training records, output files, dataset diagnostic images, parameter tables, and LoRA Resize layer lists now share a consistent search bar supporting space-separated multi-term filtering across columns, in any order, with either slash style.
+- **Improved training type and history display:** Grouped the training type selector on the left with per-option base model descriptions; preserved timestamps and task suffixes for runs with the same output name on history banners, with pagination scrolling back to the top and updating focus; and highlighted distinguishing parent folders in history cards and directory inputs.
+- **Aligned layouts and separators:** Aligned Environment overview summaries and component columns, and removed redundant middle dots and dashes across the UI and docs.
+
+### Optimizer Guides & Fixes
+
+- **Updated optimizer badges and descriptions:** Standardized `Automagic3`, `Automagic4`, and `EmoSens` badges to **Auto LR** and **External Sched Off** (removing the experimental label); added VRAM, step-size, and constraint details to dropdown descriptions, fixed the Prodigy locked-LR hint, and synced all three optimizer guides.
+- **Fixed trilingual copy and docs:** Corrected factual inaccuracies, formula display, and missing translations across the UI, READMEs, and parameter guides, unified terminology and parameter names, and clarified validation errors and bilingual logs.
+- **Fixed file picker and navigation races:** Prevented stale responses from overwriting active state when rapidly re-entering AI Captioning or reopening the file picker (including folder creation); added `.pth` support to the built-in model picker and skipped `sample`, `log`, and training state directories under outputs.
+
+### Performance
+
+- **Improved startup and page loading:** Switched step estimation to a lightweight implementation so the main process no longer loads heavy training dependencies at startup, reducing startup and shutdown time; loads training fields, workspace templates, and history configs in parallel, and reuses the scan plan when AI Captioning restores its last folder.
+- **Reduced training form interaction overhead:** Scoped form updates to affected fields to avoid whole-form recalculations during edits, skipped LyCORIS preview updates while the modal is closed, and streamlined outside-click menu handling, panel resizing, long-path truncation, and scroll-position saves.
+- **Localized monitor and large-list updates:** Live hardware updates refresh only the active resource bar and pause while the tab is hidden; toggling output file selections patches rows and toolbar controls in place to preserve scroll position; reduced hover and filter overhead on large Dataset Diagnostics scatter plots.
+- **Reduced history and background read overhead:** Expanded config, metadata, and result caches to avoid repeated disk reads with large run histories, streamlined checkpoint loss matching and sample preview loading, separated GPU and system telemetry sampling, and kept network-drive and environment checks from stalling UI updates.
+- **Optimized Tag Editor, tagging, and regularization I/O:** Parallelized cold directory loads in the Tag Editor, cached paginated queries while unsaved edits are active, skipped hidden chip rendering in plain-text mode, and avoided full chip refreshes on empty dictionary lookups; decoupled AI Captioning thumbnail reads from annotation scans, reduced memory retained during batch folder tagging, and reused image validation and preview caches in Regularization.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1213.0bdc0...v26.1220.0d160)
+
 ## v26.1213.0bdc0 - 2026-12-13
 
 This release enhances **training log search and error navigation**, adds **live preview sampling progress** to the training monitor, and improves performance across **batch tagging, tag editing, and page reloads**, alongside form UX, dropdown, theme contrast, and ROCm compatibility improvements.

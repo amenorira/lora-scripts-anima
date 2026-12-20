@@ -45,8 +45,6 @@ window.environmentCoreMixin = {
   _envSlotHtml: null, // 分槽渲染缓存 {slotId: html}
   _envRealtimeTopics: null,
   environmentLoading: false,
-  environmentLoadCompleted: 0,
-  environmentLoadTotal: 0,
   _environmentLoadPromise: null,
   _environmentCommitChain: null,
   _environmentRenderFrame: null,

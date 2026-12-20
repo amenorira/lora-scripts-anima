@@ -450,7 +450,7 @@ window.trainingCropPreviewMixin = {
     const notes = [];
     if (includesReg) notes.push(this.t('cropPreview.includesReg'));
     if (errors) notes.push(this.t('cropPreview.statsErrors').replace('{count}', errors));
-    return notes.join(' · ');
+    return notes.join(', ');
   },
 
   cropPreviewInfo(item) {
@@ -458,7 +458,7 @@ window.trainingCropPreviewMixin = {
     const parts = [item.bucket.join(' × ')];
     if (item.crop_percent > 0) parts.push(this.t('cropPreview.cropped').replace('{value}', item.crop_percent < .1 ? '<0.1' : item.crop_percent.toFixed(1)));
     if (item.scale > 1.001) parts.push(`↑ ${item.scale.toFixed(2)}×`);
-    return parts.join(' · ');
+    return parts.join(', ');
   },
 
   cropPreviewCropPercent(item) {

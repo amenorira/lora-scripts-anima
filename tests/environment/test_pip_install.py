@@ -1,6 +1,8 @@
 import asyncio
 from contextlib import nullcontext
 import sys
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -15,7 +17,12 @@ class PipInstallTests(unittest.TestCase):
         self.enterContext(patch.object(install_jobs, "tm", self.tm))
         self.enterContext(patch.object(route, "package_version", return_value="2.12.1+cu130"))
         self.register = self.enterContext(patch.object(install_jobs.realtime_tasks, "register", new_callable=AsyncMock))
-        self.thread = self.enterContext(patch.object(install_jobs.threading, "Thread"))
+        self.thread = Mock()
+        self.enterContext(patch.object(
+            install_jobs,
+            "threading",
+            SimpleNamespace(Lock=threading.Lock, Thread=self.thread),
+        ))
 
     def test_install_excludes_training_and_other_installers_until_worker_finishes(self):
         task = self.tm.reserve_task()
@@ -62,3 +69,41 @@ class PipInstallTests(unittest.TestCase):
             self.assertEqual(route._matching_triton_spec("2.10.0+cu128"), ">=3.6,<3.7")
         with patch.object(route.sys, "platform", "win32"):
             self.assertEqual(route._matching_triton_spec(), ">=3.7.1,<3.8")
+
+    def test_install_routes_offload_status_and_package_checks_off_event_loop(self):
+        async def scenario():
+            loop_tid = threading.get_ident()
+            seen_tids: list[tuple[str, int]] = []
+
+            def fake_xf_status():
+                seen_tids.append(("xf_status", threading.get_ident()))
+                return {"can_install": True}
+
+            def fake_tr_status():
+                seen_tids.append(("tr_status", threading.get_ident()))
+                return {"can_install": True}
+
+            def fake_pkg_ver(name: str):
+                seen_tids.append((f"pkg:{name}", threading.get_ident()))
+                return "2.12.1+cu130"
+
+            def fake_triton_spec():
+                seen_tids.append(("tr_spec", threading.get_ident()))
+                return ">=3.7.1,<3.8"
+
+            with (
+                patch.object(route, "_xformers_status_sync", side_effect=fake_xf_status),
+                patch.object(route, "package_version", side_effect=fake_pkg_ver),
+                patch.object(route, "_triton_status_sync", side_effect=fake_tr_status),
+                patch.object(route, "_matching_triton_spec", side_effect=fake_triton_spec),
+                patch.object(route._xformers_jobs, "start", new_callable=AsyncMock, return_value={"success": True}),
+                patch.object(route._triton_jobs, "start", new_callable=AsyncMock, return_value={"success": True}),
+            ):
+                self.assertEqual(await route.xformers_install(), {"success": True})
+                self.assertEqual(await route.triton_install(), {"success": True})
+
+            self.assertEqual([label for label, _ in seen_tids], ["xf_status", "pkg:torch", "tr_status", "tr_spec"])
+            for label, tid in seen_tids:
+                self.assertNotEqual(tid, loop_tid, f"{label} ran on the asyncio event loop thread")
+
+        asyncio.run(scenario())

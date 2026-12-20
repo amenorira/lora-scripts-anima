@@ -58,7 +58,7 @@
 | 快捷按钮 | Alpha | `Alpha / Rank` 倍率 | 适用场景 |
 | --- | --- | --- | --- |
 | `= dim` | `32` | `1.0` | 无额外缩放，适合大多数常规训练起点 |
-| `½ dim` | `16` | `0.5` | 温和压低前期更新冲劲、平滑收敛时优先尝试 |
+| `½ dim` | `16` | `0.5` | 温和压低前期更新幅度、平滑收敛时优先尝试 |
 | `1` | `1` | `1/32`（`0.03125`） | 沿用 MOSS-Image 等小 Alpha 配方，或搭配较高学习率做细粒度微调 |
 
 快捷按钮仅在点击时计算一次数值，后续修改 Rank 时 Alpha 保持原值。部分原生实现会将 `Alpha = 0` 视为等于 Rank（倍率为 `1.0`）。
@@ -71,11 +71,11 @@ AdamW 等自适应优化器会根据梯度一阶、二阶统计量归一化步�
 <a name="rslora"></a>
 ### rsLoRA（秩稳定缩放）
 
-开启 `rs_lora` 后，缩放分母由 `Rank` 改为 `√Rank`（`ΔW = (Alpha / √Rank) × B × A`），用于缓解高 Rank 下有效更新衰减。
+在 LyCORIS（`lycoris.kohya`，支持 LoCon / LoHa / LoKr）中开启 `rs_lora` 后，缩放分母由 `Rank` 改为 `√Rank`（`ΔW = (Alpha / √Rank) × B × A`），用于缓解高 Rank 下有效更新衰减。
 
 切换开关会大幅改变实际缩放倍率：以 Rank `32` 为例，保持 `Alpha = 32` 时倍率会从 `1.0` 跳升至 **`√32 ≈ 5.66`**；`Alpha = 1` 时倍率也会从 `0.03125` 升至 **`≈ 0.177`**。开启 `rs_lora` 后务必同步调低 Alpha（如设为 `1` 或 `4–8`）或下调学习率，否则极易引发前期梯度爆炸或过早过拟合。LoHa、LoKr 的具体缩放可在[结构预览](matrix-preview.zh-CN.md)中核对，LoKr 完整因子的缩放见[完整矩阵与双因子分解](#full-matrix)。
 
-参考：[Kohya 参数说明](https://github.com/bmaltais/kohya_ss/wiki/LoRA-training-parameters#network-alpha) · [LoRA 原论文 §4.1](https://arxiv.org/html/2106.09685v2#S4.SS1) · [rsLoRA 论文](https://arxiv.org/html/2312.03732v1)
+参考：[Kohya 参数说明](https://github.com/bmaltais/kohya_ss/wiki/LoRA-training-parameters#network-alpha)、[LoRA 原论文 §4.1](https://arxiv.org/html/2106.09685v2#S4.SS1)、[rsLoRA 论文](https://arxiv.org/html/2312.03732v1)
 
 <a name="lokr-factor"></a>
 ## LoKr 分解因子
@@ -94,7 +94,7 @@ LoKr 通过两个因子的 Kronecker 积表示权重增量：`ΔW = scale × (W1
 <a name="full-matrix"></a>
 ## 完整矩阵与双因子分解
 
-LyCORIS LoKr 的 `full_matrix` 与 `decompose_both` 默认关闭。显式开启 `full_matrix` 时，`W1` 和 `W2` 均直接存为完整矩阵并忽略 `decompose_both`；未开启时，只要某层的 `Rank ≥ max(dim1, dim2) / 2`（对应结构预览中的“W2 完整存储阈值”），该因子也会自动转为完整矩阵存储。
+LyCORIS LoKr 的 `full_matrix` 与 `decompose_both` 默认关闭。显式开启 `full_matrix` 时，`W1` 和 `W2` 均直接存为完整矩阵并忽略 `decompose_both`；未开启时，只要某因子（形状 `dim1×dim2`）的 `Rank ≥ max(dim1, dim2) / 2`（对应结构预览中的“W2 完整存储阈值”），该因子也会自动转为完整矩阵存储。
 
 | 配置组合 | `W1` 存储方式 | `W2` 存储方式 |
 | --- | --- | --- |
@@ -114,9 +114,9 @@ LyCORIS LoKr 的 `full_matrix` 与 `decompose_both` 默认关闭。显式开启 
 修改上述分解选项后，可在[矩阵结构与文件大小](matrix-preview.zh-CN.md)中逐层查看 `W2` 完整存储层数与实际 `scale`。
 
 <a name="unbalanced"></a>
-## 不平衡分解
+## 非平衡分解
 
-`unbalanced_factorization` 默认关闭。开启后将交换输出维度两个因数的分配顺序，改变 `W1` 与 `W2` 的长宽比例。仅在测试特定矩阵形状或体积压缩方案时切换，并在[结构预览](matrix-preview.zh-CN.md)中同时核对参数量与缩放倍率。
+`unbalanced_factorization` 默认关闭。开启后将交换输出维度两个因数的分配顺序，改变 `W1` 与 `W2` 的长宽比例。例如 `2048×512` 线性层在 `lokr_factor=-1` 的完整因子模式下，关闭时拆为 `W1=32×16`、`W2=64×32`（`2,560` 参数），开启后变为 `W1=64×16`、`W2=32×32`（`2,048` 参数）。仅在测试特定矩阵形状或体积压缩方案时切换，并在[结构预览](matrix-preview.zh-CN.md)中核对实际参数量与缩放倍率。
 
 <a name="dora-bypass"></a>
 ## DoRA（权重分解）与旁路模式
@@ -161,7 +161,7 @@ Krea 2 默认 Rank / Alpha 为 `32 / 32`，覆盖 DiT 全部 264 个线性层（
 - **全部 Linear（264 层）**：包含主干、输入/输出、时间步投影及文本融合层。
 - **主干 Attention（140 层）**：仅训练主干块的注意力投影层，体积最小。
 - **主干 Attention + MLP（224 层）**：覆盖主干核心变换层，排除外围与文本融合投影。
-- **自定义正则表达式**：每行一条，对原始 Linear 层名做完整匹配，**排除规则优先于包含规则**。例如包含 `blocks\.[0-9]+\.attn\..*` 等效于主干注意力；包含 `.*` 同时排除 `txtfusion\..*` 可单独剔除文本融合层。匹配结果为空时会在启动前直接报错。
+- **自定义正则表达式**：每行一条，对原始 Linear 层名做整串匹配（`fullmatch`，无需手写 `^` 和 `$`），**排除规则优先于包含规则**。例如包含 `blocks\.[0-9]+\.attn\..*` 等效于主干注意力；包含 `.*` 同时排除 `txtfusion\..*` 可单独剔除文本融合层。匹配结果为空时会在启动前直接报错。
 
 | Krea 2 网络方式 | 丢弃与 LoRA+ 支持 |
 | --- | --- |
@@ -177,4 +177,4 @@ Krea 2 默认 Rank / Alpha 为 `32 / 32`，覆盖 DiT 全部 264 个线性层（
 
 MOSS-Image 的 `train_text_embedder` 默认关闭。开启后会按所选 LoRA / LoHa / LoKr 算法，为 DiT 内部的文本输入投影层与 2 个文本细化块额外增加 **11 个适配器模块**（覆盖层数由 `252` 增至 `263`，以标准 LoRA Rank 16 `bf16` 为例预计文件由约 `71.0 MiB` 增至 `74.4 MiB`）。由于 Qwen 文本编码器本身仍冻结，文本编码缓存可正常开启。
 
-这 11 个模块默认沿用主干学习率。若需单独压低学习率，可在“自定义网络参数”中填写 `network_reg_lrs=.*text_embedder.*=5e-5`（`EmoSens` 对所有参数强制同步单一学习率，该正则覆盖对它不生效）。Anima 若需在不解冻 Qwen3 的前提下扩展条件适配范围，可查看界面的“训练 LLM Adapter 模块”开关及 [AdaLN 调制层指南](adaln.zh-CN.md)。
+这 11 个模块默认沿用主干学习率。若需单独压低学习率，可在“自定义网络参数”中填写 `network_reg_lrs=.*text_embedder.*=5e-5`（`EmoSens` 对所有参数强制同步单一学习率，该正则覆盖对它不生效）。Anima 若需在不解冻 Qwen3 的前提下扩展条件适配范围，可查看界面的“训练 LLM Adapter 模块”开关（`train_llm_adapter`）及 [AdaLN 调制层指南](adaln.zh-CN.md)。

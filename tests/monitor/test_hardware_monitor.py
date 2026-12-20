@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -207,6 +208,91 @@ class HardwareMonitorProviderTests(unittest.TestCase):
         self.assertIsNone(info["mem_load_pct"])
         self.assertIsNone(info["temperature_c"])
         self.assertIsNone(info["power_w"])
+
+    def test_slow_gpu_sample_does_not_block_system_sample(self) -> None:
+        gpu_entered = threading.Event()
+        release_gpu = threading.Event()
+
+        def slow_gpu() -> dict:
+            gpu_entered.set()
+            release_gpu.wait(5.0)
+            return {"name": "Slow GPU", "vram_used_mb": 1, "vram_total_mb": 2}
+
+        fake_sys = {"cpu_name": "Fast CPU", "cpu_pct": 12.0, "ram_used_gb": 4.0, "ram_total_gb": 16.0, "ram_pct": 25.0}
+        gpu_result: list[dict | None] = []
+        with patch.object(hardware, "_gpu_info_raw", side_effect=slow_gpu), \
+             patch.object(hardware, "_sys_info_raw", return_value=fake_sys):
+            worker = threading.Thread(target=lambda: gpu_result.append(hardware.gpu_info(force=True)))
+            worker.start()
+            self.assertTrue(gpu_entered.wait(2.0))
+            try:
+                self.assertEqual(hardware.system_info(force=True), fake_sys)
+            finally:
+                release_gpu.set()
+                worker.join(timeout=5.0)
+
+        self.assertEqual(gpu_result, [{"name": "Slow GPU", "vram_used_mb": 1, "vram_total_mb": 2}])
+
+    def test_slow_reader_exceeding_ttl_uses_post_read_timestamp_for_cache(self) -> None:
+        now = [100.0]
+        calls = [0]
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_monotonic() -> float:
+            return now[0]
+
+        def slow_reader() -> dict:
+            calls[0] += 1
+            entered.set()
+            release.wait(5.0)
+            # Simulate a slow driver taking longer than the 1.0s force TTL.
+            now[0] += 2.5
+            return {"sample": calls[0]}
+
+        first_res: list[dict | None] = []
+        second_res: list[dict | None] = []
+        with patch.object(hardware._time, "monotonic", side_effect=fake_monotonic):
+            t1 = threading.Thread(target=lambda: first_res.append(hardware._read_sample("gpu", slow_reader, True)))
+            t1.start()
+            self.assertTrue(entered.wait(2.0))
+
+            t2 = threading.Thread(target=lambda: second_res.append(hardware._read_sample("gpu", slow_reader, True)))
+            t2.start()
+            # Give t2 a moment to queue on the per-kind lock before releasing t1.
+            threading.Event().wait(0.05)
+            release.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+            # Immediate follow-up call right after slow_reader returns must also hit cache.
+            now[0] += 0.2
+            third = hardware._read_sample("gpu", slow_reader, True)
+
+        self.assertEqual(calls[0], 1)
+        self.assertEqual(first_res, [{"sample": 1}])
+        self.assertEqual(second_res, [{"sample": 1}])
+        self.assertEqual(third, {"sample": 1})
+
+    def test_sys_info_raw_calls_cgroup_memory_only_on_linux(self) -> None:
+        fake_psutil = SimpleNamespace(
+            cpu_percent=lambda interval=None: 10.0,
+            virtual_memory=lambda: SimpleNamespace(total=32 * 1024**3, used=8 * 1024**3, percent=25.0),
+        )
+        with patch.dict(sys.modules, {"psutil": fake_psutil}), \
+             patch.object(hardware, "_get_cpu_name", return_value="Test CPU"):
+            with patch.object(hardware.sys, "platform", "win32"), \
+                 patch.object(hardware, "_read_cgroup_memory") as cgroup_win:
+                info_win = hardware._sys_info_raw()
+                cgroup_win.assert_not_called()
+                self.assertEqual(info_win["ram_total_gb"], 32.0)
+
+            with patch.object(hardware.sys, "platform", "linux"), \
+                 patch.object(hardware, "_read_cgroup_memory", return_value=(4 * 1024**3, 16 * 1024**3)) as cgroup_linux:
+                info_linux = hardware._sys_info_raw()
+                cgroup_linux.assert_called_once_with(host_total=32 * 1024**3)
+                self.assertEqual(info_linux["ram_total_gb"], 16.0)
+                self.assertEqual(info_linux["ram_used_gb"], 4.0)
 
 
 if __name__ == "__main__":

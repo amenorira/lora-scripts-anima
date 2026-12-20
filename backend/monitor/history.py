@@ -1,11 +1,14 @@
 """训练历史索引、摘要与缓存失效。"""
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import os
 import threading
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from backend.monitor.run_registry import import_legacy_external_runs, iter_run_records, read_run_config, normalize_run_status
@@ -125,6 +128,28 @@ def summarize_run_config(params: dict, record: dict | None = None) -> dict:
     }
 
 
+@lru_cache(maxsize=512)
+def _read_result_revision(path_str: str, revision: tuple[int, int, int, int]) -> dict:
+    data = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("result.json must contain an object")
+    return data
+
+
+def read_result_json(result_file: Path, *, stat: os.stat_result | None = None) -> dict | None:
+    """按文件 revision 缓存读取 result.json，始终返回深拷贝避免调用方污染缓存。"""
+    if stat is None:
+        try:
+            stat = result_file.stat()
+        except FileNotFoundError:
+            return None
+    cached = _read_result_revision(
+        str(result_file),
+        (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size),
+    )
+    return copy.deepcopy(cached)
+
+
 def _history_item(record: dict) -> dict | None:
     run_dir = Path(record["run_path"])
     config_file = run_dir / "config.toml"
@@ -145,8 +170,9 @@ def _history_item(record: dict) -> dict | None:
     warning = ""
     result_file = run_dir / "result.json"
     try:
-        if result_file.exists():
-            result_data = json.loads(result_file.read_text(encoding="utf-8"))
+        loaded = read_result_json(result_file)
+        if loaded is not None:
+            result_data = loaded
         if not isinstance(result_data, dict):
             raise ValueError("result.json must contain an object")
     except (OSError, UnicodeDecodeError, ValueError):

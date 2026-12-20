@@ -16,7 +16,6 @@
       <div class="anima-select lrz-method-select"
            x-data="animaSelect(() => loraResizeMethodSelectConfig(), loraResizeSettings.dynamic_method)"
            x-effect="value = loraResizeSettings.dynamic_method"
-           @click.outside="close()"
            @anima-select-change="loraResizeSetField('dynamic_method', $event.detail.value, {commit: true})">
         <button type="button" class="anima-select-trigger" :class="{focused: open}" :disabled="loraResizeRunning || loraResizeBusy" :aria-label="loraResizeT('field_dynamic_method')" @click="toggle($event)">
           <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -252,7 +251,7 @@
                 <div class="lrz-toolbar-actions">
                   <span class="lrz-toolbar-status" x-show="loraResizeRunning" x-text="loraResizePhaseLabel() + ' ' + Math.round(loraResizeProgress) + '%'"></span>
                   <span class="lrz-toolbar-status is-done" x-show="!loraResizeRunning && loraResizeTask?.task_type === 'execute' && loraResizeTask?.status === 'done' && loraResizeTask?.result"
-                        x-text="loraResizeT('status_done') + ' · ' + formatBytes(loraResizeTask?.result?.output_size_bytes)"></span>
+                        x-text="loraResizeT('status_done') + ' (' + formatBytes(loraResizeTask?.result?.output_size_bytes) + ')'"></span>
                   <button type="button" class="btn btn-start btn-sm" x-show="!loraResizeRunning"
                           :disabled="loraResizeBusy || !loraResizeSettings.model || loraResizeIsSameAsSource() || loraResizeInspect?.total_layers === 0"
                           :title="loraResizeIsSameAsSource() ? loraResizeT('overwriteSourceBlocked') : ''"
@@ -276,7 +275,6 @@
                   <div class="anima-select lrz-precision-select"
                        x-data="animaSelect(() => loraResizePrecisionSelectConfig(), loraResizeSettings.save_precision)"
                        x-effect="value = loraResizeSettings.save_precision"
-                       @click.outside="close()"
                        @anima-select-change="loraResizeSetField('save_precision', $event.detail.value, {commit: true})">
                     <button type="button" class="anima-select-trigger" :class="{focused: open}" :disabled="loraResizeRunning || loraResizeBusy" :aria-label="loraResizeT('field_save_precision')" @click="toggle($event)">
                       <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -418,7 +416,6 @@
                   <div class="anima-select lrz-compact-select"
                        x-data="animaSelect(() => loraResizeDistSortConfig(), loraResizeDistSort)"
                        x-effect="value = loraResizeDistSort"
-                       @click.outside="close()"
                        @anima-select-change="loraResizeDistSort = $event.detail.value">
                     <button type="button" class="anima-select-trigger" :class="{focused: open}" :aria-label="loraResizeT('sortLabel')" @click="toggle($event)">
                       <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
@@ -475,14 +472,13 @@
         <div class="tool-single-layout lrz-layers-layout" :style="'--tool-split-left:' + loraResizeSplitWidth + '%'">
           <div class="tool-single-main lrz-layers-main">
             <div class="lrz-table-toolbar">
-              <div class="m-output-search lrz-layer-search">
+              <div class="ui-search lrz-layer-search">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="search" x-model="loraResizeLayerSearch" :placeholder="loraResizeT('searchLayersPlaceholder')" :aria-label="loraResizeT('searchLayersPlaceholder')">
               </div>
               <div class="anima-select lrz-compact-select"
                    x-data="animaSelect(() => loraResizeGroupFilterConfig(), loraResizeLayerGroup)"
                    x-effect="value = loraResizeLayerGroup"
-                   @click.outside="close()"
                    @anima-select-change="loraResizeLayerGroup = $event.detail.value">
                 <button type="button" class="anima-select-trigger" :class="{focused: open}" :aria-label="loraResizeT('groupFilter')" @click="toggle($event)">
                   <span class="anima-select-trigger-text" x-text="selectedLabel"></span>

@@ -97,7 +97,7 @@ Anima、MOSS-Image、Krea 2 はフローマッチングを採用しています�
 | `shift` | `sigmoid` の抽出値に固定の [`discrete_flow_shift`](#flow-shift) を適用 | Anima、MOSS-Image、Krea 2 |
 | `sigma` | スケジューラの 1000 点離散ノイズ表から抽出。[`logit_normal`](#logit-normal) や [`mode`](#mode) で添字の抽出密度を変更可能 | Anima、MOSS-Image、Krea 2 |
 | `truncated_logit_normal` | logit-normal を打ち切り・再スケールし、少量の一様抽出を混ぜて離散グリッドへ写す（MOSS-Image 既定） | Anima、MOSS-Image |
-| `flux_shift` / `krea2_shift` | 各バケットの latent グリッドサイズから高ノイズシフトを自動算出（固定の `discrete_flow_shift` は不使用） | `flux_shift`：Anima/MOSS、`krea2_shift`：Krea 2 |
+| `flux_shift` / `krea2_shift` | 各バケットの latent グリッドサイズから高ノイズシフトを自動算出（固定の `discrete_flow_shift` は不使用） | `flux_shift`：Anima・MOSS-Image・Krea 2、`krea2_shift`：Krea 2 のみ |
 | `logsnr` | 正規分布から対数信号対雑音比（LogSNR）を抽出してタイムステップへ変換 | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="sigmoid によるタイムステップ抽出式">
@@ -122,8 +122,8 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LogSNR からタイムステップへの変換式">
   <div class="doc-equation-kicker">Krea 2 の logsnr サンプリング</div>
-  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><span class="doc-math-close">)</span> ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
-  <p><var>μ</var> は <code>logit_mean</code>（既定 0。上げると低ノイズ、下げると高ノイズが増加）、<var>σ</var> は <code>logit_std</code>（既定 1。上げると広がる）です。<code>sigma + logit_normal</code> とは変換式が異なるため、切り替え後は分布プレビューで確認してください。</p>
+  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><sup>2</sup><span class="doc-math-close">)</span> ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
+  <p><var>μ</var> は <code>logit_mean</code>（既定 0。上げると低ノイズ、下げると高ノイズが増加）、<var>σ</var> は標準偏差 <code>logit_std</code>（既定 1。上げると広がる）です。<code>sigma + logit_normal</code> とは変換式が異なるため、切り替え後は分布プレビューで確認してください。</p>
 </div>
 
 <a name="sigmoid-scale"></a>
@@ -262,6 +262,6 @@ SDXL は従来の拡散タイムステップ（既定では `0〜999` を一様�
 
 分布曲線の解析計算と設定契約は `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py`、`backend/training/config/musubi_krea2.py` にあり、学習時の抽出と重み付けは `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py`、`vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py` で実装されています。主な参考資料：
 
-- [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [MOSS-Image 上流学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
-- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206) · [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
-- [sd-scripts SDXL 損失重み実装](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py) · [sd-scripts ノイズ追加実装](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)
+- [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)、[MOSS-Image 上流学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
+- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206)、[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
+- [sd-scripts SDXL 損失重み実装](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py)、[sd-scripts ノイズ追加実装](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)

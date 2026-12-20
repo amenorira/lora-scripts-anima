@@ -19,6 +19,7 @@ window.trainingFilePicker = {
   _pickerMkdirOpen: false,
   _pickerMkdirName: '',
   _pickerMkdirBusy: false,
+  _pickerMkdirSeq: 0,
   pickerRefreshFeedback: false,
   _pickerRefreshFeedbackTimer: null,
   _invalidateTrainingPickers() {
@@ -37,47 +38,27 @@ window.trainingFilePicker = {
     return this.pickNativePath(type, isCurrent, path => target ? target.setValue(path) : this.setField(key, path));
   },
 
-  async builtinFilePicker(key, role, target = null) {
+  builtinFilePicker(key, role, target = null) {
     let pickType = 'model-file';
-    if (role==='file-folder') pickType='train-dir';
-    if (key === 'reg_data_dir' && role === 'file-folder') pickType = 'reg-dir';
-    if (key === 'resume' && role === 'file-folder') pickType = 'state-dir';
-    if (role === 'state-dir' || role === 'file-state') pickType = 'state-dir';
-    if (role === 'file-output-dir') pickType = 'output-dir';
-    if (role === 'text-file' || role === 'file-text') pickType = 'text-file';
-    if (role==='file-model') pickType='model-file';
-    if (role==='file-model-saved' || role==='file-lora') pickType='model-saved-file';
-    const requestSeq = ++this._pickerRequestSeq;
+    if (role === 'file-folder') {
+      pickType = key === 'reg_data_dir' ? 'reg-dir' : key === 'resume' ? 'state-dir' : 'train-dir';
+    } else if (role === 'state-dir' || role === 'file-state') pickType = 'state-dir';
+    else if (role === 'file-output-dir') pickType = 'output-dir';
+    else if (role === 'text-file' || role === 'file-text') pickType = 'text-file';
+    else if (role === 'file-model-saved' || role === 'file-lora') pickType = 'model-saved-file';
+
     this._pickerRole = role;
-    this.showFilePickerModal(key, [], pickType, target);
-    this._pickerLoading = true;
-    this._pickerError = '';
-    try {
-      const url = '/api/get_files?pick_type=' + encodeURIComponent(pickType);
-      const r = await fetch(window.animaUrl(url));
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const d = await r.json();
-      if (requestSeq !== this._pickerRequestSeq || !this.showFilePickerModalFlag) return;
-      if (d.status !== 'success') throw new Error(d.message || this.t('common.fileBrowserFailed'));
-      const files = d.data ? (d.data.files || d.data) : [];
-      this._setPickerFiles(files);
-      this._pickerCurrent = this._normalizePickerPath(target ? target.getValue() : this.form[key]);
-      this._pickerIndex = this._pickerCurrent
-        ? this.filteredPickerFiles.findIndex(f => this._normalizePickerPath(f.path) === this._pickerCurrent)
-        : -1;
-      this.$nextTick(() => {
-        if (requestSeq !== this._pickerRequestSeq) return;
-        const input = document.getElementById('pickerFilterInput');
-        if (input && document.activeElement === document.querySelector('.picker-header .btn-icon')) input.focus();
-        const active = document.querySelector('.picker-row.is-current');
-        if (active) active.scrollIntoView({ block: 'center' });
-      });
-    } catch(e) {
-      if (requestSeq !== this._pickerRequestSeq || !this.showFilePickerModalFlag) return;
-      this._pickerError = e.message || this.t('common.fileBrowserFailed');
-    } finally {
-      if (requestSeq === this._pickerRequestSeq) this._pickerLoading = false;
-    }
+    this._pickerTarget = target;
+    this._pickerKey = key;
+    this._pickerFilter = '';
+    this._pickerKind = pickType;
+    this._pickerRoot = this.PICKER_ROOTS[pickType] || '';
+    this.pickerCloseMkdir();
+    this._pickerFiles = [];
+    this._pickerIndex = -1;
+    this._pickerCurrent = this._pickerFieldPath();
+    this.showFilePickerModalFlag = true;
+    return this._refreshPickerList({ opening: true });
   },
 
   closeFilePickerModal() {
@@ -85,9 +66,7 @@ window.trainingFilePicker = {
     this._pickerLoading = false;
     this.showFilePickerModalFlag = false;
     this._pickerTarget = null;
-    this._pickerMkdirOpen = false;
-    this._pickerMkdirName = '';
-    this._pickerMkdirBusy = false;
+    this.pickerCloseMkdir();
     if (this._pickerRefreshFeedbackTimer != null && typeof clearTimeout === 'function') {
       clearTimeout(this._pickerRefreshFeedbackTimer);
     }
@@ -114,35 +93,15 @@ window.trainingFilePicker = {
     'reg-dir': './train/regularization',
     'state-dir': './output',
     'output-dir': './output',
-    'text-file': './config · ./train',
+    'text-file': './config, ./train',
   },
 
   _pickerIsDirKind(kind = this._pickerKind) {
     return ['train-dir', 'reg-dir', 'state-dir', 'output-dir'].includes(kind);
   },
 
-  showFilePickerModal(key, files, pickType, target = null) {
-    this._pickerTarget = target;
-    this._pickerKey = key;
-    this._pickerFilter = '';
-    this._pickerError = '';
-    this._pickerKind = pickType || '';
-    this._pickerRoot = this.PICKER_ROOTS[pickType] || '';
-    this._pickerMkdirOpen = false;
-    this._pickerMkdirName = '';
-    this._pickerMkdirBusy = false;
-    this._setPickerFiles(files);
-    this._pickerCurrent = this._normalizePickerPath(target ? target.getValue() : this.form[key]);
-    this.showFilePickerModalFlag = true;
-    // 键盘高亮初始落在当前值所在行，并滚动到它
-    const cur = this._pickerCurrent;
-    this._pickerIndex = cur ? this.filteredPickerFiles.findIndex(f => this._normalizePickerPath(f.path) === cur) : -1;
-    this.$nextTick(() => {
-      const inp = document.getElementById('pickerFilterInput');
-      if (inp) inp.focus();
-      const active = document.querySelector('.picker-row.is-current');
-      if (active) active.scrollIntoView({ block: 'center' });
-    });
+  _pickerFieldPath() {
+    return this._normalizePickerPath(this._pickerTarget ? this._pickerTarget.getValue() : this.form[this._pickerKey]);
   },
 
   _normalizePickerPath(p) {
@@ -217,7 +176,7 @@ window.trainingFilePicker = {
     const unit = this._pickerIsDirKind()
       ? this.t('common.pickerFolderUnit')
       : this.t('common.pickerFileUnit');
-    return (this._pickerRoot || '') + ' · ' + n + ' ' + unit;
+    return this._pickerRoot ? `${this._pickerRoot} (${n} ${unit})` : `${n} ${unit}`;
   },
 
   // 底部计数：仅在筛选时显示“命中/总数”，未筛选时头部已有目录与总数，不重复展示
@@ -232,7 +191,7 @@ window.trainingFilePicker = {
   },
 
   pickerEmptyText() {
-    return this.t('common.pickerEmpty') + (this._pickerRoot ? ' · ' + this._pickerRoot : '');
+    return this.t('common.pickerEmpty') + (this._pickerRoot ? ': ' + this._pickerRoot : '');
   },
 
   pickerSizeText(f) {
@@ -254,14 +213,14 @@ window.trainingFilePicker = {
       if (f.step != null) parts.push(this.t('monitor.sampleStep').replace('{n}', f.step));
     } else if (['train-dir', 'reg-dir'].includes(this._pickerKind) && typeof f.images === 'number') {
       let s = f.images + ' ' + this.t('common.pickerImagesUnit');
-      if (f.images > 0) s += ' · ' + (f.captioned || 0) + ' ' + this.t('common.pickerCaptionedUnit');
+      if (f.images > 0) s += ', ' + (f.captioned || 0) + ' ' + this.t('common.pickerCaptionedUnit');
       parts.push(s);
     }
     if (f.mtime) {
       const d = this._pickerFormatDate(f.mtime);
       if (d) parts.push(this.t('common.pickerModified') + ' ' + d);
     }
-    return parts.join(' · ');
+    return parts.join(', ');
   },
 
   pickerOpenMkdir() {
@@ -274,16 +233,21 @@ window.trainingFilePicker = {
   },
 
   pickerCloseMkdir() {
+    this._pickerMkdirSeq++;
     this._pickerMkdirOpen = false;
     this._pickerMkdirName = '';
+    this._pickerMkdirBusy = false;
   },
 
-  async _refreshPickerList(highlightPath = '') {
+  async _refreshPickerList({ opening = false, highlightPath } = {}) {
     if (!this.showFilePickerModalFlag || !this._pickerKind) return;
     const requestSeq = ++this._pickerRequestSeq;
     const pickType = this._pickerKind;
     this._pickerLoading = true;
     this._pickerError = '';
+    if (opening) this.$nextTick(() => {
+      if (requestSeq === this._pickerRequestSeq) document.getElementById('pickerFilterInput')?.focus();
+    });
     try {
       const url = '/api/get_files?pick_type=' + encodeURIComponent(pickType);
       const r = await fetch(window.animaUrl(url));
@@ -293,16 +257,19 @@ window.trainingFilePicker = {
       if (d.status !== 'success') throw new Error(d.message || this.t('common.fileBrowserFailed'));
       const files = d.data ? (d.data.files || d.data) : [];
       this._setPickerFiles(files);
-      if (highlightPath) {
-        this._pickerCurrent = this._normalizePickerPath(highlightPath);
-      }
+      if (opening) this._pickerCurrent = this._pickerFieldPath();
+      else if (highlightPath) this._pickerCurrent = this._normalizePickerPath(highlightPath);
       this._pickerIndex = this._pickerCurrent
-        ? this.filteredPickerFiles.findIndex(f => this._normalizePickerPath(f.path) === this._pickerCurrent)
+        ? this.filteredPickerFiles.findIndex(f => this.pickerIsCurrent(f))
         : -1;
       this.$nextTick(() => {
         if (requestSeq !== this._pickerRequestSeq) return;
-        const active = document.querySelector('.picker-row.is-current, .picker-row.is-kb-active');
-        if (active) active.scrollIntoView({ block: 'nearest' });
+        if (opening) {
+          const input = document.getElementById('pickerFilterInput');
+          if (input && document.activeElement === document.querySelector('.picker-header .btn-icon')) input.focus();
+        }
+        const active = document.querySelector(opening ? '.picker-row.is-current' : '.picker-row.is-current, .picker-row.is-kb-active');
+        active?.scrollIntoView({ block: opening ? 'center' : 'nearest' });
       });
     } catch (e) {
       if (requestSeq !== this._pickerRequestSeq || !this.showFilePickerModalFlag) return;
@@ -314,7 +281,9 @@ window.trainingFilePicker = {
 
   async pickerSubmitMkdir() {
     const name = String(this._pickerMkdirName || '').trim();
-    if (!name || this._pickerMkdirBusy || this._pickerKind !== 'train-dir') return;
+    if (!name || !this.showFilePickerModalFlag || this._pickerMkdirBusy || this._pickerKind !== 'train-dir') return;
+    // 列表刷新会递增 _pickerRequestSeq，建目录请求单独跟踪，避免旧响应影响重开的弹窗。
+    const requestSeq = ++this._pickerMkdirSeq;
     this._pickerMkdirBusy = true;
     try {
       const url = window.animaUrl('/api/files/mkdir');
@@ -324,6 +293,7 @@ window.trainingFilePicker = {
         body: JSON.stringify({ parent: this._pickerRoot || './train', name }),
       });
       const body = await response.json().catch(() => ({}));
+      if (requestSeq !== this._pickerMkdirSeq) return;
       if (!response.ok || body.status !== 'success') {
         const detailMsg = typeof body.detail === 'string' ? body.detail : '';
         const errMsg = body.error_code || body.errorCode
@@ -335,11 +305,11 @@ window.trainingFilePicker = {
       this._pickerMkdirOpen = false;
       this._pickerMkdirName = '';
       this.toast(this.t('common.pickerMkdirDone').replace('{name}', data.name || name), 'success');
-      await this._refreshPickerList(data.path || '');
+      await this._refreshPickerList({ highlightPath: data.path });
     } catch (e) {
-      this.toast(e.message || this.t('common.pickerMkdirFailed'), 'error');
+      if (requestSeq === this._pickerMkdirSeq) this.toast(e.message || this.t('common.pickerMkdirFailed'), 'error');
     } finally {
-      this._pickerMkdirBusy = false;
+      if (requestSeq === this._pickerMkdirSeq) this._pickerMkdirBusy = false;
     }
   },
 

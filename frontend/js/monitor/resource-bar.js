@@ -57,14 +57,13 @@ window.resourceBar = {
     if (gpu.gpus && gpu.gpus.length > 1) {
       const options = gpu.gpus.map(device => ({
         v: String(device.index),
-        l: (device.index < 0 ? '' : 'GPU ' + device.index + ' · ') + (device.name || 'GPU'),
+        l: (device.index < 0 ? '' : 'GPU ' + device.index + ': ') + (device.name || 'GPU'),
       }));
       if (typeof window !== 'undefined' && window.Alpine) {
         const configAttr = this.esc(JSON.stringify({ options }));
         const currentVal = this.esc(String(gpu.index));
         html += '<div class="anima-select anima-select--compact m-gpu-select" data-resource-gpu'
           + ' x-data="animaSelect(' + configAttr + ', \'' + currentVal + '\', { compact: true, minWidth: 268 })"'
-          + ' @click.outside="close()"'
           + ' @anima-select-change="$el._onGpuSelect?.(Number($event.detail.value))">'
           + '<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="GPU" aria-haspopup="listbox" :aria-expanded="open ? \'true\' : \'false\'">'
           + '<span class="anima-select-trigger-text" x-text="selectedLabel" :title="selectedLabel"></span>'

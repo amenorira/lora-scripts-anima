@@ -240,6 +240,7 @@ document.addEventListener('alpine:init', () => {
         this._closeAnimation = null;
       }
       if (this._reopenAnimation) { this._reopenAnimation.cancel(); this._reopenAnimation = null; }
+      window.AnimaUI?.unregisterPopup(this._rootElement || this.$el);
       this.open = false;
     },
 
@@ -300,7 +301,7 @@ document.addEventListener('alpine:init', () => {
       if (!enabled.length && !preview) return;
       const root = this._rootElement || this.$el;
       window.AnimaUI?.settleDialog(root);
-      window.AnimaUI?.registerPopup(root, () => this.dismiss());
+      window.AnimaUI?.registerPopup(root, () => this.dismiss(), { onOutsideClick: () => this.close() });
       if (this._closeAnimation) {
         const menu = root.querySelector(menuSelector);
         const style = menu && getComputedStyle(menu);
@@ -530,7 +531,7 @@ window.previewSelectHtml = function(options, value, label, triggerId = '', value
   if (valueBinding) watchers.push(`$watch('${esc(valueBinding)}', next => value = next)`);
   if (optionsBinding) watchers.push(`$watch('${esc(optionsBinding)}', next => options = next)`);
   const sync = watchers.length ? ` x-init="${watchers.join('; ')}"` : '';
-  return `<div class="preview-select" x-data="previewSelect(${initialOptions}, ${initialValue})"${sync} @click.outside="close()" @resize.window="close()">
+  return `<div class="preview-select" x-data="previewSelect(${initialOptions}, ${initialValue})"${sync} @resize.window="close()">
     <button type="button" class="preview-select-trigger" ${triggerId ? `id="${esc(triggerId)}"` : ''} x-ref="trigger" role="combobox" aria-haspopup="listbox" aria-label="${esc(label)}" :aria-expanded="open" @click="toggle()">
       <span><span x-text="selected?.selectedLabel || selected?.label || ''"></span><span class="preview-select-count" x-show="selected?.count != null" x-text="' (' + selected?.count + ')'"></span></span><span class="preview-select-chevron" aria-hidden="true"></span>
     </button>

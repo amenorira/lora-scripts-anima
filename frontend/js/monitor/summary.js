@@ -67,7 +67,7 @@ window.monitorSummaryMixin = {
       if (!isHistory && d.has_error) messages.push(d.error_msg || t('error'));
       if (!isHistory && (this.realtimeTaskStateUnknown || state === 'UNKNOWN')) messages.push(t('taskStateUnknown'));
       notice.hidden = !messages.length;
-      notice.textContent = messages.join(' · ');
+      notice.textContent = messages.join('; ');
     }
     set('step', step + ' / ' + (total || '—') + ' ' + t('stepsUnit'));
     set('percent', Number.isInteger(percent) ? percent + '%' : percent.toFixed(1) + '%');
@@ -203,7 +203,7 @@ window.monitorSummaryMixin = {
       html += '<button type="button" class="btn btn-primary m-start-training" @click="navigate(\'train-basic\')">' + this.esc(t('goToTraining')) + '</button>';
       if (d.last_config && d.last_config.name) {
         const lc = d.last_config;
-        html += '<div class="m-last-run"><span>' + this.esc(t('lastTraining')) + '</span><strong>' + this.esc(lc.name) + '</strong><small>' + this.esc((lc.model || '') + ' · ' + t('historyLR') + ' ' + (lc.lr || '--') + ' · ' + t('historyEpochs') + ' ' + (lc.epochs || '--')) + '</small></div>';
+        html += '<div class="m-last-run"><span>' + this.esc(t('lastTraining')) + '</span><strong>' + this.esc(lc.name) + '</strong><small>' + this.esc([lc.model, t('historyLR') + ' ' + (lc.lr || '--'), t('historyEpochs') + ' ' + (lc.epochs || '--')].filter(Boolean).join(', ')) + '</small></div>';
       }
       html += '</section>';
       return html;
@@ -257,7 +257,7 @@ window.monitorSummaryMixin = {
         x-show="controlState?.allowed?.includes('save_state')"
         :disabled="controlSubmitting || controlState?.command?.status === 'pending'"
         @click="close(); submitTrainingControl('save_state')">${stateIcon}<span x-text="t('control.save_state')"></span></button>`;
-    return `<div class="m-summary-menu" x-data="actionMenu" x-show="${visible}" x-cloak :class="{open}" @keydown="key($event)" @click.outside="close(false)" @focusout="focusOut($event)">
+    return `<div class="m-summary-menu" x-data="actionMenu" x-show="${visible}" x-cloak :class="{open}" @keydown="key($event)" @focusout="focusOut($event)">
       <button type="button" class="btn btn-sm btn-secondary m-summary-command" data-summary-menu x-ref="trigger" title="${label}" aria-label="${label}" aria-haspopup="menu" :aria-expanded="open" aria-controls="summary-action-list" @click="toggle()">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></svg>
       </button>
@@ -1432,7 +1432,7 @@ window.monitorSummaryMixin = {
       const warmup = raw == null || raw === '' ? 0 : Number(raw);
       const detail = Number.isFinite(warmup) && warmup >= 0
         ? (warmup > 0 ? t('lrWarmupSteps').replace('{n}', Math.floor(warmup)) : t('lrNoWarmup')) : '';
-      return ['Schedule-Free', detail].filter(Boolean).join(' · ');
+      return ['Schedule-Free', detail].filter(Boolean).join(', ');
     }
 
     if (!scheduler) return rateMode ? t(rateMode) : '';
@@ -1441,19 +1441,19 @@ window.monitorSummaryMixin = {
       : labels[scheduler] ? t(labels[scheduler]) : String(scheduler);
     const raw = params.get('lr_warmup_steps');
     if (rateMode) {
-      const description = t(rateMode) + ' · ' + t('lrExternalSchedule').replace('{scheduler}', label);
+      const description = t(rateMode) + ', ' + t('lrExternalSchedule').replace('{scheduler}', label);
       const warmup = Number(raw);
       if (raw == null || raw === '' || !Number.isFinite(warmup) || warmup <= 0 || scheduler === 'constant') return description;
       const detail = warmup < 1 && !totalSteps ? t('lrWarmupPercent').replace('{n}', +(warmup * 100).toFixed(2))
         : t('lrWarmupSteps').replace('{n}', warmup < 1 ? Math.floor(warmup * totalSteps) : Math.floor(warmup));
-      return description + ' · ' + detail;
+      return description + ', ' + detail;
     }
     if (raw == null || raw === '' || !Number.isFinite(Number(raw))) return label;
     const warmup = Number(raw);
     const detail = warmup > 0
       ? (warmup < 1 && !totalSteps ? t('lrWarmupPercent').replace('{n}', +(warmup * 100).toFixed(2)) : t('lrWarmupSteps').replace('{n}', warmup < 1 ? Math.floor(warmup * totalSteps) : Math.floor(warmup)))
       : t('lrNoWarmup');
-    return label + ' · ' + detail;
+    return label + ', ' + detail;
   },
 
   _monitorMotionAllowed() {
@@ -1653,7 +1653,7 @@ window.monitorSummaryMixin = {
       else if (option && display) value = display.optionLabel(option, translate);
       else if (/^(true|false)$/i.test(input) || ((field?.type || param.type) === 'toggle' && /^(0|1)$/.test(input))) value = t(/^(true|1)$/i.test(input) ? 'paramEnabled' : 'paramDisabled');
       const displayKey = field?.argKey || fieldKey;
-      return { ...param, key, fieldKey, displayKey, label, raw, value, search: [label, key, fieldKey, displayKey, raw, value].join(' ').toLowerCase() };
+      return { ...param, key, fieldKey, displayKey, label, raw, value, search: [label, key, fieldKey, displayKey, raw, value].join(' ') };
     };
     const rows = params.map(formatParam);
     const byField = new Map(rows.map(row => [row.fieldKey, row]));
@@ -1785,7 +1785,9 @@ window.monitorSummaryMixin = {
     if (!body.firstElementChild) {
       const t = (key, fallback) => this.tMonitor(key, fallback);
       const model = this._monitorParamModel(t);
-      let html = '<div class="m-param-toolbar"><input type="search" value="' + this.esc(this.monitorParamQuery || '') + '" placeholder="' + this.esc(t('parameterSearch')) + '" aria-label="' + this.esc(t('parameterSearch')) + '" @input="monitorParamQuery=$event.target.value;filterMonitorParams()"><span class="m-param-match" data-param-match role="status"></span></div>';
+      let html = '<div class="m-param-toolbar">'
+        + this._monitorSearchHtml(t('parameterSearch'), this.monitorParamQuery, 'monitorParamQuery=$event.target.value;filterMonitorParams()', false)
+        + '<span class="m-param-match" data-param-match role="status"></span></div>';
       html += '<table class="m-param-table"><thead><tr><th scope="col">' + this.esc(t('paramName')) + '</th><th scope="col">' + this.esc(t('paramValue')) + '</th></tr></thead><tbody>';
       for (const row of model.rows) {
         html += '<tr data-param-row data-search="' + this.esc(row.search) + '"><th scope="row">' + this.esc(row.label);
@@ -1802,10 +1804,11 @@ window.monitorSummaryMixin = {
   filterMonitorParams() {
     const root = document.getElementById('monitorTabContent')?.querySelector('[data-param-body]');
     if (!root?.firstElementChild) return;
-    const query = String(this.monitorParamQuery || '').trim().toLowerCase();
+    const query = String(this.monitorParamQuery || '').trim().replace(/^--/, '');
+    const match = window.createTextMatcher(query);
     let matches = 0;
     for (const row of root._paramRows || []) {
-      const show = !query || row.dataset.search.includes(query);
+      const show = match(row.dataset.search);
       if (row.hidden === show) row.hidden = !show;
       if (show) matches++;
     }

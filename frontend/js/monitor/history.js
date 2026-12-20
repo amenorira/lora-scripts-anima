@@ -25,19 +25,33 @@ window.monitorHistoryMixin = {
     this.historyFilter = 'all';
     this.historyPage = 1;
     this.renderHistory();
+    document.querySelector('.hist-search')?.focus({ preventScroll: true });
   },
 
   get historyPageCount() {
     return Math.max(1, Math.ceil(this.historyFilteredCount / this.historyPageSize));
   },
 
-  get historyPageShown() {
-    return Math.min(this.historyPageSize, Math.max(0, this.historyFilteredCount - (this.historyPage - 1) * this.historyPageSize));
+  historyCountText() {
+    const total = this.historyItems.length;
+    const matched = this.historyFilteredCount;
+    if (this.historyPageCount === 1) {
+      const key = matched === total ? 'historyTotal' : 'historyCountSimple';
+      return window.formatMessage(this.t('monitor.' + key), { shown: matched, total });
+    }
+    const start = (this.historyPage - 1) * this.historyPageSize + 1;
+    const end = Math.min(this.historyPage * this.historyPageSize, matched);
+    const shown = start === end ? start : start + '–' + end;
+    const key = matched === total ? 'historyRange' : 'historyCount';
+    return window.formatMessage(this.t('monitor.' + key), { shown, matched, total });
   },
 
   setHistoryPage(page) {
     this.historyPage = Math.max(1, Math.min(this.historyPageCount, page));
     this.renderHistory();
+    document.querySelector('.hist-toolbar')?.scrollIntoView({ block: 'start' });
+    // 焦点落在页码范围，避免再次按回车直接打开配置或触发卡片操作。
+    document.querySelector('.hist-results > span')?.focus({ preventScroll: true });
   },
 
   refreshHistory() {
@@ -86,20 +100,21 @@ window.monitorHistoryMixin = {
   },
 
   get filteredHistoryItems() {
-    const q = (this.historySearch||'').toLowerCase().trim();
-    const filter = this.historyFilter || 'all';
-    return (this.historyItems||[]).filter(h => {
-      if (filter !== 'all' && (h.status||'') !== filter) return false;
+    const q = this.historySearch.trim();
+    const filter = this.historyFilter;
+    if (!q && filter === 'all') return this.historyItems;
+    const match = window.createTextMatcher(q);
+    return this.historyItems.filter(h => {
+      if (filter !== 'all' && (h.status || 'unknown') !== filter) return false;
       if (!q) return true;
-      const hay = [h.name, h.model, h.dataset, h.time, h.artifact_dir, h.profile_label, h.network, h.optimizer].filter(Boolean).join(' ').toLowerCase();
-      return hay.indexOf(q) !== -1;
+      return match([h.name, h.model, h.dataset, h.time, h.artifact_dir, h.profile_label, h.network, h.optimizer].join(' '));
     });
   },
 
   deleteHistoryRun(runDir) {
     if (!runDir || this.historyDeleting) return;
     const record = this.historyItems.find(item => item.run_dir === runDir);
-    const identity = record ? [record.name, record.time].filter(Boolean).join(' · ') : runDir;
+    const identity = record ? [record.name, record.time].filter(Boolean).join(' ') : runDir;
     this.openConfirm({
       title: this.t('monitor.confirmDeleteRunTitle'), context: identity,
       message: this.t('monitor.confirmDeleteRun'), tone: 'danger',

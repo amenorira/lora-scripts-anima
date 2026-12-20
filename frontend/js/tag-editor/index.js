@@ -101,7 +101,6 @@ window.tagEditorMixin = {
   tagEditorOriginal: {},
   tagEditorModified: false,
   tagEditorTagFreq: [],
-  tagEditorMaxFreq: 0,
   tagEditorLoading: false,
   tagEditorLoadedDir: '',
   tagEditorPendingDir: '',
@@ -177,7 +176,6 @@ window.tagEditorMixin = {
   },
   _teClearFreqData() {
     this.tagEditorTagFreq = [];
-    this.tagEditorMaxFreq = 0;
     this._teFreqIndex = new Map();
     this._teInvalidateFreq();
   },
@@ -188,7 +186,6 @@ window.tagEditorMixin = {
     queueMicrotask(function() {
       self._teFreqFinalizeScheduled = false;
       self.tagEditorTagFreq = self.tagEditorTagFreq.filter(function(item) { return item.count > 0; });
-      self.tagEditorMaxFreq = self.tagEditorTagFreq.reduce(function(max, item) { return Math.max(max, item.count); }, 0);
       self._teRebuildFreqIndex();
       self._teInvalidateFreq();
     });
@@ -203,13 +200,7 @@ window.tagEditorMixin = {
     return out;
   },
   _teFindByPath(path) {
-    var map = this._tePathIndex;
-    if (!map) {
-      map = {};
-      var imgs = this.tagEditorImages;
-      for (var i = 0; i < imgs.length; i++) map[imgs[i].path] = imgs[i];
-      this._tePathIndex = map;
-    }
+    var map = this._tePathIndex || this._teRebuildPathIndex();
     return map[path] || null;
   },
   _teRebuildPathIndex() {
@@ -217,6 +208,7 @@ window.tagEditorMixin = {
     var imgs = this.tagEditorImages;
     for (var i = 0; i < imgs.length; i++) map[imgs[i].path] = imgs[i];
     this._tePathIndex = map;
+    return map;
   },
   _teFindCurrentFilteredIdx() {
     if (this.tagEditorSelected.length !== 1) return -1;
@@ -278,7 +270,7 @@ window.tagEditorMixin = {
     if (!img) return;
     this._tePushHistory({
       type: 'text',
-      desc: this.t('tagEditor.historyStepText') + ' · ' + this._teImageLabel(img),
+      desc: this.t('tagEditor.historyStepText') + ' (' + this._teImageLabel(img) + ')',
       affected: 1,
       paths: [path]
     });
@@ -587,13 +579,13 @@ window.tagEditorMixin = {
   },
 
   tagEditorHandleKeydown(e) {
+    // Only active when tag editor is the current route
+    if (this.currentRoute !== 'tagEditor') return;
     if (e.defaultPrevented) return;
     var dialog = e.target?.closest?.('dialog[open]');
     // 大图保留自身翻页/缩放快捷键，其余原生弹窗自行处理键盘与焦点。
     if (dialog && dialog.id !== 'teLightbox') return;
     if (this.tagEditorSnapshotBusy || this._teDraftRestoreBusy) return;
-    // Only active when tag editor is the current route
-    if (this.currentRoute !== 'tagEditor') return;
     if (e.isComposing || e.keyCode === 229 || e.target?.composing) return;
     // 内联输入的组合标记也要隔离冒泡的 Escape，避免全局 blur 间接触发重命名。
     if (e.target?.id === 'te-inline-edit-input' && this.tagEditorInlineEdit?.composing) return;

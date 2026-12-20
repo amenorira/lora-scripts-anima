@@ -96,8 +96,12 @@ class _BucketDataset:
 class DesktopResumeTests(unittest.TestCase):
     def test_validation_split_uses_checkpoint_seed_and_respects_explicit_seed(self):
         from argparse import Namespace
-        from backend.training.datasets.step_estimator import _sd_dataset_helpers
-        _sd_dataset_helpers()
+        import sys
+        from backend.constants import SD_SCRIPTS_DIR
+
+        sd_scripts_path = str(SD_SCRIPTS_DIR)
+        if sd_scripts_path not in sys.path:
+            sys.path.insert(0, sd_scripts_path)
         from library.config_util import BlueprintGenerator, ConfigSanitizer
         from library.dataset import split_train_val
 

@@ -29,7 +29,6 @@ from backend.utils.asyncio_errors import windows_disconnect_handler
 from backend.monitor.monitor import task_monitor
 from backend.monitor.history import scan_history
 from backend.server.routes.realtime import router as realtime_router
-from backend.training.datasets.step_estimator import warm_up as warm_step_estimator
 from backend.training.shape_preview import warm_up as warm_shape_preview
 from backend.constants import LOGS_DIR, get_root_path, normalize_root_path, with_root_path
 from backend.startup_output import show_environment, show_ready, show_step
@@ -156,11 +155,10 @@ async def warm_startup_caches() -> None:
     from tools.network_mirror import warm_up_hf_endpoint
     results = await asyncio.gather(
         asyncio.to_thread(scan_history, refresh=True),
-        asyncio.to_thread(warm_step_estimator),
         asyncio.to_thread(warm_up_hf_endpoint),
         return_exceptions=True,
     )
-    for name, result in zip(("history", "step estimator", "hf endpoint"), results):
+    for name, result in zip(("history", "hf endpoint"), results):
         if isinstance(result, Exception):
             log.warning("Startup cache warm-up failed / 启动缓存预热失败 (%s): %s", name, result)
 
@@ -195,6 +193,9 @@ async def _application_lifespan(app: FastAPI):
         cache_task = asyncio.create_task(warm_startup_caches())
         yield
     finally:
+        from backend.log import log
+        if shape_cache_task is not None and not shape_cache_task.done():
+            shape_cache_task.cancel()
         try:
             await task_monitor.stop()
         finally:
@@ -203,12 +204,28 @@ async def _application_lifespan(app: FastAPI):
             finally:
                 try:
                     if cache_task is not None:
-                        # Do not leave disk writes running after the app has shut down.
-                        await cache_task
+                        try:
+                            if not cache_task.done():
+                                try:
+                                    await asyncio.wait_for(asyncio.shield(cache_task), timeout=0.5)
+                                except asyncio.TimeoutError:
+                                    cache_task.cancel()
+                                    await cache_task
+                            else:
+                                await cache_task
+                        except asyncio.CancelledError:
+                            pass
+                        except Exception as exc:
+                            log.debug("Startup cache warm-up error during shutdown: %s", exc)
                 finally:
                     try:
                         if shape_cache_task is not None:
-                            await shape_cache_task
+                            try:
+                                await shape_cache_task
+                            except asyncio.CancelledError:
+                                pass
+                            except Exception as exc:
+                                log.debug("Shape preview warm-up error during shutdown: %s", exc)
                     finally:
                         from backend.training.shape_preview import close_preview_pool
                         close_preview_pool()
@@ -225,6 +242,7 @@ app.add_middleware(
 )
 
 _IMMUTABLE_PREVIEW_PATHS = {"/api/image-preview", "/api/monitor/preview-metadata"}
+_REGULARIZATION_PREVIEW_RE = re.compile(r"^/api/regularization/(?:plans|runs)/[^/]+/preview/\d+$")
 
 # 下载安装的词典内容文件带内容哈希，可长期缓存；manifest 仍需校验。
 _DICTIONARY_ASSET_PREFIX = "/api/tageditor/dictionary/asset/"
@@ -245,7 +263,7 @@ def apply_cache_policy(url: URL, headers: MutableHeaders, *, auth_enabled: bool 
     if path in {"/healthz", "/api/auth/ws-token", "/api/ui-state"}:
         headers["Cache-Control"] = "no-store"
         return
-    if path in _IMMUTABLE_PREVIEW_PATHS:
+    if path in _IMMUTABLE_PREVIEW_PATHS or _REGULARIZATION_PREVIEW_RE.match(path):
         if auth_enabled and "cache-control" in headers:
             headers["Cache-Control"] = _PUBLIC_CACHE_RE.sub("private", headers["Cache-Control"])
         return
@@ -289,7 +307,10 @@ class CachePolicyMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 apply_cache_policy(url, headers, auth_enabled=self.auth_enabled)
-                if url.path.startswith(_DICTIONARY_ASSET_PREFIX) and message["status"] >= 400:
+                if message["status"] >= 400 and (
+                    url.path.startswith(_DICTIONARY_ASSET_PREFIX)
+                    or _REGULARIZATION_PREVIEW_RE.match(url.path)
+                ):
                     headers["Cache-Control"] = "no-store"
             await send(message)
 

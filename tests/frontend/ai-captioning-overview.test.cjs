@@ -21,6 +21,72 @@ function harness() {
   return {app,context,storage};
 }
 
+function restoreFolder() {
+  const {app,context,storage}=harness();
+  storage.set('anima-ai-source-path','dataset');
+  const plans=[];
+  context.fetch=async(url,init)=>{
+    if(url.endsWith('/tasks/active')) return response({task_id:null});
+    if(url.endsWith('/source/scan')) return response({kind:'folder',path:'dataset',source_token:'batch',total:3});
+    if(url.endsWith('/preview-state')) return response({active:false,tagger_busy:false});
+    if(url.endsWith('/caption-plan')) {
+      const plan=deferred();
+      plans.push({...plan,options:JSON.parse(init.body)});
+      return plan.promise;
+    }
+    throw new Error(url);
+  };
+  return {app,plans};
+}
+
+const nextTurn=()=>new Promise(resolve=>setImmediate(resolve));
+const planned=()=>response({counts:{total:3},plan:{requests:3,writes:3}});
+
+test('folder restore reuses the scan plan whether pending or complete, then refreshes on reentry',async()=>{
+  for (const early of [false,true]) {
+    const {app,plans}=restoreFolder();
+    const preview=deferred();
+    app.syncCaptionPreviewState=()=>preview.promise;
+    const init=app.buildTaggerForm();
+    await nextTurn();
+    assert.equal(plans.length,1);
+    if(early) { plans[0].resolve(planned()); await nextTurn(); }
+    preview.resolve();await init;
+    assert.equal(plans.length,1);
+    assert.equal(app.captionPlanLoading,!early);
+    if(!early) { plans[0].resolve(planned()); await nextTurn(); }
+    assert.equal(app.captionOverviewPlan.requests,3);
+    assert.equal(app.captionPlanLoading,false);
+    await app.buildTaggerForm();
+    assert.equal(plans.length,2);
+    plans[1].resolve(planned());await nextTurn();
+  }
+});
+
+test('changed settings during restore replace the in-flight plan and ignore its late result',async()=>{
+  const {app,plans}=restoreFolder();
+  app.syncCaptionPreviewState=async()=>{ app.captionOptions.overwrite=true; };
+  await app.buildTaggerForm();
+  assert.deepEqual(plans.map(plan=>plan.options.overwrite),[false,true]);
+  plans[1].resolve(planned());await nextTurn();
+  plans[0].resolve(response({counts:{total:10},plan:{requests:10}}));await nextTurn();
+  assert.equal(app.captionOverviewPlan.requests,3);
+  assert.equal(plans.length,2);
+});
+
+test('failed restore plan retries once only while its workspace is still active',async()=>{
+  for (const leave of [false,true]) {
+    const {app,plans}=restoreFolder();
+    await app.buildTaggerForm();
+    if(leave) { app.currentRoute='tagger'; app.stopCaptionWorkspace(); }
+    plans[0].reject(new Error('unavailable'));await nextTurn();
+    assert.equal(plans.length,leave?1:2);
+    if(!leave) { plans[1].resolve(planned());await nextTurn(); assert.equal(app.captionOverviewPlan.writes,3); }
+    assert.equal(app.captionPlanError,'');
+    assert.equal(app.captionPlanLoading,false);
+  }
+});
+
 test('late overview/detail responses cannot overwrite a changed source or closed detail',async()=>{
   const {app,context}=harness();app.taggerSource={source_token:'a',total:1};const pending=deferred();context.fetch=()=>pending.promise;
   const load=app.refreshCaptionOverview();app.taggerSource={source_token:'b',total:1};pending.resolve(response({items:[{name:'wrong'}],counts:{outputs:1,missing_outputs:0}}));await load;

@@ -6,7 +6,6 @@
 
 window.homeChangelogMixin = {
   homeChangelogEntries: [],
-  homeChangelogTotal: 0,
   homeChangelogHasMore: false,
   homeChangelogLoading: false,
   homeChangelogLoadingMore: false,
@@ -67,7 +66,6 @@ window.homeChangelogMixin = {
       }
       if (requestId !== this._homeChangelogRequestId) return;
       this.homeChangelogEntries = Array.isArray(body.data.entries) ? body.data.entries : [];
-      this.homeChangelogTotal = Number(body.data.total) || this.homeChangelogEntries.length;
       this.homeChangelogHasMore = !!body.data.has_more;
       this.homeChangelogLocale = locale;
       this.homeChangelogEffectiveLocale = body.data.effective_locale || locale;
@@ -103,7 +101,6 @@ window.homeChangelogMixin = {
       if (requestId !== this._homeChangelogRequestId) return;
       const nextEntries = Array.isArray(body.data.entries) ? body.data.entries : [];
       this.homeChangelogEntries = this.homeChangelogEntries.concat(nextEntries);
-      this.homeChangelogTotal = Number(body.data.total) || this.homeChangelogEntries.length;
       this.homeChangelogHasMore = !!body.data.has_more;
     } catch (_) {
       // Keep already-loaded entries intact; user can retry with the same button.

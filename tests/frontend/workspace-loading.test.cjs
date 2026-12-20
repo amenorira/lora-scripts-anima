@@ -22,6 +22,85 @@ test('concurrent template mounts share a request and retry after failure', async
   assert.equal(host.dataset.mounted, '1');
 });
 
+test('caption downloads with its parent, but only mounts once and after the parent', async () => {
+  const parent = deferred(), caption = deferred(), urls = [], initialized = [];
+  const child = {}, mount = { dataset: {}, children: [child] };
+  const host = { dataset: {}, querySelector() { return this.dataset.mounted === '1' ? mount : null; } };
+  const { window } = loadFrontend('tagger/index', {
+    window: {}, document: { getElementById: () => host },
+    Alpine: { initTree: node => initialized.push(node) },
+    fetch(url) { urls.push(url); return url.includes('caption') ? caption.promise : parent.promise; },
+  });
+  const app = composeMixins(window.taggerMixin, { t: key => key });
+  const first = app._mountTaggerWorkspace('ai-captioning');
+  const second = app._mountTaggerWorkspace('ai-captioning');
+  assert.deepEqual(urls, ['/anima-ui/templates/tagger-workspace.html', '/anima-ui/templates/caption-workspace.html']);
+  caption.resolve({ ok: true, text: async () => 'caption' });
+  await new Promise(setImmediate);
+  assert.equal(mount.innerHTML, undefined);
+  assert.deepEqual(initialized, []);
+  parent.resolve({ ok: true, text: async () => 'parent' });
+  await Promise.all([first, second]);
+  await app._mountTaggerWorkspace('ai-captioning');
+  assert.equal(mount.innerHTML, 'caption');
+  assert.deepEqual(initialized, [host, child]);
+  assert.equal(urls.length, 2);
+});
+
+test('a failed caption download cannot take over a successful retry while the parent is loading', async () => {
+  const parent = deferred(), mount = { dataset: {}, children: [] };
+  const host = { dataset: {}, querySelector: () => mount };
+  let downloads = 0;
+  const { window } = loadFrontend('tagger/index', {
+    window: {}, document: { getElementById: () => host }, Alpine: { initTree() {} },
+    fetch: async url => {
+      if (!url.includes('caption')) return parent.promise;
+      if (++downloads === 1) return { ok: false };
+      return { ok: true, text: async () => 'retry' };
+    },
+  });
+  const app = composeMixins(window.taggerMixin, { t: key => key, currentRoute: 'ai-captioning' });
+  const first = app.buildTaggerForm();
+  await new Promise(setImmediate);
+  app._taggerFormVersion++;
+  const retry = app._mountTaggerWorkspace('ai-captioning');
+  await new Promise(setImmediate);
+  parent.resolve({ ok: true, text: async () => 'parent' });
+  await Promise.all([first, retry]);
+  assert.equal(downloads, 2);
+  assert.equal(mount.innerHTML, 'retry');
+  assert.equal(mount.dataset.mounted, '1');
+});
+
+test('a stale workspace cannot mount its template while waiting for settings, and retry is possible', async () => {
+  const host = { dataset: {} }, metadata = deferred();
+  let downloads = 0;
+  const { window } = loadFrontend('regularization/index', {
+    window: {}, document: { getElementById: () => host }, Alpine: { initTree() {} },
+    fetch: async () => {
+      if (++downloads === 1) throw new Error('failed download');
+      return {ok: true, text: async () => 'retry'};
+    },
+  });
+  const app = composeMixins(window.regularizationMixin, {
+    currentRoute: 'regularization', regRequest: () => metadata.promise, regInitSettings() {},
+    regRenderControls() {}, realtimeSubscribe() {}, renderRegularizationResourceBar() {},
+    regRefreshRuns: async () => false, t: key => key,
+  });
+  const first = app.buildRegularizationForm();
+  assert.equal(downloads, 1);
+  app.currentRoute = 'home';
+  await new Promise(setImmediate);
+  metadata.resolve({});
+  await first;
+  assert.equal(host.innerHTML, undefined);
+  assert.equal(app.regWorkspaceError, '');
+  app.currentRoute = 'regularization';
+  await app.buildRegularizationForm();
+  assert.equal(host.innerHTML, 'retry');
+  assert.equal(downloads, 2);
+});
+
 function regularizationRestoreHarness() {
   const requests = [], detailPaths = [], storage = new Map(), results = [], host = { dataset: { mounted: '1' } };
   const { window } = loadFrontend('regularization/index', {

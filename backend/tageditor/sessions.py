@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class DatasetSession:
     changed_images: tuple[dict, ...] = ()
     removed_paths: tuple[str, ...] = ()
     queries: OrderedDict = field(default_factory=OrderedDict, compare=False, repr=False)
+    override_queries: OrderedDict = field(default_factory=OrderedDict, compare=False, repr=False)
 
 
 def _image_index(images: tuple[dict, ...]) -> dict[str, dict]:
@@ -76,17 +78,69 @@ def _caption_stem(path: str) -> str:
     return os.path.normcase(path.rpartition(".")[0])
 
 
+_PARALLEL_READ_THRESHOLD = 64
+
+
 def _read_session_images(
     directory: Path, paths: set[str], *, scan: dict[str, os.DirEntry] | None = None,
 ) -> tuple[dict[str, dict], tuple[str, ...]]:
-    images = {}
-    unreadable = []
-    for path in sorted(paths):
+    ordered = sorted(paths)
+    images: dict[str, dict] = {}
+    unreadable: list[str] = []
+
+    def _load(path: str) -> tuple[str, dict | None]:
         try:
-            images[path] = build_image_entry(Path(path), directory, scan=scan)
+            return path, build_image_entry(Path(path), directory, scan=scan)
         except (OSError, UnicodeError):
-            unreadable.append(path)
+            return path, None
+
+    if len(ordered) >= _PARALLEL_READ_THRESHOLD:
+        workers = min(8, os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for path, entry in executor.map(_load, ordered):
+                if entry is None:
+                    unreadable.append(path)
+                else:
+                    images[path] = entry
+    else:
+        for path in ordered:
+            _, entry = _load(path)
+            if entry is None:
+                unreadable.append(path)
+            else:
+                images[path] = entry
     return images, tuple(unreadable)
+
+
+def _query_depends_on_tags(
+    search: str,
+    quick_filter: str,
+    include_tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
+    sort_by: str,
+    sort_by2: str,
+) -> bool:
+    return bool(
+        search
+        or quick_filter == "notag"
+        or any(include_tags)
+        or any(exclude_tags)
+        or sort_by == "tagCount"
+        or sort_by2 == "tagCount"
+    )
+
+
+def _overrides_digest(caption_overrides: dict[str, str]) -> str:
+    digest = hashlib.sha256()
+    for path, text in sorted(caption_overrides.items()):
+        path_bytes = str(path).encode("utf-8", errors="surrogatepass")
+        text_bytes = str(text).encode("utf-8", errors="surrogatepass")
+        digest.update(f"{len(path_bytes)}:".encode("ascii"))
+        digest.update(path_bytes)
+        digest.update(f":{len(text_bytes)}:".encode("ascii"))
+        digest.update(text_bytes)
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 def _tag_counts(counts: Counter) -> list[dict]:
@@ -265,24 +319,39 @@ class DatasetSessionService:
         session = self.get(session_id)
         query = (search, use_regex, quick_filter, tuple(include_tags), tuple(exclude_tags),
                  tag_logic, sort_by, sort_asc, sort_by2, sort_asc2, group_by_dir)
+        use_override_cache = bool(caption_overrides) and _query_depends_on_tags(
+            search, quick_filter, query[3], query[4], sort_by, sort_by2,
+        )
         result = None
-        working = session
-        if caption_overrides:
-            # 请求内的工作正文只参与查询，不修改扫描基线、修订号或共享查询缓存。
-            working = replace(session, images=tuple(
-                {**item, "tags": caption_overrides[item["path"]]} if item["path"] in caption_overrides else item
-                for item in session.images
-            ))
+        if use_override_cache:
+            override_key = (query, _overrides_digest(caption_overrides))
+            with self._lock:
+                result = session.override_queries.get(override_key)
+                if result is not None:
+                    session.override_queries.move_to_end(override_key)
+            if result is None:
+                # 请求内的工作正文只参与查询，不修改扫描基线、修订号或共享查询缓存。
+                working = replace(session, images=tuple(
+                    {**item, "tags": caption_overrides[item["path"]]} if item["path"] in caption_overrides else item
+                    for item in session.images
+                ))
+                items = self._filter_images(working, *query)
+                directory_counts = dict(Counter(map(_image_directory, items))) if group_by_dir else {}
+                result = items, directory_counts
+                with self._lock:
+                    session.override_queries[override_key] = result
+                    session.override_queries.move_to_end(override_key)
+                    while len(session.override_queries) > 4:
+                        session.override_queries.popitem(last=False)
         else:
             with self._lock:
                 result = session.queries.get(query)
                 if result is not None:
                     session.queries.move_to_end(query)
-        if result is None:
-            items = self._filter_images(working, *query)
-            directory_counts = dict(Counter(map(_image_directory, items))) if group_by_dir else {}
-            result = items, directory_counts
-            if not caption_overrides:
+            if result is None:
+                items = self._filter_images(session, *query)
+                directory_counts = dict(Counter(map(_image_directory, items))) if group_by_dir else {}
+                result = items, directory_counts
                 with self._lock:
                     session.queries[query] = result
                     session.queries.move_to_end(query)
@@ -294,8 +363,14 @@ class DatasetSessionService:
         total_pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min(page, total_pages))
         start = (page - 1) * page_size
+        page_items = items[start:start + page_size]
+        if caption_overrides and not use_override_cache:
+            page_items = [
+                {**item, "tags": caption_overrides[item["path"]]} if item["path"] in caption_overrides else item
+                for item in page_items
+            ]
         return {
-            "items": [session_image_payload(session_id, item) for item in items[start:start + page_size]],
+            "items": [session_image_payload(session_id, item) for item in page_items],
             "total": total,
             "page": page,
             "page_size": page_size,

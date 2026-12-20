@@ -1881,7 +1881,7 @@ def _build_timestep_profile(
 
 
 def _render_overview(
-    state, index, record, revision, profile, run_id, min_samples,
+    state, index, revision, profile, run_id, min_samples,
     *, available_runs, manifest_matches, active_manifest, sampling_config, labels,
     effective_reg_mode: str, train_images_total: int, reg_images_total: int, has_reg_images: bool,
 ):
@@ -2165,7 +2165,7 @@ def analyze_dataset_diagnostics(
                     allowed_structures=allowed_structures, reg_mask_version=state.reg_mask_version,
                 )
                 summary = _render_overview(
-                    state, index, record, revision, profile, selected, min_samples,
+                    state, index, revision, profile, selected, min_samples,
                     available_runs=available_runs, manifest_matches=manifest_matches,
                     active_manifest=active_manifest, sampling_config=sampling_config, labels=labels,
                     effective_reg_mode=effective_reg_mode, train_images_total=train_total,

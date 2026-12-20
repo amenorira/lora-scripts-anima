@@ -2,10 +2,8 @@
 window.tagEditorEdits = {
   tagEditorHistory: [],
   tagEditorHistoryIdx: -1,
-  tagEditorHistoryOpen: false,
   tagEditorHistoryDetailIdx: -1,
   _teDiffExpanded: {},
-  _teDiffReorderExpanded: {},
   _teCachedDiffKey: -2,
   _teCachedDiffResult: null,
   _teHistoryState: null,
@@ -138,7 +136,6 @@ window.tagEditorEdits = {
   tagEditorSelectHistoryDetail(idx) {
     this.tagEditorHistoryDetailIdx = (this.tagEditorHistoryDetailIdx === idx) ? -1 : idx;
     this._teDiffExpanded = {};       // 切换 step 时重置折叠态
-    this._teDiffReorderExpanded = {};
   },
 
   _teHistoryTextExcerpt(text) {

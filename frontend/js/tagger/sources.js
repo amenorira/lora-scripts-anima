@@ -241,7 +241,7 @@ window.taggerSourcesMixin = {
       if (mode.endsWith('single') && !['file','upload'].includes(body.data.kind)) throw new Error(this.t('caption.singleFileRequired'));
       if (mode === 'api-folder' && body.data.kind !== 'folder') throw new Error(this.t('caption.selectDirectory'));
       if (scanVersion !== this._taggerSourceScanVersion || path !== this.taggerSourcePath.trim() || mode !== this.taggerSourceMode || route !== this.currentRoute) return;
-      this.setTaggerSource(body.data);
+      return this.setTaggerSource(body.data);
     } catch (error) {
       if (scanVersion === this._taggerSourceScanVersion && mode === this.taggerSourceMode && route === this.currentRoute && path === this.taggerSourcePath.trim()) {
         if (route === 'ai-captioning' && mode === 'api-folder') this.captionSourceError = this.captionErrorMessage?.(error) || error.message || String(error);
@@ -266,7 +266,7 @@ window.taggerSourcesMixin = {
     this._taggerLoadedResultKey = '';
     this.taggerViewport.reset(false);
     this.saveTaggerSettings();
-    this.captionSourceChanged?.(this.taggerSourceMode);
+    return this.captionSourceChanged?.(this.taggerSourceMode);
   },
 
   _releaseTaggerPreview() {

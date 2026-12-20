@@ -1,5 +1,8 @@
 // The backend constructs the actual training network with fake tensors.
 // This mixin renders its per-module shapes and aggregate saved-weight estimate.
+(() => {
+let _shapeEstimateSpecCache = null;
+
 window.trainingShapePreviewMixin = {
   shapePreviewOpen: false,
   shapePreviewMounted: false,
@@ -29,15 +32,74 @@ window.trainingShapePreviewMixin = {
     </div>`;
   },
 
+  _shapeEstimateSpec(profile) {
+    const sectionsRef = window.TRAIN_SECTIONS;
+    const cached = _shapeEstimateSpecCache;
+    if (cached && cached.sectionsRef === sectionsRef && cached.profile === profile) {
+      return cached.spec;
+    }
+    const sections = typeof window.getVisibleSections === 'function'
+      ? (window.getVisibleSections(profile) || [])
+      : [];
+    const networkKeys = [];
+    const fieldByKey = new Map();
+    for (const section of sections) {
+      const isNetwork = section.key === 'network';
+      for (const field of (section.fields || [])) {
+        if (isNetwork) networkKeys.push(field.key);
+        fieldByKey.set(field.key, field);
+      }
+    }
+    const keys = [
+      ...networkKeys,
+      'model_train_type', 'qwen3', 'save_precision', 'save_model_as',
+      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8',
+    ];
+    if (profile === 'anima-lora') keys.push('pretrained_model_name_or_path');
+    const watchKeys = new Set(keys);
+    const entries = [];
+    const seen = new Set();
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const field = fieldByKey.get(key) || null;
+      entries.push({ key, field });
+      if (field?.showIf) {
+        const conds = Array.isArray(field.showIf) ? field.showIf : [field.showIf];
+        conds.forEach(c => { if (c?.key) watchKeys.add(c.key); });
+      }
+      if (Array.isArray(field?.showIfAny)) {
+        field.showIfAny.forEach(group => (group || []).forEach(c => { if (c?.key) watchKeys.add(c.key); }));
+      }
+    }
+    const spec = { entries, watchKeys: [...watchKeys] };
+    if (sectionsRef) _shapeEstimateSpecCache = { sectionsRef, profile, spec };
+    return spec;
+  },
+
+  _shapeEstimateWatchKeys(profile = this.form?.model_train_type || 'anima-lora') {
+    return this._shapeEstimateSpec(profile).watchKeys;
+  },
+
   _shapeEstimatePayload() {
-    const config = this._collectTrainingPayload();
-    const keys = window.getVisibleSections(config.model_train_type)
-      .filter(section => section.key === 'network')
-      .flatMap(section => section.fields.map(field => field.key));
-    keys.push('model_train_type', 'qwen3', 'save_precision', 'save_model_as',
-      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8');
-    if (config.model_train_type === 'anima-lora') keys.push('pretrained_model_name_or_path');
-    return Object.fromEntries(keys.filter(key => key in config).map(key => [key, config[key]]));
+    this._enforceMossTextEncoderFreeze?.();
+    const profile = this.form?.model_train_type || 'anima-lora';
+    const { entries } = this._shapeEstimateSpec(profile);
+    const payload = {};
+    for (const { key, field } of entries) {
+      if (key === 'model_train_type') {
+        payload.model_train_type = profile;
+        continue;
+      }
+      if (!field) continue;
+      if ((profile === 'krea2-lora' && field.hidden) || !this._fieldShowIfMet(field)) continue;
+      const value = this.form[key];
+      if ((value === '' && !field.keepEmpty) || value === null || value === undefined) continue;
+      if (field.omitDefault && key !== 'train_text_embedder'
+        && String(value) === String(field.default)) continue;
+      payload[key] = value;
+    }
+    return payload;
   },
 
   scheduleShapeEstimate(force = false) {
@@ -297,14 +359,14 @@ window.trainingShapePreviewMixin = {
       });
       settings.push({
         label: t('shapePreview.factor'),
-        value: factor < 0 ? `${factor} · ${t('shapePreview.factorAuto')}` : String(factor),
+        value: factor < 0 ? `${factor} (${t('shapePreview.factorAuto')})` : String(factor),
         hint: t('shapePreview.factorHelp'),
       });
       structure.push({
         label: t('shapePreview.w1'),
         value: t(w1LowRank ? 'shapePreview.lowRank' : 'shapePreview.fullMatrix'),
         detail: w1LowRank
-          ? `W1a ${outL} × ${rank} · W1b ${rank} × ${inM}`
+          ? `W1a ${outL} × ${rank}, W1b ${rank} × ${inM}`
           : `${outL} × ${inM}`,
         hint: t('shapePreview.w1Help'),
         inspect: 'w1',
@@ -314,7 +376,7 @@ window.trainingShapePreviewMixin = {
         value: t(w2Full ? 'shapePreview.fullMatrix' : 'shapePreview.lowRank'),
         detail: w2Full
           ? `${outK} × ${inN}`
-          : `W2a ${outK} × ${rank} · W2b ${rank} × ${inN}`,
+          : `W2a ${outK} × ${rank}, W2b ${rank} × ${inN}`,
         hint: t('shapePreview.w2Help'),
         inspect: 'w2',
       });
@@ -367,7 +429,7 @@ window.trainingShapePreviewMixin = {
     });
 
     const sections = [
-      { title: t('shapePreview.settingsSection'), detail: `${isLycoris ? 'LyCORIS' : f.model_train_type === 'krea2-lora' ? 'musubi-tuner' : 'sd-scripts'} · ${algoLabel}`, hint: module, rows: settings },
+      { title: t('shapePreview.settingsSection'), detail: `${isLycoris ? 'LyCORIS' : f.model_train_type === 'krea2-lora' ? 'musubi-tuner' : 'sd-scripts'} / ${algoLabel}`, hint: module, rows: settings },
       { title: t('shapePreview.structureSection'), rows: structure },
       { title: t('shapePreview.sizeSection'), rows: size },
     ];
@@ -632,7 +694,7 @@ window.trainingShapePreviewMixin = {
     const estimate = this.shapeEstimate;
     const hasLokr = estimate?.groups.some(group => group.algo === 'lokr');
     const summary = `<div class="shape-preview-summary" role="status"><strong>${this.esc(this.shapeEstimateSummary())}</strong>`
-      + (estimate ? `<span>${this.esc(this.t('shapePreview.totalParams'))}: ${this._shapePreviewCount(estimate.params)} · ${this.esc(this.t('shapePreview.layerCount'))}: ${estimate.moduleCount} · ${this.esc(estimate.precision.toUpperCase())}</span>`
+      + (estimate ? `<span>${this.esc(this.t('shapePreview.totalParams'))}: ${this._shapePreviewCount(estimate.params)}, ${this.esc(this.t('shapePreview.layerCount'))}: ${estimate.moduleCount}, ${this.esc(estimate.precision.toUpperCase())}</span>`
         + (hasLokr ? `<span>${this.esc(this.t('shapePreview.fullW2Count'))}: ${estimate.fullW2Count}</span>` : '') : '')
       + `</div>`;
     if (!data) {
@@ -643,11 +705,11 @@ window.trainingShapePreviewMixin = {
     for (const group of estimate.groups) {
       const { family, label } = this._shapeModuleLabel(group);
       const variant = estimate.groups.some(other => other.id !== group.id && other.name === group.name)
-        ? ` · ${group.algo} R${group.rank} · ${group.paths[0]}` : '';
+        ? `, ${group.algo} R${group.rank}, ${group.paths[0]}` : '';
       if (!families.has(family)) families.set(family, []);
       const dimensions = this.t('shapePreview.dimensions').replace('{input}', group.in).replace('{output}', group.out);
       families.get(family).push({ value: group.id, family, label, detail: `${dimensions}${variant}`,
-        selectedLabel: `${family === label ? family : `${family} / ${label}`} · ${dimensions}${variant}` });
+        selectedLabel: `${family === label ? family : `${family} / ${label}`} (${dimensions}${variant})` });
     }
     const options = [...families.values()].flat();
     const selector = `<div class="shape-preview-selector" @preview-select="selectShapePreview($event.detail)"><span>${this.esc(this.t('shapePreview.selectModule'))}</span>${window.previewSelectHtml(options, this.shapePreviewSelected, this.t('shapePreview.selectModule'))}</div>`;
@@ -675,3 +737,4 @@ window.trainingShapePreviewMixin = {
     </div>`;
   },
 };
+})();

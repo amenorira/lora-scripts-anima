@@ -121,12 +121,25 @@
           await settle();
           if (tab === 'single') {
             const left = panes[0],right = panes[1];
-            const candidateRows = right.querySelectorAll('.caption-candidate-order > .field');
-            const candidateControl = candidateRows[candidateRows.length - 1];
-            candidateControl.scrollIntoView({block:'center'}); await settle();
-            const last = candidateControl.getBoundingClientRect();
-            const viewport = stacked ? layout.getBoundingClientRect() : right.getBoundingClientRect();
-            assert(last.bottom <= viewport.bottom + 1 && last.top >= viewport.top - 1, label + ': candidate controls unreachable');
+            const originalFormat = app.captionOptions.output_format;
+            try {
+              for (const format of ['plain','multi']) {
+                app.captionOptions.output_format = format;
+                await settle();
+                assertControlAlignment(doc,label + ' ' + format);
+                const control = format === 'multi'
+                  ? right.querySelector('.caption-candidate-order > .field:last-child')
+                  : [...right.querySelectorAll('.anima-select-trigger')].find(el => el.getAttribute('aria-label') === app.t('caption.previewCandidates'));
+                assert(control?.getClientRects().length, label + ': missing ' + format + ' candidate control');
+                control.scrollIntoView({block:'center'}); await settle();
+                const last = control.getBoundingClientRect();
+                const viewport = stacked ? layout.getBoundingClientRect() : right.getBoundingClientRect();
+                assert(last.bottom <= viewport.bottom + 1 && last.top >= viewport.top - 1, label + ': ' + format + ' candidate controls unreachable');
+              }
+            } finally {
+              app.captionOptions.output_format = originalFormat;
+              await settle();
+            }
             if (!stacked) assert(left.querySelector('.caption-candidate-text').getBoundingClientRect().bottom <= left.getBoundingClientRect().bottom + 1, label + ': long preview unreachable');
           }
           pass(label);

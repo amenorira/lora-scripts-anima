@@ -8,8 +8,8 @@ Enable memory controls in order—**lossless caching → quantization + compile 
 
 | GPU VRAM tier | Anima (~2B–2.9B) | MOSS-Image / Krea 2 (large DiTs) | Key trade-off |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16` with `DiT block swap count = 0`; raise [Final blocks to skip checkpointing](#anima-partial-checkpointing) (`14–28`) to use spare VRAM | Enable **ConvRot INT8** (or Krea 2 **DiT FP8 dynamic quantization**) with `torch.compile`. When training **MOSS-Image** on a 24 GB GPU, you can skip gradient checkpointing for the last `7–14` blocks. | Trades spare VRAM for **15%–45%** faster steps |
-| **10–12 GB** | Runs comfortably in `bf16` with full gradient checkpointing (~**`6.7 GB`** peak at 1024px) | Enable **ConvRot INT8** (or Krea 2 **DiT FP8 dynamic quantization**) + `compile` (~**`9.1–10.0 GB`** MOSS training peak at 1024px); on MOSS, avoid startup text-caching OOMs by enabling text-encoder `ConvRot INT8` or setting [Text encoder block swap count](#moss-text-encoder-swap) to `28–32` | Balances low VRAM and high throughput without startup spikes |
+| **16–24 GB+** | `bf16` with `DiT block swap count = 0`; raise [Final blocks to skip checkpointing](#anima-partial-checkpointing) (`14–28`) to use spare VRAM | Enable **ConvRot INT8** (or Krea 2 **DiT FP8 dynamic quantization**) with `torch.compile`. When training **MOSS-Image** on a 24 GB GPU, you can skip gradient checkpointing for the last `7–14` blocks. | Anima skipping `14–28` blocks cuts step time by ~**14%–29%** (RTX 4090) or ~**14%–38%** (PRO 6000); MOSS with ConvRot INT8 + compile cuts ~**35%–47%** vs. `bf16` (skipping `7–14` blocks on 24 GB saves another **2%–6%**) |
+| **10–12 GB** | Runs comfortably in `bf16` with full gradient checkpointing (~**`6.7 GB`** peak at 1024px) | Enable **ConvRot INT8** (or Krea 2 **DiT FP8 dynamic quantization**) + `compile` (~**`9.1–10.0 GB`** MOSS training peak at 1024px); on MOSS, avoid startup text-caching OOMs by enabling text-encoder `ConvRot INT8` or setting [Text encoder block swap count](#moss-text-encoder-swap) to `28–32` (UI max `32`) | Balances low VRAM and high throughput without startup spikes |
 | **6–8 GB** | If 1024px is tight, swap `8–16` [DiT blocks](#block-swap) + `H2D-only` | Enable **ConvRot INT8** (or Krea 2 **DiT FP8 dynamic quantization**): on **MOSS-Image**, set [DiT block swap count](#block-swap) to `20–36` (`5.2 GB` measured training VRAM at `36` blocks); on **Krea 2**, set `16–26` (max `26`, with **Turbo DiT** preview acceleration off). Both can enable `H2D-only` + pinned memory when gradient checkpointing is on (**16–32 GB+** system RAM) | Trades PCIe transfer time and system RAM so 6–8 GB cards fit |
 
 <a name="block-swap"></a>
@@ -19,9 +19,9 @@ Enable memory controls in order—**lossless caching → quantization + compile 
 
 - **Maximum swappable blocks by model type**:
   - **Anima**: Up to `total_blocks - 2` (**`26`** on 28-block Anima-Preview, **`38`** on 40-block Anima-2.9B).
-  - **Krea 2**: Up to **`26`** blocks; when the swap count is above `0` and gradient checkpointing is enabled, `H2D-only` and pinned memory are supported. Disable **Turbo DiT** preview acceleration when using block swap.
+  - **Krea 2**: Up to **`26`** blocks (UI max `26`); when the swap count is above `0` and gradient checkpointing is enabled, `H2D-only` and pinned memory are supported. Disable **Turbo DiT** preview acceleration when using block swap.
   - **MOSS-Image**: Up to **`40`** blocks; see [MOSS-Image DiT block swap count](#moss-block-swap) below for measured VRAM and CPU RAM.
-- **H2D-only and pinned memory**: Enabling `H2D-only` frees GPU block copies directly after backward passes instead of copying unchanged weights back to CPU (D2H); paired with pinned memory, it cuts swap overhead by roughly 20% on bandwidth-limited PCIe links.
+- **H2D-only and pinned memory**: Enabling `H2D-only` frees GPU block copies directly after backward passes instead of copying unchanged weights back to CPU (D2H); paired with pinned memory, it cuts total step time by roughly 20% on bandwidth-limited PCIe links.
 - **Mutual-exclusion rules**:
   - Incompatible with **Gradient-checkpoint CPU offload** and **Unsloth asynchronous activation offload**.
   - When **`H2D-only`** is combined with **Final blocks to skip checkpointing**, at least one of the two counts must stay `≤ block_swap_ring_size` (default `2`)—keep skipped checkpoint blocks at `0` whenever swapping many blocks.
@@ -36,7 +36,7 @@ Enable memory controls in order—**lossless caching → quantization + compile 
 - **Interaction with gradient checkpointing**: With full gradient checkpointing enabled and `gradient_checkpointing_skip_blocks = 0`, activation cache growth is small, so leaving this field blank is usually sufficient. If you previously lowered `gradient_checkpointing_skip_blocks` or left gradient checkpointing enabled to stay out of shared GPU memory, capping unused cache often leaves enough headroom to skip more blocks—or disable gradient checkpointing when VRAM permits—for faster training.
 - **Scope and OOM behavior**: Applies only to the GPU(s) selected for the current run and excludes the small amount of VRAM used by the driver and GPU runtime itself; if VRAM is still insufficient during training after setting the cap, training stops immediately with an out-of-memory error (e.g., `CUDA out of memory`).
 
-Sources: [sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
+Sources: [sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md); [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
 
 <a name="anima"></a>
 ## Anima
@@ -118,7 +118,7 @@ Conditions: RTX 3090, PCIe Gen3 x4, `bf16`, `1024×1024`, `batch_size = 1` (`—
 | Classic swap | — | `≈ 11.7` |
 | `H2D-only` + pinned memory | `≈ 7 GB` | `≈ 9.4` |
 
-Sources: [sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md) · [`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
+Sources: [sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md); [`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
 
 <a name="moss-text-encoder-swap"></a>
 ### Text encoder block swap count

@@ -40,7 +40,7 @@ window.regularizationMixin = {
       label: plan ? this.regPreviewDirty ? this.regT('awaitValidation') : item.reason ? this.regT('invalid') : this.regT('imageCount') + ' ' + (item.count || 0) : this.regT(item.status),
       caption: item.caption || '—', dimensions: (item.width || '—') + ' × ' + (item.height || '—'),
       error: plan ? this.regReasonText(item) : item.error,
-      image: plan ? this.regSourceImage(index) : ['completed', 'excluded'].includes(item.status) ? this.regImage(item) : '',
+      image: plan ? this.regSourceImage(index, item) : ['completed', 'excluded'].includes(item.status) ? this.regImage(item) : '',
     }));
   },
   regGallery() {
@@ -137,7 +137,7 @@ window.regularizationMixin = {
       destroy() { observer?.disconnect(); },
     };
   },
-  regRunSelectConfig() { return { options: this.regRuns.map(run => ({v: run.run_key, l: run.run_key + ' · ' + run.completed + '/' + run.total})) }; },
+  regRunSelectConfig() { return { options: this.regRuns.map(run => ({v: run.run_key, l: run.run_key + ' (' + run.completed + '/' + run.total + ')'})) }; },
   regFilterSelectConfig() { return { options: ['all','completed','failed','excluded','pending'].map(key => ({v:key,l:this.regT(key)})) }; },
   async regRequest(path, body) {
     const url = '/api/regularization' + path;
@@ -189,6 +189,8 @@ window.regularizationMixin = {
     this.regWorkspaceLoading = true;
     this.regWorkspaceError = '';
     try {
+      const host = document.getElementById('regularizationWorkspaceHost');
+      const template = host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/regularization-workspace.html');
       if (!this._regLoaded) {
         if (!this._regInitPromise) this._regInitPromise = (async () => {
           this.regMetadata = await this.regRequest('/metadata');
@@ -198,10 +200,7 @@ window.regularizationMixin = {
         await this._regInitPromise;
       }
       if (!isCurrent()) return;
-      const host = document.getElementById('regularizationWorkspaceHost');
-      if (host.dataset.mounted !== '1') {
-        await window.mountWorkspaceTemplate(host, '/anima-ui/templates/regularization-workspace.html', this.t('common.requestFailed'));
-      }
+      if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
     } catch (error) {
       if (isCurrent()) this.regWorkspaceError = error.message;
       return;
@@ -778,7 +777,8 @@ window.regularizationMixin = {
     });
   },
   regImage(item, variant = 'thumb') {
-    const url = '/api/regularization/runs/' + encodeURIComponent(this.regRunKey) + '/preview/' + item.index + '?variant=' + variant;
+    const version = item?.image_version ? '&v=' + encodeURIComponent(item.image_version) : '';
+    const url = '/api/regularization/runs/' + encodeURIComponent(this.regRunKey) + '/preview/' + item.index + '?variant=' + variant + version;
     return window.animaUrl(url);
   },
   async regCopyOutputPath() {
@@ -809,8 +809,12 @@ window.regularizationMixin = {
       }
     });
   },
-  regSourceImage(index) {
-    const url = '/api/regularization/plans/' + this.regPlan?.token + '/preview/' + index + '?variant=thumb';
+  regSourceImage(index, item = this.regSources?.[index]) {
+    const stamp = Array.isArray(item?.stamp) ? item.stamp : null;
+    const version = stamp && stamp.length >= 3 && stamp[1] != null && stamp[2] != null
+      ? '&v=' + encodeURIComponent(stamp[2] + '-' + stamp[1])
+      : '';
+    const url = '/api/regularization/plans/' + this.regPlan?.token + '/preview/' + index + '?variant=thumb' + version;
     return window.animaUrl(url);
   },
   async regMutate(item, action) {

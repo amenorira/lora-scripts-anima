@@ -97,6 +97,8 @@ window.trainingPromptTagToolsMixin = {
   _promptWorkbenchTagSuggestLimit: 20,
   _promptWorkbenchTagQuery: '',
   _promptWorkbenchTagInputEl: null,
+  _promptWorkbenchSuggestScrollHandler: null,
+  _promptWorkbenchSuggestResizeHandler: null,
   get promptWorkbenchUseTagChips() { return this.promptWorkbenchShowTagChips && !this.promptWorkbenchStructured; },
   get promptWorkbenchPromptTags() { return promptWorkbenchParseTags(this.promptWorkbenchActive?.text); },
   promptWorkbenchTagCount(tag) {
@@ -177,9 +179,26 @@ window.trainingPromptTagToolsMixin = {
       chip?.scrollIntoView?.({block:'nearest', inline:'nearest'});
     });
   },
+  _syncPromptWorkbenchSuggestListeners(active) {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (active) {
+      if (!this._promptWorkbenchSuggestScrollHandler) {
+        this._promptWorkbenchSuggestScrollHandler = event => this.positionPromptWorkbenchTagSuggestions(event);
+        this._promptWorkbenchSuggestResizeHandler = () => this.positionPromptWorkbenchTagSuggestions();
+        window.addEventListener('scroll', this._promptWorkbenchSuggestScrollHandler, { capture: true, passive: true });
+        window.addEventListener('resize', this._promptWorkbenchSuggestResizeHandler);
+      }
+    } else if (this._promptWorkbenchSuggestScrollHandler) {
+      window.removeEventListener('scroll', this._promptWorkbenchSuggestScrollHandler, true);
+      window.removeEventListener('resize', this._promptWorkbenchSuggestResizeHandler);
+      this._promptWorkbenchSuggestScrollHandler = null;
+      this._promptWorkbenchSuggestResizeHandler = null;
+    }
+  },
   closePromptWorkbenchTagSuggestions() {
     if (this._promptWorkbenchTagSuggestTimer) clearTimeout(this._promptWorkbenchTagSuggestTimer);
     this._promptWorkbenchTagSuggestTimer = null;
+    this._syncPromptWorkbenchSuggestListeners(false);
     ++this._promptWorkbenchTagSuggestSeq;
     this.promptWorkbenchTagSuggestions = [];
     this.promptWorkbenchTagSuggestIndex = -1;
@@ -221,6 +240,7 @@ window.trainingPromptTagToolsMixin = {
       this.promptWorkbenchTagSuggestions = items.slice(0, limit);
       this.promptWorkbenchTagSuggestIndex = active ? this.promptWorkbenchTagSuggestions.findIndex(item => item.insert === active) : -1;
       this.positionPromptWorkbenchTagSuggestions();
+      this._syncPromptWorkbenchSuggestListeners(this.promptWorkbenchTagSuggestions.length > 0);
     };
     if (!this.promptWorkbenchTagSuggestions.length) set(local, []);
     this.promptWorkbenchTagSuggestLoading = true;
@@ -237,6 +257,7 @@ window.trainingPromptTagToolsMixin = {
     return this.fetchPromptWorkbenchTagSuggestions(++this._promptWorkbenchTagSuggestSeq);
   },
   positionPromptWorkbenchTagSuggestions(event) {
+    if (event && !this.promptWorkbenchTagSuggestions.length && !this.promptWorkbenchTagSuggestCoords) return;
     if (event?.target?.closest?.('.pw-tag-suggest')) return;
     const input = this._promptWorkbenchTagInputEl;
     this.promptWorkbenchTagSuggestCoords = input?.isConnected && this.promptWorkbenchTagSuggestions.length ? window.TagSuggestions.coords(input) : null;

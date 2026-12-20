@@ -1,12 +1,22 @@
 /* Conditional field visibility, layout motion and read-only state.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
+(() => {
+let _showIfKeysCache = null;
+let _lycorisShowIfKeysCache = null;
+
 window.trainingConditions = {
   _conditionalMotionQueue: null,
   _conditionalMotionTimer: null,
   _conditionalMotionEpoch: 0,
   _readonlyDomFrame: null,
   _allShowIfKeys() {
+    const trainType = this.form?.model_train_type || 'anima-lora';
+    const sectionsRef = window.TRAIN_SECTIONS;
+    const cached = _showIfKeysCache;
+    if (cached && cached.sectionsRef === sectionsRef && cached.trainType === trainType) {
+      return cached.keys;
+    }
     const keys = new Set();
     this._allSections().forEach(s => s.fields.forEach(f => {
       if (f.showIf) {
@@ -21,7 +31,9 @@ window.trainingConditions = {
         f.showIfAny.forEach(group => group.forEach(c => keys.add(c.key)));
       }
     }));
-    return [...keys];
+    const list = [...keys];
+    if (sectionsRef) _showIfKeysCache = { sectionsRef, trainType, keys: list };
+    return list;
   },
 
   // Evaluate a single show_if condition dict (used by both single and multi-condition)
@@ -37,11 +49,12 @@ window.trainingConditions = {
     }
     return true;
   },
-  // 初始化与字段变化共用条件解析，避免两条路径的显示规则漂移。
-  _visitConditionalRows(parentKey, visit) {
-    const containers = [document.getElementById('trainFormContent'), document.getElementById('lycorisConfigContent')].filter(Boolean);
-    containers.flatMap(container => Array.from(container.querySelectorAll('[data-show-if-all],[data-show-if-any],[data-show-if-key]'))).forEach(row => {
-      let match;
+  // 条件由 renderField 静态生成。按面板索引依赖，显隐仍在每次访问时用当前表单求值。
+  _indexConditionalRows(container) {
+    const all = [], byKey = new Map();
+    container.querySelectorAll('[data-show-if-all],[data-show-if-any],[data-show-if-key]').forEach(row => {
+      const item = { row, groups: null };
+      all.push(item);
       try {
         let groups;
         const allAttr = row.getAttribute('data-show-if-all');
@@ -62,15 +75,37 @@ window.trainingConditions = {
           }
           groups = [[condition]];
         }
-        if (parentKey !== null && !groups.some(group => group.some(c => c.key === parentKey))) return;
-        match = groups.some(group => group.every(c => this._evalShowIfCond(c)));
-      } catch (e) {
-        if (parentKey !== null) return;
-        // 无效条件保留渲染阶段的状态。
-        match = !row.classList.contains('field-hidden');
+        // 同一个父字段可出现在多个 OR 分支，每行只触发一次，并保留原来的 DOM 顺序。
+        const keys = new Set(groups.flatMap(group => group.map(c => c.key)));
+        item.groups = groups;
+        for (const key of keys) {
+          if (!byKey.has(key)) byKey.set(key, []);
+          byKey.get(key).push(item);
+        }
+      } catch {
+        // 无效条件仅在全量同步时保留渲染阶段的状态。
       }
-      visit(row, match);
     });
+    return { all, byKey };
+  },
+
+  _visitConditionalRows(parentKey, visit) {
+    const form = this._trainTypePanel?.isConnected ? this._trainTypePanel : document.getElementById('trainFormContent');
+    for (const container of [form, document.getElementById('lycorisConfigContent')]) {
+      if (!container) continue;
+      const index = container._conditionalRows ||= this._indexConditionalRows(container);
+      const rows = parentKey === null ? index.all : index.byKey.get(parentKey) || [];
+      for (const { row, groups } of rows) {
+        let match;
+        try {
+          match = groups?.some(group => group.every(c => this._evalShowIfCond(c)));
+        } catch {
+          if (parentKey !== null) continue;
+        }
+        if (match === undefined) match = !row.classList.contains('field-hidden');
+        visit(row, match);
+      }
+    }
   },
 
   // 初始化只同步状态；动画与 TOML 生成由调用方控制。
@@ -81,13 +116,42 @@ window.trainingConditions = {
     });
   },
 
-  showConditionalFields(parentKey) {
+  _hasUnmountedLycorisShowIfChild(parentKey) {
+    if (!parentKey || this.form?.network_module !== 'lycoris.kohya') return false;
+    const lycorisRoot = typeof document !== 'undefined' ? document.getElementById?.('lycorisConfigContent') : null;
+    if (lycorisRoot?.firstElementChild) return false;
+    if (typeof this._lycorisPanelFields !== 'function') return false;
+    const trainType = this.form?.model_train_type || 'anima-lora';
+    const sectionsRef = window.TRAIN_SECTIONS;
+    let cached = _lycorisShowIfKeysCache;
+    if (!cached || cached.sectionsRef !== sectionsRef || cached.trainType !== trainType) {
+      const keys = new Set();
+      this._lycorisPanelFields().forEach(f => {
+        if (f.showIf) {
+          if (Array.isArray(f.showIf)) f.showIf.forEach(c => keys.add(c.key));
+          else keys.add(f.showIf.key);
+        }
+        if (f.showIfAny) {
+          f.showIfAny.forEach(group => group.forEach(c => keys.add(c.key)));
+        }
+      });
+      cached = { sectionsRef, trainType, keys };
+      if (sectionsRef) _lycorisShowIfKeysCache = cached;
+    }
+    return cached.keys.has(parentKey);
+  },
+
+  showConditionalFields(parentKey, options) {
     const toAnimate = [];
     this._visitConditionalRows(parentKey, (row, match) => {
       this._toggleFieldRow(row, match, toAnimate);
     });
-    if (toAnimate.length) this._queueConditionalMotion(toAnimate);
-    this.updateToml();
+    if (toAnimate.length) {
+      this._queueConditionalMotion(toAnimate);
+    }
+    if (!options?.skipToml && (toAnimate.length || this._hasUnmountedLycorisShowIfChild(parentKey))) {
+      this.updateToml();
+    }
   },
 
   // 只记录最终目标；同一轮 Alpine watcher 产生的多项变化会合并为一次布局切换。
@@ -602,3 +666,4 @@ window.trainingConditions = {
     ));
   },
 };
+})();

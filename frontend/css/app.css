@@ -782,32 +782,20 @@ html[data-app-boot="ready"] .right-panel {
 .train-type-select-wrap {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  width: 100%;
+  flex-wrap: wrap;
+  gap: 6px var(--space-3);
   padding: 7px var(--space-3);
   background: var(--bg-surface-raised);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  flex-wrap: wrap;
 }
 .train-type-select-wrap > .anima-select {
-  flex: 1 1 320px;
-  max-width: 420px;
+  max-width: var(--control-w-form);
 }
 .train-type-label {
   font-size: 13px;
   font-weight: 550;
   color: var(--text-secondary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-/* 训练类型切换提示（B1）：提醒用户切换会改变下方可见参数 */
-.train-type-hint {
-  flex: 1 1 260px;
-  font-size: 12.5px;
-  color: var(--text-tertiary);
-  margin-left: 0;
-  line-height: 1.45;
 }
 
 #trainFormContent {
@@ -1328,6 +1316,20 @@ textarea::placeholder {
 input:focus, textarea:focus {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.ui-search {
+  position: relative; display: flex; align-items: center;
+  flex: 1 1 200px; min-width: 0;
+}
+.ui-search > svg {
+  position: absolute; left: 9px; width: 14px; height: 14px; pointer-events: none;
+  fill: none; stroke: var(--text-tertiary); stroke-width: 1.8;
+}
+.ui-search:focus-within > svg { stroke: var(--accent); }
+.ui-search input[type="search"] {
+  height: var(--search-height, 32px); min-height: var(--search-height, 32px);
+  padding: 4px 9px 4px 30px; border-radius: var(--radius-control);
+  font: var(--search-font-size, 12px) var(--font-sans);
 }
 input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 input[type="number"]::-webkit-inner-spin-button,

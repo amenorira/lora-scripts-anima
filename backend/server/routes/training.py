@@ -196,6 +196,15 @@ async def export_training_config(request: Request):
     )
 
 
+def _config_import_error(exc: ValueError) -> APIResponseFail:
+    code = getattr(exc, "code", None)
+    params = getattr(exc, "params", None) if code else None
+    return APIResponseFail(
+        message=str(exc),
+        data={"errorCode": code or "invalidConfig", "errorParams": params or {}},
+    )
+
+
 @router.post("/training/parse-config")
 async def parse_training_toml(req: TrainingTomlParseRequest):
     """Parse a YAML application config or a legacy flat TOML config."""
@@ -219,26 +228,13 @@ async def parse_training_toml(req: TrainingTomlParseRequest):
                     "document_id": document.get("document_id"),
                 }
             )
-        except TrainingConfigError as exc:
-            if exc.code:
-                return APIResponseFail(
-                    message=str(exc),
-                    data={"errorCode": exc.code, "errorParams": exc.params},
-                )
+        except ValueError as exc:
+            if not isinstance(exc, TrainingConfigError) or exc.code:
+                return _config_import_error(exc)
             detail = f"TOML: {toml_error} | YAML: {exc}"
             return APIResponseFail(
                 message=f"Invalid TOML / YAML 配置解析失败: {detail}",
                 data={"errorCode": "configParseFailed", "errorParams": {"detail": detail}},
-            )
-        except ValueError as exc:
-            if code := getattr(exc, "code", None):
-                return APIResponseFail(
-                    message=str(exc),
-                    data={"errorCode": code, "errorParams": getattr(exc, "params", None) or {}},
-                )
-            return APIResponseFail(
-                message=str(exc),
-                data={"errorCode": "invalidConfig", "errorParams": {}},
             )
     if not isinstance(parsed, dict):
         return APIResponseFail(
@@ -256,26 +252,8 @@ async def parse_training_toml(req: TrainingTomlParseRequest):
     from backend.training.config.config_import import import_native_training_form
     try:
         parsed = import_native_training_form(parsed, profile_id=req.model_train_type or "anima-lora")
-    except TrainingConfigError as exc:
-        if exc.code:
-            return APIResponseFail(
-                message=str(exc),
-                data={"errorCode": exc.code, "errorParams": exc.params},
-            )
-        return APIResponseFail(
-            message=str(exc),
-            data={"errorCode": "invalidConfig", "errorParams": {}},
-        )
     except ValueError as exc:
-        if code := getattr(exc, "code", None):
-            return APIResponseFail(
-                message=str(exc),
-                data={"errorCode": code, "errorParams": getattr(exc, "params", None) or {}},
-            )
-        return APIResponseFail(
-            message=str(exc),
-            data={"errorCode": "invalidConfig", "errorParams": {}},
-        )
+        return _config_import_error(exc)
     return APIResponseSuccess(data={"data": parsed})
 
 available_scripts = [

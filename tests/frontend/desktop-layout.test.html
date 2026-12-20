@@ -51,7 +51,7 @@
     const a = luminance(foreground), b = luminance(background);
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
-  const checkPopup = async (trigger, containerSelector, popupSelector, label) => {
+  const checkPopup = async (trigger, containerSelector, popupSelector, label, inspect) => {
     assert(trigger, label + ': trigger is missing');
     trigger.scrollIntoView({block:'center'});
     await settle();
@@ -64,6 +64,7 @@
     assert(box.width && box.height && box.left >= 0 && box.right <= win.innerWidth + 1 && box.top >= 0 && box.bottom <= win.innerHeight + 1, label + ': popup escapes viewport');
     assert(Math.min(Math.abs(box.top - anchor.bottom), Math.abs(anchor.top - box.bottom)) < 8 && box.right > anchor.left && box.left < anchor.right, label + ': popup is detached from trigger');
     assert(hit && menu.contains(hit), label + ': popup is obscured');
+    inspect?.(menu);
     trigger.click();
     await settle();
   };
@@ -107,15 +108,17 @@
       log.className = 'monitor-logs-container';
       log.innerHTML = '<span class="log-lvl-INFO">INFO</span><span class="log-str">text</span><span class="log-const">value</span>';
       doc.body.append(log);
-      const expected = theme === 'light' ? ['#098658', '#a31515', '#0451a5'] : ['#6796e6', '#a5d6ff', '#79c0ff'];
+      const expected = theme === 'light' ? ['#0e8755', '#8250df', '#0451a5'] : ['#5c9cf5', '#a5d6ff', '#79c0ff'];
       [...log.children].forEach((el, index) => assert(win.getComputedStyle(el).color === `rgb(${rgb(expected[index]).join(', ')})`, theme + ': log syntax color changed'));
       log.remove();
-      const gpuSelect = doc.createElement('select');
-      gpuSelect.className = 'm-gpu-select';
-      doc.body.append(gpuSelect);
-      const nativeStyle = win.getComputedStyle(gpuSelect);
-      assert(nativeStyle.backgroundImage !== 'none' && nativeStyle.backgroundRepeat === 'no-repeat' && parseFloat(nativeStyle.paddingRight) >= 20, theme + ': native GPU select arrow is missing or overlaps its text');
-      gpuSelect.remove();
+      for (const name of ['m-gpu-select', 'm-compact-select m-dd-select']) {
+        const select = doc.createElement('select');
+        select.className = name;
+        doc.body.append(select);
+        const nativeStyle = win.getComputedStyle(select);
+        assert(nativeStyle.backgroundImage !== 'none' && nativeStyle.backgroundRepeat === 'no-repeat' && parseFloat(nativeStyle.paddingRight) >= 20, theme + ': ' + name + ' arrow is missing or overlaps its text');
+        select.remove();
+      }
       checkShell(theme + ' regularization');
       pass(theme + ' regularization and primary button');
     }
@@ -205,7 +208,40 @@
           if (route === 'train-basic') {
             const overflowing = [...doc.querySelectorAll('#trainFormContent .field')].filter(el => el.getClientRects().length && el.scrollWidth > el.clientWidth + 1);
             assert(!overflowing.length, label + ': a training field overflows');
-            if (width === 840 || width === 1280) {
+            const row = doc.querySelector('.train-type-select-wrap');
+            const type = row.querySelector('.anima-select-trigger');
+            const typeLabel = row.querySelector('label');
+            const caption = doc.createRange();
+            caption.selectNodeContents(typeLabel);
+            const text = caption.getBoundingClientRect(), trigger = type.getBoundingClientRect();
+            const style = win.getComputedStyle(row);
+            const gap = parseFloat(style.columnGap);
+            const available = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const expectedLeft = available >= text.width + gap + trigger.width ? text.right + gap : text.left;
+            assert(Math.abs(trigger.width - parseFloat(style.getPropertyValue('--control-w-form'))) < 1
+              && Math.abs(trigger.left - expectedLeft) < 1, label + ': training type should stay compact and next to its label or directly below it');
+            if (width === 1024) {
+              for (const expanded of ['true', 'false']) {
+                typeLabel.click();
+                await settle();
+                assert(type.getAttribute('aria-expanded') === expanded, label + ': a label click should toggle the training type menu once');
+              }
+            } else {
+              await checkPopup(type, '.anima-select', '.anima-select-menu-positioned', label + ' training type', menu => {
+                assert(Math.abs(menu.getBoundingClientRect().left - type.getBoundingClientRect().left) < 1,
+                  label + ': training type menu must align to the left edge of the trigger');
+                const options = [...menu.querySelectorAll('[role="option"]')];
+                assert(options.length === app.trainTypes.length, label + ': missing training types');
+                for (const option of options) {
+                  const name = option.querySelector('.anima-select-option-label');
+                  const hint = option.querySelector('.anima-select-option-desc');
+                  assert(name.scrollWidth <= name.clientWidth + 1 && hint.offsetWidth && hint.textContent.trim()
+                    && hint.scrollWidth <= hint.clientWidth + 1, label + ': missing or clipped training type text');
+                  const title = name.getBoundingClientRect(), desc = hint.getBoundingClientRect();
+                  assert(desc.top >= title.bottom - 1 && Math.abs(desc.left - title.left) < 1,
+                    label + ': training type description must sit below its name at the same left edge');
+                }
+              });
               const action = doc.querySelector('#trainFormContent .field .btn-menu:not(:disabled)');
               const select = [...doc.querySelectorAll('#trainFormContent .field .anima-select-trigger')].find(el => !el.disabled && el.getClientRects().length);
               await checkPopup(action, '.field-menu-wrap', '.field-menu-popup.is-positioned', label + ' field menu');

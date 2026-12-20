@@ -730,6 +730,22 @@ test('modal detail, NaN row, first_non_finite truncation, epoch/timestep charts,
 
 // ── High-Value Regression & Boundary Tests ────────────────────────────────────
 
+test('scatter picks live positions and prioritizes matches within 22px over dimmed dots within 14px', () => {
+  const app = makeApp();
+  const match = { image_id: 'match', cx: 95, cy: 50 };
+  const dim = { image_id: 'dim', cx: 50, cy: 50 };
+  const state = {
+    coords: [dim, match], padL: 0, padT: 0, plotW: 100, plotH: 100,
+    filterActive: true, matchedIds: new Set(['match']),
+  };
+  const live = new Map([['match', { cx: 72, cy: 50 }]]);
+  assert.equal(app._ddHitTestScatterDot(state, 50, 50, live), match);
+  assert.equal(app._ddHitTestScatterDot(state, 36, 50), dim);
+  assert.equal(app._ddHitTestScatterDot(state, 35, 50), null);
+  state.filterActive = false;
+  assert.equal(app._ddHitTestScatterDot(state, 50, 50, live), dim);
+});
+
 test('1s live push updates dashboard in-place without full SVG rebuild or interrupting active scatter animations', () => {
   const analysisSlot = makeEl('div');
   const headingSlot = makeEl('div');
@@ -1117,5 +1133,379 @@ test('pan defers new snapshot until pointerup and reconciles residuals cleanly w
     assert.equal(dom.wrap._ddRenderedData, data3);
     assert.equal(dom.wrap._ddDotBindings.data, data3);
     assert.ok(dom.wrap._ddAutoBounds.xMax > 0.8);
+  });
+});
+
+test('scatter hover trajectory and filter sync use O(1)/O(k) bindings, parent .is-filtered, and DocumentFragment reorder without querySelectorAll scans', () => {
+  const css = readRepo('frontend/css/dataset-diagnostics.css');
+  assert.match(css, /\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\)/);
+  assert.match(css, /\[data-theme="light"\]\s+\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\)/);
+  assert.match(css, /\.m-dd-dots\.is-filtered\s+\.m-dd-dot-nan-ring:not\(\.is-matched\)/);
+  assert.match(css, /\.m-dd-hero-svg\.has-traj-focus\s+\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\):not\(\.is-traj-active\)/);
+
+  const makeDomNode = (tag, attrs = {}) => {
+    const el = makeEl(tag, attrs);
+    const appendSingle = child => {
+      if (child.parentNode && child.parentNode !== el) {
+        child.parentNode.removeChild(child);
+      } else if (child.parentNode === el) {
+        const idx = el.children.indexOf(child);
+        if (idx >= 0) el.children.splice(idx, 1);
+      }
+      child.parentNode = el;
+      el.children.push(child);
+      return child;
+    };
+    el.appendChild = child => {
+      if (child && child._isFragment) {
+        for (const fragChild of child.children.slice()) {
+          appendSingle(fragChild);
+        }
+        child.children.length = 0;
+        return child;
+      }
+      return appendSingle(child);
+    };
+    return el;
+  };
+
+  const dotsGroup = makeDomNode('g', { class: 'm-dd-dots' });
+  const historyGroup = makeDomNode('g', { 'data-dd-history': '' });
+  const crosshair = makeDomNode('g', { 'data-dd-crosshair': '' });
+  const focusRing = makeDomNode('circle', { 'data-dd-dot-focus': '' });
+  const zoneAttention = makeDomNode('rect', { 'data-dd-zone-preset': 'attention' });
+
+  const dot0 = makeDomNode('circle', { class: 'm-dd-dot is-alert', 'data-dd-image-id': 'img_0' });
+  const dot1 = makeDomNode('circle', { class: 'm-dd-dot is-learning', 'data-dd-image-id': 'img_1' });
+  const dot2 = makeDomNode('circle', { class: 'm-dd-dot is-alert', 'data-dd-image-id': 'img_2' });
+  const ring2 = makeDomNode('circle', { class: 'm-dd-dot-nan-ring', 'data-dd-image-id': 'img_2' });
+  const dot3 = makeDomNode('circle', { class: 'm-dd-dot', 'data-dd-image-id': 'img_3' });
+  [dot0, dot1, dot2, ring2, dot3].forEach(node => dotsGroup.appendChild(node));
+
+  const qsaSelectors = [];
+  const svg = makeDomNode('svg', { 'data-dd-svg-kind': 'quadrant' });
+  svg.querySelector = sel => ({
+    '.m-dd-dots': dotsGroup,
+    '[data-dd-history]': historyGroup,
+    '[data-dd-crosshair]': crosshair,
+    '[data-dd-dot-focus]': focusRing,
+  })[sel] || null;
+  svg.querySelectorAll = sel => {
+    qsaSelectors.push(sel);
+    if (sel === '[data-dd-zone-preset]') return [zoneAttention];
+    throw new Error('unexpected full-graph querySelectorAll: ' + sel);
+  };
+
+  const wrap = makeDomNode('div', { 'data-dd-hero-wrap': '', 'data-mode': 'quadrant' });
+  wrap.matches = sel => sel === '[data-dd-hero-wrap]';
+  wrap.querySelector = sel => (sel === '[data-dd-hero-svg]' ? svg : null);
+  wrap._ddChartState = {
+    kind: 'scatter',
+    padL: 12,
+    padT: 8,
+    plotW: 600,
+    plotH: 300,
+    toX: v => 100 + v * 100,
+    toY: v => 100 - v * 100,
+    coords: [
+      { image_id: 'img_0', mean_residual: 0.4, slope: 0.02, cx: 140, cy: 98, r: 4, fill: '#f00' },
+      { image_id: 'img_1', mean_residual: 0.1, slope: -0.02, cx: 110, cy: 102, r: 4, fill: '#08f' },
+      { image_id: 'img_2', mean_residual: 0.5, slope: Number.NaN, cx: 150, cy: 100, r: 4, fill: '#f00' },
+      { image_id: 'img_3', mean_residual: -0.2, slope: -0.01, cx: 80, cy: 101, r: 4, fill: '#888' },
+    ],
+  };
+
+  const data = {
+    ...structuredClone(SAMPLE_DATA),
+    by_image: [
+      { image_id: 'img_0', status: 'attention', directory: 'D:/ds/char_a', mean_residual: 0.4, slope: 0.02, count: 4, comparable_count: 4, non_finite_count: 0 },
+      { image_id: 'img_1', status: 'learning', directory: 'D:/ds/char_b', mean_residual: 0.1, slope: -0.02, count: 4, comparable_count: 4, non_finite_count: 0 },
+      { image_id: 'img_2', status: 'non_finite', directory: 'D:/ds/char_a', mean_residual: 0.5, slope: null, count: 4, comparable_count: 3, non_finite_count: 1 },
+      { image_id: 'img_3', status: 'normal', directory: 'D:/ds/char_b', mean_residual: -0.2, slope: -0.01, count: 4, comparable_count: 4, non_finite_count: 0 },
+    ],
+  };
+
+  let fragmentCount = 0;
+  let appendChildCalls = 0;
+  const origAppend = dotsGroup.appendChild;
+  dotsGroup.appendChild = child => {
+    appendChildCalls++;
+    return origAppend(child);
+  };
+
+  withMockEnv({
+    document: {
+      createDocumentFragment() {
+        fragmentCount++;
+        const frag = { _isFragment: true, children: [] };
+        frag.appendChild = child => { frag.children.push(child); return child; };
+        return frag;
+      },
+      querySelector: () => null,
+    },
+  }, () => {
+    const app = makeApp({ datasetDiagData: data });
+
+    // 1. Hover trajectory switches O(1) without scanning all dots.
+    wrap._ddHoverDot = { image_id: 'img_2' };
+    app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(svg.classList.contains('has-traj-focus'), true);
+    assert.equal(dot2.classList.contains('is-traj-active'), true);
+    assert.equal(ring2.classList.contains('is-traj-active'), true);
+    assert.equal(dot0.classList.contains('is-traj-active'), false);
+
+    wrap._ddHoverDot = { image_id: 'img_0' };
+    app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(dot2.classList.contains('is-traj-active'), false);
+    assert.equal(ring2.classList.contains('is-traj-active'), false);
+    assert.equal(dot0.classList.contains('is-traj-active'), true);
+
+    wrap._ddHoverDot = null;
+    app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(svg.classList.contains('has-traj-focus'), false);
+    assert.equal(dot0.classList.contains('is-traj-active'), false);
+
+    // 2. Sidebar filter sets parent .is-filtered, updates only matched dots/rings, and reorders via one DocumentFragment append.
+    app.datasetDiagGroupFilter = { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' };
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotsGroup.classList.contains('is-filtered'), true);
+    assert.equal(dot0.classList.contains('is-matched'), true);
+    assert.equal(dot2.classList.contains('is-matched'), true);
+    assert.equal(ring2.classList.contains('is-matched'), true);
+    assert.equal(dot1.classList.contains('is-matched'), false);
+    assert.equal(dot1.classList.contains('is-dimmed'), false, 'non-matched dots rely on parent .is-filtered instead of per-dot .is-dimmed');
+    assert.equal(dot3.classList.contains('is-dimmed'), false);
+    assert.equal(fragmentCount, 1);
+    assert.equal(appendChildCalls, 1, 'DocumentFragment reorder should perform a single appendChild on dotsGroup');
+    assert.deepEqual(
+      dotsGroup.children.map(el => (el.classList.contains('m-dd-dot-nan-ring') ? 'ring:' : 'dot:') + el.dataset.ddImageId),
+      ['dot:img_1', 'dot:img_3', 'dot:img_0', 'dot:img_2', 'ring:img_2'],
+    );
+
+    // 3. Switching to another filter updates only the diff and moves matched node to the tail.
+    app.datasetDiagGroupFilter = null;
+    app.datasetDiagPreset = 'learning';
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotsGroup.classList.contains('is-filtered'), true);
+    assert.equal(dot0.classList.contains('is-matched'), false);
+    assert.equal(dot2.classList.contains('is-matched'), false);
+    assert.equal(ring2.classList.contains('is-matched'), false);
+    assert.equal(dot1.classList.contains('is-matched'), true);
+    assert.equal(dotsGroup.children.at(-1), dot1);
+
+    // 4. Clearing filter removes parent .is-filtered and clears remaining .is-matched classes.
+    app.datasetDiagPreset = 'all';
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotsGroup.classList.contains('is-filtered'), false);
+    assert.equal(dot1.classList.contains('is-matched'), false);
+
+    // Verify no dot/ring/traj querySelectorAll scan ever occurred.
+    assert.ok(qsaSelectors.every(sel => sel === '[data-dd-zone-preset]'), 'unexpected selectors: ' + qsaSelectors.join(', '));
+  });
+
+  // 5. Fallback reorder works when document.createDocumentFragment is unavailable (mock DOM compatibility).
+  withMockEnv({
+    document: { querySelector: () => null },
+  }, () => {
+    const app = makeApp({
+      datasetDiagData: data,
+      datasetDiagGroupFilter: { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' },
+    });
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotsGroup.classList.contains('is-filtered'), true);
+    assert.deepEqual(
+      dotsGroup.children.slice(-3).map(el => (el.classList.contains('m-dd-dot-nan-ring') ? 'ring:' : 'dot:') + el.dataset.ddImageId),
+      ['dot:img_0', 'dot:img_2', 'ring:img_2'],
+    );
+  });
+});
+
+test('scatter choreo appearance sync prevents ghost NaN ring resurrection and stuck ring focus/match classes', () => {
+  const makeEl = (id, cls) => {
+    const classes = new Set(String(cls || '').split(/\s+/).filter(Boolean));
+    const el = {
+      dataset: { ddImageId: id },
+      style: {},
+      parentNode: null,
+      classList: {
+        add: (...names) => names.forEach(n => classes.add(n)),
+        remove: (...names) => names.forEach(n => classes.delete(n)),
+        contains: name => classes.has(name),
+        toggle: (name, force) => (force === undefined ? (classes.has(name) ? (classes.delete(name), false) : (classes.add(name), true)) : (force ? (classes.add(name), true) : (classes.delete(name), false))),
+      },
+      setAttribute(k, v) {
+        if (k === 'class') {
+          classes.clear();
+          String(v || '').split(/\s+/).filter(Boolean).forEach(n => classes.add(n));
+        } else if (k === 'data-dd-image-id') {
+          this.dataset.ddImageId = String(v);
+        }
+      },
+      remove() {
+        if (this.parentNode) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      },
+    };
+    return el;
+  };
+
+  const dotsGroup = {
+    children: [],
+    classList: makeEl('', 'm-dd-dots').classList,
+    appendChild(child) {
+      if (child && child._isFragment) {
+        child.children.forEach(c => dotsGroup.appendChild(c));
+        return child;
+      }
+      child.remove();
+      child.parentNode = dotsGroup;
+      dotsGroup.children.push(child);
+      return child;
+    },
+  };
+  const dotA = makeEl('img_a', 'm-dd-dot m-dd-dot--attention');
+  const dotB = makeEl('img_b', 'm-dd-dot m-dd-dot--non-finite');
+  const ringB = makeEl('img_b', 'm-dd-dot-nan-ring');
+  const dotC = makeEl('img_c', 'm-dd-dot m-dd-dot--non-finite');
+  const ringC = makeEl('img_c', 'm-dd-dot-nan-ring');
+  [dotA, dotB, dotC, ringB, ringC].forEach(el => dotsGroup.appendChild(el));
+
+  const historyGroup = { innerHTML: '', children: [] };
+  const svg = {
+    classList: makeEl('', '').classList,
+    getAttribute: k => (k === 'data-dd-svg-kind' ? 'quadrant' : null),
+    querySelector: sel => ({
+      '.m-dd-dots': dotsGroup,
+      '[data-dd-history]': historyGroup,
+    })[sel] || null,
+    querySelectorAll: sel => (sel === '.is-traj-active' ? dotsGroup.children.filter(el => el.classList.contains('is-traj-active')) : []),
+  };
+  const wrap = {
+    matches: sel => sel === '[data-dd-hero-wrap]',
+    _ddSvgRefs: { svg, dotsGroup },
+    _ddDotBindings: {
+      group: dotsGroup,
+      dotMap: new Map([['img_a', dotA], ['img_b', dotB], ['img_c', dotC]]),
+      ringMap: new Map([['img_b', ringB], ['img_c', ringC]]),
+      entries: [
+        { id: 'img_a', dotEl: dotA, ringEl: null },
+        { id: 'img_b', dotEl: dotB, ringEl: ringB },
+        { id: 'img_c', dotEl: dotC, ringEl: ringC },
+      ],
+    },
+    _ddChartState: {
+      svg,
+      kind: 'scatter',
+      toX: v => v * 100,
+      toY: v => v * 100,
+      coords: [
+        { image_id: 'img_a', mean_residual: 0.4, slope: 0.02, cx: 100, cy: 100, r: 4, fill: '#f00' },
+        { image_id: 'img_b', mean_residual: 0.5, slope: 0.01, cx: 110, cy: 100, r: 4, fill: '#f00' },
+        { image_id: 'img_c', mean_residual: 0.6, slope: Number.NaN, cx: 120, cy: 100, r: 4, fill: '#f00' },
+      ],
+    },
+    querySelector: sel => (sel === '[data-dd-hero-svg]' || sel === 'svg' ? svg : null),
+    querySelectorAll: () => [],
+  };
+
+  const data = {
+    ...structuredClone(SAMPLE_DATA),
+    by_image: [
+      { image_id: 'img_a', status: 'attention', directory: 'D:/ds/char_a', mean_residual: 0.4, slope: 0.02, count: 4, comparable_count: 4, non_finite_count: 0 },
+      { image_id: 'img_b', status: 'attention', directory: 'D:/ds/char_a', mean_residual: 0.5, slope: 0.01, count: 4, comparable_count: 4, non_finite_count: 0 },
+      { image_id: 'img_c', status: 'non_finite', directory: 'D:/ds/char_b', mean_residual: 0.6, slope: null, count: 4, comparable_count: 3, non_finite_count: 1 },
+    ],
+  };
+
+  withMockEnv({
+    document: {
+      createDocumentFragment() {
+        const frag = { _isFragment: true, children: [] };
+        frag.appendChild = child => { frag.children.push(child); return child; };
+        return frag;
+      },
+      createElementNS: (_ns, _tag) => makeEl('', ''),
+      querySelector: () => null,
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  }, () => {
+    const app = makeApp({ datasetDiagData: data });
+
+    // Activate filter + trajectory on img_c (retained NaN ring) and filter on img_b (about to lose NaN ring).
+    app.datasetDiagPreset = 'all';
+    wrap._ddFilterMatchedIds = new Set(['img_b', 'img_c']);
+    wrap._ddFilterGroup = dotsGroup;
+    dotsGroup.classList.add('is-filtered');
+    ringC.classList.add('is-matched');
+    wrap._ddHoverDot = { image_id: 'img_c' };
+    app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(ringC.classList.contains('is-traj-active'), true);
+
+    // Choreo commits: img_b transitions non_finite -> attention (ringB removed); img_c stays non_finite (ringC kept).
+    const existingRings = new Map([['img_b', ringB], ['img_c', ringC]]);
+    const liveCoords = new Map([
+      ['img_b', { cx: 110, cy: 100 }],
+      ['img_c', { cx: 120, cy: 100 }],
+    ]);
+    app._ddStartScatterDotChoreo(
+      svg, wrap,
+      [
+        { d: { image_id: 'img_b', status: 'attention', cls: 'm-dd-dot m-dd-dot--attention', r: 4, fill: '#f00', cx: 110, cy: 100 }, dot: dotB, ring: ringB },
+        { d: { image_id: 'img_c', status: 'non_finite', cls: 'm-dd-dot m-dd-dot--non-finite', r: 4, fill: '#f00', cx: 120, cy: 100 }, dot: dotC, ring: ringC },
+      ],
+      existingRings, dotsGroup, new Set(), liveCoords,
+    );
+    wrap._ddDotChoreoCommit();
+
+    // 1. Retained ringC must have stale is-matched & is-traj-active cleared.
+    assert.equal(ringC.classList.contains('is-matched'), false, 'retained NaN ring clears stale is-matched');
+    assert.equal(ringC.classList.contains('is-traj-active'), false, 'retained NaN ring clears stale is-traj-active');
+
+    // 2. Removed ringB must stay gone even after multi-match filter reorders matched dots via bindings.entries.
+    assert.equal(dotsGroup.children.includes(ringB), false);
+    app.datasetDiagGroupFilter = { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' };
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotsGroup.children.includes(ringB), false, 'deleted NaN ring must not be resurrected into SVG DOM');
+
+    // 3. Even if prevActive is null while has-traj-focus is set, switching hover clears stray .is-traj-active.
+    ringC.classList.add('is-traj-active');
+    wrap._ddTrajActiveEls = null;
+    wrap._ddHoverDot = { image_id: 'img_a' };
+    app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(ringC.classList.contains('is-traj-active'), false, 'hadFocus fallback cleans stray is-traj-active');
+    assert.equal(dotA.classList.contains('is-traj-active'), true);
+
+    // 4. Interrupting choreo via _ddStopScatterDotChoreo (pan or wheel zoom) restores active filter & pinned trajectory
+    //    via a single trajectory sync with skipPopReposition: true (no duplicate rebuild or premature pop reposition).
+    wrap._ddHoverDot = null;
+    wrap._ddPinnedDot = { image_id: 'img_a' };
+    app.datasetDiagGroupFilter = { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' };
+    app._syncDatasetDiagScatterFilter(wrap);
+    assert.equal(dotA.classList.contains('is-matched'), true);
+    assert.equal(dotA.classList.contains('is-traj-active'), true);
+    const trajCalls = [];
+    const origSyncTraj = app._syncDatasetDiagScatterTrajectory.bind(app);
+    app._syncDatasetDiagScatterTrajectory = (w, o) => {
+      trajCalls.push(o);
+      return origSyncTraj(w, o);
+    };
+    app._ddStartScatterDotChoreo(
+      svg, wrap,
+      [{ d: { image_id: 'img_a', status: 'attention', cls: 'm-dd-dot m-dd-dot--attention', r: 4, fill: '#f00', cx: 105, cy: 102 }, dot: dotA, ring: null }],
+      existingRings, dotsGroup, new Set(), new Map([['img_a', { cx: 105, cy: 102 }]]),
+    );
+    assert.equal(trajCalls.length, 1, 'startStage3 runs trajectory sync once through _syncDatasetDiagScatterFilter');
+    assert.equal(trajCalls[0]?.skipPopReposition, true, 'startStage3 passes skipPopReposition: true to trajectory sync');
+    trajCalls.length = 0;
+    app._ddStopScatterDotChoreo(wrap, svg);
+    assert.equal(dotA.classList.contains('is-matched'), true, 'choreo interrupt preserves matched highlight on moving dot');
+    assert.equal(dotA.classList.contains('is-traj-active'), true, 'choreo interrupt preserves pinned trajectory focus');
+    assert.equal(wrap._ddFilterMatchedIds.has('img_a'), true);
+    assert.equal(trajCalls.length, 1, 'choreo interrupt runs trajectory sync once through _syncDatasetDiagScatterFilter without duplicate call');
+    assert.equal(trajCalls[0]?.skipPopReposition, true, 'choreo interrupt passes skipPopReposition: true to trajectory sync');
   });
 });
