@@ -4,6 +4,12 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1220.13658 - 2026-12-20
+
+Changed the project license to MITNC-1.0 (MIT + NO CLAUDE).
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1220.0d160...v26.1220.13658)
+
 ## v26.1220.0d160 - 2026-12-20
 
 This release introduces **unified multi-keyword list search**, refines **training type and history displays**, updates **optimizer descriptions, badges, and trilingual guides**, and delivers broad **startup, training form, monitor refresh, and large-dataset I/O performance optimizations**.
