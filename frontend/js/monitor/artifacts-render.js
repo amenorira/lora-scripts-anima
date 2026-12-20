@@ -201,7 +201,7 @@ window.monitorArtifactsRenderMixin = {
     const loss = this._sampleBatchEpochLoss(batch), stage = this._sampleStageParts(batch.label);
     const keys = mode === 'detailed' ? ['overall', 'high', 'mid', 'low'] : ['overall'];
     const label = key => this.t('monitor.sampleLoss' + key[0].toUpperCase() + key.slice(1));
-    const title = description + '\nloss/epoch · ' + keys.map(key => label(key) + ' ' + this._sampleLossNumber(loss.values[key])).join(' · ')
+    const title = description + '\nloss/epoch: ' + keys.map(key => label(key) + ' ' + this._sampleLossNumber(loss.values[key])).join(', ')
       + (loss.values.overall === null ? '\n' + this.t('monitor.sampleLossUnavailable') : '');
     const headingDetail = mode === 'detailed' && !status ? stage.secondary : detail;
     let html = '<span class="preview-grid-item-label m-sample-loss-caption' + (detail ? ' has-detail' : '')
@@ -1210,7 +1210,7 @@ window.monitorArtifactsRenderMixin = {
       + '<a class="btn btn-sm btn-ghost preview-tool-action" id="previewLightboxOriginal" target="_blank" rel="noopener">' + this.esc(t('openOriginal')) + '</a>'
       + '<div class="preview-lightbox-zoom">'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale / 1.18)" :disabled="previewViewAtFit()" title="' + this.esc(this.t('tagEditor.zoomOut')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomOut')) + '">' + zoomOut + '</button>'
-      + '<button type="button" class="preview-zoom-value" @click="resetPreviewView(true)" :title="previewViewZoomLabel() + \' · \' + t(\'imageViewer.zoomHint\')" aria-keyshortcuts="0" x-text="previewViewZoomLabel()"></button>'
+      + '<button type="button" class="preview-zoom-value" @click="resetPreviewView(true)" :title="previewViewZoomLabel() + \', \' + t(\'imageViewer.zoomHint\')" aria-keyshortcuts="0" x-text="previewViewZoomLabel()"></button>'
       + '<button type="button" class="btn-icon preview-icon-button" @click="setPreviewViewScale(previewViewScale * 1.18)" :disabled="previewViewScale >= 8" title="' + this.esc(this.t('tagEditor.zoomIn')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomIn')) + '">' + zoomIn + '</button></div>'
       + '<button type="button" class="btn-icon preview-icon-button preview-close" data-dialog-autofocus @click="closePreviewLightbox()" title="' + this.esc(this.t('imageViewer.closeHint')) + '" aria-label="' + this.esc(t('close')) + '" aria-keyshortcuts="Escape">' + close + '</button></div></div>'
       + '<div class="preview-lightbox-body"><div id="previewLightboxCanvas" class="preview-lightbox-canvas">'
@@ -3522,7 +3522,10 @@ window.monitorArtifactsRenderMixin = {
           const numericLoss = Number(f.ckpt_loss);
           const hasLoss = f.ckpt_loss != null && Number.isFinite(numericLoss);
           const lossTxt = hasLoss ? (f.loss_approximate ? '≈ ' : '') + numericLoss.toFixed(4) : '--';
-          html += '<span title="' + this.esc((f.loss_source || '') + (f.loss_step != null ? ' · step ' + f.loss_step : '')) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>';
+          const lossTitle = f.loss_source
+            ? (f.loss_step != null ? f.loss_source + ' (step ' + f.loss_step + ')' : f.loss_source)
+            : (f.loss_step != null ? 'step ' + f.loss_step : '');
+          html += '<span title="' + this.esc(lossTitle) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>';
           html += '<span class="output-size">' + this._formatFileSize(f.size) + '</span>';
           html += '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>';
           html += this._outputRowActionsHtml(f, fpJs, t);

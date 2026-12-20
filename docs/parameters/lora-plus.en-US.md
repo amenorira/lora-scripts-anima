@@ -14,7 +14,7 @@ Standard LoRA expresses each layer's weight update as `ΔW = (Alpha / Rank) × B
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LoRA+ learning-rate equations">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>down</sub> = <span class="doc-math-var">LR</span><sub>base</sub></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> · <span class="doc-math-var">ratio</span></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> × <span class="doc-math-var">ratio</span></div>
 </div>
 
 With a base learning rate of `2e-5` (raising the base rate scales both groups together, whereas raising `ratio` accelerates `lora_up` alone):
@@ -81,7 +81,7 @@ For example, with `learning_rate=1e-4`, `unet_lr=8e-5`, and a backbone ratio of 
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="Example effective UNet LoRA+ learning rates">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>base</sub> = 8 × 10<sup>−5</sup></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> · 2 = 1.6 × 10<sup>−4</sup></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> × 2 = 1.6 × 10<sup>−4</sup></div>
 </div>
 
 <a name="optimizer-compatibility"></a>
@@ -96,7 +96,7 @@ Selecting an incompatible optimizer or adaptive mode automatically disables LoRA
 | StableAdamW, ADOPT, Muon, Adan, MARS, SOAP | Supported | Preserve independent per-group learning rates |
 | RAdamScheduleFree, AdamWScheduleFree | Supported | Preserve parameter groups while internal scheduling adjusts effective step scale |
 | Automagic3 / Automagic4 | Conditional | Every group's initial rate (including the scaled `plus` group) must lie within `min_lr`–`max_lr`; groups adapt independently during training |
-| AdaFactor | Manual-LR mode (default) | Defaults to `relative_step=False` and `warmup_init=False` so LoRA+ works out of the box; enabling relative step locks LoRA+ off |
+| AdaFactor | Manual-LR mode (default) | Defaults to `relative_step=False` and `warmup_init=False` so LoRA+ works out of the box; enabling relative step locks LoRA+ off. In manual `optimizer_args` or API payloads, omitting `relative_step` (treated as `True` by default on the backend) or setting `warmup_init=True` (which automatically enables `relative_step=True`) is rejected by the backend |
 | Prodigy, ProdigyPlusScheduleFree | Unsupported | Per-group ratios are not preserved reliably; both UI and backend block this combination across all model types (including Krea 2) |
 | EmoSens | Unsupported | Applies one global `emoPulse` and resets all parameter groups to the same rate every step |
 | LoRA-Muon, LoRA-RITE | Unsupported | Paired-factor joint updates require intact low-rank factor pairs and cannot split `lora_down` and `lora_up` into separate groups |
@@ -114,7 +114,7 @@ Watch upper bounds with Automagic: a starting rate of `1e-4` with a ratio of `12
 | `networks.lora_krea2` | `lora_up` | Native Krea 2 LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` LoHa group mapping |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` LoKr group mapping |
-| `lycoris.kohya` (LoCon / `lora` only) | `lora_up` et al. | LyCORIS supports LoRA+ only in LoCon mode on Anima and Krea 2 |
+| `lycoris.kohya` (LoCon / `lora` only) | `lora_up` et al. | LyCORIS (SDXL, Anima, and Krea 2) supports LoRA+ only in LoCon mode (MOSS-Image does not offer LyCORIS) |
 
 <a name="testing"></a>
 ## Evaluation, TensorBoard checks, and troubleshooting
@@ -141,10 +141,10 @@ When TensorBoard logging is enabled, `plus` identifies the parameter group recei
 
 - **SDXL (backbone + text encoder)**: Logs `lr/unet`, `lr/unet plus`, `lr/textencoder`, and `lr/textencoder plus`.
 - **Krea 2 / DiT-only runs**: Logs `lr/unet` and `lr/unet plus`.
-- **Anima (with text encoder trained)**: Numbers text-encoder groups as `lr/textencoder 1` and `lr/textencoder 1 plus` (block-wise learning rates add further curves).
+- **Anima (with text encoder trained)**: In addition to `lr/unet` and `lr/unet plus`, numbers text-encoder groups as `lr/textencoder 1` and `lr/textencoder 1 plus` (block-wise learning rates add further curves).
 
 With standard optimizers, confirm that `plus / base` equals your configured ratio wherever the learning rate is nonzero; internally adaptive optimizers evolve each group's curve independently, so evaluate them alongside sample generations.
 
 <div id="references"></div>
 
-References: [LoRA+ paper (arXiv:2402.12354)](https://arxiv.org/abs/2402.12354) · [sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md) · [sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)
+References: [LoRA+ paper (arXiv:2402.12354)](https://arxiv.org/abs/2402.12354); [sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md); [sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)

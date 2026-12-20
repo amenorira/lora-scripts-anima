@@ -41,7 +41,7 @@
               <div class="field-row is-stacked">
                 <div class="field-info">
                   <label class="field-key" for="tagger-model-select" x-text="t('tagger.model')"></label>
-                  <p class="field-desc" x-text="taggerRuntimeLabel() + ' · ' + t(taggerModel()?.installed ? 'tagger.installed' : 'tagger.firstUseDownload')"></p>
+                  <p class="field-desc" x-text="taggerRuntimeLabel() + ', ' + t(taggerModel()?.installed ? 'tagger.installed' : 'tagger.firstUseDownload')"></p>
                 </div>
                 <div class="field-control">
                   <div class="anima-select tagger-model-select" x-data="animaSelect(() => taggerModelSelectConfig(), taggerSelectedModel)" x-effect="value = taggerSelectedModel" @anima-select-change="changeTaggerModel($event.detail.value)">

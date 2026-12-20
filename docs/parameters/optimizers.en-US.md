@@ -109,7 +109,7 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 | `inverse_sqrt` | `1 / √(1 + Δstep / timescale)` decay after warmup | `lr_scheduler_timescale` follows warmup steps, or defaults to `100` without warmup (upstream `10000` targets 10k+ step runs) |
 | `rex` (Krea 2 only) | Warms up from the minimum floor to the base rate, then decays along a reciprocal REX curve | `lr_scheduler_min_lr_ratio` defaults to `0.01` (1% of base) when blank; requires a known total step count |
 
-Click **View learning-rate curve** below the scheduler field to inspect warmup spans, decay bends, and start/halfway/end readouts. When training multiple components (DiT + text encoder, or Krea 2 LoRA+ Down/Up groups), switch components in the preview sidebar.
+Click **View learning-rate curve** below the scheduler field to inspect warmup spans, decay bends, and start/halfway/end readouts. When training multiple components (DiT + text encoder, or Krea 2 LoRA+ Down/Up groups), switch components in the preview sidebar. The curve shows the external scheduler output; the optimizer computes its internal adaptive step size separately during training.
 
 ![Learning-rate curve in the ComfyUI theme: 10,000 steps, 500 warmup steps, and cosine decay](../images/lr-preview.en-US.png)
 
@@ -192,12 +192,12 @@ LoRA+ works with most optimizers except **`Prodigy`, `ProdigyPlusScheduleFree`, 
 ### StableAdamW options
 
 - **Kahan summation** (`kahan_sum`, on by default): compensates for low-precision rounding drift during weight addition. Primarily benefits `full_bf16` runs where trainable LoRA weights themselves are BF16 (`mixed_precision=bf16` alone keeps LoRA weights in FP32).
-- **Decoupled weight decay** (`weight_decouple`, on by default): applies standard AdamW decoupled decay; keep enabled even when `weight_decay=0`.
+- **Decoupled weight decay** (`weight_decouple`, on by default): applies standard AdamW decoupled decay; no effect when `weight_decay=0`, and recommended to keep enabled.
 
 <a name="adopt-options"></a>
 ### ADOPT options
 
-ADOPT normalizes the current gradient with the **previous step's** RMS second moment $\sqrt{v_{t-1}}$ (collecting squared statistics on step 1 and updating weights from step 2 onward) while clamping normalized gradients by $t^{0.25}$ to dampen spikes under small batches and noisy timesteps:
+ADOPT normalizes the current gradient with the **previous step's** RMS second moment √<i>v</i><sub><i>t</i>−1</sub> (collecting squared statistics on step 1 and updating weights from step 2 onward) while clamping normalized gradients by <i>t</i><sup>0.25</sup> to dampen spikes under small batches and noisy timesteps:
 
 - **Decoupled weight decay** (`weight_decouple`, on by default): overrides library `False` so nonzero `weight_decay` uses AdamW-style decoupled decay.
 - **Cautious updates** (`cautious`, off by default): keeps only momentum components matching the normalized gradient's sign.
@@ -248,19 +248,19 @@ Combines Prodigy step-size estimation with Schedule-Free iterate averaging (used
 
 - **`d_coef`** (default `1.0`) and **`d0`** (default `1e-6`): same role as `Prodigy`; tune `d_coef` first when scaling adaptive step size.
 - **`schedulefree_c`** (default `0`): `0` uses standard cumulative averaging; positive integers enable windowed averaging where larger values reflect recent updates faster and smaller values smooth more heavily.
-- **`prodigy_steps`** (default `0`): freezes `D` and frees estimation buffers after the specified step (`0` estimates throughout training).
+- **`prodigy_steps`** (default `0`): freezes `D` and frees estimation buffers after the specified step, useful once `D` has stabilized in the first half of training (`0` estimates throughout training).
 - **`d_limiter`** (on by default): caps per-step `D` growth to roughly `19%` at `d_coef=1` to prevent early step blowups.
 
 **Diagnostic and experimental switches (keep defaults for routine runs):**
 
 | Parameter | Default | When to change |
 | --- | --- | --- |
-| `use_stableadamw` (`prodigyplus_use_stableadamw` in UI) | On | Clips update RMS and locks `max_grad_norm=0`; disable only when diagnosing suppressed step sizes |
+| `use_stableadamw` (`prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw` in UI) | On | Clips update RMS and locks `max_grad_norm=0`; disable only when diagnosing suppressed step sizes |
 | `factored` / `factored_fp32` | On / On | Row/column second-moment approximation in FP32 to save VRAM; disable `factored` when investigating NaNs or stalled `D` |
 | `split_groups` / `split_groups_mean` | On / Off | Estimates `D` per parameter group (e.g. DiT vs text encoder) by default; `split_groups_mean` shares their harmonic mean |
 | `weight_decay_by_lr` | On | Scales decay by the adaptive step size; reassess `weight_decay` if toggled |
-| `use_bias_correction` | Off | RAdam-style bias correction and auto-warmup; slows `D` growth—turn back off if `D` stalls |
-| `use_speed` / `use_cautious` / `use_orthograd` | Off | Experimental: SPEED directional peak estimator (warns with nonzero decay), sign-aligned masking, and weight-orthogonal projection |
+| `use_bias_correction` | Off | RAdam-style bias correction and auto-warmup; slows `D` growth; turn back off if `D` stalls |
+| `use_speed` / `use_cautious` / `use_orthograd` | Off | Experimental: SPEED directional peak estimator (warns with nonzero decay), sign-aligned masking, and weight-orthogonal projection; enable only to reproduce experiments or specific upstream recipes, and keep off for routine runs |
 
 BF16 stochastic rounding follows the library default without a separate form toggle; `use_grams`, `use_adopt`, `use_focus`, and `beta3` can be supplied via custom `optimizer_args` (`fused_back_pass` is unsupported).
 
@@ -282,7 +282,7 @@ BF16 stochastic rounding follows the library default without a separate form tog
 `AdaFactor` replaces full second-moment matrices with row/column factors and defaults to manual learning rates (`max_grad_norm` is always locked to `0` in favor of internal `clip_threshold`):
 
 - **Manual learning-rate mode** (project default `relative_step=False`, `scale_parameter=False`, `warmup_init=False`): uses the entered `learning_rate` (`2e-5` on Anima, `1e-4` elsewhere) and supports external schedulers and LoRA+ directly.
-- **Relative-step mode**: enabling `relative_step=True` (which auto-enables `scale_parameter`) derives step size from step count and parameter RMS, ignoring entered `learning_rate`, external schedulers, and LoRA+.
+- **Relative-step mode**: enabling `relative_step=True` (which auto-enables `scale_parameter`) derives step size from step count and parameter RMS, ignoring entered `learning_rate`, external schedulers, and LoRA+. `warmup_init` only takes effect in this mode.
 - **`clip_threshold`** (`1.0`) and **`eps`** (`1e-30, 1e-3`): internal RMS clip and stabilizer pair; keep defaults.
 
 <a name="automagic-lr"></a>
@@ -302,7 +302,7 @@ Experimental adaptive optimizers from AI Toolkit ([Automagic3](https://github.co
 | `beta2` | `0.99` | `[0, 1)` | Squared-gradient smoothing (ai-toolkit default `0.999`); values closer to `1` retain history longer and respond more slowly to new gradients. Use `0.99–0.995` around `1000` steps (`0.995` for unaccumulated small batches or diverse datasets), `0.999` for `≥ 2000` steps, and generally `≥ 0.98` |
 | `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | Division floor and weight shrinkage |
 
-**Execution and resume constraints**: external scheduler is locked to `constant`, and trainable parameters stay in FP32 (`full_bf16` is auto-disabled while BF16 mixed-precision compute remains available). `fused=True` requires **1 GPU, gradient accumulation `1`, `max_grad_norm=0`, and `mixed_precision` set to `bf16` or `no`**. Resuming with optimizer state restores saved adaptive rates and sign history.
+**Execution and resume constraints**: external scheduler is locked to `constant`, and trainable parameters stay in FP32 (`full_bf16` is auto-disabled while BF16 mixed-precision compute remains available). `fused=True` requires **1 GPU, gradient accumulation `1`, `max_grad_norm=0`, and `mixed_precision` set to `bf16` or `no`**. Resuming with optimizer state restores saved adaptive rates and sign history (changes to the LR bounds apply on the next adjustment step).
 
 <a name="emosens-options"></a>
 ### EmoSens v3.9.3 options
@@ -328,9 +328,9 @@ Muon applies Newton-Schulz polynomial orthogonalization to 2D momentum matrices 
 <a name="lora-muon-options"></a>
 ### LoRA-Muon options
 
-Plain Muon updates `lora_down` and `lora_up` independently, making optimization sensitive to uneven factor magnitudes. LoRA-Muon updates each `down/up` pair jointly—preconditioning directions with the opposite factor's Gram inverse square root before orthogonalization. Compare it against `AdamW8bit` or `Muon` when testing faster early feature lock-in or scale-balanced low-rank updates.
+Plain Muon updates `lora_down` and `lora_up` independently, making optimization sensitive to uneven factor magnitudes. LoRA-Muon updates each `down/up` pair jointly, preconditioning directions with the opposite factor's Gram inverse square root before orthogonalization. Compare it against `AdamW8bit` or `Muon` when testing faster early feature capture or scale-balanced low-rank updates.
 
-**Tuning signals**: start Anima at `0.02` and Krea 2 at `0.1` (note that a populated `unet_lr` overrides `learning_rate` on the backbone). Rapid pose lock-in, oversaturated color blocks, or sharp loss jumps within the first few hundred steps indicate an excessive rate—step down by `0.5×` increments. Recalibrate LR whenever `network_alpha / network_dim` changes.
+**Tuning signals**: start Anima at `0.02` and Krea 2 at `0.1` (note that a populated `unet_lr` overrides `learning_rate` on the backbone). Rapid pose lock-in, oversaturated color blocks, or sharp loss jumps within the first few hundred steps indicate an excessive rate; step down by `0.5×` increments. Recalibrate LR whenever `network_alpha / network_dim` changes.
 
 | Parameter | Default | Accepted range | Role and recommendation |
 | --- | ---: | --- | --- |
@@ -354,11 +354,11 @@ LoRA-RITE removes factor-scale distortion and preconditions low-rank updates so 
 <a name="soap-options"></a>
 ### SOAP options
 
-SOAP periodically updates a gradient-covariance eigenbasis and runs Adam updates in that rotated space (building preconditioner state on step 1 and updating weights from step 2). Start at `2e-5` on Anima and `1e-4` on other model types—avoid the library's `3e-3` full-model default.
+SOAP periodically updates a gradient-covariance eigenbasis and runs Adam updates in that rotated space (building preconditioner state on step 1 and updating weights from step 2). Start at `2e-5` on Anima and `1e-4` on other model types; avoid the library's `3e-3` full-model default.
 
 | Parameter | Default | Role and memory/compute tradeoff |
 | --- | --- | --- |
-| `max_precondition_dim` | `256` | Largest tensor axis included in matrix preconditioning (overrides library `10000`); longer axes fall back to elementwise scaling. In FP32, a 512-dim axis costs ~2 MiB and 1024-dim costs ~8 MiB per pair |
+| `max_precondition_dim` | `256` | Largest tensor axis included in matrix preconditioning (overrides library `10000`); longer axes fall back to elementwise scaling. In FP32, a 512-dim axis costs ~2 MiB and 1024-dim costs ~8 MiB per pair; raising it substantially increases VRAM usage and eigendecomposition cost |
 | `precondition_frequency` | `10` | Optimizer steps between eigenbasis updates; higher values save compute, lower values adapt faster |
 | `shampoo_beta` | Blank (uses 2nd beta) | Preconditioner EMA factor; default `betas=(0.95, 0.95)` |
 | `normalize_gradient` / `correct_bias` / `precondition_1d` | Off / On / Off | RMS-normalizes updates, corrects zero-init bias, or preconditions 1D tensors (`train_norm`) within `max_precondition_dim` |
@@ -401,9 +401,9 @@ Both upstream packages default to `0.01`, so this trainer explicitly writes `0` 
 
 Defaults, auto-value rules, and argument contracts live in `backend/training/fields/optimizer_metadata.py`, `backend/training/config/optimizer_contracts.py`, `backend/training/fields/field_registry.py`, and `backend/training/fields/krea2_fields.py`; `LoRA-Muon` provenance is documented in `vendor/lora_muon/SOURCE.md`. Upstream references:
 
-- [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [sd-scripts Anima training docs](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
-- [pytorch-optimizer](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8) · [bitsandbytes optimizers](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29) · [Transformers schedulers](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
-- [CAME paper](https://arxiv.org/abs/2307.02047) & [repo](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610) · [Lion paper](https://arxiv.org/abs/2302.06675) & [repo](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
-- [Prodigy paper](https://arxiv.org/abs/2306.06101) · [Schedule-Free paper](https://arxiv.org/abs/2405.15682) & [repo](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
-- [Adan paper](https://arxiv.org/abs/2208.06677) · [ADOPT paper](https://arxiv.org/abs/2411.02853) · [MARS paper](https://arxiv.org/abs/2411.10438) · [LoRA+ paper](https://arxiv.org/abs/2402.12354)
-- [LoRA-RITE paper](https://arxiv.org/abs/2410.20625) & [repo](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc) · [LoRA-Muon paper](https://arxiv.org/abs/2606.12921)
+- [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md); [sd-scripts Anima training docs](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
+- [pytorch-optimizer](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8); [bitsandbytes optimizers](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29); [Transformers schedulers](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
+- [CAME paper](https://arxiv.org/abs/2307.02047) & [repo](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610); [Lion paper](https://arxiv.org/abs/2302.06675) & [repo](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
+- [Prodigy paper](https://arxiv.org/abs/2306.06101); [Schedule-Free paper](https://arxiv.org/abs/2405.15682) & [repo](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
+- [Adan paper](https://arxiv.org/abs/2208.06677); [ADOPT paper](https://arxiv.org/abs/2411.02853); [MARS paper](https://arxiv.org/abs/2411.10438); [LoRA+ paper](https://arxiv.org/abs/2402.12354)
+- [LoRA-RITE paper](https://arxiv.org/abs/2410.20625) & [repo](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc); [LoRA-Muon paper](https://arxiv.org/abs/2606.12921)

@@ -65,7 +65,7 @@ window.environmentComponentsRenderMixin = {
     if (status) {
       const env = status.env || {};
       const backendText = this._envBackendLabel(status, env) || `CUDA ${env.cuda || '—'}`;
-      body += this._renderDetailGroup(T('envLabel'), this.esc(`Python ${env.python || '—'} · PyTorch ${env.torch || '—'} · ${backendText}`));
+      body += this._renderDetailGroup(T('envLabel'), this.esc(`Python ${env.python || '—'}, PyTorch ${env.torch || '—'}, ${backendText}`));
       if (backendUnsupported && status.version) body += this._renderDetailGroup(T('verLabel'), this.esc(status.version));
       if (backendUnsupported || !status.can_install) {
         const reasonText = status.reason === 'rocm_unsupported'
@@ -286,7 +286,7 @@ window.environmentComponentsRenderMixin = {
     }
     const flaVer = status?.versions?.['flash-linear-attention'] || '0.5.2';
     const convVer = status?.versions?.['causal-conv1d'] || '1.7.0';
-    const versionText = `FLA ${flaVer} · Conv1D ${convVer}`;
+    const versionText = `FLA ${flaVer}, Conv1D ${convVer}`;
     const head = this._renderRowHead('mossAccel', open, {
       name: T('mossAccelTitle'), desc: T('mossAccelDesc'), action,
       version: status?.installed && !backendUnsupported ? `<span class="env-row-version">${this.esc(versionText)}</span>` : '',
@@ -306,7 +306,7 @@ window.environmentComponentsRenderMixin = {
       if (env.python) envParts.push(`Python ${env.python}`);
       if (torchVer) envParts.push(`PyTorch ${torchVer}`);
       if (backendText) envParts.push(backendText);
-      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(' · ')));
+      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(', ')));
     }
     body += `<div class="env-msg env-msg-info">${this.esc(T('mossAccelInfo'))}</div>`;
     if (error) body += this._renderErrorBar(T, error, 'mossAccelInstallLog');
@@ -380,7 +380,7 @@ window.environmentComponentsRenderMixin = {
       if (trEnv.python) envParts.push(`Python ${trEnv.python}`);
       if (trEnv.torch) envParts.push(`PyTorch ${trEnv.torch}`);
       if (trBackend) envParts.push(trBackend);
-      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(' · ')));
+      if (envParts.length) body += this._renderDetailGroup(T('envLabel'), this.esc(envParts.join(', ')));
 
       if (tr.installed) {
         body += this._renderDetailGroup(T('verLabel'), `<span class="env-env-item">${this.esc(tr.package || 'triton')} <em>v${this.esc(tr.version || '?')}</em></span>`);

@@ -114,7 +114,7 @@ window.monitorHistoryMixin = {
   deleteHistoryRun(runDir) {
     if (!runDir || this.historyDeleting) return;
     const record = this.historyItems.find(item => item.run_dir === runDir);
-    const identity = record ? [record.name, record.time].filter(Boolean).join(' · ') : runDir;
+    const identity = record ? [record.name, record.time].filter(Boolean).join(' ') : runDir;
     this.openConfirm({
       title: this.t('monitor.confirmDeleteRunTitle'), context: identity,
       message: this.t('monitor.confirmDeleteRun'), tone: 'danger',

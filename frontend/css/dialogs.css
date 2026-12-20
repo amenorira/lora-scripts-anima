@@ -917,7 +917,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .timestep-inspect-value.is-visible {
   visibility: visible; opacity: 1;
 }
-.timestep-inspect-value small { color: var(--text-tertiary); }
 
 .timestep-chart-yaxis { padding-top: 54px; }
 

@@ -137,7 +137,7 @@ window.regularizationMixin = {
       destroy() { observer?.disconnect(); },
     };
   },
-  regRunSelectConfig() { return { options: this.regRuns.map(run => ({v: run.run_key, l: run.run_key + ' · ' + run.completed + '/' + run.total})) }; },
+  regRunSelectConfig() { return { options: this.regRuns.map(run => ({v: run.run_key, l: run.run_key + ' (' + run.completed + '/' + run.total + ')'})) }; },
   regFilterSelectConfig() { return { options: ['all','completed','failed','excluded','pending'].map(key => ({v:key,l:this.regT(key)})) }; },
   async regRequest(path, body) {
     const url = '/api/regularization' + path;

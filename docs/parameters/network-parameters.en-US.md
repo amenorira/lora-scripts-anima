@@ -59,23 +59,23 @@ Keep the defaults for initial runs (`32 / 32` on Anima, SDXL, and Krea 2; `16 / 
 | --- | --- | --- | --- |
 | `= dim` | `32` | `1.0` | Unscaled baseline suited to most initial runs |
 | `½ dim` | `16` | `0.5` | Gentle first step to soften early updates and smooth convergence |
-| `1` | `1` | `1/32` (`0.03125`) | Strong downscaling used by MOSS-Image defaults and Alpha-1 recipes |
+| `1` | `1` | `1/32` (`0.03125`) | Strong downscaling used by MOSS-Image defaults and Alpha-1 recipes, or paired with a higher learning rate for fine-grained tuning |
 
 Each shortcut writes Alpha once; changing Rank afterward does not update Alpha automatically. Some native modules treat `Alpha = 0` as equal to Rank (scale `1.0`).
 
 <a name="alpha-lr"></a>
 ### Coordinating with learning rate
 
-Adaptive optimizers such as AdamW normalize updates by first and second gradient moments, so effective update speed does not scale linearly with `Alpha / Rank`—do not multiply the learning rate by 32× simply because Alpha changed from `32` to `1`. Keep other settings fixed, compare checkpoints across epochs with matching seeds, and raise the learning rate modestly only if convergence becomes clearly sluggish, or lower it if early checkpoints blow out colors or lock poses.
+Adaptive optimizers such as AdamW normalize updates by first and second gradient moments, so effective update speed does not scale linearly with `Alpha / Rank`; do not multiply the learning rate by 32× simply because Alpha changed from `32` to `1`. Keep other settings fixed, compare checkpoints across epochs with matching seeds, and raise the learning rate modestly only if convergence becomes clearly sluggish, or lower it if early checkpoints blow out colors or lock poses.
 
 <a name="rslora"></a>
 ### rsLoRA (rank-stabilized scaling)
 
-Enabling `rs_lora` replaces the denominator `Rank` with `√Rank` (`ΔW = (Alpha / √Rank) × B × A`) so update strength does not decay at high ranks.
+In LyCORIS (`lycoris.kohya`, supporting LoCon / LoHa / LoKr), enabling `rs_lora` replaces the denominator `Rank` with `√Rank` (`ΔW = (Alpha / √Rank) × B × A`) so update strength does not decay at high ranks.
 
 Toggling `rs_lora` shifts effective scaling sharply: at Rank `32`, leaving `Alpha = 32` jumps the multiplier from `1.0` to **`√32 ≈ 5.66`**, and `Alpha = 1` jumps from `0.03125` to **`≈ 0.177`**. Always lower Alpha (for example to `1` or `4–8`) or reduce the learning rate when turning `rs_lora` on to avoid early gradient blowups or rapid overfitting. Inspect LoHa and LoKr scales in the [structure preview](matrix-preview.en-US.md), and see [Full matrices and both-factor decomposition](#full-matrix) for full-factor LoKr rules.
 
-References: [Kohya parameter guide](https://github.com/bmaltais/kohya_ss/wiki/LoRA-training-parameters#network-alpha) · [LoRA §4.1](https://arxiv.org/html/2106.09685v2#S4.SS1) · [rsLoRA](https://arxiv.org/html/2312.03732v1)
+References: [Kohya parameter guide](https://github.com/bmaltais/kohya_ss/wiki/LoRA-training-parameters#network-alpha); [LoRA §4.1](https://arxiv.org/html/2106.09685v2#S4.SS1); [rsLoRA](https://arxiv.org/html/2312.03732v1)
 
 <a name="lokr-factor"></a>
 ## LoKr factor
@@ -94,7 +94,7 @@ Here, raising `lokr_factor` from `4` to `8` cuts parameter count fourfold. Becau
 <a name="full-matrix"></a>
 ## Full matrices and both-factor decomposition
 
-LyCORIS LoKr defaults to `full_matrix=false` and `decompose_both=false`. Turning `full_matrix` on stores both `W1` and `W2` directly as dense matrices and ignores `decompose_both`. Even with `full_matrix` off, any factor whose `Rank ≥ max(dim1, dim2) / 2` (shown as the **W2 full-storage threshold** in the structure preview) automatically switches to direct matrix storage.
+LyCORIS LoKr defaults to `full_matrix=false` and `decompose_both=false`. Turning `full_matrix` on stores both `W1` and `W2` directly as dense matrices and ignores `decompose_both`. Even with `full_matrix` off, any factor (shape `dim1×dim2`) whose `Rank ≥ max(dim1, dim2) / 2` (shown as the **W2 full-storage threshold** in the structure preview) automatically switches to direct matrix storage.
 
 | Setting combination | `W1` storage | `W2` storage |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ Use [Matrix structure and file size](matrix-preview.en-US.md) to inspect **Layer
 <a name="unbalanced"></a>
 ## Unbalanced factorization
 
-`unbalanced_factorization` defaults to off. Enabling it swaps how the split output dimensions are assigned between `W1` and `W2`, changing both factor aspect ratios. Adjust it only when testing specific compression ratios or matrix shapes, and verify both parameter count and scale in the [structure preview](matrix-preview.en-US.md).
+`unbalanced_factorization` defaults to off. Enabling it swaps how the split output dimensions are assigned between `W1` and `W2`, changing both factor aspect ratios. For example, on a `2048×512` Linear layer with `lokr_factor=-1` in full-matrix mode, off splits as `W1=32×16`, `W2=64×32` (`2,560` params), while on yields `W1=64×16`, `W2=32×32` (`2,048` params). Adjust it only when testing specific compression ratios or matrix shapes, and verify actual parameter count and scale in the [structure preview](matrix-preview.en-US.md).
 
 <a name="dora-bypass"></a>
 ## DoRA (weight decomposition) and bypass mode
@@ -124,7 +124,7 @@ Use [Matrix structure and file size](matrix-preview.en-US.md) to inspect **Layer
 LyCORIS exposes `dora_wd` (DoRA weight decomposition) and `bypass_mode` (bypass forward pass) to control how adapter updates are applied:
 
 - **DoRA (`dora_wd`)**: Decomposes updated weights into direction and a trainable per-output-channel magnitude (norm) by reconstructing `W + ΔW` before normalizing direction. Enabling DoRA requires **`bypass_mode` off**, and ordinary feature `dropout` is inactive on this weight-reconstruction path.
-- **Bypass mode (`bypass_mode`)**: Computes adapter output on a separate branch `W(x) + ΔW(x)` without merging into base weights—required when quantized base weights cannot be reconstructed directly during forward passes.
+- **Bypass mode (`bypass_mode`)**: Computes adapter output on a separate branch `W(x) + ΔW(x)` without merging into base weights; required when quantized base weights cannot be reconstructed directly during forward passes.
 - **Quantization and algorithm constraints**:
   - **Anima (LyCORIS)**: Linear and Conv LoCon, LoHa, and LoKr all support DoRA when `bypass_mode` is off.
   - **Krea 2 (LyCORIS)**: Enabling `DiT FP8 dynamic quantization` (`fp8_base`) or `ConvRot INT8` (`convrot_int8`) forces `bypass_mode=true`. To use DoRA on Krea 2, turn off both quantizations and `bypass_mode`, and keep ordinary `dropout = 0` on LyCORIS LoCon (positive ordinary dropout enables bypass mode).
@@ -161,7 +161,7 @@ Native LoRA and LyCORIS (LoCon, LoKr, LoHa) share the same target-layer selector
 - **All Linear (264 layers)**: Covers main blocks plus input/output, timestep, and text-fusion projections.
 - **Main Attention (140 layers)**: Targets backbone attention projections only for the smallest adapter footprint.
 - **Main Attention + MLP (224 layers)**: Covers core backbone blocks while omitting peripheral and text-fusion projections.
-- **Custom regex**: One full-match regex per line against original Linear layer names, with **exclusions taking priority over inclusions**. For example, including `blocks\.[0-9]+\.attn\..*` selects main attention, while including `.*` and excluding `txtfusion\..*` drops text fusion. An empty match fails validation before launch.
+- **Custom regex**: One full-match regex (`fullmatch`, no need to write `^` or `$`) per line against original Linear layer names, with **exclusions taking priority over inclusions**. For example, including `blocks\.[0-9]+\.attn\..*` selects main attention, while including `.*` and excluding `txtfusion\..*` drops text fusion. An empty match fails validation before launch.
 
 | Krea 2 network mode | Dropout and LoRA+ support |
 | --- | --- |

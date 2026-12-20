@@ -327,7 +327,7 @@ def _spawn_worker(state: _TaskState, claim_owner: str | None, eff_device: str, w
                 _append_log(state.task_id, str(exc))
                 status, code = "cancelled", "cancelled"
             else:
-                _append_log(state.task_id, f"Error: {exc}")
+                _append_log(state.task_id, f"Error / 错误: {exc}")
                 status, code = "failed", _map_exception(exc)[0]
             with _lock:
                 cur = _tasks.get(state.task_id)
@@ -355,9 +355,13 @@ def start_analyze(
     device: str | None = None,
 ) -> dict[str, Any]:
     resolved = _resolve_existing_model(model_path)
-    method = str(svd_method or "qr").strip()
+    method = (str(svd_method).strip() or "qr") if svd_method is not None else "qr"
     if method not in SVD_METHODS:
-        raise LoraResizeError("loraResizeInvalidParams", f"Unknown svd_method: {method}")
+        valid_methods = ", ".join(sorted(SVD_METHODS))
+        raise LoraResizeError(
+            "loraResizeInvalidParams",
+            f"Invalid svd_method: {method}. Valid values: {valid_methods} / svd_method 无效：{method}，可选值：{valid_methods}",
+        )
     eff_niter = DEFAULT_SVD_LOWRANK_NITER if svd_lowrank_niter is None else int(svd_lowrank_niter)
     if eff_niter < 0 or eff_niter > MAX_SVD_LOWRANK_NITER:
         raise LoraResizeError("loraResizeInvalidParams", f"svd_lowrank_niter must be in [0, {MAX_SVD_LOWRANK_NITER}]")
@@ -377,7 +381,7 @@ def start_analyze(
     tid = state.task_id
 
     def _work() -> None:
-        _append_log(tid, f"Analyzing SVD spectrum ({method}, device={eff_device})...")
+        _append_log(tid, f"Analyzing SVD spectrum ({method}, device={eff_device}) / 正在分析 SVD 谱（{method}，device={eff_device}）")
         payload = analyze_lora_spectrum(
             resolved,
             svd_method=method,
@@ -390,7 +394,7 @@ def start_analyze(
             if state.cancel_event.is_set():
                 raise ResizeCancelledError("Analysis cancelled / 分析已取消")
             _store_analysis(cache_key, payload)
-            _append_log(tid, f"SVD analysis complete: {payload['total_layers']} layers in {payload['elapsed_sec']:.2f}s")
+            _append_log(tid, f"SVD analysis complete: {payload['total_layers']} layers in {payload['elapsed_sec']:.2f}s / SVD 分析完成：{payload['total_layers']} 层，耗时 {payload['elapsed_sec']:.2f}s")
             cur = _tasks.get(tid)
             if cur is not None:
                 cur.status, cur.analysis_id, cur.updated_at = "done", payload["analysis_id"], time.time()
@@ -468,13 +472,23 @@ def start_execute(
     conv_rank_int = int(new_conv_rank) if new_conv_rank is not None else None
     niter_int = int(svd_lowrank_niter) if svd_lowrank_niter is not None else None
     norm_precision = (str(save_precision).strip() or None) if save_precision is not None else None
-    method = str(svd_method or "qr").strip()
+    method = (str(svd_method).strip() or "qr") if svd_method is not None else "qr"
     try:
         validate_ranks(rank_int, conv_rank_int)
     except ValueError as exc:
         raise LoraResizeError("loraResizeInvalidParams", f"rank must be in [1, {MAX_RANK}]") from exc
-    if norm_precision not in SAVE_PRECISIONS or method not in SVD_METHODS:
-        raise LoraResizeError("loraResizeInvalidParams", "Invalid save_precision or svd_method")
+    if norm_precision not in SAVE_PRECISIONS:
+        valid_precisions = ", ".join(sorted(p for p in SAVE_PRECISIONS if p is not None))
+        raise LoraResizeError(
+            "loraResizeInvalidParams",
+            f"Invalid save_precision: {norm_precision}. Valid values: {valid_precisions} (or omit) / save_precision 无效：{norm_precision}，可选值：{valid_precisions}（或留空）",
+        )
+    if method not in SVD_METHODS:
+        valid_methods = ", ".join(sorted(SVD_METHODS))
+        raise LoraResizeError(
+            "loraResizeInvalidParams",
+            f"Invalid svd_method: {method}. Valid values: {valid_methods} / svd_method 无效：{method}，可选值：{valid_methods}",
+        )
     if niter_int is not None and not (0 <= niter_int <= MAX_SVD_LOWRANK_NITER):
         raise LoraResizeError("loraResizeInvalidParams", f"svd_lowrank_niter must be in [0, {MAX_SVD_LOWRANK_NITER}]")
 

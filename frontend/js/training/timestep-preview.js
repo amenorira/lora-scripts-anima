@@ -403,7 +403,7 @@ window.trainingTimestepPreview = {
       <div class="timestep-inspect-bar">
         ${inspectTitle}
         <span class="timestep-inspect-value" data-chart-readout aria-live="polite">
-          <b class="ts-hover-t" data-chart-value></b><small>·</small><span class="ts-hover-density" data-chart-value></span>
+          <b class="ts-hover-t" data-chart-value></b><span class="ts-hover-density" data-chart-value></span>
         </span>
       </div>
       <div class="timestep-chart-yaxis">

@@ -251,7 +251,7 @@
                 <div class="lrz-toolbar-actions">
                   <span class="lrz-toolbar-status" x-show="loraResizeRunning" x-text="loraResizePhaseLabel() + ' ' + Math.round(loraResizeProgress) + '%'"></span>
                   <span class="lrz-toolbar-status is-done" x-show="!loraResizeRunning && loraResizeTask?.task_type === 'execute' && loraResizeTask?.status === 'done' && loraResizeTask?.result"
-                        x-text="loraResizeT('status_done') + ' · ' + formatBytes(loraResizeTask?.result?.output_size_bytes)"></span>
+                        x-text="loraResizeT('status_done') + ' (' + formatBytes(loraResizeTask?.result?.output_size_bytes) + ')'"></span>
                   <button type="button" class="btn btn-start btn-sm" x-show="!loraResizeRunning"
                           :disabled="loraResizeBusy || !loraResizeSettings.model || loraResizeIsSameAsSource() || loraResizeInspect?.total_layers === 0"
                           :title="loraResizeIsSameAsSource() ? loraResizeT('overwriteSourceBlocked') : ''"

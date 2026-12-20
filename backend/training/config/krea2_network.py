@@ -36,7 +36,7 @@ KREA2_NETWORK_FIELDS = [
            hint_key="field.krea_enable_loraplusHint"),
     _field("loraplus_lr_ratio", "number", 2.0, min=0.01, step=0.1,
            show_if_any=[[*conditions, {"key": "enable_loraplus", "eq": True}] for conditions in _LORA_PLUS],
-           layout_parent="enable_loraplus", hint_key="field.loraplus_lr_ratioHint_standard_lora"),
+           layout_parent="enable_loraplus", hint_key="field.krea_loraplus_lr_ratioHint"),
     _field("lycoris_algo", "select", "lokr", show_if=_LYCORIS,
            options=[{"v": v, "l": label, "dk": f"opt.lycoris_algo_{v}"}
                     for v, label in (("lokr", "LoKr"), ("loha", "LoHa"))]

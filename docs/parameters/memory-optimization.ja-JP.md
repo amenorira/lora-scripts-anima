@@ -8,20 +8,20 @@
 
 | GPU の VRAM 容量 | Anima（約 2B〜2.9B） | MOSS-Image / Krea 2（大型 DiT） | トレードオフの要点 |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16`・`DiT のブロックスワップ数 = 0` のまま、空き VRAM に応じて[勾配チェックポイントを省く末尾ブロック数](#anima-partial-checkpointing)（`14–28`）を増やす | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）+ `torch.compile` を有効化。24 GB の GPU で **MOSS-Image** を学習する場合は、末尾 `7–14` ブロックの勾配チェックポイントを省略できます。 | 余剰 VRAM を活かしてステップ速度を **15%〜45%** 短縮 |
-| **10–12 GB** | `bf16` + 勾配チェックポイント全有効でそのまま動作（1024px でピーク約 **`6.7 GB`**） | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）+ `compile` を有効化（MOSS 1024px の学習中ピーク約 **`9.1–10.0 GB`**）。MOSS 初回のテキストキャッシュ作成時は、テキストエンコーダの `ConvRot INT8` または[テキストエンコーダのブロックスワップ数](#moss-text-encoder-swap) `28–32` を設定 | 起動時のキャッシュ作成ピークを抑えつつ高速に学習 |
-| **6–8 GB** | 1024px で逼迫する場合は [DiT のブロックスワップ](#block-swap)（`8–16`）+ `H2D-only` を追加 | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）に加え、**MOSS-Image** は [DiT のブロックスワップ数](#block-swap)を `20–36`（`36` ブロック時で学習中実測 `5.2 GB`）、**Krea 2** は `16–26`（上限 `26`、**Turbo DiT** プレビュー高速化をオフ）に設定。いずれも勾配チェックポイント有効時に `H2D-only` + ピン留めメモリを併用可（**16–32 GB+** のシステム RAM を推奨） | PCIe 転送時間とシステム RAM を引き換えに 6–8 GB 環境で動作させる |
+| **16〜24 GB+** | `bf16`・`DiT のブロックスワップ数 = 0` のまま、空き VRAM に応じて[勾配チェックポイントを省く末尾ブロック数](#anima-partial-checkpointing)（`14〜28`）を増やす | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）+ `torch.compile` を有効化。24 GB の GPU で **MOSS-Image** を学習する場合は、末尾 `7〜14` ブロックの勾配チェックポイントを省略できます。 | Anima で `14〜28` ブロック省略すると 1 ステップの時間が約 **14%〜29%**（RTX 4090）または **14%〜38%**（PRO 6000）短縮。MOSS は ConvRot INT8 + compile で `bf16` 比約 **35%〜47%** 短縮（24 GB でさらに `7〜14` ブロック省略すると追加で **2%〜6%** 短縮） |
+| **10〜12 GB** | `bf16` + 勾配チェックポイント全有効でそのまま動作（1024px でピーク約 **`6.7 GB`**） | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）+ `compile` を有効化（MOSS 1024px の学習中ピーク約 **`9.1〜10.0 GB`**）。MOSS 初回のテキストキャッシュ作成時は、テキストエンコーダの `ConvRot INT8` または[テキストエンコーダのブロックスワップ数](#moss-text-encoder-swap) `28〜32`（UI 上限 `32`）を設定 | 起動時のキャッシュ作成ピークを抑えつつ高速に学習 |
+| **6〜8 GB** | 1024px で逼迫する場合は [DiT のブロックスワップ](#block-swap)（`8〜16`）+ `H2D-only` を追加 | **ConvRot INT8**（または Krea 2 の **DiT の FP8 動的量子化**）に加え、**MOSS-Image** は [DiT のブロックスワップ数](#block-swap)を `20〜36`（`36` ブロック時で学習中実測 `5.2 GB`）、**Krea 2** は `16〜26`（上限 `26`、**Turbo DiT** プレビュー高速化をオフ）に設定。いずれも勾配チェックポイント有効時に `H2D-only` + ピン留めメモリを併用可（**16〜32 GB+** のシステム RAM を推奨） | PCIe 転送時間とシステム RAM を引き換えに 6〜8 GB 環境で動作させる |
 
 <a name="block-swap"></a>
 ## DiT のブロックスワップと排他制約
 
-**DiT のブロックスワップ数**（`blocks_to_swap`）は、指定した個数の DiT Transformer ブロックをシステムメモリ（CPU RAM）に置き、順伝播・逆伝播で順番が回ってきたブロックだけを GPU VRAM へ転送します。数値精度は変わりませんが、システム RAM 使用量（**16–32 GB+** 推奨）とステップごとの PCIe 転送待ち時間が増えます。
+**DiT のブロックスワップ数**（`blocks_to_swap`）は、指定した個数の DiT Transformer ブロックをシステムメモリ（CPU RAM）に置き、順伝播・逆伝播で順番が回ってきたブロックだけを GPU VRAM へ転送します。数値精度は変わりませんが、システム RAM 使用量（**16〜32 GB+** 推奨）とステップごとの PCIe 転送待ち時間が増えます。
 
 - **モデル種別ごとのスワップ上限**：
   - **Anima**：最大 `総ブロック数 - 2`（28 ブロックの Anima-Preview は **`26`**、40 ブロックの Anima-2.9B は **`38`** まで）。
-  - **Krea 2**：最大 **`26`** ブロック。スワップ数が `0` より大きく勾配チェックポイントが有効な場合は、`H2D-only` とピン留めメモリを有効にできます。ブロックスワップ使用時は **Turbo DiT** プレビュー高速化をオフにしてください。
+  - **Krea 2**：最大 **`26`** ブロック（UI 上限 `26`）。スワップ数が `0` より大きく勾配チェックポイントが有効な場合は、`H2D-only` とピン留めメモリを有効にできます。ブロックスワップ使用時は **Turbo DiT** プレビュー高速化をオフにしてください。
   - **MOSS-Image**：最大 **`40`** ブロック。実測の VRAM・CPU RAM 使用量は下の [MOSS-Image DiT のブロックスワップ数](#moss-block-swap)を参照してください。
-- **H2D-only とピン留めメモリ**：`H2D-only` を有効にすると、逆伝播が終わったブロックを CPU へ書き戻さず（D2H 省略）GPU 側でそのまま解放します。ピン留めメモリ（Pinned Memory）と組み合わせることで、PCIe 帯域が狭い環境でもスワップ時間を約 2 割短縮できます。
+- **H2D-only とピン留めメモリ**：`H2D-only` を有効にすると、逆伝播が終わったブロックを CPU へ書き戻さず（D2H 省略）GPU 側でそのまま解放します。ピン留めメモリ（Pinned Memory）と組み合わせることで、PCIe 帯域が狭い環境でも 1 ステップあたりの時間を約 2 割短縮できます。
 - **他の項目との排他制約**：
   - **勾配チェックポイントの CPU オフロード / Unsloth 非同期活性値オフロード**とは併用できません。
   - **`H2D-only`** と**勾配チェックポイントを省く末尾ブロック数**を同時に使う場合、スワップ数と省略数の少なくとも一方を `block_swap_ring_size`（既定 `2`）以下にする必要があります。多めのブロックをスワップする際は、末尾ブロックのチェックポイント省略数を `0` に保ってください。
@@ -33,10 +33,10 @@
 **VRAM 使用量を制限**（`vram_limit_fraction`）は、学習プロセスが使用できる VRAM の上限を総容量に対する割合で設定します（SDXL、Anima、MOSS-Image に対応、空欄で無制限）。複数解像度のバケットや長さが異なるキャプションを使う学習で、勾配チェックポイントを無効化したり `gradient_checkpointing_skip_blocks` を増やしたりすると、より大きな入力が来るたびに新しいメモリが確保され、小さい旧キャッシュブロックは再利用されず残ります。Windows では専用 VRAM を超えた分が共有 GPU メモリへ回り、エラーにはならないものの学習速度が大きく低下します。上限を設定すると、上限に達する前に PyTorch が空きキャッシュを解放し、共有メモリの使用を防ぎます。
 
 - **よく使う設定値**：学習中にタスクマネージャーの共有 GPU メモリが増えてステップが遅くなる場合は、まず **`0.95`** を試し、画面出力や他のアプリと併用する GPU では **`0.9`** を指定してください。ローカル LLM やタガーなどを並行して動かす場合は、Windows と Linux を問わず `0.7`〜`0.85` などを指定して空き VRAM を確保できます。
-- **勾配チェックポイントとの併用**：全ブロックで勾配チェックポイントを有効にし、`gradient_checkpointing_skip_blocks = 0` にしている場合は活性値キャッシュが小さいため、通常は空欄のままで問題ありません。これまで共有 GPU メモリを避けるために `gradient_checkpointing_skip_blocks` を下げたり勾配チェックポイントを有効にしたりしていた場合も、上限設定で空きキャッシュを抑えることで省略ブロック数を増やせるほか、VRAM に余裕があれば勾配チェックポイントを無効化して学習を高速化できる場合があります。
+- **勾配チェックポイントとの併用**：全ブロックで勾配チェックポイントを有効にし、`gradient_checkpointing_skip_blocks = 0` にしている場合は活性値キャッシュが小さいため、通常は空欄のままで問題ありません。これまで共有 GPU メモリを避けるために `gradient_checkpointing_skip_blocks` を下げたり勾配チェックポイントを有効にしたりしていた場合も、上限設定で空きキャッシュを抑えることで省略ブロック数を増やせ、VRAM に余裕があれば勾配チェックポイントを無効化して高速化できます。
 - **適用範囲と上限超過時の動作**：今回の学習で選択した GPU にのみ適用され、ドライバや GPU 実行環境自体が使う少量の VRAM は含まれません。設定しても学習中に VRAM が不足する場合は、そのまま OOM（`CUDA out of memory` 等）で学習を停止します。
 
-出典：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
+出典：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md)・[PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
 
 <a name="anima"></a>
 ## Anima
@@ -118,12 +118,12 @@ VRAM に余裕があり多数のブロックスワップを行わない場合、
 | 従来方式 | — | `≈ 11.7` |
 | `H2D-only` + ピン留めメモリ | `≈ 7 GB` | `≈ 9.4` |
 
-出典：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md) · [`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
+出典：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md)・[`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
 
 <a name="moss-text-encoder-swap"></a>
 ### テキストエンコーダのブロックスワップ数
 
-MOSS-Image の学習開始時にデータセットのテキストキャッシュを作成する際、テキストエンコーダのスワップが `0` だと Qwen テキストエンコーダ全体が VRAM に載り、`nvidia-smi` ピーク（CUDA コンテキスト込み）は `bf16` で **`15.5 GB`**、`ConvRot INT8` で **`8.3 GB`** に達します。8–12 GB クラスの GPU では、DiT の学習自体は収まる設定でもこの初回キャッシュ作成で VRAM 不足になることがあります。
+MOSS-Image の学習開始時にデータセットのテキストキャッシュを作成する際、テキストエンコーダのスワップが `0` だと Qwen テキストエンコーダ全体が VRAM に載り、`nvidia-smi` ピーク（CUDA コンテキスト込み）は `bf16` で **`15.5 GB`**、`ConvRot INT8` で **`8.3 GB`** に達します。8〜12 GB クラスの GPU では、DiT の学習自体は収まる設定でもこの初回キャッシュ作成で VRAM 不足になることがあります。
 
 **テキストエンコーダのブロックスワップ数**を増やすと、初回のテキストキャッシュ作成中だけ Qwen の各層を順番に転送して処理し、キャッシュ書き出し完了後は DiT 学習が始まる前にアンロードされます（スワップありの行は約 2000 token の説明文 1 件に対する PyTorch の GPU テンソル割り当てピーク）：
 
@@ -135,4 +135,4 @@ MOSS-Image の学習開始時にデータセットのテキストキャッシュ
 | `bf16` | `32` | PyTorch GPU 割り当てピーク | `3.5 GB` |
 | `ConvRot INT8` | `32` | PyTorch GPU 割り当てピーク | `2.2 GB` |
 
-層転送のオーバーヘッドが発生するのは初回キャッシュ作成時のみです（RTX PRO 6000・PCIe 5.0・`bf16` で、`0` 層の `0.1–0.3 秒/件` に対し `28` 層で `≈ 0.7 秒/件`）。一度ディスクへキャッシュされた後の学習ステップ速度には影響しません。出典：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md)
+層転送のオーバーヘッドが発生するのは初回キャッシュ作成時のみです（RTX PRO 6000・PCIe 5.0・`bf16` で、`0` 層の `0.1〜0.3 秒/件` に対し `28` 層で `≈ 0.7 秒/件`）。一度ディスクへキャッシュされた後の学習ステップ速度には影響しません。出典：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md)

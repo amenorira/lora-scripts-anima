@@ -4,7 +4,7 @@
 
 _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワークベンチ_
 
-**Windows / Linux** · **NVIDIA CUDA & AMD ROCm** · **日本語 / 中文 / English**
+**Windows / Linux** | **NVIDIA CUDA & AMD ROCm** | **日本語 / 中文 / English**
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub スター数" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
@@ -12,16 +12,16 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 </p>
 
 <p>
-  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README.md">中文</a> ·
+  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README.md">中文</a> |
   <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README-en.md">English</a>
 </p>
 
 <p>
-  <a href="#クイックスタート">クイックスタート</a> ·
-  <a href="#対応モデルと目安-vram">対応モデル</a> ·
-  <a href="#主な機能と画面ツアー">主な機能</a> ·
-  <a href="#pre-training-previews">学習前プレビュー</a> ·
-  <a href="#学習パラメータガイド">ガイド</a> ·
+  <a href="#クイックスタート">クイックスタート</a> |
+  <a href="#対応モデルと目安-vram">対応モデル</a> |
+  <a href="#主な機能と画面ツアー">主な機能</a> |
+  <a href="#pre-training-previews">学習前プレビュー</a> |
+  <a href="#学習パラメータガイド">ガイド</a> |
   <a href="#起動引数とディレクトリ構成">起動引数</a>
 </p>
 
@@ -44,9 +44,9 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 | OS | 入手方法 | 起動コマンド |
 |----|----------|--------------|
 | Windows（初心者向け） | GitHub で **Code → Download ZIP** を選び、すべて展開 | `start.bat` をダブルクリック（またはターミナルで `.\start.bat`） |
-| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows：`.\start.bat` · Linux：`bash start.sh` |
+| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows：`.\start.bat`<br>Linux：`bash start.sh` |
 
-初回起動時は検出された GPU 環境と導入パッケージ一覧を表示し、確認後に仮想環境 `venv` の作成と依存パッケージの導入を行います（`--quiet` / `-q` を付けると確認なしで自動実行します）。ターミナルに `READY` と表示されたら、ブラウザで **[http://127.0.0.1:12333](http://127.0.0.1:12333)** を開いてください（ポート 12333 が使用中の場合は `30000〜30020` の空きポートへ自動変更し、URL をターミナルに表示します）。
+初回起動時は検出された GPU 環境と導入パッケージ一覧を表示し、確認後に仮想環境 `venv` の作成と依存パッケージの導入を行います（`--quiet` / `-q` を付けると確認なしで自動実行します）。ターミナルに `READY / 服务已就绪` と表示されたら、ブラウザで **[http://127.0.0.1:12333](http://127.0.0.1:12333)** を開いてください（ポート 12333 が使用中の場合は `30000〜30020` の空きポートへ自動変更し、URL をターミナルに表示します）。
 
 ### 動作環境
 
@@ -59,7 +59,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 <details>
 <summary>ZIP 版の Git 初期化・dev ブランチへの切り替え・venv の再構築</summary>
 
-- **Windows ZIP 版の自動リポジトリ初期化**：フォルダ内に `.git` がない場合、`start.bat` は Git for Windows の導入と `main` ブランチを追跡する更新可能なリポジトリへの初期化を提案します（推奨の選択肢を選んでください）。差分のある古いソースファイルは先に `bootstrap-backups/<日時>.zip` へ退避し、`venv`・`models`・`output`・`config`・`cache`・`logs` などのユーザーデータは保護されます。同期完了後、起動スクリプトが自動的に一度再起動してから `venv` を構築します。同期開始前に失敗した場合は元の ZIP のまま起動を続行し、同期途中の失敗や Python・必須パッケージ導入失敗時は英語・中国語のエラーメッセージを表示して停止します。
+- **Windows ZIP 版の自動リポジトリ初期化**：フォルダ内に `.git` がない場合、`start.bat` は Git for Windows の導入と `main` ブランチを追跡する更新可能なリポジトリへの初期化を提案します（推奨の選択肢を選んでください）。差分のある古いソースファイルは先に `bootstrap-backups/<日時>.zip` へ退避し、`venv`・`models`・`output`・`config`・`cache`・`logs` などのユーザーデータは保護されます。同期完了後、起動スクリプトが自動的に一度再起動してから `venv` を構築します。同期開始前に失敗した場合は警告のみ表示して起動を続行し、同期途中に失敗した場合は起動を停止して再試行用にバックアップ記録を保持します。
 - **`dev` ブランチへの切り替え**：浅いクローンから初めて `dev` へ切り替える際は次のコマンドを実行します。
   ```sh
   git remote set-branches --add origin dev
@@ -67,7 +67,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
   git switch --track origin/dev
   ```
   以降は `git switch main` / `git switch dev` で切り替えられます。完全な履歴は `git fetch --unshallow`、タグは `git fetch --tags` で取得できます。
-- **`venv` の作り直し**：非対応バージョンの Python で作成した `venv` がある場合や、プロジェクトフォルダを別メーカーの GPU 環境（例：NVIDIA → AMD）へコピーしてバックエンドが不一致となった場合は、`venv` フォルダの名前を変更または削除して起動スクリプトを再実行してください（既存環境への混在インストールは行わず案内を表示します）。Krea 2 と `sd-scripts` はメインの `venv` を共有するため（共通依存は [依存パッケージ一覧](requirements.txt)、ベンダー別パッケージは `tools/runtime_profiles.py` で管理）、メイン環境での動作を確認した後は旧版の `venv/cores/musubi` を手動で削除できます。
+- **`venv` の作り直し**：非対応バージョンの Python で作成した `venv` がある場合や、プロジェクトフォルダを別メーカーの GPU 環境（例：NVIDIA → AMD）へコピーしてバックエンドが不一致となった場合は、`venv` フォルダの名前を変更または削除して起動スクリプトを再実行してください（既存環境への混在インストールは行わず、警告を表示して起動を停止します）。Krea 2 と `sd-scripts` はメインの `venv` を共有するため（共通依存は [依存パッケージ一覧](requirements.txt)、ベンダー別パッケージは `tools/runtime_profiles.py` で管理）、メイン環境での動作を確認した後は旧版の `venv/cores/musubi` を手動で削除できます。
 
 </details>
 
@@ -80,7 +80,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 | MOSS-Image | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | — | 約 9〜10 GB（ConvRot INT8、ブロックスワップで約 5.2 GB まで削減可）/ 約 13.5 GB（bf16） |
 | Krea 2 RAW DiT | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | LoRA | LoCon / LoHa / LoKr | スケール付き FP8 / ConvRot INT8・ブロックスワップ対応 |
 
-- **ベースモデルのワンクリック取得**：起動後、サイドバー **環境 → モデル** からコンポーネント単位で配置状況を確認し、Anima・Krea 2・MOSS-Image のメインモデル、VAE、テキストエンコーダ、プレビュー用 LoRA を `models/` へ直接ダウンロードできます。
+- **ベースモデルのワンクリック取得**：起動後、サイドバー **環境 → モデル** からコンポーネント単位で配置状況を確認し、Anima・Krea 2・MOSS-Image のメインモデル、VAE、テキストエンコーダ、プレビュー用 LoRA を `models/` へレジューム対応で直接ダウンロードできます。
 - **MOSS-Image**：Qwen テキストエンコーダを凍結したまま、DiT のテキスト入力射影層とリファイナ層を任意で学習対象に含められます。
 - **Krea 2**：学習開始前に学習フォームから直接、画像潜在変数（latent）と Qwen3-VL テキストエンコーダのキャッシュを生成できます（データセット配下の `.krea2-cache` に保存）。
 - GPU やブロックスワップ別の実測値は [VRAM と速度の実測ガイド](docs/parameters/memory-optimization.ja-JP.md) を参照してください。
@@ -89,9 +89,9 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 ### 1. 学習設定・オプティマイザ・4 種類の事前プレビュー
 
-- **グループ別フォームと設定管理**：ステップ数計算と生成される TOML をリアルタイムに確認しながら編集でき、YAML エクスポートや YAML / 旧フラット TOML のインポート（未対応項目の通知付き）に対応。過去の実行は **学習履歴** から確認できます。
+- **グループ別フォームと設定管理**：ステップ数計算と生成される TOML をリアルタイムに確認しながら編集でき、YAML エクスポートや YAML / 旧フラット TOML のインポート（未対応項目の通知付き）に対応します。過去の実行は **学習履歴** から確認できます。
 - **LyCORIS アダプタ設定**：LoCon / LoHa / LoKr に対応し、カーネルバックエンド（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA、対象モジュール（Attention、MLP、AdaLN など）の絞り込みを設定できます。
-- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP に加え、内蔵の LoRA-RITE、Automagic3 / Automagic4、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` 収録。損失変化に応じて学習率を自動調整し停止目安をログ表示。既定値は SDXL `1.0`、Anima / MOSS-Image `0.1`、`constant` スケジューラ、`max_grad_norm=0`）を搭載。
+- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE に加え、内蔵の Automagic3 / Automagic4、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` 収録。損失変化に応じて学習率を自動調整し停止目安をログ表示。既定値は SDXL `1.0`、Anima / MOSS-Image / Krea 2 `0.1`、`constant` スケジューラ・ウォームアップ `0`、単一 GPU・勾配累積 `1`・fp16 無効が必須、LoRA+・コンポーネント別学習率は非対応）を搭載しています。切り替え時は既定の開始値を自動入力し、制約事項を案内します。
 - **プレビュープロンプト編集**：品質・ポジティブ・ネガティブプロンプトの直接入力に加え、学習データのタグから選択・並べ替えできます。
 
 | プレビューのサンプリングとプロンプト設定 | 学習データのタグからプロンプトを編集 |
@@ -101,10 +101,10 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 <a id="pre-training-previews"></a>
 
 **4 種類の学習前プレビュー**で開始前に設定を確認できます：
-- **バケットとトリミングのプレビュー**：元画像サイズ、バケット割り当て、トリミング範囲、拡大の有無を事前確認。
-- **タイムステップ分布プレビュー**：確率密度、損失の重み、高・中・低ノイズ領域の割合と中央値シフトを確認（詳しくは [タイムステップガイド](docs/parameters/timesteps.ja-JP.md)）。
-- **学習率曲線プレビュー**：ウォームアップ・減衰・リスタート推移や DiT / テキストエンコーダ別の学習率を確認（詳しくは [オプティマイザとスケジューラのガイド](docs/parameters/optimizers.ja-JP.md)）。
-- **行列構造とファイルサイズのプレビュー**：Anima / MOSS-Image / Krea 2 でモジュール別の行列形状、実効 Rank / Alpha、パラメータ数、**推定重みファイルサイズ**を確認（詳しくは [行列構造とファイルサイズのガイド](docs/parameters/matrix-preview.ja-JP.md)）。
+- **バケットとトリミングのプレビュー**：データセット設定の **「トリミングをプレビュー」** から、元画像サイズ、バケット割り当て、トリミング範囲、拡大の有無を事前確認できます。
+- **タイムステップ分布プレビュー**：確率密度、損失の重み、高・中・低ノイズ領域の割合と中央値シフトを確認できます（詳しくは [タイムステップガイド](docs/parameters/timesteps.ja-JP.md)）。
+- **学習率曲線プレビュー**：ウォームアップ・減衰・リスタート推移や DiT / テキストエンコーダ別の学習率を確認できます（詳しくは [オプティマイザとスケジューラのガイド](docs/parameters/optimizers.ja-JP.md)）。
+- **行列構造とファイルサイズのプレビュー**：Anima / MOSS-Image / Krea 2 でモジュール別の行列形状、実効 Rank / Alpha、パラメータ数、**推定重みファイルサイズ**を確認できます（詳しくは [行列構造とファイルサイズのガイド](docs/parameters/matrix-preview.ja-JP.md)）。
 
 | タイムステップ分布プレビュー | 学習率曲線プレビュー |
 | --- | --- |
@@ -115,7 +115,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 ### 2. リアルタイム監視・実行制御・サンプル / データセット診断
 
 - **リソースと損失の監視**：NVIDIA / AMD GPU の使用率・VRAM・温度・消費電力、CPU / RAM 使用率、損失推移の診断、リアルタイムログ、内蔵 TensorBoard を統合しています。
-- **学習中の実行制御**：`sd-scripts`（SDXL / Anima / MOSS-Image）の学習中はいつでも一時停止・再開、重みや学習状態の即時保存、手動プレビュー生成を実行可能。保存済み状態からの再開は全 4 モデルに対応します。
+- **学習中の実行制御**：`sd-scripts`（SDXL / Anima / MOSS-Image）の学習中はいつでも一時停止・再開、重みや学習状態の即時保存、手動プレビュー生成を実行できます。保存済み状態からの再開は全 4 モデルに対応します。
 - **サンプル比較とデータセット診断**：段階ごとのサンプルを固定して並べ比べられるほか、`sd-scripts` のサンプル別損失ログに基づき同じノイズ区間での**残差**とエポックごとの傾きから学習しにくい画像やタグ・トリミング不備を特定し、タグ編集へ直接移動できます。
 
 | 学習サンプル一覧と生成情報 | 学習段階ごとのサンプル比較 |
@@ -134,9 +134,9 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 ### 4. 実行環境・Attention 高速化・デスクトップ体験（サイドバー「環境」）
 
-- **実行環境とモデル**：Python / PyTorch / GPU バックエンド（CUDA / ROCm）や `sd-scripts`、`LyCORIS`、`musubi-tuner` の準備状態を確認し、ベースモデルやオフライン辞書を直接取得できます。
+- **実行環境とモデル**：Python / PyTorch / GPU バックエンド（CUDA / ROCm）や `sd-scripts`、`LyCORIS`、`musubi-tuner` の準備状態を確認し、ベースモデルやオフライン辞書をレジューム対応で直接取得できます。
 - **Attention と学習の高速化**：
-  - **Anima / MOSS-Image**：`attn_mode` の既定値は `torch`（PyTorch SDPA。AMD ROCm では組み込みの SDPA / AOTriton による FlashAttention 高速化に対応し、Windows ROCm 学習時は `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` を自動で有効化します）。NVIDIA CUDA 環境では環境管理画面から外部 FlashAttention 2・xformers や **MOSS テキスト高速化（FLA + Conv1D）** を追加導入できます（AMD ROCm の MOSS 学習は自動で PyTorch ネイティブ実装にフォールバックします）。
+  - **Anima / MOSS-Image**：`attn_mode` の既定値は `torch`（PyTorch SDPA。AMD ROCm では組み込みの SDPA / AOTriton による FlashAttention 高速化に対応し、Windows ROCm 学習時は `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` を自動で有効化します）。NVIDIA CUDA 環境では「環境」画面から外部 FlashAttention 2・xFormers や **MOSS テキスト高速化（FLA + Conv1D）** を追加導入できます（AMD ROCm の MOSS 学習は自動で PyTorch ネイティブ実装にフォールバックします）。
   - **Krea 2**：Attention バックエンドの既定値は `SDPA`（NVIDIA CUDA / AMD ROCm 両対応）で、NVIDIA CUDA 環境では `FlashAttention` または `xFormers`（分割 Attention が必要）も選択できます。
   - **SDXL**：パフォーマンス設定で `sdpa`（AMD ROCm 既定）または `xformers`（NVIDIA CUDA）を有効化できます。
 - **多言語 UI とテーマ**：日本語・中国語・英語の UI と内蔵ガイド（ブラウザ言語の自動検出と設定保存に対応）、ライト・ダーク・ComfyUI の 3 テーマ、バックエンド接続状態の表示を備えています。
@@ -149,7 +149,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 - [LoRA+ ガイド](docs/parameters/lora-plus.ja-JP.md)：上下行列で学習率を分ける仕組み、推奨倍率、オプティマイザ互換性、効果の見極め方
 - [AdaLN モジュレーション層ガイド](docs/parameters/adaln.ja-JP.md)：モジュレーション層の役割、ネイティブと LyCORIS の既定範囲の違い、有効化が適する場面
 - [行列構造とファイルサイズのガイド](docs/parameters/matrix-preview.ja-JP.md)：モジュール別の行列形状、アルゴリズム間のパラメータ数の揃え方、対応範囲、保存容量の推定
-- [オプティマイザとスケジューラのガイド](docs/parameters/optimizers.ja-JP.md)：6 グループ別の選び方、モデル別の初期学習率、スケジューラ比較、専用オプション
+- [オプティマイザとスケジューラのガイド](docs/parameters/optimizers.ja-JP.md)：5 グループ別の選び方、モデル別の初期学習率、スケジューラ比較、専用オプション
 - [タイムステップガイド](docs/parameters/timesteps.ja-JP.md)：flow matching のサンプリング、高・中・低ノイズ域の役割、損失の重み、サブセットオフセット
 - [VRAM と速度の実測ガイド](docs/parameters/memory-optimization.ja-JP.md)：VRAM 容量別の推奨設定、勾配チェックポイントの部分スキップ、VRAM 使用量の制限、ConvRot INT8、ブロックスワップ実測値
 - [データセット診断ガイド](docs/parameters/dataset-diagnostics.ja-JP.md)：サンプル別の残差と傾きによる 6 段階判定、領域着色フィルタ、問題画像の確認手順
@@ -177,7 +177,7 @@ SSH 経由で利用する場合は GUI のポートのみを転送します。UR
 
 必要に応じて起動スクリプトへ引数を渡せます（例：`.\start.bat --listen`、`bash start.sh --port 12345`）。
 
-LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユーザー名:パスワード"`（シェルの履歴やプロセス一覧にパスワードを残さない場合は `--auth-file` または環境変数 `ANIMA_AUTH` を利用）で起動し、ブラウザーの認証画面でログインします。`--listen` だけで起動すると、ポートに接続できる端末からトレーナーを操作できます。信頼できないネットワークでは、HTTPS リバースプロキシまたは SSH トンネルで接続を暗号化してください。
+LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユーザー名:パスワード"`（シェルの履歴やプロセス一覧にパスワードを残さない場合は `--auth-file` または環境変数 `ANIMA_AUTH` を利用）で起動し、ブラウザの認証画面でログインします。`--listen` だけで起動すると、ポートに接続できる端末からトレーナーを操作できます。信頼できないネットワークでは、HTTPS リバースプロキシまたは SSH トンネルで接続を暗号化してください。
 
 <details>
 <summary>すべての起動引数を表示</summary>
@@ -189,7 +189,7 @@ LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユ
 | `--strict-port` | バックエンド | bool | `false` | 指定ポートが使用中の場合にフォールバックせず即座にエラー終了 |
 | `--listen` | バックエンド | bool | `false` | `0.0.0.0` で待ち受け、LAN・外部アクセスを許可 |
 | `--auth` | バックエンド | str | 無効 | すべての待ち受けアドレスで UI、API、WebSocket、TensorBoard プロキシに HTTP Basic 認証を適用。形式は `ユーザー名:パスワード` |
-| `--auth-file` | バックエンド | str | 無効 | ファイルの先頭行から `ユーザー名:パスワード` を読み込んで HTTP Basic 認証を適用 |
+| `--auth-file` | バックエンド | str | 無効 | ファイルの最初の空でない行から `ユーザー名:パスワード` を読み込んで HTTP Basic 認証を適用 |
 | `--data-dir` | バックエンド | str | プロジェクト直下 | `models`・`train`・`output`・`config`・`logs` の外部データ基準ディレクトリ（環境変数 `ANIMA_DATA_DIR` でも指定可） |
 | `--root-path` | バックエンド | str | 空 | リバースプロキシのサブパス接頭辞（例：`/proxy/12333`。環境変数 `ANIMA_ROOT_PATH` でも指定可） |
 | `--forwarded-allow-ips` | バックエンド | str | `"127.0.0.1"` | `X-Forwarded-*` ヘッダーを信頼するプロキシ IP（環境変数 `ANIMA_FORWARDED_ALLOW_IPS` でも指定可） |
@@ -199,7 +199,7 @@ LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユ
 | `--tensorboard-port` | バックエンド | int | `0` | TensorBoard の内部ポート。`0` は自動割り当て（アクセスは `/tensorboard/` 経由） |
 | `--dev` | バックエンド | bool | `false` | 開発者モード（CORS と自動リロードを有効化） |
 | `--backend` | 起動スクリプト | str | `auto` | GPU バックエンドを指定：`auto` / `cuda` / `rocm`（環境変数 `ANIMA_GPU_BACKEND` でも指定可） |
-| `--quiet` / `-q` | 起動スクリプト | bool | `false` | 確認なしで `venv` と依存パッケージを導入（任意の Git 初期化確認は省略） |
+| `--quiet` / `-q` | 起動スクリプト | bool | `false` | 確認なしで `venv` と依存パッケージを導入（オプションの Git 初期化確認は省略） |
 | `--skip-runtime-sync` | 起動スクリプト | bool | `false` | 互換性のある既存 CUDA / ROCm PyTorch（`>=2.9.1`）を維持して上書き同期を省略（`ANIMA_SKIP_RUNTIME_SYNC=1` でも指定可） |
 | `--venv` | Linux 起動処理 | str | `./venv` | 仮想環境ディレクトリのパスを指定（環境変数 `ANIMA_VENV_DIR` でも指定可） |
 | `--use-system-python` | Linux 起動処理 | bool | `false` | プロジェクトの `venv` を使わずシステムの Python 3.12 を再利用（`ANIMA_USE_SYSTEM_PYTHON=1` でも指定可） |
@@ -221,8 +221,8 @@ LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユ
 
 ```text
 lora-scripts-anima/
-├── models/ · train/ · output/  ← モデル・学習データ・出力先（保護対象のユーザーデータ）
-├── config/ · logs/             ← ローカル設定・自動保存・実行ログ
+├── models/ / train/ / output/  ← モデル・学習データ・出力先（保護対象のユーザーデータ）
+├── config/ / logs/             ← ローカル設定・自動保存・実行ログ
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image 学習エンジン（上流の固定スナップショット）
 │   ├── musubi-tuner/           ← Krea 2 学習エンジン（上流の固定スナップショット）
@@ -245,7 +245,7 @@ lora-scripts-anima/
 │   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← オンデマンド読み込みのワークスペース HTML
 │   ├── tensorboard/            ← TensorBoard 起動・テーマ・タイムステップグラフ
-│   └── css/ · i18n/ · assets/   ← スタイル、3 言語翻訳ファイル、静的アセット
+│   └── css/ / i18n/ / assets/   ← スタイル、3 言語翻訳ファイル、静的アセット
 ├── docs/                       ← 内蔵パラメータガイド（docs/parameters/）と画面スクリーンショット
 ├── tools/                      ← 起動・ランタイムプロファイル・高速化導入ツール（開発用は tools/dev/）
 ├── tests/                      ← バックエンド回帰テスト・フロントエンド操作テスト

@@ -97,7 +97,7 @@ Confirm that source images and training resolution preserve fine detail, and tha
 | `shift` | Applies fixed nonlinear [`discrete_flow_shift`](#flow-shift) to `sigmoid` samples | Anima, MOSS-Image, Krea 2 |
 | `sigma` | Draws from the scheduler's 1000-entry discrete noise table; pairs with [`logit_normal`](#logit-normal) or [`mode`](#mode) index densities | Anima, MOSS-Image, Krea 2 |
 | `truncated_logit_normal` | Truncates and rescales logit-normal samples, mixes uniform samples, and maps onto the discrete grid (MOSS-Image default) | Anima, MOSS-Image |
-| `flux_shift` / `krea2_shift` | Computes high-noise shift automatically from each bucket's latent token count (ignores fixed `discrete_flow_shift`) | `flux_shift`: Anima/MOSS; `krea2_shift`: Krea 2 |
+| `flux_shift` / `krea2_shift` | Computes high-noise shift automatically from each bucket's latent token count (ignores fixed `discrete_flow_shift`) | `flux_shift`: Anima, MOSS-Image, Krea 2; `krea2_shift`: Krea 2 only |
 | `logsnr` | Samples LogSNR from a normal distribution and converts it to timesteps | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="Sigmoid timestep sampling equation">
@@ -122,8 +122,8 @@ Available for Krea 2. Higher LogSNR corresponds to stronger image signal and low
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LogSNR timestep conversion equation">
   <div class="doc-equation-kicker">Krea 2 logsnr sampling</div>
-  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><span class="doc-math-close">)</span> , <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
-  <p><var>μ</var> is <code>logit_mean</code> (default 0; higher favors low noise, lower favors high noise) and <var>σ</var> is <code>logit_std</code> (default 1; higher spreads the curve). Because this formula differs from <code>sigma + logit_normal</code>, recheck the distribution preview after switching.</p>
+  <div class="doc-equation-expression">LogSNR ∼ N(<var>μ</var>, <var>σ</var><sup>2</sup><span class="doc-math-close">)</span> , <var>t</var> = <span class="doc-math-fn">sigmoid</span>(−LogSNR / 2)</div>
+  <p><var>μ</var> is <code>logit_mean</code> (default 0; higher favors low noise, lower favors high noise) and <var>σ</var> is the standard deviation <code>logit_std</code> (default 1; higher spreads the curve). Because this formula differs from <code>sigma + logit_normal</code>, recheck the distribution preview after switching.</p>
 </div>
 
 <a name="sigmoid-scale"></a>
@@ -255,13 +255,13 @@ SDXL samples classic diffusion timesteps (`0–999` uniformly by default) and ex
 1. **Baseline**: complete one reference run with your model type's default timestep settings.
 2. **Fixed controls**: lock dataset, captions, `seed`, rank/alpha, optimizer, learning rate, and total update steps.
 3. **Single variable**: change one parameter at a time (e.g. `discrete_flow_shift` from `1.0` to `2.0`, or a single close-up subset offset).
-4. **Matched checkpoint review**: evaluate equal-step checkpoints with identical prompts, seeds, resolution, and LoRA weight across likeness, pose flexibility, fine detail, and background leakage—relying on generated images rather than raw loss magnitudes (which shift naturally when weights or sampling ranges change).
+4. **Matched checkpoint review**: evaluate equal-step checkpoints with identical prompts, seeds, resolution, and LoRA weight across likeness, pose flexibility, fine detail, and background leakage, relying on generated images rather than raw loss magnitudes (which shift naturally when weights or sampling ranges change).
 
 <a name="evidence"></a>
 ## Evidence and references
 
 Analytical preview curves and parameter contracts live in `frontend/js/training/timestep-model.js`, `frontend/js/training/timestep-preview.js`, `backend/training/datasets/sd_dataset_config.py`, `backend/training/fields/field_registry.py`, and `backend/training/config/musubi_krea2.py`; runtime sampling and weighting implementations live in `vendor/sd-scripts/library/flux_train_utils.py`, `vendor/sd-scripts/library/anima_train_utils.py`, `vendor/sd-scripts/anima_train_network.py`, and `vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py`. Further reading:
 
-- [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [MOSS-Image upstream training guide](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
-- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206) · [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
-- [sd-scripts SDXL loss weights](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py) · [sd-scripts noise augmentation](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)
+- [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md); [MOSS-Image upstream training guide](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
+- [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206); [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)
+- [sd-scripts SDXL loss weights](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/custom_train_functions.py); [sd-scripts noise augmentation](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/library/loss.py)

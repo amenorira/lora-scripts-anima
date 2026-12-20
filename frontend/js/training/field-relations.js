@@ -863,7 +863,7 @@ window.trainingFieldRelations = {
     const formula = `${source}${action.factor !== undefined && action.factor !== 1 ? ` × ${action.factor}` : ''}${action.offset ? ` ${action.offset < 0 ? '−' : '+'} ${Math.abs(action.offset)}` : ''}`;
     const value = this.fieldQuickActionValue(key, index);
     return value === null
-      ? `${key} ← ${formula} · ${this.t('common.fieldQuickActionUnavailable')}`
+      ? `${key} ← ${formula}: ${this.t('common.fieldQuickActionUnavailable')}`
       : `${this.t('common.setFieldValue').replace('{field}', key).replace('{value}', String(value))} (${formula})`;
   },
 

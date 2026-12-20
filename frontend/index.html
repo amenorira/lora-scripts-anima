@@ -1285,7 +1285,7 @@
                         <span x-text="(item.meta && item.meta.desc) || (Object.keys(item.snapshot || item).length + ' ' + t('tagEditor.imageCount'))"></span>
                       </span>
                       <span class="te-history-step-cur" x-show="(tagEditorHistory.length - 1 - idx) === tagEditorHistoryIdx" x-text="t('tagEditor.currentHint')"></span>
-                      <span class="te-history-step-future" x-show="(tagEditorHistory.length - 1 - idx) > tagEditorHistoryIdx" x-text="'· ' + t('tagEditor.historyFuture')"></span>
+                      <span class="te-history-step-future" x-show="(tagEditorHistory.length - 1 - idx) > tagEditorHistoryIdx" x-text="'(' + t('tagEditor.historyFuture') + ')'"></span>
                     </button>
                   </template>
                 </div>
@@ -2547,7 +2547,7 @@
             <h3 class="cp-folder-heading"><span class="cp-folder-name" x-text="row.folder.name || t('cropPreview.rootFolder')"></span><span class="cp-folder-count" x-text="cropPreviewFolderCount(row.folder.count)"></span></h3>
           </template>
           <template x-for="item in row.items" :key="item.id">
-            <button type="button" class="cp-tile" :id="'crop-image-' + item.id" :data-crop-image="item.id" :title="item.name" :aria-label="item.name + ' · ' + cropPreviewInfo(item)" :disabled="!!item.error" @click="focusCropPreview(item)">
+            <button type="button" class="cp-tile" :id="'crop-image-' + item.id" :data-crop-image="item.id" :title="item.name" :aria-label="item.name + ', ' + cropPreviewInfo(item)" :disabled="!!item.error" @click="focusCropPreview(item)">
               <div class="cp-stage" x-show="!item.error" x-html="cropPreviewImageHtml(item)"></div>
               <div class="cp-stage cp-error" x-show="item.error" x-text="cropPreviewItemError(item)"></div>
               <span class="cp-tile-info" x-show="item.error" x-text="item.name"></span>

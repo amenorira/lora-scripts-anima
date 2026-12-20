@@ -407,7 +407,7 @@ window.tagEditorFilters = {
         });
         if (affected) {
           self.tagDictionarySyncChips();
-          self._tePushHistory({ type: 'batchAdd', desc: '+ ' + tag + ' · ' + self.t('tagEditor.historyStepImages').replace('{n}', affected), affected: affected });
+          self._tePushHistory({ type: 'batchAdd', desc: '+ ' + tag + ' (' + self.t('tagEditor.historyStepImages').replace('{n}', affected) + ')', affected: affected });
         }
       });
   },
@@ -437,7 +437,7 @@ window.tagEditorFilters = {
         });
         if (affected > 0) {
           self.tagDictionarySyncChips();
-          self._tePushHistory({ type: 'tagDelete', desc: '− ' + tag + ' · ' + self.t('tagEditor.historyStepImages').replace('{n}', affected), affected: affected });
+          self._tePushHistory({ type: 'tagDelete', desc: '− ' + tag + ' (' + self.t('tagEditor.historyStepImages').replace('{n}', affected) + ')', affected: affected });
           self.toast(window.formatMessage(self.t('tagEditor.tagDeleted'), {tag, n: affected}));
         }
       });

@@ -8,8 +8,8 @@
 
 | 显卡显存档位 | Anima（约 2B–2.9B） | MOSS-Image / Krea 2（大模型） | 核心取舍 |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点 | 用空闲显存换取 **15%–45%** 的单步提速 |
-| **10–12 GB** | `bf16` 全开梯度检查点即可流畅训练（1024px 峰值约 **`6.7 GB`**） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `compile`（MOSS 1024px 训练峰值约 **`9.1–10.0 GB`**）；MOSS 首次生成文本缓存时开启文本编码器 `ConvRot INT8` 或设[文本编码器块交换数量](#moss-text-encoder-swap) `28–32` | 兼顾低显存与高吞吐，避免启动缓存阶段爆显存 |
+| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点 | Anima 跳过 `14–28` 块可缩短单步耗时约 **14%–29%**（RTX 4090）或 **14%–38%**（PRO 6000）；MOSS 开启 ConvRot INT8 + compile 较 `bf16` 缩短约 **35%–47%**（24 GB 上再跳过 `7–14` 块额外缩短 **2%–6%**） |
+| **10–12 GB** | `bf16` 全开梯度检查点即可流畅训练（1024px 峰值约 **`6.7 GB`**） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `compile`（MOSS 1024px 训练峰值约 **`9.1–10.0 GB`**）；MOSS 首次生成文本缓存时开启文本编码器 `ConvRot INT8` 或设[文本编码器块交换数量](#moss-text-encoder-swap) `28–32`（UI 上限 `32`） | 兼顾低显存与高吞吐，避免启动缓存阶段爆显存 |
 | **6–8 GB** | 1024px 仍紧俏时，小幅开启 [DiT 交换块数](#block-swap)（`8–16`）+ `H2D-only` | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）：**MOSS-Image** 将 [DiT 交换块数](#block-swap) 调至 `20–36`（换出 `36` 块实测训练显存 `5.2 GB`），**Krea 2** 调至 `16–26`（上限 `26`，关闭 **Turbo DiT** 预览加速）；两者均可在开启梯度检查点时启用 `H2D-only` + 锁页内存（需 **16–32 GB+** 系统内存） | 用 PCIe 传输耗时与系统内存换取 6–8 GB 卡可跑 |
 
 <a name="block-swap"></a>
@@ -19,7 +19,7 @@
 
 - **各训练类型的换块上限**：
   - **Anima**：最多可换出 `总块数 - 2`（28 块 Anima-Preview 上限为 **`26`** 块，40 块 Anima-2.9B 上限为 **`38`** 块）。
-  - **Krea 2**：最多可换出 **`26`** 块；换块数大于 `0` 且已开启梯度检查点时，可启用 `H2D-only` 与锁页内存。使用块交换时需关闭 **Turbo DiT** 预览加速。
+  - **Krea 2**：最多可换出 **`26`** 块（UI 上限 `26`）；换块数大于 `0` 且已开启梯度检查点时，可启用 `H2D-only` 与锁页内存。使用块交换时需关闭 **Turbo DiT** 预览加速。
   - **MOSS-Image**：上限为 **`40`** 块，不同换块数的显存与内存实测见下方 [MOSS-Image DiT 交换块数](#moss-block-swap)。
 - **H2D-only 与锁页内存**：开启 `H2D-only` 后，反向传播用完的块直接在 GPU 端释放，省去从显存拷回内存（D2H）的开销；配合锁页内存（Pinned Memory）在 PCIe 带宽受限环境下可缩短约 20% 步时。
 - **与其他选项的互斥规则**：
@@ -36,7 +36,7 @@
 - **与梯度检查点配合**：全程开启梯度检查点且 `gradient_checkpointing_skip_blocks = 0` 时，激活缓存很小，通常保持留空即可。若此前为避开共享显存而调低了 `gradient_checkpointing_skip_blocks` 或开启了梯度检查点，设置上限减少空闲缓存占用后，可尝试重新调高跳过块数，显存充裕时也可尝试关闭梯度检查点以提升训练速度。
 - **作用范围与超限行为**：仅作用于本次训练选中的 GPU，不含驱动与 GPU 运行环境自身占用的少量显存；设置后如果训练时显存仍不够，会直接报 OOM（如 `CUDA out of memory`）停止训练。
 
-来源：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md) · [PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
+来源：[sd-scripts `train_network_advanced.md`](https://github.com/kohya-ss/sd-scripts/blob/6e89666991f0e96b9353d0ae1c062349b974c042/docs/train_network_advanced.md)、[PR #2512](https://github.com/kohya-ss/sd-scripts/pull/2512)
 
 <a name="anima"></a>
 ## Anima
@@ -118,7 +118,7 @@
 | 传统块交换 | — | `≈ 11.7` |
 | `H2D-only` + 锁页内存 | `≈ 7 GB` | `≈ 9.4` |
 
-来源：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md) · [`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
+来源：[sd-scripts `moss_image_train_network.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/moss_image_train_network.md)、[`block_swap.md`](https://github.com/kohya-ss/sd-scripts/blob/b8da8698a05ed26f647760c0a42481d8c825d7fe/docs/block_swap.md)
 
 <a name="moss-text-encoder-swap"></a>
 ### 文本编码器块交换数量

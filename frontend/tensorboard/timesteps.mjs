@@ -90,7 +90,7 @@ class DistributionCard {
       <div class="plot"><svg viewBox="0 0 640 420" tabindex="0" role="img"
         aria-label="Interactive timestep sampling histogram"></svg>
         <div class="tooltip" role="status" hidden></div></div>
-      <div class="hint">Drag to zoom · Alt + scroll to zoom · Double-click to reset</div>
+      <div class="hint">Drag to zoom, Alt + scroll to zoom, double-click to reset</div>
       <div class="error" role="status"></div>`;
     this.element.querySelector('.run').textContent = run;
     this.plot = this.element.querySelector('.plot');
@@ -207,7 +207,7 @@ class DistributionCard {
     this.cross=svgNode('line',{y1:BOX.top,y2:bottom,class:'cross',visibility:'hidden'});
     this.selection=svgNode('rect',{x:BOX.left,y:BOX.top,width:0,height:BOX.height,class:'selection'});
     this.svg.append(this.cross,this.selection);
-    this.element.querySelector('.stats').textContent=`Step ${format(step)} · n=${format(total)}`;
+    this.element.querySelector('.stats').textContent=`Step ${format(step)}, n=${format(total)}`;
     if (!this.tooltip.hidden && this.lastPointer) this.move(this.lastPointer);
   }
 }
@@ -218,7 +218,7 @@ function start() {
   host.id='anima-timestep-distributions';
   host.setAttribute('aria-label','Timestep sampling distributions');
   const shadow = host.attachShadow({mode:'open'});
-  shadow.innerHTML=`<style>${STYLE}</style><details open><summary>timestep · sampled counts</summary><div class="cards"></div></details>`;
+  shadow.innerHTML=`<style>${STYLE}</style><details open><summary>timestep (sampled counts)</summary><div class="cards"></div></details>`;
   const grid=shadow.querySelector('.cards');
   const cards=new Map();
   const selections=new Map();

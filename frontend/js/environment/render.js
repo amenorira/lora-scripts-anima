@@ -485,11 +485,11 @@ window.environmentRenderMixin = {
     if (stage === 'downloading' && opts.totalBytes != null && opts.totalBytes > 0) {
       const pct = opts.pct != null ? opts.pct : 0;
       bar = `<div class="env-progress-bar"><div style="width:${pct}%"></div></div>`;
-      meta = `<span class="env-progress-pct">${pct}%</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s · ${this._humanBytes(opts.downloadedBytes||0)}/${this._humanBytes(opts.totalBytes||0)}</span>`;
+      meta = `<span class="env-progress-pct">${pct}%</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}/${this._humanBytes(opts.totalBytes||0)}</span>`;
     } else if (stage === 'downloading') {
       // 有速度但 total 未知（单连接兜底阶段）
       bar = `<div class="env-progress-bar env-progress-indeterminate"><div></div></div>`;
-      meta = `<span class="env-progress-stage">${T('downloading')}</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s · ${this._humanBytes(opts.downloadedBytes||0)}</span>`;
+      meta = `<span class="env-progress-stage">${T('downloading')}</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}</span>`;
     } else if (stage === 'connecting') {
       const fileCount = opts.fileTotal > 1 ? ` ${opts.fileIndex || 1}/${opts.fileTotal}` : '';
       bar = `<div class="env-progress-bar env-progress-indeterminate"><div></div></div>`;

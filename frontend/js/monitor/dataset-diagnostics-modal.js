@@ -1247,7 +1247,7 @@
         + '<span class="m-dd-tools-sep" aria-hidden="true"></span>'
         + '<div class="preview-lightbox-zoom">'
         + '<button type="button" class="btn-icon preview-icon-button" @click="datasetDiagViewport.zoomBy(1 / 1.18, $event)" :disabled="datasetDiagViewport.scale <= 1" title="' + this.esc(t('ddZoomOutShortcut')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomOut')) + '" aria-keyshortcuts="-">' + zoomOut + '</button>'
-        + '<button type="button" class="preview-zoom-value" @click="datasetDiagViewport.reset(true)" title="' + this.esc(this.t('imageViewer.zoomHint') + ' · ' + t('ddDoubleClickZoomHint')) + '" aria-keyshortcuts="0" x-text="datasetDiagZoomLabel()">' + this.esc(this.t('imageViewer.fit')) + '</button>'
+        + '<button type="button" class="preview-zoom-value" @click="datasetDiagViewport.reset(true)" title="' + this.esc(this.t('imageViewer.zoomHint') + ', ' + t('ddDoubleClickZoomHint')) + '" aria-keyshortcuts="0" x-text="datasetDiagZoomLabel()">' + this.esc(this.t('imageViewer.fit')) + '</button>'
         + '<button type="button" class="btn-icon preview-icon-button" @click="datasetDiagViewport.zoomBy(1.18, $event)" :disabled="datasetDiagViewport.scale >= 8" title="' + this.esc(t('ddZoomInShortcut')) + '" aria-label="' + this.esc(this.t('tagEditor.zoomIn')) + '" aria-keyshortcuts="+">' + zoomIn + '</button>'
         + '</div>'
         + '<span class="m-dd-tools-sep" aria-hidden="true"></span>'
@@ -1505,7 +1505,7 @@
         if (imgInfo.is_reg) {
           bits.push('<small class="output-dir-tag">' + this.esc(t('ddRegTag')) + '</small>');
         }
-        this._ddPatchHtml(subEl, bits.join('<span class="m-dd-modal-sub-sep" aria-hidden="true">·</span>'));
+        this._ddPatchHtml(subEl, bits.join(''));
       }
       if (curEl && totEl) {
         curEl.textContent = idx >= 0 ? String(idx + 1) : '—';
@@ -1613,7 +1613,7 @@
             tagEditorBtn = '<button type="button" class="btn btn-sm btn-primary" disabled title="' + this.esc(t('ddTagEditorDisabledReason')) + '">' + this.esc(t('ddOpenTagEditor')) + '</button>';
           }
         }
-        this._ddPatchHtml(footEl, '<div class="m-dd-modal-meta" title="' + this.esc(rawPath) + '">' + metaSpans.join('<span class="m-dd-modal-meta-dot" aria-hidden="true">·</span>') + '</div>'
+        this._ddPatchHtml(footEl, '<div class="m-dd-modal-meta" title="' + this.esc(rawPath) + '">' + metaSpans.join('') + '</div>'
           + '<div class="m-dd-modal-actions">'
           + openOrigBtn
           + tagEditorBtn
@@ -1897,7 +1897,7 @@
         const count = Number(z?.count || 0);
         const sharePct = (count > 0 && zoneTotalCount > 0) ? Math.round((count / zoneTotalCount) * 100) : 0;
         const zCountText = count > 0
-          ? `${t('ddZoneCountShort').replace('{n}', count)} · ${sharePct}%`
+          ? `${t('ddZoneCountShort').replace('{n}', count)} (${sharePct}%)`
           : t('ddZoneEmpty');
         const meanLoss = (z?.mean_loss != null && Number.isFinite(Number(z.mean_loss)))
           ? Number(z.mean_loss)
@@ -2180,7 +2180,7 @@
         const ordered = items.slice().reverse();
         const visible = ordered.slice(0, 4);
         visible.forEach(item => {
-          const itemTs = hasDistinctTs ? ` · t = ${this.esc(this._ddFormatTimestep(item.timestep, detail.timestep_scale))}` : '';
+          const itemTs = hasDistinctTs ? `, t = ${this.esc(this._ddFormatTimestep(item.timestep, detail.timestep_scale))}` : '';
           const epStr = `${epShort} ${this.esc(item.epoch ?? '?')} / ${stepLabel} ${this.esc(item.step ?? '?')}${itemTs}`;
           if (item.non_finite) {
             bodyHtml += `<div class="m-dd-tt-row"><em>${epStr}</em><strong class="m-dd-tt-v-main" style="color:var(--diag-tone-danger, var(--danger))">${this.esc(t('ddStatusNonFinite'))}</strong></div>`;
@@ -2214,7 +2214,7 @@
         if (items.length <= 1) {
           headTitle = `t = ${this.esc(tsText)}`;
         } else if (!hasDistinctTs) {
-          headTitle = `t = ${this.esc(tsText)} · ${this.esc(clusterLabel)}`;
+          headTitle = `t = ${this.esc(tsText)} (${this.esc(clusterLabel)})`;
         } else {
           const tsNums = items
             .map(it => this._ddToTimestep1000(it.timestep, detail.timestep_scale))
@@ -2224,7 +2224,7 @@
             const minT = Math.min(...tsNums);
             const maxT = Math.max(...tsNums);
             const rangeText = minT !== maxT ? `${minT}–${maxT}` : `${minT}`;
-            headTitle = `t = ${rangeText} · ${this.esc(clusterLabel)}`;
+            headTitle = `t = ${rangeText} (${this.esc(clusterLabel)})`;
           } else {
             headTitle = this.esc(clusterLabel);
           }

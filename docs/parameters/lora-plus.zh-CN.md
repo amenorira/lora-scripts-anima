@@ -14,7 +14,7 @@
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="LoRA+ 学习率计算公式">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>down</sub> = <span class="doc-math-var">LR</span><sub>base</sub></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> · <span class="doc-math-var">ratio</span></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>up</sub> = <span class="doc-math-var">LR</span><sub>base</sub> × <span class="doc-math-var">ratio</span></div>
 </div>
 
 以基础学习率 `2e-5` 为例（直接调高基础学习率会同时放大两组更新，调高倍率仅加速 `lora_up`）：
@@ -81,7 +81,7 @@ network_args = [
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="UNet LoRA+ 实际学习率示例">
   <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>base</sub> = 8 × 10<sup>−5</sup></div>
-  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> · 2 = 1.6 × 10<sup>−4</sup></div>
+  <div class="doc-equation-expression"><span class="doc-math-var">LR</span><sub>plus</sub> = 8 × 10<sup>−5</sup> × 2 = 1.6 × 10<sup>−4</sup></div>
 </div>
 
 <a name="optimizer-compatibility"></a>
@@ -96,7 +96,7 @@ network_args = [
 | StableAdamW、ADOPT、Muon、Adan、MARS、SOAP | 支持 | 保留各参数组的独立学习率 |
 | RAdamScheduleFree、AdamWScheduleFree | 支持 | 保留参数组划分，内部调度会随步数调整实际更新幅度 |
 | Automagic3 / Automagic4 | 条件支持 | 所有参数组的初始学习率（含乘倍率后的 `plus` 组）都须落在 `min_lr`～`max_lr` 内；训练中各组独立自适应，初始倍率会动态变化 |
-| AdaFactor | 手动学习率模式（默认） | 默认关闭 `relative_step` 与 `warmup_init` 直接支持 LoRA+；开启相对步长后界面会自动锁定关闭 LoRA+ |
+| AdaFactor | 手动学习率模式（默认） | 默认关闭 `relative_step` 与 `warmup_init` 直接支持 LoRA+；开启相对步长后界面会自动锁定关闭 LoRA+；手写 `optimizer_args` 或 API 中若省略 `relative_step`（后端默认按 `True` 处理）或开启 `warmup_init=True`（会自动联动开启 `relative_step=True`），均会被后端拒绝 |
 | Prodigy、ProdigyPlusScheduleFree | 不支持 | 当前训练路径无法可靠维持各参数组的独立倍率，界面与后端在所有训练类型（含 Krea 2）中均禁止混用 |
 | EmoSens | 不支持 | 使用单一全局 `emoPulse` 并在每步后把所有参数组重置为同一学习率，倍率会失效 |
 | LoRA-Muon、LoRA-RITE | 不支持 | 配对因子联合更新要求成对读取完整低秩矩阵，与 LoRA+ 拆分参数组不兼容 |
@@ -114,7 +114,7 @@ network_args = [
 | `networks.lora_krea2` | `lora_up` | Krea 2 原生 LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` 原生 LoHa 扩展分组 |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` 原生 LoKr 扩展分组 |
-| `lycoris.kohya`（仅 LoCon / `lora`） | `lora_up` 等 | Anima、Krea 2 的 LyCORIS 仅在 LoCon 模式下支持 LoRA+ |
+| `lycoris.kohya`（仅 LoCon / `lora`） | `lora_up` 等 | SDXL、Anima、Krea 2 的 LyCORIS 仅在 LoCon 模式下支持 LoRA+（MOSS-Image 不提供 LyCORIS） |
 
 <a name="testing"></a>
 ## 效果评估、日志核对与排障
@@ -141,10 +141,10 @@ network_args = [
 
 - **SDXL（主干 + 文本编码器）**：记录 `lr/unet`、`lr/unet plus`、`lr/textencoder`、`lr/textencoder plus`。
 - **Krea 2 / 仅训练 DiT**：记录 `lr/unet` 与 `lr/unet plus`。
-- **Anima（含文本编码器）**：文本编码器带编号，记录 `lr/textencoder 1` 与 `lr/textencoder 1 plus`（启用分块学习率等配置时曲线还会细分）。
+- **Anima（含文本编码器）**：除 `lr/unet` 与 `lr/unet plus` 外，文本编码器带编号记录 `lr/textencoder 1` 与 `lr/textencoder 1 plus`（启用分块学习率等配置时曲线还会细分）。
 
 使用常规优化器时，在非零学习率区间核对 `plus` 曲线与对应基础曲线的比值即可确认倍率生效；自适应优化器按各组状态独立演化，需结合生成样图综合评估。
 
 <div id="references"></div>
 
-参考：[LoRA+ 原论文（arXiv:2402.12354）](https://arxiv.org/abs/2402.12354) · [sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md) · [sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)
+参考：[LoRA+ 原论文（arXiv:2402.12354）](https://arxiv.org/abs/2402.12354)、[sd-scripts `train_network_advanced.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/train_network_advanced.md)、[sd-scripts `loha_lokr.md`](https://github.com/amenorira/lora-scripts-anima/blob/85b6582dd4fb202bd5a6a7e301874c901fbc7e48/vendor/sd-scripts/docs/loha_lokr.md)

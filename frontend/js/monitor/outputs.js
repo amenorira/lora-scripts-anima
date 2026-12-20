@@ -162,7 +162,7 @@ window.monitorOutputsMixin = {
   }) {
     let html = '';
     if (selectedCount > 0) {
-      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + totalCount + ' · ' + this.esc(this._formatFileSize(selectedBytes));
+      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + totalCount + ', ' + this.esc(this._formatFileSize(selectedBytes));
       if (hiddenSelected > 0) html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
       html += '</span><button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">' + this.esc(t('clearSelection')) + '</button>';
       if (!runActive) {

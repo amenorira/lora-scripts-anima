@@ -67,7 +67,7 @@ window.monitorSummaryMixin = {
       if (!isHistory && d.has_error) messages.push(d.error_msg || t('error'));
       if (!isHistory && (this.realtimeTaskStateUnknown || state === 'UNKNOWN')) messages.push(t('taskStateUnknown'));
       notice.hidden = !messages.length;
-      notice.textContent = messages.join(' · ');
+      notice.textContent = messages.join('; ');
     }
     set('step', step + ' / ' + (total || '—') + ' ' + t('stepsUnit'));
     set('percent', Number.isInteger(percent) ? percent + '%' : percent.toFixed(1) + '%');
@@ -203,7 +203,7 @@ window.monitorSummaryMixin = {
       html += '<button type="button" class="btn btn-primary m-start-training" @click="navigate(\'train-basic\')">' + this.esc(t('goToTraining')) + '</button>';
       if (d.last_config && d.last_config.name) {
         const lc = d.last_config;
-        html += '<div class="m-last-run"><span>' + this.esc(t('lastTraining')) + '</span><strong>' + this.esc(lc.name) + '</strong><small>' + this.esc((lc.model || '') + ' · ' + t('historyLR') + ' ' + (lc.lr || '--') + ' · ' + t('historyEpochs') + ' ' + (lc.epochs || '--')) + '</small></div>';
+        html += '<div class="m-last-run"><span>' + this.esc(t('lastTraining')) + '</span><strong>' + this.esc(lc.name) + '</strong><small>' + this.esc([lc.model, t('historyLR') + ' ' + (lc.lr || '--'), t('historyEpochs') + ' ' + (lc.epochs || '--')].filter(Boolean).join(', ')) + '</small></div>';
       }
       html += '</section>';
       return html;
@@ -1432,7 +1432,7 @@ window.monitorSummaryMixin = {
       const warmup = raw == null || raw === '' ? 0 : Number(raw);
       const detail = Number.isFinite(warmup) && warmup >= 0
         ? (warmup > 0 ? t('lrWarmupSteps').replace('{n}', Math.floor(warmup)) : t('lrNoWarmup')) : '';
-      return ['Schedule-Free', detail].filter(Boolean).join(' · ');
+      return ['Schedule-Free', detail].filter(Boolean).join(', ');
     }
 
     if (!scheduler) return rateMode ? t(rateMode) : '';
@@ -1441,19 +1441,19 @@ window.monitorSummaryMixin = {
       : labels[scheduler] ? t(labels[scheduler]) : String(scheduler);
     const raw = params.get('lr_warmup_steps');
     if (rateMode) {
-      const description = t(rateMode) + ' · ' + t('lrExternalSchedule').replace('{scheduler}', label);
+      const description = t(rateMode) + ', ' + t('lrExternalSchedule').replace('{scheduler}', label);
       const warmup = Number(raw);
       if (raw == null || raw === '' || !Number.isFinite(warmup) || warmup <= 0 || scheduler === 'constant') return description;
       const detail = warmup < 1 && !totalSteps ? t('lrWarmupPercent').replace('{n}', +(warmup * 100).toFixed(2))
         : t('lrWarmupSteps').replace('{n}', warmup < 1 ? Math.floor(warmup * totalSteps) : Math.floor(warmup));
-      return description + ' · ' + detail;
+      return description + ', ' + detail;
     }
     if (raw == null || raw === '' || !Number.isFinite(Number(raw))) return label;
     const warmup = Number(raw);
     const detail = warmup > 0
       ? (warmup < 1 && !totalSteps ? t('lrWarmupPercent').replace('{n}', +(warmup * 100).toFixed(2)) : t('lrWarmupSteps').replace('{n}', warmup < 1 ? Math.floor(warmup * totalSteps) : Math.floor(warmup)))
       : t('lrNoWarmup');
-    return label + ' · ' + detail;
+    return label + ', ' + detail;
   },
 
   _monitorMotionAllowed() {

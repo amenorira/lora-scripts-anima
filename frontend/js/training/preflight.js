@@ -319,7 +319,7 @@ window.trainingPreflight = {
       const key = this._outputPathIsLowSpace(info) ? 'training.outputPathFreeSpaceLow' : 'training.outputPathFreeSpace';
       parts.push(this.t(key).replace('{free}', freeText));
     }
-    return parts.join(' · ');
+    return parts.join(', ');
   },
 
   outputPathBlockingText() {

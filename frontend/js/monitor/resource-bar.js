@@ -57,7 +57,7 @@ window.resourceBar = {
     if (gpu.gpus && gpu.gpus.length > 1) {
       const options = gpu.gpus.map(device => ({
         v: String(device.index),
-        l: (device.index < 0 ? '' : 'GPU ' + device.index + ' · ') + (device.name || 'GPU'),
+        l: (device.index < 0 ? '' : 'GPU ' + device.index + ': ') + (device.name || 'GPU'),
       }));
       if (typeof window !== 'undefined' && window.Alpine) {
         const configAttr = this.esc(JSON.stringify({ options }));

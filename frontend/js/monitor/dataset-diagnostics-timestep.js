@@ -551,7 +551,7 @@
         const sharePct = count > 0 ? Math.round(Number(z.share || 0) * 100) : 0;
         const trend = z?.trend != null && Number.isFinite(Number(z.trend)) ? Number(z.trend) : null;
         return {
-          topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} · ${sharePct}%` : '—',
+          topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} (${sharePct}%)` : '—',
           primary: count > 0 ? this._ddFormatLoss(z.mean_loss) : '—',
           color: count > 0 ? '' : 'var(--text-tertiary)',
           delta: count > 0 && trend != null ? this._ddFormatZoneTrend(trend) : '',
@@ -562,7 +562,7 @@
       const count = Number(cz?.count || 0);
       const sharePct = (count > 0 && compTotal > 0) ? Math.round((count / compTotal) * 100) : 0;
       return {
-        topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} · ${sharePct}%` : '—',
+        topRight: count > 0 ? `${t('ddZoneCountShort').replace('{n}', count)} (${sharePct}%)` : '—',
         primary: (cz?.mean_residual != null) ? this._ddFormatResidual(cz.mean_residual) : '—',
         color: (cz?.mean_residual != null) ? this._ddResidualColor(cz.mean_residual, { scale: comp?.kind === 'group' ? 'group' : 'image' }) : 'var(--text-tertiary)',
         delta: '',

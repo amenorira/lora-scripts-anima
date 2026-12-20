@@ -267,7 +267,7 @@ window.tagEditorPersistence = {
     var restoring = action === 'restore' || action === 'backup';
     var snapshot = this.tagEditorSnapshots.find(function(item) { return item.id === sid; });
     var description = this.t('tagEditor.' + message);
-    var context = snapshot ? this._teFormatSnapshotTime(snapshot.timestamp) + ' · ' + this.t('tagEditor.historyStepImages').replace('{n}', snapshot.file_count) : '';
+    var context = snapshot ? this._teFormatSnapshotTime(snapshot.timestamp) + ' (' + this.t('tagEditor.historyStepImages').replace('{n}', snapshot.file_count) + ')' : '';
     this.openConfirm({
       title: this.t('tagEditor.' + title), message: description, context,
       actionLabel: this.t('tagEditor.' + (actionKey || title)),

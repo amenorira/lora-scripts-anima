@@ -171,12 +171,12 @@ window.trainingNetworkPanel = {
       pushPair('Conv', `${f.conv_dim}${convAlpha}`, 'conv_dim');
     }
     if (algo === 'lokr' && hasField('full_matrix') && f.full_matrix === true) {
-      pushText('Full Matrix', 'full_matrix');
+      pushText(this.t('field.lycorisSummaryFullMatrix'), 'full_matrix');
     } else if (algo === 'lokr' && hasField('decompose_both') && f.decompose_both === true) {
-      pushText('Decompose Both', 'decompose_both');
+      pushText(this.t('field.lycorisSummaryDecomposeBoth'), 'decompose_both');
     }
     if (algo === 'lokr' && hasField('unbalanced_factorization') && f.unbalanced_factorization === true) {
-      pushText('Unbalanced', 'unbalanced_factorization');
+      pushText(this.t('field.lycorisSummaryUnbalanced'), 'unbalanced_factorization');
     }
     if (okBasic && hasField('dora_wd') && f.dora_wd === true) {
       pushText(f.wd_on_output === false ? this.t('field.lycorisSummaryDoraInput') : 'DoRA', 'dora_wd');
@@ -185,7 +185,7 @@ window.trainingNetworkPanel = {
       pushText('rsLoRA', 'rs_lora');
     }
     if (algo !== 'full' && hasField('bypass_mode') && f.bypass_mode === true) {
-      pushText('Bypass', 'bypass_mode');
+      pushText(this.t('field.lycorisSummaryBypass'), 'bypass_mode');
     }
     if (okBasic && hasField('use_tucker') && f.use_tucker === true) {
       pushText('Tucker', 'use_tucker');
@@ -210,10 +210,10 @@ window.trainingNetworkPanel = {
       pushPair('Dropout', f.dropout, 'dropout');
     }
     if (hasField('rank_dropout') && rankDropoutEffective && nonEmpty(f.rank_dropout) && Number(f.rank_dropout) > 0) {
-      pushPair('Rank Dropout', f.rank_dropout, 'rank_dropout');
+      pushPair(this.t('field.lycorisSummaryRankDropout'), f.rank_dropout, 'rank_dropout');
     }
     if (hasField('module_dropout') && nonEmpty(f.module_dropout) && Number(f.module_dropout) > 0) {
-      pushPair('Module Dropout', f.module_dropout, 'module_dropout');
+      pushPair(this.t('field.lycorisSummaryModuleDropout'), f.module_dropout, 'module_dropout');
     }
 
     return entries;

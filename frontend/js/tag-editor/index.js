@@ -270,7 +270,7 @@ window.tagEditorMixin = {
     if (!img) return;
     this._tePushHistory({
       type: 'text',
-      desc: this.t('tagEditor.historyStepText') + ' · ' + this._teImageLabel(img),
+      desc: this.t('tagEditor.historyStepText') + ' (' + this._teImageLabel(img) + ')',
       affected: 1,
       paths: [path]
     });

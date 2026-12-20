@@ -3367,7 +3367,7 @@
           ? [{ left: padL + 2, right: padL + 2 + this._estimateChartLabelWidth(xDirItems[0].text, 10.5) }]
           : [];
         const attVisible = attW > 54;
-        const attText = `${t('ddEarlyRight')}${attCount ? ' · ' + attCount : ''}`;
+        const attText = `${t('ddEarlyRight')}${attCount ? ' (' + attCount + ')' : ''}`;
         const highPos = this._ddResolveScatterHighLabel(padL, padT, plotW, plotH, xHigh, highText, attVisible, attText, null, topObstacles);
         const labelSpec = {
           high: {
@@ -3408,9 +3408,9 @@
           ]
         : [];
       const attVisible = attW > 54 && attH > 20;
-      const attText = `${t('ddQuadTopRight')}${attCount ? ' · ' + attCount : ''}`;
+      const attText = `${t('ddQuadTopRight')}${attCount ? ' (' + attCount + ')' : ''}`;
       const lrnVisible = attW > 54 && lrnH > 20;
-      const lrnText = `${t('ddQuadBottomRight')}${lrnCount ? ' · ' + lrnCount : ''}`;
+      const lrnText = `${t('ddQuadBottomRight')}${lrnCount ? ' (' + lrnCount + ')' : ''}`;
       let yDirItems = [];
       const topObstacles = [];
       if (!hasZoom && plotH > 140) {

@@ -4,7 +4,7 @@
 
 _Local LoRA training workbench for Anima, SDXL, MOSS-Image, and Krea 2_
 
-**Windows / Linux** · **NVIDIA CUDA & AMD ROCm** · **English / 中文 / 日本語**
+**Windows / Linux** | **NVIDIA CUDA & AMD ROCm** | **English / 中文 / 日本語**
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub stars" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
@@ -12,16 +12,16 @@ _Local LoRA training workbench for Anima, SDXL, MOSS-Image, and Krea 2_
 </p>
 
 <p>
-  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README.md">中文</a> ·
+  <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README.md">中文</a> |
   <a href="https://github.com/amenorira/lora-scripts-anima/blob/main/README-ja.md">日本語</a>
 </p>
 
 <p>
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#supported-models-and-reference-vram">Models & VRAM</a> ·
-  <a href="#features-and-interface-tour">Features & Tour</a> ·
-  <a href="#pre-training-previews">Previews</a> ·
-  <a href="#training-parameter-guides">Guides</a> ·
+  <a href="#quick-start">Quick Start</a> |
+  <a href="#supported-models-and-reference-vram">Models & VRAM</a> |
+  <a href="#features-and-interface-tour">Features & Tour</a> |
+  <a href="#pre-training-previews">Previews</a> |
+  <a href="#training-parameter-guides">Guides</a> |
   <a href="#launch-arguments-and-project-layout">Launch Args</a>
 </p>
 
@@ -31,7 +31,7 @@ _Local LoRA training workbench for Anima, SDXL, MOSS-Image, and Krea 2_
 | :---: | :---: |
 | ![Training form and step calculation](docs/images/training-form.en-US.jpg) | ![Dataset diagnostics overview](docs/images/dataset-diagnostics.en-US.jpg) |
 
-<sub>All-in-one local workspace for resumable model downloads, auto-tagging, AI captioning, tag editing, regularization images, LoRA rank resizing, pre-training previews, and live monitoring (demo samples and diagnostics shown).</sub>
+<sub>Local workspace for resumable model downloads, auto-tagging, AI captioning, tag editing, regularization images, LoRA rank resizing, pre-training previews, and live monitoring (demo samples and diagnostics shown).</sub>
 
 </div>
 
@@ -44,9 +44,9 @@ _Local LoRA training workbench for Anima, SDXL, MOSS-Image, and Krea 2_
 | Platform | Setup Method | Launch Command |
 |----------|--------------|----------------|
 | Windows (beginner-friendly) | Click **Code → Download ZIP** on GitHub and extract completely | Double-click `start.bat` (or run `.\start.bat` in a terminal) |
-| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows: `.\start.bat` · Linux: `bash start.sh` |
+| Windows / Linux | `git clone --depth 1 --no-tags https://github.com/amenorira/lora-scripts-anima.git` | Windows: `.\start.bat`<br>Linux: `bash start.sh` |
 
-On first launch, the launcher detects your GPU hardware, displays the exact package plan, and prompts to create `venv` and install dependencies (pass `--quiet` / `-q` for unattended installation). Once the terminal prints `READY`, open **[http://127.0.0.1:12333](http://127.0.0.1:12333)** in your browser (if port 12333 is in use, an available port in `30000–30020` is selected automatically and printed in the terminal).
+On first launch, the launcher detects your GPU hardware, displays the exact package plan, and prompts to create `venv` and install dependencies (pass `--quiet` / `-q` for unattended installation). Once the terminal prints `READY / 服务已就绪`, open **[http://127.0.0.1:12333](http://127.0.0.1:12333)** in your browser (if port 12333 is in use, an available port in `30000–30020` is selected automatically and printed in the terminal).
 
 ### Prerequisites
 
@@ -91,7 +91,7 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 
 - **Grouped form and config management**: Edit parameters alongside live step estimates and TOML output; export YAML presets, import YAML or legacy flat TOML files (with notices for ignored fields), and inspect past runs under **Training Records**.
 - **LyCORIS adapter modal**: Configure LoCon / LoHa / LoKr with algorithm-specific fields, selectable kernel backends (`auto` / `Triton` / `TileLang` / `compile` / `Torch`), LoRA+, DoRA, and module-level target filtering (attention, MLP, AdaLN, etc.).
-- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, plus bundled LoRA-RITE, Automagic3 / Automagic4, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image with `constant` scheduler and `max_grad_norm=0`), each with curated starting values and constraint hints.
+- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, and LoRA-RITE, plus bundled Automagic3 / Automagic4, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image / Krea 2 with `constant` scheduler (warmup `0`); requires single GPU, gradient accumulation `1`, and no fp16, with LoRA+ and component LRs disabled), each with default starting values and constraint hints.
 - **Preview prompt authoring**: Configure quality, positive, and negative sampling prompts or assemble them directly from dataset tags.
 
 | Preview sampling and prompt settings | Assembling preview prompts from dataset tags |
@@ -127,16 +127,16 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 ### 3. Tagging, AI Captioning, Regularization, and LoRA Resize (Sidebar: **Tools**)
 
 - **Tagger**: Local auto-tagging with WD EVA02-Large, WD ViT-Large, CL Tagger, Camie Tagger, and [PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0) (local PyTorch inference with style tags; ~1.95 GB download on first use), featuring single-image inspection, category thresholds, and batch output.
-- **AI Annotation**: Dedicated workspace connecting to any vision API compatible with OpenAI (Chat Completions / Responses) or Anthropic Messages protocols, with multi-length caption presets and resume support for unfinished images.
+- **AI Captioning**: Dedicated workspace connecting to any vision API compatible with OpenAI (Chat Completions / Responses) or Anthropic Messages protocols, with multi-length caption presets and resume support for unfinished images.
 - **Tag Editor**: Chip and plain-text views, batch find-and-replace, deduplication, sorting, cleanup, edit-history restore, and offline **Danbooru Chinese dictionary** search with hover cards.
 - **Regularization Images**: Batch-generate regularization images locally from prompts, with run resume, failed-item retry, and single-image regeneration.
-- **LoRA Resize**: Resize and convert `.safetensors`, `.pt`, `.pth`, and `.ckpt` LoRAs with fixed rank (down-rank or zero-padded up-rank) or dynamic per-layer rank (Frobenius energy, cumulative singular value, or ratio), complete with cached SVD analysis, target file-size inversion, and interactive charts.
+- **LoRA Resize**: Resize and convert `.safetensors`, `.pt`, `.pth`, and `.ckpt` LoRAs with fixed rank (down-rank or zero-padded up-rank) or dynamic per-layer rank (Frobenius energy, cumulative singular value, or ratio), complete with cached SVD analysis, solving for target file size, and interactive charts.
 
 ### 4. Runtime, Acceleration, and Desktop Experience (Sidebar: **Environment**)
 
 - **Runtime and models**: Check Python / PyTorch / GPU backend (CUDA / ROCm) versions and `sd-scripts`, `LyCORIS`, and `musubi-tuner` readiness; download base models and offline tag dictionaries with resume support.
 - **Attention and training acceleration**:
-  - **Anima / MOSS-Image**: `attn_mode` defaults to `torch` (PyTorch SDPA; AMD ROCm provides FlashAttention acceleration via built-in SDPA / AOTriton, with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled automatically during Windows ROCm training). On NVIDIA CUDA, you can optionally install standalone FlashAttention 2, xformers, or **MOSS Text Acceleration (FLA + Conv1D)** from the Environment page (AMD ROCm automatically uses native PyTorch fallback).
+  - **Anima / MOSS-Image**: `attn_mode` defaults to `torch` (PyTorch SDPA; AMD ROCm provides FlashAttention acceleration via built-in SDPA / AOTriton, with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled automatically during Windows ROCm training). On NVIDIA CUDA, you can optionally install standalone FlashAttention 2, xFormers, or **MOSS Text Acceleration (FLA + Conv1D)** from the Environment page (AMD ROCm automatically uses native PyTorch fallback).
   - **Krea 2**: Attention backend defaults to `SDPA` (works on both NVIDIA CUDA and AMD ROCm) and can also be switched to `FlashAttention` or `xFormers` on NVIDIA CUDA (`xFormers` requires split attention enabled).
   - **SDXL**: Supports `sdpa` (default on AMD ROCm) and `xformers` (NVIDIA CUDA) in the performance section.
 - **Internationalization and desktop themes**: Chinese, English, and Japanese UI and built-in guides (auto-detects browser language and saves your choice), light / dark / ComfyUI themes, and a real-time backend connection indicator.
@@ -148,8 +148,8 @@ Built-in parameter documentation lives in `docs/parameters/` (also accessible fr
 - [Network Parameters Guide](docs/parameters/network-parameters.en-US.md): LoRA / LoHa / LoKr comparison, rank and alpha, DoRA, MOSS text layers, and Krea 2 target modules
 - [LoRA+ Guide](docs/parameters/lora-plus.en-US.md): Asymmetric matrix learning rates, recommended ratios, optimizer compatibility, and evaluation
 - [AdaLN Modulation Guide](docs/parameters/adaln.en-US.md): Role of modulation layers, default scope differences between native networks and LyCORIS, and when to enable them
-- [Matrix Structure and File Size Guide](docs/parameters/matrix-preview.en-US.md): Per-module shapes, parameter-count alignment across algorithms, support boundaries, and disk-size estimates
-- [Optimizer and Scheduler Guide](docs/parameters/optimizers.en-US.md): Quick selection across six optimizer groups, starting learning rates per model, scheduler curves, and optimizer-specific options
+- [Matrix Structure and File Size Guide](docs/parameters/matrix-preview.en-US.md): Per-module shapes, parameter-count alignment across algorithms, supported scope, and disk-size estimates
+- [Optimizer and Scheduler Guide](docs/parameters/optimizers.en-US.md): Quick selection across five optimizer groups, starting learning rates per model, scheduler curves, and optimizer-specific options
 - [Timestep Guide](docs/parameters/timesteps.en-US.md): Flow-matching timestep sampling, high / mid / low noise learning roles, loss weighting, and subset offsets
 - [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md): Recommended settings by VRAM tier, partial gradient checkpointing, VRAM usage limits, ConvRot INT8, and block-swap benchmarks
 - [Dataset Diagnostics Guide](docs/parameters/dataset-diagnostics.en-US.md): Six-state residual and slope rules, zone-shading filters, and single-image inspection workflow
@@ -158,7 +158,7 @@ Built-in parameter documentation lives in `docs/parameters/` (also accessible fr
 
 ### Updating
 
-Close the trainer before updating. On Windows, double-click **`update.bat`**, then run `start.bat` once the update completes; on Linux (or manually), run `git pull --ff-only` in the project root. Updates fast-forward the current branch without touching `config/`, `models/`, `train/`, or `output/`, and stop safely if tracked source files have local or staged edits.
+Close the trainer before updating. On Windows, double-click **`update.bat`**, then run `start.bat` once the update completes; on Linux (or manually), run `git pull --ff-only` in the project root. Updates fast-forward the current branch without touching `config/`, `models/`, `train/`, or `output/`, and stop safely if tracked source files have local edits, staged edits, or a diverged branch.
 
 <details>
 <summary>Legacy configuration preservation and cross-folder migration</summary>
@@ -221,8 +221,8 @@ To require a password on the LAN, start with `.\start.bat --listen --auth "usern
 
 ```text
 lora-scripts-anima/
-├── models/ · train/ · output/  ← Models, datasets, and training outputs (protected user data)
-├── config/ · logs/             ← Local settings, autosaves, and runtime logs
+├── models/ / train/ / output/  ← Models, datasets, and training outputs (protected user data)
+├── config/ / logs/             ← Local settings, autosaves, and runtime logs
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image training engine (pinned upstream snapshot)
 │   ├── musubi-tuner/           ← Krea 2 training core (pinned upstream snapshot)
@@ -245,7 +245,7 @@ lora-scripts-anima/
 │   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared)
 │   ├── templates/              ← On-demand workspace HTML templates
 │   ├── tensorboard/            ← TensorBoard bootstrap, themes, and timestep charts
-│   └── css/ · i18n/ · assets/   ← Stylesheets, trilingual locale bundles, and static assets
+│   └── css/ / i18n/ / assets/   ← Stylesheets, trilingual locale bundles, and static assets
 ├── docs/                       ← Built-in parameter guides (docs/parameters/) and UI screenshots
 ├── tools/                      ← Launcher bootstrap, runtime profiles, accelerator installers, and utilities (dev scripts in tools/dev/)
 ├── tests/                      ← Backend regression and frontend interaction tests

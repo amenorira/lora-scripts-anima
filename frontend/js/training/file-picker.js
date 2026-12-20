@@ -93,7 +93,7 @@ window.trainingFilePicker = {
     'reg-dir': './train/regularization',
     'state-dir': './output',
     'output-dir': './output',
-    'text-file': './config · ./train',
+    'text-file': './config, ./train',
   },
 
   _pickerIsDirKind(kind = this._pickerKind) {
@@ -176,7 +176,7 @@ window.trainingFilePicker = {
     const unit = this._pickerIsDirKind()
       ? this.t('common.pickerFolderUnit')
       : this.t('common.pickerFileUnit');
-    return (this._pickerRoot || '') + ' · ' + n + ' ' + unit;
+    return this._pickerRoot ? `${this._pickerRoot} (${n} ${unit})` : `${n} ${unit}`;
   },
 
   // 底部计数：仅在筛选时显示“命中/总数”，未筛选时头部已有目录与总数，不重复展示
@@ -191,7 +191,7 @@ window.trainingFilePicker = {
   },
 
   pickerEmptyText() {
-    return this.t('common.pickerEmpty') + (this._pickerRoot ? ' · ' + this._pickerRoot : '');
+    return this.t('common.pickerEmpty') + (this._pickerRoot ? ': ' + this._pickerRoot : '');
   },
 
   pickerSizeText(f) {
@@ -213,14 +213,14 @@ window.trainingFilePicker = {
       if (f.step != null) parts.push(this.t('monitor.sampleStep').replace('{n}', f.step));
     } else if (['train-dir', 'reg-dir'].includes(this._pickerKind) && typeof f.images === 'number') {
       let s = f.images + ' ' + this.t('common.pickerImagesUnit');
-      if (f.images > 0) s += ' · ' + (f.captioned || 0) + ' ' + this.t('common.pickerCaptionedUnit');
+      if (f.images > 0) s += ', ' + (f.captioned || 0) + ' ' + this.t('common.pickerCaptionedUnit');
       parts.push(s);
     }
     if (f.mtime) {
       const d = this._pickerFormatDate(f.mtime);
       if (d) parts.push(this.t('common.pickerModified') + ' ' + d);
     }
-    return parts.join(' · ');
+    return parts.join(', ');
   },
 
   pickerOpenMkdir() {

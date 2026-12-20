@@ -681,7 +681,7 @@ window.tagDictionaryMixin = {
     var aliases = hover && hover.meta && hover.meta.aliases;
     return aliases && aliases.length ? aliases.filter(function (alias) {
       return this.tagDictionaryIsChinese() || !/[\u3400-\u9fff]/.test(alias);
-    }, this).join(' · ') : '';
+    }, this).join(', ') : '';
   },
 
   tagDictionaryFormatCount(value) {

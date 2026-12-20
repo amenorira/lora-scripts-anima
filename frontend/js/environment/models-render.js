@@ -102,7 +102,7 @@ window.environmentModelsRenderMixin = {
         <div class="env-progress-bar"><div style="width:${aggregate.pct}%"></div></div>
         <div class="env-progress-meta">
           <span class="env-progress-pct">${aggregate.pct}%</span>
-          <span class="env-progress-meta-r">${this.esc(fileOf)}${aggregate.label?' · '+this.esc(aggregate.label):''}</span>
+          <span class="env-progress-meta-r">${this.esc(fileOf)}${aggregate.label?', '+this.esc(aggregate.label):''}</span>
         </div>
       </div>`;
     }

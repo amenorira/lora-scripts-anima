@@ -104,12 +104,12 @@
 | `cosine_with_min_lr` | 下限を維持する余弦減衰。終盤の学習停止を防ぎたい場合に使用 | `lr_scheduler_min_lr_ratio`（下限比 `0〜1`）、`lr_scheduler_num_cycles` |
 | `cosine_with_restarts` | `lr_scheduler_num_cycles` 回に分けて周期的に再スタート（`1` は通常の余弦減衰と同じ） | 再スタート時に学習率が跳ね上がるため自動ステップ幅方式には不向き |
 | `warmup_stable_decay`（WSD） | ウォームアップ → 一定区間 → 終盤減衰。中盤の学習速度と終盤の収束を両立 | `lr_warmup_steps` と `lr_decay_steps` の合計は総ステップ数以内。`warmup_type`（既定 `linear`）・`decay_type`（既定 `cosine`）とも `linear` / `cosine` / `1-sqrt` に対応。`lr_scheduler_min_lr_ratio` が始点と終点を決定 |
-| `piecewise_constant` | 指定した累積ステップごとに倍率を段階切り替え | `step_rules` に `倍率:終了ステップ,...,最終倍率` を入力（例：`1:1000,0.5:1600,0.1`）。`lr_warmup_steps` は `0` 固定 |
+| `piecewise_constant` | 指定した累積ステップごとに倍率を段階切り替え | `step_rules` に `倍率:終了ステップ,...,最終倍率` を入力（例：`1:1000,0.5:1600,0.1` は 0〜999 ステップが 100%、1000〜1599 ステップが 50%、1600 ステップ以降が 10%）。`lr_warmup_steps` は `0` 固定 |
 | `linear` / `polynomial` | 直線またはべき乗曲線で減衰（sd-scripts の `polynomial` 終点は `1e-7`） | `lr_scheduler_power` で指数を指定（既定 `1.0`） |
 | `inverse_sqrt` | ウォームアップ後 `1 / √(1 + Δstep / timescale)` で減衰 | `lr_scheduler_timescale` はウォームアップ数に連動、なしでは既定 `100`（上流既定 `10000` は 1 万ステップ以上の長期学習向け） |
 | `rex`（Krea 2 専用） | 下限から基本値へウォームアップ後、REX 逆数曲線で終盤にかけて下限へ収束 | `lr_scheduler_min_lr_ratio` 空欄時は `0.01`（基本値の 1%）。総ステップ数の確定が必要 |
 
-スケジューラ欄の下にある **学習率の曲線を表示** を押すと、ウォームアップ範囲や開始・中間・終了時点の学習率を確認できます。DiT とテキストエンコーダを併用する場合や Krea 2 の LoRA+ 有効時は、サイドバーで対象を切り替えて比較できます。
+スケジューラ欄の下にある **学習率の曲線を表示** を押すと、ウォームアップ範囲や開始・中間・終了時点の学習率を確認できます。DiT とテキストエンコーダを併用する場合や Krea 2 の LoRA+ 有効時は、サイドバーで対象を切り替えて比較できます。グラフは外部スケジューラの出力を示し、オプティマイザ内部の適応ステップ幅は学習中に別途計算されます。
 
 ![ComfyUI テーマの学習率曲線：10,000 ステップ、ウォームアップ 500 ステップ、cosine 減衰](../images/lr-preview.ja-JP.jpg)
 
@@ -192,14 +192,14 @@
 ### StableAdamW 専用設定
 
 - **Kahan 補償加算**（`kahan_sum`、既定でオン）：低精度の重み更新で生じる丸め誤差を補います。主に `full_bf16` 有効時（LoRA 重み自体が BF16 の場合）に効果を発揮します（`mixed_precision=bf16` のみなら LoRA 重みは FP32 です）。
-- **分離型重み減衰**（`weight_decouple`、既定でオン）：AdamW 形式の分離減衰を行います。既定のまま維持してください。
+- **分離型重み減衰**（`weight_decouple`、既定でオン）：AdamW 形式の分離減衰を行います。`weight_decay=0` の場合は影響ありません。既定のまま維持してください。
 
 <a name="adopt-options"></a>
 ### ADOPT の設定
 
-**前ステップ**の二次モーメント $\sqrt{v_{t-1}}$ で現在の勾配を正規化し（1 ステップ目は二乗統計の収集のみ、2 ステップ目から重みを更新）、正規化勾配を $t^{0.25}$ で上限クリップすることで小バッチやノイズの多いタイムステップでの突発的な勾配スパイクを抑えます。
+**前ステップ**の二次モーメント √<i>v</i><sub><i>t</i>−1</sub> で現在の勾配を正規化し（1 ステップ目は二乗統計の収集のみ、2 ステップ目から重みを更新）、正規化勾配を <i>t</i><sup>0.25</sup> で上限クリップすることで小バッチやノイズの多いタイムステップでの突発的な勾配スパイクを抑えます。
 
-- **分離型重み減衰**（`weight_decouple`、既定でオン）：ライブラリ既定の `False` を上書きし、AdamW 形式の分離減衰を適用します。
+- **分離型重み減衰**（`weight_decouple`、既定でオン）：ライブラリ既定の `False` を上書きし、非ゼロの `weight_decay` に AdamW 形式の分離減衰を適用します。
 - **Cautious 更新**（`cautious`、既定オフ）：正規化勾配と同符号のモメンタム成分のみを残します。
 - **`betas`** は既定 `0.9, 0.99`（ライブラリ既定 `0.9, 0.9999` を上書き。`1000` ステップ前後では `0.99〜0.995`、1 万ステップ以上では `0.9999`）、**`eps`** は `1e-6` が既定で、学習率は `AdamW` と同じ開始値（Anima `2e-5`、他 `1e-4`）を使います。
 
@@ -214,7 +214,7 @@
 <a name="adan-options"></a>
 ### Adan の設定
 
-現在の勾配と隣接ステップ間の勾配差を組み合わせて更新するため、AdamW より実効ステップ幅が大きくなります。Anima は `1e-5`、SDXL / MOSS-Image / Krea 2 は `5e-5` から開始します。`weight_decouple` は既定でオンです。Adan 内部の `max_grad_norm` 引数は `0` に保たれ、クリッピングは画面の[勾配クリッピングのしきい値](#gradient-clipping)が一括管理します。
+現在の勾配と隣接ステップ間の勾配差を組み合わせて更新するため、AdamW より実効ステップ幅が大きくなります。Anima は `1e-5`、SDXL / MOSS-Image / Krea 2 は `5e-5` から開始します。`weight_decouple` は既定でオンです（更新前に `1 − lr × weight_decay` で重みを縮小）。Adan 内部の `max_grad_norm` 引数は `0` に保たれ、クリッピングは画面の[勾配クリッピングのしきい値](#gradient-clipping)が一括管理します。
 
 <a name="mars-options"></a>
 ### MARS の設定
@@ -248,19 +248,19 @@
 
 - **`d_coef`**（既定 `1.0`）・**`d0`**（既定 `1e-6`）：`Prodigy` と同じです。更新幅の調整は `d_coef` を優先します。
 - **`schedulefree_c`**（既定 `0`）：`0` は標準の累積平均、正の整数はウィンドウ平均を使い、大きいほど最近の更新を早く保存重みへ反映します。
-- **`prodigy_steps`**（既定 `0`）：指定ステップ到達後に `D` を固定して推定バッファを解放します（`0` は最後まで推定）。
+- **`prodigy_steps`**（既定 `0`）：指定ステップ到達後に `D` を固定して推定バッファを解放します。前半で `D` の安定を確認した後に後半のステップ幅を固定する用途に向いています（`0` は最後まで推定）。
 - **`d_limiter`**（既定オン）：`d_coef=1` のとき 1 ステップあたりの `D` 増加を最大約 `19%` に抑えます。
 
 **問題切り分け・実験用の項目（通常は既定値のままで構いません）：**
 
 | パラメータ | 既定 | 変更する場面 |
 | --- | --- | --- |
-| `use_stableadamw`（画面表示は `prodigyplus_use_stableadamw`） | オン | 更新 RMS を制限し `max_grad_norm=0` に固定。ステップ幅の異常を調べる際のみオフと比較 |
+| `use_stableadamw`（画面表示は `prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw`） | オン | 更新 RMS を制限し `max_grad_norm=0` に固定。ステップ幅の異常を調べる際のみオフと比較 |
 | `factored` / `factored_fp32` | オン / オン | 二次統計を行・列へ分解し FP32 で保持して省メモリ化。NaN や `D` の停滞時は `factored` オフと比較 |
 | `split_groups` / `split_groups_mean` | オン / オフ | 既定では DiT とテキストエンコーダなどグループ別に `D` を推定。`split_groups_mean` オンで調和平均を共有 |
 | `weight_decay_by_lr` | オン | 減衰係数に自動ステップ幅を乗算。切り替えた場合は `weight_decay` を再確認 |
 | `use_bias_correction` | オフ | RAdam 型のバイアス補正と自動ウォームアップ。`D` の伸びが止まる場合はオフへ戻す |
-| `use_speed` / `use_cautious` / `use_orthograd` | オフ | 実験項目：SPEED 推定（非ゼロ減衰時は上流警告あり）、同方向マスク、重み直交勾配投影 |
+| `use_speed` / `use_cautious` / `use_orthograd` | オフ | 実験項目：SPEED 推定（非ゼロ減衰時は上流警告あり）、同方向マスク、重み直交勾配投影。実験の再現や特定の上流レシピに従う場合のみ有効化し、通常の学習ではオフを維持 |
 
 BF16 重みへの確率的丸めはライブラリの既定動作に従います。`use_grams`、`use_adopt`、`use_focus`、`beta3` はカスタム `optimizer_args` で指定できます（`fused_back_pass` は非対応）。
 
@@ -269,7 +269,7 @@ BF16 重みへの確率的丸めはライブラリの既定動作に従います
 
 RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**ウォームアップ指定も外部の減衰スケジュールも不要**にします（外部スケジューラは `constant`、外部ウォームアップは `0` に固定）。
 
-- **`silent_sgd_phase`**（既定オン）：分散補正が有効になる最初の数ステップは二次モーメントの蓄積のみを行い、未補正の SGD 更新を行いません。オンのまま使用します。
+- **`silent_sgd_phase`**（既定オン）：分散補正が有効になる最初の数ステップは二次モーメントの蓄積のみにとどめ、未補正の SGD 更新は適用しません。オンのまま使用します。
 
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree のウォームアップ（warmup_steps）
@@ -282,7 +282,7 @@ RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**
 二次統計を行・列分解して状態メモリを最小化し、既定では手動学習率モードで動作します（`max_grad_norm` は常に `0` 固定で、内部の `clip_threshold` を使用）。
 
 - **手動学習率モード**（既定：`relative_step=False`、`scale_parameter=False`、`warmup_init=False`）：入力した `learning_rate`（Anima `2e-5`、他 `1e-4`）をそのまま使い、外部スケジューラや LoRA+ と併用できます。
-- **自動相対ステップ**：`relative_step=True` をオンにすると（`scale_parameter` も連動オン）、更新回数とパラメータ RMS からステップ幅を自動算出し、入力した `learning_rate`・外部スケジューラ・LoRA+ は使われません。
+- **自動相対ステップ**：`relative_step=True` をオンにすると（`scale_parameter` も連動オン）、更新回数とパラメータ RMS からステップ幅を自動算出し、入力した `learning_rate`・外部スケジューラ・LoRA+ は使われません。`warmup_init` はこのモードでのみ有効です。
 - **`clip_threshold`**（`1.0`）・**`eps`**（`1e-30, 1e-3`）：既定値のまま使用します。
 
 <a name="automagic-lr"></a>
@@ -302,7 +302,7 @@ AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3]
 | `beta2` | `0.99` | `[0, 1)` | 二乗勾配の平滑化係数（ai-toolkit 既定値 `0.999`）。`1` に近いほど履歴が長く残り新しい勾配への反応が遅くなる。`1000` ステップ前後は `0.99〜0.995`（累積なしの小バッチや多様なデータでは `0.995`）、`≥ 2000` ステップは `0.999`、通常は `0.98` 以上 |
 | `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | ゼロ除算防止と重み減衰 |
 
-**実行・再開時の制約**：外部スケジューラは `constant` 固定で、学習対象パラメータは FP32 で保持されます（`full_bf16` は自動オフ、BF16 混合精度計算は利用可）。`fused=True` には **GPU 1 枚、勾配累積 `1`、`max_grad_norm=0`、`mixed_precision` が `bf16` または `no`** であることが必要です。状態付き再開では保存された適応学習率と符号履歴を引き継ぎます。
+**実行・再開時の制約**：外部スケジューラは `constant` 固定で、学習対象パラメータは FP32 で保持されます（`full_bf16` は自動オフ、BF16 混合精度計算は利用可）。`fused=True` には **GPU 1 枚、勾配累積 `1`、`max_grad_norm=0`、`mixed_precision` が `bf16` または `no`** であることが必要です。状態付き再開では保存された適応学習率と符号履歴を引き継ぎます（上下限の変更は次の調整ステップで反映されます）。
 
 <a name="emosens-options"></a>
 ### EmoSens v3.9.3 の設定
@@ -311,7 +311,7 @@ AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3]
 
 損失の変化から全体の学習率を自動調整します（[上流ガイド](https://github.com/muooon/EmoSens) / [v3.9.3 実装](https://github.com/muooon/EmoSens/blob/e2c7bb3293baeb339a2d4a21f21ccbdc0260d3be/optimizer/emosens.py)）。`learning_rate` には倍率を指定し、**Transformer / DiT LoRA（Anima、MOSS-Image、Krea 2）は `0.1`**（自動上限 `3e-4`）、**U-Net LoRA（SDXL）は `1.0`**（自動上限 `3e-3`、`1.0` 超でも上限は `3e-3`）から始めます。
 
-- **`stopcoef`**（既定 `0.04`）：収束通知のしきい値。学習が落ち着き直近の平均損失が `stopcoef` 以下になると通知します（`0` で無効）。
+- **`stopcoef`**（既定 `0.04`）：収束通知のしきい値。学習が落ち着き直近の平均損失が `stopcoef` 以下になると通知します。大きくすると反応しやすく、`0` で無効です。
 - **`notify`**（既定オン）：条件達成時にログへ `[READY TO STOP]` を出力します。前後のチェックポイントを比較して停止時期を判断してください。
 - **`use_shadow`**（既定オフ）：重みの予備コピーを保持し損失急変時に混合します（VRAM 使用量が増加）。
 - **制約**：**GPU 1 枚、勾配累積 `1` 固定、混合精度は `bf16` または `no`** が必須です。外部スケジューラは `constant` 固定で、全パラメータに共通の学習率を使うため個別 LR（`unet_lr` / `text_encoder_lr`）や LoRA+ は効きません。再開時は元の倍率・`notify`・`use_shadow` を維持してください。
@@ -354,11 +354,11 @@ AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3]
 <a name="soap-options"></a>
 ### SOAP の設定
 
-一定ステップごとに勾配方向の共分散から固有基底（プリコンディショナ）を更新し、回転した座標系で Adam 型の更新を行って元の空間へ戻します（1 ステップ目にプリコンディショニング状態を作成し、2 ステップ目から重みを更新）。Anima は `2e-5`、他のモデル種別は `1e-4` から始めます（ライブラリ既定の `3e-3` はモデル全体学習向けのため流用しないでください）。
+一定ステップごとに勾配の共分散から固有基底（プリコンディショナ）を更新し、回転した座標系で Adam 型の更新を行って元の空間へ戻します（1 ステップ目にプリコンディショニング状態を作成し、2 ステップ目から重みを更新）。Anima は `2e-5`、他のモデル種別は `1e-4` から始めます（ライブラリ既定の `3e-3` はモデル全体学習向けのため流用しないでください）。
 
 | パラメータ | 既定値 | 役割とメモリ・計算量のトレードオフ |
 | --- | --- | --- |
-| `max_precondition_dim` | `256` | 行列プリコンディショニングを行う軸の最大長（ライブラリ既定 `10000` を上書き）。上限を超える軸は要素別スケーリングのみを行う。FP32 では 512 次元軸で約 2 MiB、1024 次元軸で約 8 MiB を消費 |
+| `max_precondition_dim` | `256` | 行列プリコンディショニングを行う軸の最大長（ライブラリ既定 `10000` を上書き）。上限を超える軸は要素別スケーリングのみを行う。FP32 では単軸 2 枚の行列で 512 次元軸が約 2 MiB、1024 次元軸が約 8 MiB を消費し、上げると VRAM と固有値分解の計算量が大きく増える |
 | `precondition_frequency` | `10` | 回転基底を再計算するステップ間隔。大きくすると計算が軽くなり、小さくすると勾配変化へ早く追従 |
 | `shampoo_beta` | 空欄（第 2 beta を使用） | プリコンディショナ統計の移動平均係数。既定 `betas=(0.95, 0.95)` |
 | `normalize_gradient` / `correct_bias` / `precondition_1d` | オフ / オン / オフ | 更新全体の RMS 正規化、ゼロ初期化バイアス補正、上限内の 1 次元パラメータ（`train_norm` など）へのプリコンディショニング |
@@ -401,9 +401,9 @@ AI Toolkit 由来の実験的な適応オプティマイザです（[Automagic3]
 
 既定値、自動推奨規則、引数契約は `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py`、`backend/training/fields/krea2_fields.py` に定義されています。`LoRA-Muon` の出典は `vendor/lora_muon/SOURCE.md` を参照してください。主な上流実装と論文：
 
-- [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md) · [sd-scripts Anima 学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
-- [pytorch-optimizer 実装](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8) · [bitsandbytes 実装](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29) · [Transformers スケジューラ実装](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
-- [CAME 論文](https://arxiv.org/abs/2307.02047)・[公式実装](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610) · [Lion 論文](https://arxiv.org/abs/2302.06675)・[公式実装](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
-- [Prodigy 論文](https://arxiv.org/abs/2306.06101) · [Schedule-Free 論文](https://arxiv.org/abs/2405.15682)・[公式実装](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
-- [Adan 論文](https://arxiv.org/abs/2208.06677) · [ADOPT 論文](https://arxiv.org/abs/2411.02853) · [MARS 論文](https://arxiv.org/abs/2411.10438) · [LoRA+ 論文](https://arxiv.org/abs/2402.12354)
-- [LoRA-RITE 論文](https://arxiv.org/abs/2410.20625)・[公式実装](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc) · [LoRA-Muon 論文](https://arxiv.org/abs/2606.12921)
+- [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)、[sd-scripts Anima 学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
+- [pytorch-optimizer 実装](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8)、[bitsandbytes 実装](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29)、[Transformers スケジューラ実装](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)
+- [CAME 論文](https://arxiv.org/abs/2307.02047)・[公式実装](https://github.com/yangluo7/CAME/tree/e77c5c022eaf71f1efb82a1433032cdcd5c52610)、[Lion 論文](https://arxiv.org/abs/2302.06675)・[公式実装](https://github.com/google/automl/tree/6a54c8741e7c3265d4547c4f35f47a0391122dc5/lion)
+- [Prodigy 論文](https://arxiv.org/abs/2306.06101)、[Schedule-Free 論文](https://arxiv.org/abs/2405.15682)・[公式実装](https://github.com/facebookresearch/schedule_free/tree/70785b53e778d0e872c0bbb75ff4ee54ee10c291)
+- [Adan 論文](https://arxiv.org/abs/2208.06677)、[ADOPT 論文](https://arxiv.org/abs/2411.02853)、[MARS 論文](https://arxiv.org/abs/2411.10438)、[LoRA+ 論文](https://arxiv.org/abs/2402.12354)
+- [LoRA-RITE 論文](https://arxiv.org/abs/2410.20625)・[公式実装](https://github.com/gkevinyen5418/LoRA-RITE/tree/d4186b6fedb39300d23c00ce0334db09719da9fc)、[LoRA-Muon 論文](https://arxiv.org/abs/2606.12921)

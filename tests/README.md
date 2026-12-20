@@ -1,15 +1,13 @@
 # 开发测试
 
-测试重点覆盖配置转换、文件保护、任务生命周期和关键前端交互。日常修改只运行相关模块，无需每次运行整个套件。
-
-保留失败回滚、原文件保护、任务互斥与取消、训练配置往返，以及前端保存和异步请求的关键回归。静态文案、字段排列、重复兼容分支和第三方算法一致性检查已精简；新增测试优先覆盖会影响训练、文件或未保存编辑的行为。
+测试重点覆盖配置转换、失败回滚、原文件保护、任务生命周期（互斥与取消）、训练配置往返，以及前端保存和异步请求等关键回归；静态文案、字段排列、重复兼容分支和第三方算法一致性检查无需重复补测。日常修改只运行相关模块，无需每次运行整个套件。
 
 用例数量以运行结果为准：Python 前端运行器在 unittest 中计为一个用例，具体前端用例由 Node.js 单独报告。手动 Windows 启动器检查不计入默认套件。
 
 在项目根目录使用项目 venv 和统一入口执行，不使用 pytest。测试基于标准库 unittest，前端检查需要 PATH 中支持 `--test-timeout` 的 Node.js，版本检查需要 Git。
 
 ```bash
-# Windows：精简回归套件（包含 JavaScript 检查）
+# Windows（PowerShell / Git Bash）：精简回归套件（包含 JavaScript 检查）
 venv/Scripts/python.exe -B tools/dev/run_tests.py
 # Linux
 ./venv/bin/python -B tools/dev/run_tests.py

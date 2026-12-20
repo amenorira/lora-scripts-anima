@@ -359,7 +359,7 @@
       if (minT < maxT && (minT > 0 || maxT < 1000)) {
         parts.push(`t = ${minT}–${maxT}`);
       }
-      return parts.join(' · ');
+      return parts.join(', ');
     },
 
     _renderDatasetDiagTab(t) {
@@ -776,7 +776,7 @@
       let html = this.esc(t('ddStatusTrainShare'))
         + ' <span class="m-dd-micro-v' + (isWarn ? ' is-warn' : '') + '">' + trainPct + '%</span>';
       if (regCount > 0) {
-        html += ' · ' + this.esc(t('ddStatusRegInline').replace('{n}', regCount));
+        html += ', ' + this.esc(t('ddStatusRegInline').replace('{n}', regCount));
       }
       return html;
     },
@@ -809,7 +809,7 @@
       if (Number(bucket?.regCount || 0) > 0) {
         parts.push(t('ddStatusTipReg').replace('{n}', bucket.regCount));
       }
-      return parts.filter(Boolean).join(' · ');
+      return parts.filter(Boolean).join(', ');
     },
 
     _ddStatusSegTitle(t, label, cnt) {
@@ -843,7 +843,6 @@
         + '<div class="m-dd-status-main">'
         + '<strong class="m-dd-status-count" data-dd-status-count>' + this.esc(cnt) + '</strong>'
         + '<span class="m-dd-status-unit">' + this.esc(t('ddStatusUnitImg')) + '</span>'
-        + '<span class="m-dd-status-sep" aria-hidden="true">·</span>'
         + '<span class="m-dd-status-pct" data-dd-status-pct>' + pct + '%</span>'
         + '</div>'
         + '<span class="m-dd-status-kv" data-dd-status-kv' + (metricInner ? '' : ' hidden') + '>' + metricInner + '</span>'
@@ -1533,7 +1532,7 @@
         shuffle_caption: t('ddAugShuffle'),
       };
       const names = augFlags.map(f => map[f] || f).filter(Boolean);
-      return names.length ? t('ddGroupAugPrefix').replace('{list}', names.join(' · ')) : '';
+      return names.length ? t('ddGroupAugPrefix').replace('{list}', names.join(', ')) : '';
     },
 
     _ddGroupMetaInfo(t, dim, row, dimTotalCount = 0) {
@@ -1585,7 +1584,7 @@
       }
       const augText = this._ddGroupAugText(t, row?.aug_flags);
       if (augText) tipParts.push(augText);
-      return { metaHtml, tooltip: tipParts.filter(Boolean).join(' · ') };
+      return { metaHtml, tooltip: tipParts.filter(Boolean).join(', ') };
     },
 
     _ddVisibleGroupDimensions(t, data) {

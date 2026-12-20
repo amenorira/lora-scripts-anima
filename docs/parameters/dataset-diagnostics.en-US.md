@@ -76,12 +76,12 @@ Open a high-residual image and check **slope, timestep curve (high noise left / 
 
 | Panel area | What it shows and how to use it |
 | --- | --- |
-| **Header · Views & scope** | Switch between **Overview** and **Images** on the left; configure **Min samples** (`1 / 3 / 5 / 10`), **Dataset** scope, and **Run** segment on the right. Defaults to **Training only** when regularization images exist so they do not skew the baseline (switchable to **Regularization only / All datasets**). Reusing an output folder appends a new segment to `loss.jsonl` — pick **All N runs combined** when resuming from saved state, or keep **Latest (ID)** when retraining from scratch |
-| **Overview top · Verdict banner** | Summarizes current status (`NaN / Inf`, high-residual summary, or balanced state) with quick jump buttons and notable-group chips |
-| **Left · Scatter plot** | Shows a 1D residual distribution before 3 comparable epochs, then switches to a 2D **Residual × Slope** plot. Enable **Zone shading** in the top-right corner and click the upper-right or lower-right shaded region to filter **High (not dropping)** or **High (dropping)** images; click any dot to pin its preview card, then click the preview thumbnail to open details |
-| **Right ① · Image status** | Summarizes counts across all 6 statuses; click any row to filter the scatter plot and timestep curve |
-| **Right ② · Timestep bands (`1000 → 0`)** | Plots **Mean loss** across 18 bands in denoising order (high noise `1000` left → low noise `0` right), high/mid/low noise sample shares, and the dashed **Expected** sampling curve; hover or select a status, group, or image to overlay its curve |
-| **Right ③ · Group breakdown** | Aggregates mean residual by **Subset / Folder / Bucket size / Batch size** (sections duplicating Subset or containing only one group are hidden automatically; **Bucket size** displays a **Crop diff** badge when aspect difference is `≥ 4%`). The first three dimensions include slopes, click-to-filter, and **`↗`** to jump straight to **Images**; **Batch size** supports hover preview only (no slope, click-filter, or `↗`) |
+| **Header: Views & scope** | Switch between **Overview** and **Images** on the left; configure **Min samples** (`1 / 3 / 5 / 10`), **Dataset** scope, and **Run** segment on the right. Defaults to **Training only** when regularization images exist so they do not skew the baseline (switchable to **Regularization only / All datasets**). Reusing an output folder appends a new segment to `loss.jsonl` — pick **All N runs combined** when resuming from saved state, or keep **Latest (ID)** when retraining from scratch |
+| **Overview top: Verdict banner** | Summarizes current status (`NaN / Inf`, high-residual summary, or balanced state) with quick jump buttons and notable-group chips |
+| **Left: Scatter plot** | Shows a 1D residual distribution before 3 comparable epochs, then switches to a 2D **Residual × Slope** plot. Enable **Zone shading** in the top-right corner and click the upper-right or lower-right shaded region to filter **High (not dropping)** or **High (dropping)** images; click any dot to pin its preview card, then click the preview thumbnail to open details |
+| **Right ①: Image status** | Summarizes counts across all 6 statuses; click any row to filter the scatter plot and timestep curve |
+| **Right ②: Timestep bands (`1000 → 0`)** | Plots **Mean loss** across 18 bands in denoising order (high noise `1000` left → low noise `0` right), high/mid/low noise sample shares, and the dashed **Expected** sampling curve; hover or select a status, group, or image to overlay its curve |
+| **Right ③: Group breakdown** | Aggregates mean residual by **Subset / Folder / Bucket size / Batch size** (sections duplicating Subset or containing only one group are hidden automatically; **Bucket size** displays a **Crop diff** badge when aspect difference is `≥ 4%`). The first three dimensions include slopes, click-to-filter, and **`↗`** to jump straight to **Images**; **Batch size** supports hover preview only (no slope, click-filter, or `↗`) |
 | **Image detail modal** | Compares `Source → Bucket` resolution with crop `%` and `×` upscale indicators on the left; shows per-epoch residual trajectory, per-timestep sample deviations, and the **Caption** (or **Subset class tokens**) read from disk on the right |
 
 <a name="residual"></a>
@@ -92,7 +92,7 @@ Diagnostics reads `loss.jsonl` emitted by `sd-scripts` `--run_control` and exten
 <a name="residual-bins"></a>
 ### Residual baseline (10 equal-width bins)
 
-The observed timestep range is split into 10 equal-width bins, requiring at least **2 distinct images** in a bin to form a peer baseline (samples missing a timestep or alone in a bin count toward mean loss and sample totals only):
+These 10 bins compute the residual baseline and are separate from the 18 bands plotted in Right ②. The observed timestep range is split into 10 equal-width bins, requiring at least **2 distinct images** in a bin to form a peer baseline (samples missing a timestep or alone in a bin count toward mean loss and sample totals only):
 
 <div class="doc-equation" role="group" aria-label="Sample residual formula">
   <div class="doc-equation-kicker">Sample residual</div>
