@@ -8,7 +8,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub スター数" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
-  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="ライセンス" src="https://img.shields.io/github/license/amenorira/lora-scripts-anima"></a>
+  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="ライセンス：MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
 </p>
 
 <p>
@@ -265,4 +265,4 @@ lora-scripts-anima/
 
 ## ライセンス
 
-本プロジェクトは [MIT ライセンス](LICENSE) で公開しています。`vendor/` 内のサードパーティコンポーネントは、それぞれ元のライセンス（Apache-2.0 / MIT）を保持します。
+本プロジェクトは [MITNC-1.0（MIT + NO CLAUDE）ライセンス](LICENSE)（`LicenseRef-MITNC-1.0`）で公開しています。本ライセンスは本プロジェクト独自のソースコードおよびドキュメントにのみ適用され、ユーザーが独自に学習して生成したモデル重みやデータセットを制限しません。`vendor/`、`frontend/js/vendor/`、`frontend/assets/fonts/` 内のサードパーティコンポーネントは、それぞれ元のライセンス（Apache-2.0 / MIT / BSD-3-Clause / SIL OFL 1.1 など）を保持します。

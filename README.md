@@ -8,7 +8,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub 仓库星标" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
-  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="许可证" src="https://img.shields.io/github/license/amenorira/lora-scripts-anima"></a>
+  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="许可证：MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
 </p>
 
 <p>
@@ -265,4 +265,4 @@ lora-scripts-anima/
 
 ## 许可证
 
-本项目以 [MIT 许可证](LICENSE) 发布。`vendor/` 目录下的第三方组件各自保留其原始许可证（Apache-2.0 / MIT）。
+本项目以 [MITNC-1.0（MIT + NO CLAUDE）许可证](LICENSE)（`LicenseRef-MITNC-1.0`）发布。本许可证仅适用于本项目原创源码与文档，不限制用户自行训练产出的模型权重或数据集。`vendor/`、`frontend/js/vendor/` 及 `frontend/assets/fonts/` 下的第三方组件各自保留其原始许可证（Apache-2.0 / MIT / BSD-3-Clause / SIL OFL 1.1 等）。

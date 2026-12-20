@@ -8,7 +8,7 @@ _Local LoRA training workbench for Anima, SDXL, MOSS-Image, and Krea 2_
 
 <p>
   <a href="https://github.com/amenorira/lora-scripts-anima"><img alt="GitHub stars" src="https://img.shields.io/github/stars/amenorira/lora-scripts-anima"></a>
-  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/amenorira/lora-scripts-anima"></a>
+  <a href="https://raw.githubusercontent.com/amenorira/lora-scripts-anima/main/LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/License-MITNC--1.0-red.svg"></a>
 </p>
 
 <p>
@@ -265,4 +265,4 @@ lora-scripts-anima/
 
 ## License
 
-This project is released under the [MIT License](LICENSE). Third-party components under `vendor/` retain their original licenses (Apache-2.0 / MIT).
+This project is released under the [MITNC-1.0 (MIT + NO CLAUDE) License](LICENSE) (`LicenseRef-MITNC-1.0`). This license applies only to this project's original source code and documentation, and imposes no restrictions on model weights or datasets trained by users. Third-party components under `vendor/`, `frontend/js/vendor/`, and `frontend/assets/fonts/` retain their original licenses (Apache-2.0 / MIT / BSD-3-Clause / SIL OFL 1.1, etc.).

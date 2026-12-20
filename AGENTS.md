@@ -1,6 +1,6 @@
 # lora-scripts-anima — 本地 AI 训练器 · AI Agent 入口
 
-> 本文件为 AI 编码代理（OpenCode、Claude Code、Gemini CLI、Copilot、Cursor 等）提供项目入口引导。
+> 本文件为 AI 编码代理（OpenCode、Gemini CLI、Copilot、Cursor 等）提供项目入口引导。
 
 > **基本原则**：本项目是本地训练器，优先考虑性能和用户体验，同时保护用户数据。涉及删除或覆盖用户文件的操作，应明确目标并遵循用户授权，避免造成不可恢复的数据损失。
 
