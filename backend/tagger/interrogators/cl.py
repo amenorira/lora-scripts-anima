@@ -25,7 +25,7 @@ from backend.tagger.interrogators.base import (
     create_onnx_session,
     ranked_tags,
 )
-from backend.tagger.tagger_download import tagger_hub_download
+from backend.tagger.registry import tagger_hub_download
 
 _INPUT_SIZE = 448
 # 均值/方差同为 0.5，即映射到 [-1, 1]

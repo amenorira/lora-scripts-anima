@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import constants
-from backend.utils import file_io, hf_download, zip_stream
+from backend.utils import downloader, file_io, zip_stream
 
 
 class StreamingZipTests(unittest.TestCase):
@@ -281,13 +281,13 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
                 self.assertTrue(lock._flock_disabled)
                 self.assertIsNone(lock.fd)
 
-    def test_hf_download_stages_in_local_cache_and_handles_exdev_promote(self):
+    def test_downloader_stages_in_local_cache_and_handles_exdev_promote(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fake_cache = root / "local_cache"
             dest = root / "remote_models" / "anima.safetensors"
             with patch.object(constants, "CACHE_DIR", fake_cache):
-                prefix = hf_download._staging_prefix(dest)
+                prefix = downloader._staging_prefix(dest)
                 self.assertEqual(prefix.parent, fake_cache / "downloads")
                 partial = Path(f"{prefix}.partial")
                 partial.write_bytes(b"MODEL_BYTES_12345")
@@ -301,8 +301,8 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
                         raise OSError(errno.EXDEV, "Invalid cross-device link")
                     return real_replace(src, dst)
 
-                with patch.object(hf_download.os, "replace", side_effect=exdev_first):
-                    hf_download._promote_file(partial, dest)
+                with patch.object(downloader.os, "replace", side_effect=exdev_first):
+                    downloader._promote_file(partial, dest)
 
                 self.assertEqual(dest.read_bytes(), b"MODEL_BYTES_12345")
                 self.assertFalse(partial.exists())

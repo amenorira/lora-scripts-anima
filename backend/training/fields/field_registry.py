@@ -294,7 +294,7 @@ _SD_EPS_OPTIMIZERS = optimizer_eps_selectors(SD_SCRIPTS_PROFILE)
 FIELDS: list[dict[str, Any]] = [
 # ── Model ──
 {"key": "model_train_type", "type": "select", "default": "sdxl-lora", "section": "model", "desc_key": "field.model_train_type", "target": "ui", "hidden": True, "options": [{"v": "sdxl-lora", "l": "SDXL LoRA", "dk": "opt.model_train_type_sdxl-lora"}, {"v": "anima-lora", "l": "Anima LoRA", "dk": "opt.model_train_type_anima-lora"}, {"v": "krea2-lora", "l": "Krea 2 LoRA", "dk": "opt.model_train_type_krea2-lora"}]},
-# 三个底模路径默认指向环境管理页可下载的 Anima 核心文件（见 tools/download_anima_model.py）。
+# 三个底模路径默认指向环境管理页可下载的 Anima 核心文件（见 tools/download_models.py）。
 # Anima 用户下载后即可直接开训；SDXL 底模由用户选择，VAE 留空使用底模内置权重。
 {"key": "pretrained_model_name_or_path", "type": "text", "default": DEFAULT_ANIMA_DIT, "default_by_group": {"sdxl": ""}, "section": "model", "desc_key": "field.pretrained_model_name_or_path", "target": "toml", "role": "file-model", "required": True},
 {"key": "vae", "type": "text", "default": "./models/qwen_image_vae.safetensors", "default_by_group": {"sdxl": ""}, "section": "model", "desc_key": "field.vae", "target": "toml", "role": "file-model", "requiredGroups": ["anima"]},

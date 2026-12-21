@@ -261,7 +261,7 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
                     return False
 
             with (
-                patch.dict("sys.modules", {"backend.utils.hf_download": None}),
+                patch.dict("sys.modules", {"backend.utils.downloader": None}),
                 patch.object(ensure_runtime, "urlopen", side_effect=lambda *a, **k: TruncatedResp()),
                 patch.object(ensure_runtime.time, "sleep"),
             ):
@@ -290,7 +290,7 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
                     return False
 
             with (
-                patch.dict("sys.modules", {"backend.utils.hf_download": None}),
+                patch.dict("sys.modules", {"backend.utils.downloader": None}),
                 patch.object(ensure_runtime, "urlopen", side_effect=lambda *a, **k: CorruptFullLengthResp()),
                 patch.object(ensure_runtime.time, "sleep"),
             ):

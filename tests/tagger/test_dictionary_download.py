@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from backend.tageditor import dictionary
-from backend.utils import hf_download as hf
+from backend.utils import downloader as dl
 
 
 class DictionaryDownloadTests(unittest.TestCase):
@@ -16,16 +16,16 @@ class DictionaryDownloadTests(unittest.TestCase):
         self.target = Path(self.temp.name) / "meta.csv"
 
     def download(self):
-        return hf.download_url_with_fallback(["https://example.invalid/meta.csv"], self.target)
+        return dl.download_file(["https://example.invalid/meta.csv"], self.target)
 
     def test_invalid_multipart_download_does_not_replace_existing_file(self):
         self.target.write_bytes(b"previous valid data")
         def part(url, path, start, end, index, size, progress, stop, expected_total, headers):
             path.write_bytes(b"too long")
             progress[index] = size
-        with patch.object(hf, "_PART_MIN", 1), patch.object(hf, "_head_total", return_value=2), \
-                patch.object(hf, "_download_part", side_effect=part):
-            with self.assertRaises(hf.IntegrityError):
+        with patch.object(dl, "_PART_MIN", 1), patch.object(dl, "_head_total", return_value=(2, None)), \
+                patch.object(dl, "_download_part", side_effect=part):
+            with self.assertRaises(dl.IntegrityError):
                 self.download()
         self.assertEqual(self.target.read_bytes(), b"previous valid data")
 

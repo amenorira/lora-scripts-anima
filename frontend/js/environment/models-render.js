@@ -130,7 +130,8 @@ window.environmentModelsRenderMixin = {
             <div class="env-progress-bar"><div style="width:${pct}%"></div></div>
             <div class="env-progress-meta">
               <span class="env-progress-pct">${pct}%</span>
-              <span class="env-progress-meta-r">${(p.speed||0).toFixed(1)} MB/s &middot; ${this._humanBytes(p.downloaded||0)}/${this._humanBytes(p.total||0)}</span>
+              <span class="env-progress-source">${this.esc(p.source || '')}</span>
+              <span class="env-progress-meta-r">${(p.speed||0).toFixed(1)} MB/s&nbsp;&nbsp;${this._humanBytes(p.downloaded||0)} / ${this._humanBytes(p.total||0)}</span>
             </div>
           </div>`;
       } else if (isCurrent) {
@@ -141,6 +142,7 @@ window.environmentModelsRenderMixin = {
             <div class="env-progress-bar env-progress-indeterminate"><div></div></div>
             <div class="env-progress-meta">
               <span class="env-progress-stage">${T('animaModel.connecting')}${p.file_total > 1 ? ` ${idx}/${tt}` : ''}</span>
+              <span class="env-progress-source">${this.esc(p.source || '')}</span>
             </div>
           </div>`;
       } else if (isQueued) {

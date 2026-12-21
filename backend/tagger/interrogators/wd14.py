@@ -19,7 +19,7 @@ from backend.tagger.interrogators.base import (
     active_onnx_device_label,
     create_onnx_session,
 )
-from backend.tagger.tagger_download import tagger_hub_download
+from backend.tagger.registry import tagger_hub_download
 
 # rating 神经元固定在输出头部
 _RATING_COUNT = 4

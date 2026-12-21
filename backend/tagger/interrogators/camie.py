@@ -23,7 +23,7 @@ from backend.tagger.interrogators.base import (
     create_onnx_session,
     ranked_tags,
 )
-from backend.tagger.tagger_download import tagger_hub_download
+from backend.tagger.registry import tagger_hub_download
 from backend.log import log
 
 _CATEGORIES = ("rating", "general", "character", "copyright", "artist", "meta", "year")

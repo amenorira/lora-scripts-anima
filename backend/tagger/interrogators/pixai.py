@@ -5,7 +5,6 @@ from PIL import Image
 
 from backend.log import log
 from backend.tagger.interrogators.base import Interrogator, ranked_tags
-from backend.tagger.tagger_download import tagger_hub_download
 
 REPO_ID = "pixai-labs/pixai-tagger-v1.0"
 REVISION = "9fe10addf9326e292da8a85a98ea74cd91b41771"
@@ -42,6 +41,7 @@ class PixAITaggerInterrogator(Interrogator):
     def load(self, precision: str = "auto") -> None:
         import torch
         from transformers import AutoImageProcessor, AutoModel
+        from backend.tagger.registry import tagger_hub_download
 
         paths = [tagger_hub_download(REPO_ID, filename, cache_dir=self.cache_dir,
                                      revision=REVISION) for filename in FILES]
