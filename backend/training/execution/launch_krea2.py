@@ -4,6 +4,7 @@ from datetime import datetime
 
 from backend import constants as _constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
+from backend.log import log
 from backend.monitor.run_registry import write_output_dir_reference
 from backend.training.config import toml_writer
 from backend.training.config.storage_paths import resolve_training_path
@@ -20,9 +21,13 @@ from backend.training.execution.krea2_preflight import krea2_preflight
 from backend.training.config.musubi_krea2 import (
     build_krea2_dataset_config, build_krea2_train_config, validate_krea2_config,
 )
-from backend.training.execution.preparation import training_error as _training_error
+from backend.training.execution.preparation import (
+    resolve_automagic_triton,
+    training_error as _training_error,
+)
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
 from backend.training.config.training_config import build_training_config
+from backend.utils.accelerator import get_accelerator_capabilities
 
 
 def _krea2_error(errors: list[str], error_code: str = "krea2PreflightFailed"):
@@ -39,7 +44,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
     snapshot_form["model_train_type"] = KREA2_PROFILE_ID
 
     config["gpu_ids"] = gpu_ids
-    validation_errors = validate_krea2_config(config)
+    validation_errors = validate_krea2_config(config, gpu_ids=gpu_ids)
     if validation_errors:
         return _krea2_error(validation_errors, "invalidKrea2Config")
 
@@ -70,6 +75,16 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
         internal_run_dir / "log",
         sample_prompts_file,
     )
+    run_warnings: list[str] = []
+    updated_args, triton_warning = resolve_automagic_triton(
+        train_config.get("optimizer_type"),
+        train_config.get("optimizer_args"),
+        preflight.get("accelerator") or get_accelerator_capabilities(),
+    )
+    if triton_warning:
+        train_config["optimizer_args"] = updated_args
+        log.warning(f"[Optimizer] {triton_warning}")
+        run_warnings.append(triton_warning)
     network_preset = None
     network_env = {"ANIMA_ENABLE_FLASH_ATTN": "1" if config.get("krea_attention_backend") == "flash_attn" else "0"}
     network_warning = ""
@@ -121,8 +136,10 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task):
             "sample_prompts": str(sample_prompts_file) if sample_prompts_file is not None else None,
         },
     )
-    if network_warning and result.get("status") == "success":
-        result.setdefault("data", {}).setdefault("warnings", []).append(network_warning)
+    if network_warning:
+        run_warnings.append(network_warning)
+    if run_warnings and result.get("status") == "success":
+        result.setdefault("data", {}).setdefault("warnings", []).extend(run_warnings)
     return result
 
 
@@ -138,7 +155,7 @@ async def prepare_cache(config: dict, reserved_task):
     if profile.id != KREA2_PROFILE_ID:
         return _training_error(message="Krea 2 profile required / 此接口仅支持 Krea 2 配置档", code="krea2ProfileRequired")
 
-    validation_errors = validate_krea2_config(config)
+    validation_errors = validate_krea2_config(config, gpu_ids=gpu_ids)
     if validation_errors:
         return _krea2_error(validation_errors, "invalidKrea2Config")
     preflight = await _settled_to_thread(krea2_preflight, config, False, gpu_ids=gpu_ids)

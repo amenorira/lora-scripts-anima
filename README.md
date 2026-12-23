@@ -91,7 +91,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 - **分组表单与配置管理**：实时计算每轮样本与总步数并预览训练 TOML；支持导出 YAML 配置、导入 YAML 与旧版扁平 TOML（自动忽略不支持的字段并提示），并可在 **训练记录** 回看历史运行与产物。
 - **LyCORIS 适配器弹窗**：支持 LoCon / LoHa / LoKr，按算法动态展示专属参数，可选内核后端（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA 及按模块筛选训练目标（注意力、MLP、AdaLN 等）。
-- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE，以及内置的 Automagic3 / Automagic4、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，按 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认 LR `1.0`，Anima / MOSS-Image / Krea 2 默认 `0.1`，`constant` 调度、预热 `0`，要求单卡、梯度累积 `1`、禁用 fp16，不支持 LoRA+ 与分量学习率），切换优化器时自动填入对应起始值并提示约束。
+- **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE，以及内置的 Automagic3 / Automagic4 / Automagic5、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，按 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认 LR `1.0`，Anima / MOSS-Image / Krea 2 默认 `0.1`，`constant` 调度、预热 `0`，要求单卡、梯度累积 `1`、禁用 fp16，不支持 LoRA+ 与分量学习率），切换优化器时自动填入对应起始值并提示约束。
 - **预览提示词编排**：采样预览支持设置质量词、正负向提示词，或直接从训练集标签中勾选编排。
 
 | 预览采样与提示词设置 | 从训练集标签编排预览提示词 |
@@ -228,7 +228,7 @@ lora-scripts-anima/
 │   ├── musubi-tuner/           ← Krea 2 训练核心（固定上游快照）
 │   ├── lycoris/                ← LyCORIS 适配器后端（固定上游快照）
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 自适应优化器
-│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 自适应优化器
+│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 自适应优化器
 │   └── lora_muon/              ← LoRA-Muon 实验性优化器
 ├── backend/                    ← FastAPI 后端
 │   ├── server/                 ← 应用装配、HTTP 路由、静态资源与代理

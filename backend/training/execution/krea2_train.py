@@ -56,13 +56,21 @@ class Krea2Trainer(Krea2NetworkTrainer):
 
     def get_optimizer(self, args, trainable_params):
         if args.optimizer_type in AUTOMAGIC_OPTIMIZERS:
-            arguments = dict(item.split('=', 1) for item in args.optimizer_args or [])
+            arguments = {
+                key.strip(): value.strip()
+                for item in args.optimizer_args or ()
+                if '=' in item
+                for key, value in (item.split('=', 1),)
+            }
             if ast.literal_eval(arguments.get('fused', 'False')):
                 conflicts = get_automagic_fused_conflicts(vars(args), list(range(getattr(self, '_optimizer_processes', 1))))
                 if conflicts:
                     raise ValueError(args.optimizer_type.rsplit('.', 1)[-1] + ' fused: ' + '; '.join(conflicts))
                 args = copy.copy(args)
-                args.optimizer_args = [arg for arg in args.optimizer_args if not arg.startswith('fused_guard=')]
+                args.optimizer_args = [
+                    arg for arg in args.optimizer_args
+                    if arg.split('=', 1)[0].strip() != 'fused_guard'
+                ]
                 args.optimizer_args.append('fused_guard=True')
         return super().get_optimizer(args, trainable_params)
 

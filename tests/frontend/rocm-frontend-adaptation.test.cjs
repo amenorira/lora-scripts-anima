@@ -576,6 +576,33 @@ test('UI foolproofing disables unsupported select options and one-way locks togg
   const cudaAttn = Object.fromEntries(cudaAnima._trainingSelectConfig(cudaAnima.findFieldDef('attn_mode')).options.map(o => [o.v, o]));
   assert.equal(!!cudaAttn.flash.disabled, false);
   assert.equal(!!cudaAttn.xformers.disabled, false);
+
+  // 6. Automagic5 automagic_use_triton: ROCm/CPU one-way lock + import downgrade; CUDA without Triton soft-hints without locking.
+  const am5 = 'vendor.automagic_optimizer.integration.Automagic5';
+  const cpuCaps = { vendor: 'cpu', backend: 'cpu', capabilities: { triton: { supported: false, installed: false, can_install: false } } };
+  for (const caps of [winRocmCaps, linuxRocmCaps, cpuCaps]) {
+    const app = makeTrainingApp('anima-lora', { capabilities: caps, values: { optimizer_type: am5 } });
+    assert.equal(app._capabilityReadonlyReasonKey('automagic_use_triton'), 'environment.envHintAutomagicTritonCudaOnly');
+    app.setField('automagic_use_triton', true);
+    assert.equal(app.form.automagic_use_triton, false);
+    // Stale ON draft stays editable to turn off, then locks again.
+    app.form.automagic_use_triton = true;
+    assert.equal(app._capabilityReadonlyReasonKey('automagic_use_triton'), '');
+    app.setField('automagic_use_triton', false);
+    assert.equal(app.form.automagic_use_triton, false);
+    assert.equal(app._capabilityReadonlyReasonKey('automagic_use_triton'), 'environment.envHintAutomagicTritonCudaOnly');
+    app._applyImportedFlatConfig({ model_train_type: 'anima-lora', optimizer_type: am5, automagic_use_triton: true });
+    assert.equal(app.form.automagic_use_triton, false);
+    assert.match(app._formatImportCapabilityAdjustments(), /automagic_use_triton → false/);
+  }
+  const cudaAm5 = makeTrainingApp('anima-lora', { capabilities: cudaUninstalledCaps, values: { optimizer_type: am5 } });
+  assert.equal(cudaAm5._capabilityReadonlyReasonKey('automagic_use_triton'), '');
+  cudaAm5.setField('automagic_use_triton', true);
+  assert.equal(cudaAm5.form.automagic_use_triton, true);
+  assert.equal(cudaAm5._envHintKey('automagic_use_triton'), 'environment.envHintTritonNotInstalled');
+  cudaAm5._applyImportedFlatConfig({ model_train_type: 'anima-lora', optimizer_type: am5, automagic_use_triton: true });
+  assert.equal(cudaAm5.form.automagic_use_triton, true);
+  assert.equal(cudaAm5._lastConfigImportAdjustedFields.length, 0);
 });
 
 test('loadSystemCapabilities(true) ignores stale out-of-order responses', async () => {

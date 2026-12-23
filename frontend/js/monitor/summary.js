@@ -1408,7 +1408,7 @@ window.monitorSummaryMixin = {
     const enabled = value => ['true', '1'].includes(String(value).trim().toLowerCase());
     const relativeStep = optimizerArg('relative_step', 'adafactor_relative_step', 'krea_adafactor_relative_step');
     const warmupInit = optimizerArg('warmup_init', 'adafactor_warmup_init', 'krea_adafactor_warmup_init');
-    const adaptive = ['automagic', 'automagic3', 'automagic4', 'emosens', 'prodigyplus', 'prodigyplusschedulefree'].includes(optimizer)
+    const adaptive = ['automagic', 'automagic3', 'automagic4', 'automagic5', 'emosens', 'prodigyplus', 'prodigyplusschedulefree'].includes(optimizer)
       || optimizer === 'prodigy' || optimizer.startsWith('dadapt')
       || (optimizer === 'adafactor' && (relativeStep == null || enabled(relativeStep) || enabled(warmupInit)));
     const externalAdaptive = optimizer === 'prodigy' || optimizer.startsWith('dadapt');

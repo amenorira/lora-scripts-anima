@@ -26,7 +26,7 @@
 <span id="stable-comparison"></span>
 <span id="starting-configs"></span>
 
-下の表は、画面のドロップダウンと同じ 5 グループ順で全 23 種のオプティマイザ、各モデル種別の開始学習率（未編集の既定値にのみ自動適用）、および主な制約をまとめたものです。メモリの説明はオプティマイザ状態のみを指し、実際のピーク VRAM には解像度、Rank、バッチサイズ、キャッシュ、プレビュー生成も影響します。
+下の表は、画面のドロップダウンと同じ 5 グループ順で全 24 種のオプティマイザ、各モデル種別の開始学習率（未編集の既定値にのみ自動適用）、および主な制約をまとめたものです。メモリの説明はオプティマイザ状態のみを指し、実際のピーク VRAM には解像度、Rank、バッチサイズ、キャッシュ、プレビュー生成も影響します。
 
 **1. AdamW と保存方式の派生**
 
@@ -61,7 +61,8 @@
 | `ProdigyPlusScheduleFree` | `D` の自動推定と Schedule-Free 平均重みを統合 | `1.0`（固定） | SDXL / MOSS / Krea 2：`1.0`（固定） | `learning_rate=1.0` と外部スケジューラ `constant` に固定。内部補正が有効な間は `max_grad_norm=0` に固定。LoRA+ 非対応 |
 | `RAdamScheduleFree` | RAdam の分散補正と重み平均化を併用し、ウォームアップも減衰スケジュールも不要 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部スケジューラは `constant`、外部ウォームアップは `0` に固定。内部ウォームアップ指定も不要 |
 | `AdamWScheduleFree` | 重みの移動平均で外部の減衰スケジュールを代替する AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部スケジューラは `constant` に固定。内部 [`warmup_steps`](#schedulefree-warmup) の既定は `50` |
-| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
+| `Automagic3` / `Automagic4` | 更新符号の一致率からグループ学習率を自動調整。v4 は高感度要素の更新も縮小（v4 は上流で非推奨） | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 外部スケジューラは `constant` 固定、学習重みは FP32 維持。`fused=True` は GPU 1 枚・累積 `1`・`max_grad_norm=0`・`fp16` 無効が必須 |
+| `Automagic5` | 8-bit 一次モメンタムを採用し、勾配と直近の更新方向の一致性からグループ学習率を自動調整。2 次元行列では主勾配方向を分離して過大更新を緩和 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 外部スケジューラは `constant` 固定、学習重みは FP32 維持、[LoRA+](#loraplus) 非対応。`fused=True` 条件は同じ、CUDA 向け Triton 加速に対応 |
 | `EmoSens` | 損失の推移から全体の学習率を自動調整し、収束目安を通知 | `0.1` | MOSS / Krea 2：`0.1`、SDXL：`1.0` | GPU 1 枚・勾配累積 `1`・`fp16` 無効が必須。外部スケジューラは `constant` 固定。個別 LR と LoRA+ 非対応 |
 
 **5. 行列構造を使う更新**
@@ -94,7 +95,7 @@
 
 **オプティマイザによるスケジュール固定と自動切り替え：**
 
-- **外部スケジューラが `constant`・ウォームアップ `0` に固定される方式**：`RAdamScheduleFree`、`AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`EmoSens`、および `relative_step=True` の `AdaFactor`。
+- **外部スケジューラが `constant`・ウォームアップ `0` に固定される方式**：`RAdamScheduleFree`、`AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`Automagic5`、`EmoSens`、および `relative_step=True` の `AdaFactor`。
 - **Prodigy の推奨スケジュール**：`Prodigy` を選ぶと、未編集のスケジューラは自動で `cosine` に切り替わります。`cosine_with_restarts` は再スタートが `D` の推定を乱すため避けてください。sd-scripts と Krea 2 の両方で外部ウォームアップを設定すると `safeguard_warmup=True` が自動で有効になります。
 
 | スケジューラ | 曲線の特徴と使いどころ | 専用項目・注意点 |
@@ -130,7 +131,7 @@
 学習対象の重みが過大になるのを抑えます。強すぎると特徴の学習を妨げ、`0` で無効になります。本ツールの開始値は次の 2 通りです。
 
 - **既定 `0.01`**：`AdamW`、`AdamW8bit`、`PagedAdamW8bit`、`Adan`（ライブラリ既定 `0` を上書き）、`EmoSens`。
-- **既定 `0`**：`StableAdamW`（ライブラリ既定 `0.01` を上書き）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4`、`Muon`（PyTorch 既定の `0.1` を上書き）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（ライブラリ既定の `0.01` を上書き）。
+- **既定 `0`**：`StableAdamW`（ライブラリ既定 `0.01` を上書き）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4/5`、`Muon`（PyTorch 既定の `0.1` を上書き）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（ライブラリ既定の `0.01` を上書き）。
 
 キャラクター LoRA はまず既定値で試し、オプティマイザ単体の差を比較する際は `weight_decay` を同じ値に揃えてください。
 
@@ -156,7 +157,7 @@
 極小の分母によるゼロ除算や異常な増幅を防ぎます。再現する数値異常を調べる場合以外は既定値を維持してください。
 
 - **既定 `1e-8`**：`AdamW` 系、`StableAdamW`、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`EmoSens`、`Adan`、`MARS`、`SOAP`。
-- **固有の既定値・仕様**：`ADOPT` は `1e-6`（前ステップ勾配 RMS の下限）、`Muon` は `1e-7`、`LoRA-RITE` は `1e-6`（内部で二乗して適用）、`Automagic3/4` は `1e-30` です。`ProdigyPlusScheduleFree` では `None` を入力すると尺度不変の Adam-atan2 更新へ切り替わります（`max_grad_norm=0` に固定）。`AdaFactor` と `CAME` は専用欄を使います。
+- **固有の既定値・仕様**：`ADOPT` は `1e-6`（前ステップ勾配 RMS の下限）、`Muon` は `1e-7`、`LoRA-RITE` は `1e-6`（内部で二乗して適用）、`Automagic3/4/5` は `1e-30` です。`ProdigyPlusScheduleFree` では `None` を入力すると尺度不変の Adam-atan2 更新へ切り替わります（`max_grad_norm=0` に固定）。`AdaFactor` と `CAME` は専用欄を使います。
 
 <a name="min-8bit-size"></a>
 ### 8-bit 化する最小テンソルサイズ（min_8bit_size）
@@ -180,7 +181,7 @@
 <a name="loraplus"></a>
 ### LoRA+ との互換性
 
-**`Prodigy`、`ProdigyPlusScheduleFree`、`EmoSens`、`LoRA-RITE`、`LoRA-Muon`** を除く各オプティマイザで LoRA+ を併用できます（上記 5 方式ではグループ別倍率が全体ステップ推定や A/B ペア前提と競合するため、自動で無効・固定されます）。
+**`Prodigy`、`ProdigyPlusScheduleFree`、`Automagic5`、`EmoSens`、`LoRA-RITE`、`LoRA-Muon`** を除く各オプティマイザで LoRA+ を併用できます（上記 6 方式ではグループ別倍率が全体ステップ推定、独立した学習率グループ、または A/B ペア前提と競合するため、自動で無効・固定されます）。
 
 - `AdaFactor` で使う場合は [`relative_step` と `warmup_init`](#adafactor-options) を両方オフにします。
 - `Automagic3 / Automagic4` では倍率適用後の開始学習率も `[min_lr, max_lr]` 内に収める必要があります。推奨倍率は [LoRA+ ガイド](lora-plus.ja-JP.md#optimizer-compatibility)を参照してください。
@@ -288,7 +289,7 @@ RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 のパラメータ
 
-AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。
+AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。Automagic4 は学習率が不安定になりやすいため上流の UI から削除されています。新規学習では [`Automagic5`](#automagic5-options) を推奨します（既存設定との互換性のため Automagic4 も保持しています）。
 
 | パラメータ | 初期値 | 許容範囲 | 役割と調整の目安 |
 | --- | ---: | --- | --- |
@@ -303,6 +304,35 @@ AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://git
 | `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | ゼロ除算防止と重み減衰 |
 
 **実行・再開時の制約**：外部スケジューラは `constant` 固定で、学習対象パラメータは FP32 で保持されます（`full_bf16` は自動オフ、BF16 混合精度計算は利用可）。`fused=True` には **GPU 1 枚、勾配累積 `1`、`max_grad_norm=0`、`mixed_precision` が `bf16` または `no`** であることが必要です。状態付き再開では保存された適応学習率と符号履歴を引き継ぎます（上下限の変更は次の調整ステップで反映されます）。
+
+<a name="automagic5-options"></a>
+### Automagic5 のパラメータ
+
+AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)）。各ステップは次の 2 段階で処理します。
+
+1. **更新の計算**：`beta1` で 8-bit 一次モメンタムを、`beta2` で勾配の大きさのスケーリングを維持します。2 次元以上の重み行列ではさらに `dir_decay` で最も強い共通の勾配方向を追跡し、Householder 回転によってその方向を単独で正規化することで、要素別スケーリングによる過度な増幅と過大更新を防ぎます。
+2. **学習率の調整**：毎ステップ現在の勾配と直近の更新方向をコサイン比較し、`snr_decay` で複数ステップの一致性を平滑化したうえで、`lr_rate` の範囲内で `[min_lr, max_lr]` のグループ学習率を増減します（方向が一致すれば上げ、反転が続けば下げ、終盤で信号が弱まると自然に減衰します）。
+
+**優先して確認する項目：**
+
+- **`learning_rate`**（既定 `1e-4`、上流既定 `1e-6` を上書き）：開始学習率です。1 ステップあたりの学習率変化幅は `lr_rate` で制限されるため（既定で最大約 ±3.2%）、`1e-6` から `1e-4` まで上げるには数百ステップかかります。短期 LoRA は `1e-4` から始めると長い立ち上がりを省け、最初の数十ステップで過学習や画像破綻が出る場合は `5e-5` に下げます。
+- **`min_lr` / `max_lr`**（既定 `1e-8` / `1e-3`、上流の `max_lr=1e3` を上書き）：適応学習率の下限と上限です。モニターの学習率曲線が長時間 `max_lr` に貼り付き、サンプル結果が学習不足であれば `max_lr` を引き上げます。
+- **`beta1` / `beta2`**（既定 `0.9` / `0.99`）：`beta1` は 8-bit 一次モメンタムの平滑化係数で、学習率の増減判定に使う過去の方向も兼ねます（`1` に近いほど更新が緩やかになり、`0` でモメンタムを無効にして `move_decay` で方向を記録）。`beta2` は二次勾配二乗統計の平滑化係数で、`1000` ステップ前後は `0.99〜0.995`（`batch=1` は `0.995` 目安）、`≥ 2000` ステップは `0.999`、通常は `0.98` 以上が目安です。
+
+**学習率制御と実行時パラメータ（通常の学習では既定値のままで構いません）：**
+
+| パラメータ | 担当工程 | 既定値 | 許容範囲 | 役割と調整の目安 |
+| --- | --- | ---: | --- | --- |
+| `snr_decay` | 学習率制御 | `0.875` | `[0, 1)` | 複数ステップの方向一致性判定を平滑化し（`7/8`、約 8 ステップ窓）、単一ステップの勾配ノイズによる急な学習率変動を抑制。曲線変動が激しい場合は `0.9〜0.95` へ引き上げ |
+| `lr_rate` | 学習率制御 | `0.03125` | `> 0` | 1 ステップあたりの学習率の最大変化幅（`1/32`、約 ±3.2%/ステップ）。大きくすると反応が速くなる一方、高すぎると学習率が振動しやすくなる |
+| `auto_pools` | 学習率制御 | `False` | 真偽値 | 既定ではパラメータグループ全体で 1 つの学習率を共有。オンにすると浅層・中層・深層ごとに独立調整されるが、LoRA や残差結合など前後層が結合した構造では一部グループの学習率が低下し続けやすいため、通常はオフを維持 |
+| `dir_decay` | 更新計算 | `0.9` | `[0, 1)` | 2 次元以上の行列で主勾配方向を追跡する平滑化係数（約 10 ステップ）。回転正規化に使い、通常は既定のまま |
+| `move_decay` | 履歴方向 | `0.984375` | `beta1=0` のみ。`[0, 1)` | 一次モメンタム無効時は重み更新自体を平滑化せず、学習率の増減判定に使う約 64 ステップ（`63/64`）の履歴方向のみを記録 |
+| `fused` | メモリ・速度 | `False` | 真偽値 | 逆伝播で勾配が確定した順に即時更新・解放して VRAM を節約（上流既定 `True` を上書き）。下記の融合制約を満たす必要あり |
+| `use_triton` | メモリ・速度 | `False` | 真偽値 | Triton 導入済みの NVIDIA CUDA 環境で融合カーネルにより更新を高速化（上流既定 `True` を上書き）。初回実行時はキャッシュをコンパイル。通常の LoRA では効果が小さいため高 Rank や大規模設定で比較。未導入時は自動で PyTorch にフォールバックし、AMD ROCm・CPU では強制オフ |
+| `eps` / `weight_decay` | 数値・正則化 | `1e-30` / `0` | `> 0` / `≥ 0` | ゼロ除算防止と分離型重み減衰。通常は既定のまま |
+
+**実行・再開時の制約**：外部スケジューラは `constant`、外部ウォームアップは `0` に固定されます。**[LoRA+](#loraplus) は非対応**です（グループ別倍率が独立した学習率グループを分割し、`lora_down` と `lora_up` の比率関係を崩すため）。学習対象パラメータは FP32 で保持されます（`full_bf16` は自動オフ、BF16 混合精度の順伝播計算は利用可。上流の `kahan` / `kahan_bits` は BF16 重み専用のため画面には表示しません）。`fused=True` には **GPU 1 枚、勾配累積 `1`、`max_grad_norm=0`、`mixed_precision=fp16` の無効化** が必要です。状態付き再開では適応学習率とモメンタム状態を引き継ぎ、方向一致性の統計は再開後に再蓄積されるため、最初の数ステップは学習率が緩やかに移行します。
 
 <a name="emosens-options"></a>
 ### EmoSens v3.9.3 の設定

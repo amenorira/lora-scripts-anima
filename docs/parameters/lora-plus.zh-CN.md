@@ -98,10 +98,11 @@ network_args = [
 | Automagic3 / Automagic4 | 条件支持 | 所有参数组的初始学习率（含乘倍率后的 `plus` 组）都须落在 `min_lr`～`max_lr` 内；训练中各组独立自适应，初始倍率会动态变化 |
 | AdaFactor | 手动学习率模式（默认） | 默认关闭 `relative_step` 与 `warmup_init` 直接支持 LoRA+；开启相对步长后界面会自动锁定关闭 LoRA+；手写 `optimizer_args` 或 API 中若省略 `relative_step`（后端默认按 `True` 处理）或开启 `warmup_init=True`（会自动联动开启 `relative_step=True`），均会被后端拒绝 |
 | Prodigy、ProdigyPlusScheduleFree | 不支持 | 当前训练路径无法可靠维持各参数组的独立倍率，界面与后端在所有训练类型（含 Krea 2）中均禁止混用 |
+| Automagic5 | 不支持 | 按参数组独立维护自适应学习率，拆分为 `lora_down` / `lora_up` 两组会破坏两者的比例关系，界面与后端在所有训练类型中均禁止混用 |
 | EmoSens | 不支持 | 使用单一全局 `emoPulse` 并在每步后把所有参数组重置为同一学习率，倍率会失效 |
 | LoRA-Muon、LoRA-RITE | 不支持 | 配对因子联合更新要求成对读取完整低秩矩阵，与 LoRA+ 拆分参数组不兼容 |
 
-使用 Automagic 时需留意上限校验：例如起始学习率 `1e-4` 搭配倍率 `12` 会使 `plus` 组达到 `1.2e-3`，超出默认 `max_lr`（`1e-3`），须先调低倍率或上调 `max_lr`。常规外部调度器与 Warmup 对所有参数组施加相同缩放因子，不会破坏设定倍率。
+使用 Automagic3 / Automagic4 时需留意上限校验：例如起始学习率 `1e-4` 搭配倍率 `12` 会使 `plus` 组达到 `1.2e-3`，超出默认 `max_lr`（`1e-3`），须先调低倍率或上调 `max_lr`。常规外部调度器与 Warmup 对所有参数组施加相同缩放因子，不会破坏设定倍率。
 
 <a name="support"></a>
 ### 支持的网络模块

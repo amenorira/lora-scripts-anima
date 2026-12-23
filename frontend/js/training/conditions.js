@@ -5,6 +5,25 @@
 let _showIfKeysCache = null;
 let _lycorisShowIfKeysCache = null;
 
+function parseNumericLiteral(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  const numeric = Number(text);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function showIfValuesEqual(actual, expected) {
+  if (String(actual) === String(expected)) return true;
+  const expectedNum = parseNumericLiteral(expected);
+  if (expectedNum !== null) {
+    const actualNum = parseNumericLiteral(actual);
+    if (actualNum !== null && actualNum === expectedNum) return true;
+  }
+  return false;
+}
+
 window.trainingConditions = {
   _conditionalMotionQueue: null,
   _conditionalMotionTimer: null,
@@ -40,12 +59,15 @@ window.trainingConditions = {
   _evalShowIfCond(c) {
     const pv = this.form[c.key];
     if (c.eq !== undefined) {
-      if (String(pv) === String(c.eq)) return true;
-      if (c.or && Array.isArray(c.or)) return c.or.some(function(v) { return String(pv) === String(v); });
+      if (showIfValuesEqual(pv, c.eq)) return true;
+      if (c.or && Array.isArray(c.or)) return c.or.some(v => showIfValuesEqual(pv, v));
       return false;
     }
     if (c.neq !== undefined) {
-      return String(pv) !== String(c.neq) && pv !== null && pv !== undefined && pv !== '';
+      const isBlank = pv === null || pv === undefined || (typeof pv === 'string' && pv.trim() === '');
+      const effective = isBlank && c.key === 'max_grad_norm' ? 1 : pv;
+      if (effective === null || effective === undefined || effective === '') return false;
+      return !showIfValuesEqual(effective, c.neq);
     }
     return true;
   },
@@ -551,7 +573,7 @@ window.trainingConditions = {
     if (this._readonlyWatchers) { this._readonlyWatchers.forEach(function(w) { if (typeof w === 'function') w(); }); }
     this._readonlyWatchers = [];
     // Include training type and capability-locked toggles so imported ON values lock as soon as turned OFF.
-    new Set([...this._allReadonlyIfKeys(), 'model_train_type', 'xformers', 'compile', 'torch_compile']).forEach(k => {
+    new Set([...this._allReadonlyIfKeys(), 'model_train_type', 'xformers', 'compile', 'torch_compile', 'automagic_use_triton']).forEach(k => {
       self._readonlyWatchers.push(self._watchTrainingState(() => self.form[k], () => self.updateReadonlyStates(true)));
     });
     // Initial apply
@@ -624,20 +646,16 @@ window.trainingConditions = {
 
     // 单 key readonly_if：eq/neq/or
     document.querySelectorAll('[data-readonly-if-key]').forEach(row => {
-      const key = row.getAttribute('data-readonly-if-key');
+      const condition = { key: row.getAttribute('data-readonly-if-key') };
       const eqVal = row.getAttribute('data-readonly-if-eq');
-      const orVals = (row.getAttribute('data-readonly-if-or') || '').split(',').filter(Boolean);
       const neqVal = row.getAttribute('data-readonly-if-neq');
-      const parentVal = self.form[key];
-
-      let met = false;
       if (eqVal !== null) {
-        met = String(parentVal) === eqVal;
-        if (!met && orVals.length > 0) met = orVals.indexOf(String(parentVal)) !== -1;
+        condition.eq = eqVal;
+        condition.or = (row.getAttribute('data-readonly-if-or') || '').split(',').filter(Boolean);
       } else if (neqVal !== null) {
-        met = String(parentVal) !== neqVal && String(parentVal) !== 'null' && String(parentVal) !== 'undefined' && String(parentVal) !== '';
+        condition.neq = neqVal;
       }
-      apply(row, met, row.getAttribute('data-readonly-if-reason'));
+      apply(row, self._evalShowIfCond(condition), row.getAttribute('data-readonly-if-reason'));
     });
 
     // readonlyIfAny is OR across clauses; nested arrays are AND groups.

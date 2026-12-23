@@ -232,3 +232,41 @@ test('step estimate rows, total batch size and warning states handle single, reg
   const kreaRows = app.stepEstimateRows();
   assert.equal(kreaRows[1].op, '≈');
 });
+
+test('automagic_move_decay showIf matches numeric zero equivalents and rejects empty, boolean, or non-zero beta1', () => {
+  const app = application('anima-lora', {
+    optimizer_type: 'vendor.automagic_optimizer.integration.Automagic5',
+  });
+  const field = app.findFieldDef('automagic_move_decay');
+  assert.ok(field, 'automagic_move_decay field exists');
+  for (const beta1 of [0, '0', '0.0']) {
+    app.form.automagic_beta1 = beta1;
+    assert.equal(app._fieldShowIfMet(field), true, String(beta1));
+  }
+  for (const beta1 of ['', false, 0.9]) {
+    app.form.automagic_beta1 = beta1;
+    assert.equal(app._fieldShowIfMet(field), false, String(beta1));
+  }
+
+  // Single-condition showIf in renderField matches numeric '0.0' via _evalShowIfCond.
+  app.form.automagic_beta1 = '0.0';
+  const singleField = { ...field, showIf: { key: 'automagic_beta1', eq: 0 } };
+  assert.equal(app._fieldShowIfMet(singleField), true);
+  assert.doesNotMatch(app.renderField(singleField), /field-hidden/);
+
+  // Exclusive upper bound clamps strictly below max (never to illegal 1) while preserving fine valid decimals.
+  app.setField('automagic_beta1', 1.5);
+  assert.ok(app.form.automagic_beta1 < 1 && app.form.automagic_beta1 === 0.99, String(app.form.automagic_beta1));
+  app.setField('automagic_beta1', 0.995);
+  assert.equal(app.form.automagic_beta1, 0.995);
+
+  // Clearing max_grad_norm treats it as default 1 (still locks and disables automagic_fused).
+  app.form.gradient_accumulation_steps = 1;
+  app.form.mixed_precision = 'bf16';
+  app.form.max_grad_norm = '';
+  app.form.automagic_fused = true;
+  assert.equal(app._automagicFusedHasConflict(), true);
+  assert.equal(app._readonlyReason(app.findFieldDef('automagic_fused')), 'field.automagic_fusedLocked');
+  app._enforceAutomagicFusedUiConstraints();
+  assert.equal(app.form.automagic_fused, false);
+});

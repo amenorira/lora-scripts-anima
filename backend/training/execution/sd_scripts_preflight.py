@@ -7,7 +7,11 @@ from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.execution.preparation import (
-    compile_capability_error, optimizer_capability_error, training_error as _training_error, triton_available,
+    compile_capability_error,
+    optimizer_capability_error,
+    resolve_automagic_triton,
+    training_error as _training_error,
+    triton_available,
 )
 from backend.training.datasets.sd_dataset_config import (
     SUBSET_TIMESTEP_OFFSETS_KEY, normalize_subset_timestep_offsets, parse_dreambooth_folder,
@@ -96,6 +100,14 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     for w in adapter_warnings:
         log.warning(f"[Adapter] {w}")
     config = adapted_config
+
+    updated_args, triton_warning = resolve_automagic_triton(
+        config.get("optimizer_type"), config.get("optimizer_args"), accel_caps,
+    )
+    if triton_warning:
+        config["optimizer_args"] = updated_args
+        log.warning(f"[Optimizer] {triton_warning}")
+        adapter_warnings.append(triton_warning)
 
     estimate_config = dict(config)
     if gpu_ids is not None:

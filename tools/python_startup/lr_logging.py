@@ -315,7 +315,8 @@ register_learning_rate_reporter(
     LearningRateReporter(
         "automagic",
         _named("Automagic3", "vendor.automagic_optimizer.integration.Automagic3",
-               "Automagic4", "vendor.automagic_optimizer.integration.Automagic4"),
+               "Automagic4", "vendor.automagic_optimizer.integration.Automagic4",
+               "Automagic5", "vendor.automagic_optimizer.integration.Automagic5"),
         _read_public_method,
         owns_schedule=True,
     )

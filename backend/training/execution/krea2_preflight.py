@@ -10,10 +10,16 @@ from backend.training.core_registry import MUSUBI_TUNER_DIR
 from backend.training.cache.krea2_cache import get_krea2_cache_status
 from backend.training.config.checkpoint_files import has_comfy_quant
 from backend.training.config.krea2_options import OPTIONAL_OPTIMIZER_PACKAGES, is_empty
+from backend.training.config.optimizer_contracts import AUTOMAGIC5_OPTIMIZER_TYPE, parse_optimizer_args
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.krea2_dataset import dataset_groups
 from backend.training.execution.musubi_runtime import shared_runtime_status
-from backend.training.execution.preparation import compile_capability_error, optimizer_capability_error, triton_available
+from backend.training.execution.preparation import (
+    compile_capability_error,
+    optimizer_capability_error,
+    resolve_automagic_triton,
+    triton_available,
+)
 from backend.utils.accelerator import get_accelerator_capabilities
 
 
@@ -159,4 +165,22 @@ def krea2_preflight(config: dict[str, Any], require_cache: bool = True, *, gpu_i
             "Krea 2 latent/text caches are missing or stale; prepare both caches before training / "
             "Krea 2 latent 与文本缓存缺失或已失效，请先生成缓存"
         )
-    return {"ok": not errors, "errors": errors, "cache": cache_status, "runtime": runtime, "dataset_groups": groups}
+    warnings: list[str] = []
+    if config.get("optimizer_type") == AUTOMAGIC5_OPTIMIZER_TYPE:
+        parsed_opt_args, _ = parse_optimizer_args(config)
+        use_triton = config.get("automagic_use_triton") is True or parsed_opt_args.get("use_triton") is True
+        if use_triton:
+            _, triton_warning = resolve_automagic_triton(
+                AUTOMAGIC5_OPTIMIZER_TYPE, ["use_triton=True"], accel_caps,
+            )
+            if triton_warning:
+                warnings.append(triton_warning)
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "cache": cache_status,
+        "runtime": runtime,
+        "dataset_groups": groups,
+        "accelerator": accel_caps,
+    }

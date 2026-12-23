@@ -6,6 +6,8 @@ from backend.training.config.musubi_krea2 import _build_krea2_optimizer_args, _n
 from backend.training.config.optimizer_contracts import (
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADOPT_OPTIMIZER_TYPE,
+    AUTOMAGIC4_OPTIMIZER_TYPE,
+    AUTOMAGIC5_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
     INVERSE_SQRT_TIMESCALE_DEFAULT,
     LORA_MUON_OPTIMIZER_TYPE,
@@ -89,6 +91,8 @@ class OptimizerValidationTests(unittest.TestCase):
         for profile in (SD_SCRIPTS_PROFILE, KREA2_PROFILE):
             selectors = optimizer_selectors(profile)
             self.assertFalse(any("ademamix" in item.lower() for item in selectors), selectors)
+            self.assertIn(AUTOMAGIC4_OPTIMIZER_TYPE, selectors)
+            self.assertIn(AUTOMAGIC5_OPTIMIZER_TYPE, selectors)
         self.assertIn(ADOPT_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))
         self.assertIn(MARS_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))
         self.assertIn(RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))

@@ -10,26 +10,42 @@ from typing import Any, Mapping
 
 AUTOMAGIC_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic3"
 AUTOMAGIC4_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic4"
-AUTOMAGIC_OPTIMIZERS = frozenset({AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE})
+AUTOMAGIC5_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic5"
+AUTOMAGIC_V34_OPTIMIZERS = frozenset({AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE})
+AUTOMAGIC_OPTIMIZERS = AUTOMAGIC_V34_OPTIMIZERS | {AUTOMAGIC5_OPTIMIZER_TYPE}
 AUTOMAGIC_START_LR_DEFAULT_TEXT = "1e-4"
 AUTOMAGIC_MAX_LR_DEFAULT_TEXT = "1e-3"
 AUTOMAGIC_START_LR_DEFAULT = float(AUTOMAGIC_START_LR_DEFAULT_TEXT)
 AUTOMAGIC_MAX_LR_DEFAULT = float(AUTOMAGIC_MAX_LR_DEFAULT_TEXT)
 AUTOMAGIC_BETA2_DEFAULT = 0.99
-# Automagic 共有的 UI 顶层字段 → optimizer_args 键的映射。
+AUTOMAGIC5_BETA1_DEFAULT = 0.9
+AUTOMAGIC5_MOVE_DECAY_DEFAULT = 0.984375  # 63 / 64
+AUTOMAGIC5_SNR_DECAY_DEFAULT = 0.875      # 7 / 8
+AUTOMAGIC5_LR_RATE_DEFAULT = 0.03125      # 1 / 32
+AUTOMAGIC5_DIR_DECAY_DEFAULT = 0.9
+# Automagic 全系列共有的 UI 顶层字段 → optimizer_args 键的映射。
 AUTOMAGIC_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_min_lr": "min_lr",
     "automagic_max_lr": "max_lr",
     "automagic_beta2": "beta2",
+    "automagic_fused": "fused",
+}
+AUTOMAGIC_V34_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_clip_threshold": "clip_threshold",
     "automagic_polarity_history": "polarity_history",
-    "automagic_fused": "fused",
-    "eps": "eps",
-    "weight_decay": "weight_decay",
 }
 AUTOMAGIC4_MERGED_ARG_MAP: dict[str, str] = {
     "automagic_sensitivity_quantile": "sensitivity_quantile",
     "automagic_step_target": "step_target",
+}
+AUTOMAGIC5_MERGED_ARG_MAP: dict[str, str] = {
+    "automagic_beta1": "beta1",
+    "automagic_move_decay": "move_decay",
+    "automagic_snr_decay": "snr_decay",
+    "automagic_lr_rate": "lr_rate",
+    "automagic_dir_decay": "dir_decay",
+    "automagic_auto_pools": "auto_pools",
+    "automagic_use_triton": "use_triton",
 }
 EMOSENS_OPTIMIZER_TYPE = "vendor.emo_optimizer.emosens.EmoSens"
 PRODIGY_OPTIMIZER_TYPE = "Prodigy"
@@ -128,7 +144,7 @@ OPTIMIZER_LEARNING_RATES = {
     (MUON_OPTIMIZER_TYPE,): {"anima-lora": ANIMA_BASE_LEARNING_RATE, "sd-scripts": BASE_LEARNING_RATE},
     # 短程训练对照中 Anima 对 LoRA-Muon 的步长更敏感。
     (LORA_MUON_OPTIMIZER_TYPE,): {"anima-lora": "0.02", "all": "0.1"},
-    (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE): {"all": AUTOMAGIC_START_LR_DEFAULT_TEXT},
+    (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE, AUTOMAGIC5_OPTIMIZER_TYPE): {"all": AUTOMAGIC_START_LR_DEFAULT_TEXT},
     (CAME_OPTIMIZER_TYPE,): {
         "anima-lora": "1.5e-5", "sd-scripts": BASE_LEARNING_RATE, "krea2-lora": BASE_LEARNING_RATE,
     },
@@ -165,6 +181,13 @@ OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "automagic_fused": {"vendor.automagic_optimizer.integration.Automagic3": False},
     "automagic_sensitivity_quantile": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.9},
     "automagic_step_target": {AUTOMAGIC4_OPTIMIZER_TYPE: 0.1},
+    "automagic_beta1": {AUTOMAGIC5_OPTIMIZER_TYPE: AUTOMAGIC5_BETA1_DEFAULT},
+    "automagic_move_decay": {AUTOMAGIC5_OPTIMIZER_TYPE: AUTOMAGIC5_MOVE_DECAY_DEFAULT},
+    "automagic_snr_decay": {AUTOMAGIC5_OPTIMIZER_TYPE: AUTOMAGIC5_SNR_DECAY_DEFAULT},
+    "automagic_lr_rate": {AUTOMAGIC5_OPTIMIZER_TYPE: AUTOMAGIC5_LR_RATE_DEFAULT},
+    "automagic_dir_decay": {AUTOMAGIC5_OPTIMIZER_TYPE: AUTOMAGIC5_DIR_DECAY_DEFAULT},
+    "automagic_auto_pools": {AUTOMAGIC5_OPTIMIZER_TYPE: False},
+    "automagic_use_triton": {AUTOMAGIC5_OPTIMIZER_TYPE: False},
     "betas": {"AdamW": (0.9, 0.999), "AdamW8bit": (0.9, 0.999), "PagedAdamW8bit": (0.9, 0.999), "pytorch_optimizer.StableAdamW": (0.9, 0.99), "pytorch_optimizer.ADOPT": (0.9, 0.99), "Lion": (0.9, 0.99), "Lion8bit": (0.9, 0.99), "PagedLion8bit": (0.9, 0.99), "pytorch_optimizer.CAME": (0.9, 0.999, 0.9999), "vendor.emo_optimizer.emosens.EmoSens": (0.9, 0.995), "AdamWScheduleFree": (0.9, 0.99), "RAdamScheduleFree": (0.9, 0.99), "Prodigy": (0.9, 0.99), "prodigyplus.ProdigyPlusScheduleFree": (0.9, 0.99), "pytorch_optimizer.Adan": (0.98, 0.92, 0.99), "pytorch_optimizer.MARS": (0.95, 0.99), "pytorch_optimizer.LoRARite": (0.9, 0.99), "pytorch_optimizer.SOAP": (0.95, 0.95)},
     "eps": {"AdamW": 1e-8, "AdamW8bit": 1e-8, "PagedAdamW8bit": 1e-8, "pytorch_optimizer.StableAdamW": 1e-8, "pytorch_optimizer.ADOPT": 1e-6, "vendor.emo_optimizer.emosens.EmoSens": 1e-8, "vendor.automagic_optimizer.integration.Automagic3": 1e-30, "AdamWScheduleFree": 1e-8, "RAdamScheduleFree": 1e-8, "Prodigy": 1e-8, "prodigyplus.ProdigyPlusScheduleFree": 1e-8, "Muon": 1e-7, "pytorch_optimizer.Adan": 1e-8, "pytorch_optimizer.MARS": 1e-8, "pytorch_optimizer.LoRARite": 0.000001, "pytorch_optimizer.SOAP": 1e-8},
     "weight_decay": {"AdamW": 0.01, "AdamW8bit": 0.01, "PagedAdamW8bit": 0.01, "pytorch_optimizer.StableAdamW": 0, "pytorch_optimizer.ADOPT": 0, "Lion": 0, "Lion8bit": 0, "PagedLion8bit": 0, "Prodigy": 0, "prodigyplus.ProdigyPlusScheduleFree": 0, "AdaFactor": 0, "pytorch_optimizer.CAME": 0, "AdamWScheduleFree": 0, "RAdamScheduleFree": 0, "vendor.automagic_optimizer.integration.Automagic3": 0, "vendor.emo_optimizer.emosens.EmoSens": 0.01, "Muon": 0, "vendor.lora_muon.LoRA_Muon": 0, "pytorch_optimizer.Adan": 0.01, "pytorch_optimizer.MARS": 0, "pytorch_optimizer.LoRARite": 0, "pytorch_optimizer.SOAP": 0},
@@ -235,9 +258,11 @@ OPTIMIZER_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "adamw_fused": {"AdamW": None},
 }
 
-for _defaults in OPTIMIZER_ARGUMENT_DEFAULTS.values():
+for _key, _defaults in OPTIMIZER_ARGUMENT_DEFAULTS.items():
     if AUTOMAGIC_OPTIMIZER_TYPE in _defaults:
         _defaults[AUTOMAGIC4_OPTIMIZER_TYPE] = _defaults[AUTOMAGIC_OPTIMIZER_TYPE]
+        if _key not in AUTOMAGIC_V34_MERGED_ARG_MAP:
+            _defaults[AUTOMAGIC5_OPTIMIZER_TYPE] = _defaults[AUTOMAGIC_OPTIMIZER_TYPE]
 
 # Krea selects pytorch_optimizer.Lion and module-prefixed ScheduleFree classes.
 for _key in ("betas", "weight_decay"):
@@ -766,8 +791,16 @@ FORM_ARGUMENTS: dict[str, FormArgument] = {
         for key, argument in AUTOMAGIC_MERGED_ARG_MAP.items()
     },
     **{
+        key: FormArgument(argument, AUTOMAGIC_V34_OPTIMIZERS)
+        for key, argument in AUTOMAGIC_V34_MERGED_ARG_MAP.items()
+    },
+    **{
         key: FormArgument(argument, frozenset({AUTOMAGIC4_OPTIMIZER_TYPE}))
         for key, argument in AUTOMAGIC4_MERGED_ARG_MAP.items()
+    },
+    **{
+        key: FormArgument(argument, frozenset({AUTOMAGIC5_OPTIMIZER_TYPE}))
+        for key, argument in AUTOMAGIC5_MERGED_ARG_MAP.items()
     },
     "weight_decay": FormArgument("weight_decay", frozenset(OPTIMIZER_CONTRACTS) | AUTOMAGIC_OPTIMIZERS),
     "betas": FormArgument("betas", _BETAS_OPTIMIZERS),
@@ -911,6 +944,18 @@ def _coerce_form_argument(value: Any) -> Any:
     return tuple(value) if isinstance(value, list) else value
 
 
+def automagic5_uses_move_decay(config: Mapping[str, Any]) -> bool:
+    """Return True only when the form explicitly sets Automagic5 beta1 == 0."""
+    raw = config.get("automagic_beta1")
+    if is_empty_optimizer_value(raw) or isinstance(raw, bool):
+        return False
+    try:
+        number = float(raw)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number == 0.0
+
+
 def normalize_lora_muon_form_fields(config: dict[str, Any]) -> None:
     """Migrate pre-release lora_muon_* form keys to the canonical optimizer names."""
     for legacy, canonical in LORA_MUON_LEGACY_FIELD_ALIASES.items():
@@ -943,6 +988,12 @@ def collect_optimizer_args(
             )
     for form_key, mapping in mappings.items():
         if optimizer_type not in mapping.optimizers:
+            continue
+        if (
+            form_key == "automagic_move_decay"
+            and optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE
+            and not automagic5_uses_move_decay(config)
+        ):
             continue
         value = config.get(form_key)
         if not is_empty_optimizer_value(value):
@@ -1422,6 +1473,8 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
             args["fused_guard"] = True
         args.setdefault("max_lr", AUTOMAGIC_MAX_LR_DEFAULT)
         args.setdefault("beta2", AUTOMAGIC_BETA2_DEFAULT)
+        if optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE:
+            args.setdefault("use_triton", False)
         for precision_flag in ("full_bf16", "full_fp16"):
             if config.pop(precision_flag, False):
                 warnings.append(

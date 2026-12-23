@@ -11,6 +11,7 @@ from backend.training.config.optimizer_contracts import (
     ADOPT_OPTIMIZER_TYPE,
     AUTOMAGIC_OPTIMIZER_TYPE,
     AUTOMAGIC4_OPTIMIZER_TYPE,
+    AUTOMAGIC5_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
     EMOSENS_OPTIMIZER_TYPE,
     LORA_MUON_OPTIMIZER_TYPE,
@@ -261,6 +262,14 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         scheduler_owner="internal",
     ),
     OptimizerUIEntry(
+        AUTOMAGIC5_OPTIMIZER_TYPE,
+        "Automagic5",
+        "opt.optimizer_type_Automagic5",
+        GROUP_AUTOLR,
+        supports_eps=True,
+        scheduler_owner="internal",
+    ),
+    OptimizerUIEntry(
         EMOSENS_OPTIMIZER_TYPE,
         "EmoSens",
         "opt.optimizer_type_EmoSens",
@@ -406,7 +415,11 @@ _ADAMW_SELECTORS = ("AdamW", "AdamW8bit", "PagedAdamW8bit")
 _LION_SELECTORS = ("Lion", "Lion8bit", "PagedLion8bit")
 _SCHEDULEFREE_SELECTORS = (ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, RADAM_SCHEDULEFREE_OPTIMIZER_TYPE)
 _PRODIGY_SELECTORS = (PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE)
-_AUTOMAGIC_SELECTORS = (AUTOMAGIC_OPTIMIZER_TYPE, AUTOMAGIC4_OPTIMIZER_TYPE)
+_AUTOMAGIC_SELECTORS = (
+    AUTOMAGIC_OPTIMIZER_TYPE,
+    AUTOMAGIC4_OPTIMIZER_TYPE,
+    AUTOMAGIC5_OPTIMIZER_TYPE,
+)
 
 SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
     "learning_rate": _learning_rate_rules(SD_SCRIPTS_PROFILE),

@@ -2,7 +2,8 @@
 from copy import deepcopy
 
 from backend.training.config.optimizer_contracts import (
-    FORM_ARGUMENTS, FormArgument, AUTOMAGIC_OPTIMIZERS, EMOSENS_OPTIMIZER_TYPE,
+    FORM_ARGUMENTS, FormArgument, AUTOMAGIC_OPTIMIZERS, AUTOMAGIC_V34_OPTIMIZERS,
+    AUTOMAGIC5_OPTIMIZER_TYPE, AUTOMAGIC5_BETA1_DEFAULT, EMOSENS_OPTIMIZER_TYPE,
     AUTOMAGIC_BETA2_DEFAULT, AUTOMAGIC_MAX_LR_DEFAULT,
     PROJECT_BETAS_OVERRIDES, PROJECT_WEIGHT_DECAY_OVERRIDES,
     SOAP_MAX_PRECONDITION_DIM_DEFAULT, SOAP_OPTIMIZER_TYPE,
@@ -100,7 +101,7 @@ def validate_optimizer(config, arguments, gpu_ids=None):
             errors.append('enable_loraplus: incompatible with this optimizer / 当前优化器不能与 LoRA+ 同时使用')
         if optimizer == 'AdaFactor' and (arguments.get('relative_step', True) or arguments.get('warmup_init', False)):
             errors.append('enable_loraplus: disable AdaFactor relative_step and warmup_init / 使用 LoRA+ 时请关闭 AdaFactor 的 relative_step 和 warmup_init')
-        if optimizer in AUTOMAGIC_OPTIMIZERS:
+        if optimizer in AUTOMAGIC_V34_OPTIMIZERS:
             try:
                 rate = float(config['learning_rate']) * float(config.get('loraplus_lr_ratio', 2))
                 if not float(arguments.get('min_lr', 1e-8)) <= rate <= float(arguments.get('max_lr', AUTOMAGIC_MAX_LR_DEFAULT)):
@@ -110,7 +111,7 @@ def validate_optimizer(config, arguments, gpu_ids=None):
     return errors
 
 
-def collect_arguments(config, defaults, mappings, *, warnings=None):
+def collect_arguments(config, defaults, mappings, *, warnings=None, strip_reserved=False):
     values = {**defaults, 'optimizer_type': 'adamw8bit', **config}
     fused = values.get('krea_adamw_fused', 'auto')
     if fused not in ('auto', 'true', 'false'):
@@ -141,8 +142,21 @@ def collect_arguments(config, defaults, mappings, *, warnings=None):
     if canonical_optimizer == SOAP_OPTIMIZER_TYPE:
         arguments.setdefault('max_precondition_dim', SOAP_MAX_PRECONDITION_DIM_DEFAULT)
     if canonical_optimizer in AUTOMAGIC_OPTIMIZERS:
+        if strip_reserved and 'fused_guard' in arguments:
+            del arguments['fused_guard']
+            if warnings is not None:
+                name = canonical_optimizer.rsplit('.', 1)[-1]
+                warnings.append(
+                    f'[Conflict] {name} fused_guard is reserved and was removed / '
+                    f'{name} fused_guard 是内部参数，已移除'
+                )
         arguments.setdefault('max_lr', AUTOMAGIC_MAX_LR_DEFAULT)
         arguments.setdefault('beta2', AUTOMAGIC_BETA2_DEFAULT)
+        arguments.setdefault('fused', False)
+        if canonical_optimizer == AUTOMAGIC5_OPTIMIZER_TYPE:
+            arguments.setdefault('use_triton', False)
+            if arguments.get('beta1', AUTOMAGIC5_BETA1_DEFAULT) != 0 and 'move_decay' not in parsed:
+                arguments.pop('move_decay', None)
     if values['optimizer_type'] == 'prodigyopt.Prodigy' and _numeric_value(values.get('lr_warmup_steps'), 0.0) > 0:
         if 'safeguard_warmup' not in parsed and arguments.get('safeguard_warmup') is not True:
             arguments['safeguard_warmup'] = True
