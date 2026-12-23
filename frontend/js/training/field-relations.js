@@ -307,8 +307,9 @@ window.trainingFieldRelations = {
   _automagicFusedConflicts() {
     const conflicts = [];
     const gpuIds = this.form.gpu_ids;
-    const accumulation = this.form.gradient_accumulation_steps ?? 1;
-    const maxGradNorm = this.form.max_grad_norm ?? 1;
+    const isBlank = v => v === '' || v === null || v === undefined || String(v).trim() === '';
+    const accumulation = isBlank(this.form.gradient_accumulation_steps) ? 1 : this.form.gradient_accumulation_steps;
+    const maxGradNorm = isBlank(this.form.max_grad_norm) ? 1 : this.form.max_grad_norm;
     const mixedPrecision = String(this.form.mixed_precision || 'bf16').toLowerCase();
 
     if (Number(accumulation) !== 1) {
@@ -466,8 +467,21 @@ window.trainingFieldRelations = {
       } else {
         const numVal = Number(value);
         if (!isNaN(numVal)) {
-          if (constraints.min !== undefined && numVal < constraints.min) value = constraints.min;
-          if (constraints.max !== undefined && numVal > constraints.max) value = constraints.max;
+          const step = Number(constraints.step) || 0;
+          const decimals = (String(step).split('.')[1] || '').length;
+          if (constraints.min !== undefined && numVal < constraints.min) {
+            value = constraints.minExclusive && step > 0
+              && (constraints.max === undefined || constraints.min + step < constraints.max)
+              ? Number((constraints.min + step).toFixed(decimals))
+              : constraints.min;
+          }
+          if (constraints.max !== undefined
+              && (constraints.maxExclusive ? numVal >= constraints.max : numVal > constraints.max)) {
+            value = constraints.maxExclusive && step > 0
+              && (constraints.min === undefined || constraints.max - step > constraints.min)
+              ? Number((constraints.max - step).toFixed(decimals))
+              : constraints.max;
+          }
         }
       }
     }

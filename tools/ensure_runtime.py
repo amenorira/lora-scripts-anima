@@ -219,10 +219,11 @@ def _download_rocm_artifact(url: str, dest: Path, *, max_attempts: int = 3) -> P
 
     filename = dest.name
     # Prefer the project's multi-part resumable downloader when requests is already available.
+    cleanup_temp = None
     try:
-        from backend.utils.hf_download import download_url_with_fallback
+        from backend.utils.downloader import cleanup_temp, download_file
 
-        download_url_with_fallback([url], dest, label=filename)
+        download_file([url], dest, label=filename)
         if _is_valid_archive(dest):
             return dest
         if dest.is_file():
@@ -236,6 +237,11 @@ def _download_rocm_artifact(url: str, dest: Path, *, max_attempts: int = 3) -> P
             file=sys.stderr,
             flush=True,
         )
+    if cleanup_temp is not None:
+        try:
+            cleanup_temp(dest)
+        except Exception:
+            pass
 
     part = dest.with_name(dest.name + ".part")
     last_exc: Exception | None = None

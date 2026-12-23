@@ -324,7 +324,11 @@ class TrainingControlTests(unittest.TestCase):
             from backend.monitor.run_control import saved_training_state
             import json
             (internal / "status.json").write_text(json.dumps({"last_state": {"path": str(state)}, "schema_version": 1}))
-            for kind, valid in (("AdamW", False), ("AdamWScheduleFree", True)):
+            for kind, valid in (
+                ("AdamW", False),
+                ("AdamWScheduleFree", True),
+                ("vendor.automagic_optimizer.integration.Automagic5", True),
+            ):
                 (internal / "config.toml").write_text(f'optimizer_type = "{kind}"')
                 assert list_output_files(str(root), internal)[0]["resumable"] == valid
                 assert bool(saved_training_state(internal, root, internal)) == valid

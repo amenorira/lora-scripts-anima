@@ -26,7 +26,7 @@
 <span id="stable-comparison"></span>
 <span id="starting-configs"></span>
 
-下表按界面下拉框的 5 个分组列出全部 23 个优化器、四种训练类型的项目初始学习率（仅自动覆盖未手动修改的默认值）及核心限制。表中的显存说明仅指优化器状态，实际峰值显存还受分辨率、Rank、批次大小、缓存与预览采样影响。
+下表按界面下拉框的 5 个分组列出全部 24 个优化器、四种训练类型的项目初始学习率（仅自动覆盖未手动修改的默认值）及核心限制。表中的显存说明仅指优化器状态，实际峰值显存还受分辨率、Rank、批次大小、缓存与预览采样影响。
 
 **1. AdamW 及其存储变体**
 
@@ -61,7 +61,8 @@
 | `ProdigyPlusScheduleFree` | 自动估计步长 `D` 并内置平均权重调度 | `1.0`（锁定） | SDXL / MOSS / Krea 2：`1.0`（锁定） | 锁定 `learning_rate=1.0` 与外部调度 `constant`；默认开启内部缩放并锁定 `max_grad_norm=0`；不支持 LoRA+ |
 | `RAdamScheduleFree` | 结合 RAdam 方差整流与权重平均，免预热且免外部衰减调度 | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`、外部预热锁定为 `0`，无需配置内部预热步数 |
 | `AdamWScheduleFree` | 用权重平均替代外部衰减调度的 AdamW | `1e-4` | SDXL / MOSS / Krea 2：`3e-4` | 外部调度锁定为 `constant`，预热由内部 [`warmup_steps`](#schedulefree-warmup)（默认 `50`）控制 |
-| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `Automagic3` / `Automagic4` | 按参数组梯度符号一致率自适应调节 LR；v4 另按敏感度缩小高敏元素更新（v4 上游已弃用） | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 锁定外部调度 `constant` 并保持可训练参数 FP32；`fused=True` 要求单卡、累积为 `1`、`max_grad_norm=0`、禁用 `fp16` |
+| `Automagic5` | 带 8-bit 一阶动量；按梯度与近期更新方向的一致性自适应调节 LR，并对二维矩阵分离主梯度方向以缓解过冲 | `1e-4` | SDXL / MOSS / Krea 2：`1e-4` | 锁定外部调度 `constant`、保持可训练参数 FP32、不支持 [LoRA+](#loraplus)；`fused=True` 约束同上；可选 CUDA Triton 加速 |
 | `EmoSens` | 按 Loss 变化自动调节全局学习率并给出收敛提示 | `0.1` | MOSS / Krea 2：`0.1`；SDXL：`1.0` | 要求单卡、梯度累积 `1`、禁用 `fp16`；锁定外部调度 `constant`；不支持组件独立 LR 与 LoRA+ |
 
 **5. 矩阵结构更新**
@@ -94,7 +95,7 @@
 
 **优化器对调度器的自动接管与联动：**
 
-- **内部管理调度的优化器**：选择 `RAdamScheduleFree`、`AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`EmoSens`，或手动开启 `relative_step` 的 `AdaFactor` 时，界面会自动将外部 `lr_scheduler` 锁定为 `constant`、外部 `lr_warmup_steps` 锁定为 `0`。
+- **内部管理调度的优化器**：选择 `RAdamScheduleFree`、`AdamWScheduleFree`、`ProdigyPlusScheduleFree`、`Automagic3`、`Automagic4`、`Automagic5`、`EmoSens`，或手动开启 `relative_step` 的 `AdaFactor` 时，界面会自动将外部 `lr_scheduler` 锁定为 `constant`、外部 `lr_warmup_steps` 锁定为 `0`。
 - **Prodigy 调度建议**：切换到 `Prodigy` 时，未手动修改的调度器会自动设为 `cosine`。避免对 `Prodigy` 使用 `cosine_with_restarts`（周期重启会干扰 `D` 步长估计）；开启外部预热时后端在 sd-scripts 与 Krea 2 下均会自动启用 `safeguard_warmup=True`。
 
 | 调度器 | 曲线行为与适用场景 | 专用子参数与注意事项 |
@@ -130,7 +131,7 @@
 权重衰减持续收缩可训练权重幅度。数值过大会阻碍特征拟合；`0` 关闭衰减。项目按优化器特性提供两档初始值：
 
 - **默认 `0.01`**：`AdamW`、`AdamW8bit`、`PagedAdamW8bit`、`Adan`（覆盖库默认 `0`）、`EmoSens`。
-- **默认 `0`**：`StableAdamW`（覆盖库默认 `0.01`）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4`、`Muon`（覆盖 PyTorch 默认 `0.1`）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（覆盖库默认 `0.01`）。
+- **默认 `0`**：`StableAdamW`（覆盖库默认 `0.01`）、`ADOPT`、`CAME`、`AdaFactor`、`MARS`、`Lion` 系列、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`Automagic3/4/5`、`Muon`（覆盖 PyTorch 默认 `0.1`）、`LoRA-Muon`、`LoRA-RITE`、`SOAP`（覆盖库默认 `0.01`）。
 
 人物 LoRA 建议先保留项目默认值；做跨优化器对比时（如 `AdamW8bit` 对照 `StableAdamW`），若要只对比算法差异，请将两组的 `weight_decay` 设为同一数值。
 
@@ -156,7 +157,7 @@
 `eps` 加在自适应归一化分母中防止除零放大。无复现的 NaN 或数值下溢时保持默认：
 
 - **默认 `1e-8`**：`AdamW` 系列、`StableAdamW`、`Prodigy`、`ProdigyPlusScheduleFree`、`RAdamScheduleFree`、`AdamWScheduleFree`、`EmoSens`、`Adan`、`MARS`、`SOAP`。
-- **特殊默认与语义**：`ADOPT` 默认 `1e-6`（上一步梯度 RMS 分母下限）；`Muon` 默认 `1e-7`（正交化归一化下限）；`LoRA-RITE` 默认 `1e-6`（根 ε，内部平方后参与计算）；`Automagic3/4` 默认 `1e-30`（平方梯度下限）；`ProdigyPlusScheduleFree` 支持显式填入 `None` 切换为尺度不变的 Adam-atan2 更新（同时锁定 `max_grad_norm=0`）。`AdaFactor` 与 `CAME` 使用各自的专用稳定项字段。
+- **特殊默认与语义**：`ADOPT` 默认 `1e-6`（上一步梯度 RMS 分母下限）；`Muon` 默认 `1e-7`（正交化归一化下限）；`LoRA-RITE` 默认 `1e-6`（根 ε，内部平方后参与计算）；`Automagic3/4/5` 默认 `1e-30`（平方梯度下限）；`ProdigyPlusScheduleFree` 支持显式填入 `None` 切换为尺度不变的 Adam-atan2 更新（同时锁定 `max_grad_norm=0`）。`AdaFactor` 与 `CAME` 使用各自的专用稳定项字段。
 
 <a name="min-8bit-size"></a>
 ### 8-bit 最小量化尺寸（min_8bit_size）
@@ -180,7 +181,7 @@
 <a name="loraplus"></a>
 ### LoRA+ 兼容性
 
-除 **`Prodigy`、`ProdigyPlusScheduleFree`、`EmoSens`、`LoRA-RITE`、`LoRA-Muon`**（分组倍率会破坏全局自适应步长或 A/B 因子配对，界面会自动关闭并锁定 LoRA+）外，其余优化器均可搭配 LoRA+。
+除 **`Prodigy`、`ProdigyPlusScheduleFree`、`Automagic5`、`EmoSens`、`LoRA-RITE`、`LoRA-Muon`**（分组倍率会破坏全局自适应步长、独立学习率分组或 A/B 因子配对，界面会自动关闭并锁定 LoRA+）外，其余优化器均可搭配 LoRA+。
 
 - `AdaFactor` 搭配 LoRA+ 时，必须同时关闭 [`relative_step` 与 `warmup_init`](#adafactor-options)。
 - `Automagic3 / Automagic4` 搭配 LoRA+ 时，乘上倍率后的实际起始学习率仍须落在 `[min_lr, max_lr]` 范围内。完整倍率建议见 [LoRA+ 参数指南](lora-plus.zh-CN.md#optimizer-compatibility)。
@@ -288,7 +289,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 参数
 
-集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。
+集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。上游已因高学习率区间易波动从界面移除 Automagic4，新训练建议改用 [`Automagic5`](#automagic5-options)（本训练器保留 Automagic4 以兼容既有配置）。
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |
@@ -303,6 +304,35 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 | `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | 除零保护与权重衰减 |
 
 **运行与续训限制**：外部调度锁定为 `constant`；可训练参数强制保持 FP32（自动关闭 `full_bf16`，BF16 混合精度前向计算仍可用）。开启 `fused=True` 要求**单 GPU、梯度累积 `1`、`max_grad_norm=0`、禁用 `mixed_precision=fp16`**。带状态断点续训会恢复已学到的自适应学习率与方向历史（改上下限在下次调参步生效）。
+
+<a name="automagic5-options"></a>
+### Automagic5 参数
+
+集成自 AI Toolkit 的自适应优化器（[Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)），每步分为两步处理：
+
+1. **计算更新**：用 `beta1` 维护 8-bit 一阶动量、用 `beta2` 缩放梯度幅度；对二维及以上权重矩阵，还会先用 `dir_decay` 追踪最强的共同梯度方向并经 Householder 旋转单独归一化，防止该方向被逐元素缩放过度放大引发过冲。
+2. **调节学习率**：每步将当前梯度与近期更新方向做余弦对比，经 `snr_decay` 平滑多步一致性后，按 `lr_rate` 在 `[min_lr, max_lr]` 之间升降整组学习率（方向一致时提高、频繁反向时降低，后期信号减弱后自然衰减）。
+
+**日常优先关注：**
+
+- **`learning_rate`**（默认 `1e-4`，覆盖上游默认 `1e-6`）：起始学习率。每步学习率增减幅度受 `lr_rate` 限制（默认每步最多约 ±3.2%），从 `1e-6` 升至 `1e-4` 需要数百步，短程 LoRA 从 `1e-4` 起步可省去漫长爬升；若前几十步就过拟合或画面异常，可降到 `5e-5`。
+- **`min_lr` / `max_lr`**（默认 `1e-8` / `1e-3`，覆盖上游 `max_lr=1e3`）：自适应学习率的下限与上限。若监控面板中的学习率曲线长期顶在 `max_lr` 且采样结果欠拟合，可适当提高 `max_lr`。
+- **`beta1` / `beta2`**（默认 `0.9` / `0.99`）：`beta1` 为 8-bit 一阶动量平滑系数，同时作为判断学习率升降的历史方向，越接近 `1` 更新越平缓（设为 `0` 关闭一阶动量，改由 `move_decay` 单独记录历史方向）；`beta2` 平滑二阶梯度平方统计，`1000` 步左右推荐 `0.99～0.995`（`batch=1` 可取 `0.995`），`≥ 2000` 步可用 `0.999`，一般不低于 `0.98`。
+
+**学习率控制与运行参数（常规训练保持默认即可）：**
+
+| 参数 | 所属环节 | 默认值 | 有效范围 | 作用与调整建议 |
+| --- | --- | ---: | --- | --- |
+| `snr_decay` | 学习率控制 | `0.875` | `[0, 1)` | 平滑多步方向一致性判定结果（`7/8`，约 8 步窗口），避免单步梯度噪声引起学习率大幅波动；学习率曲线波动剧烈时可调高至 `0.9～0.95` |
+| `lr_rate` | 学习率控制 | `0.03125` | `> 0` | 单步升降学习率的最大幅度（`1/32`，约 ±3.2%/步）；调大响应更快，过高容易导致学习率来回震荡 |
+| `auto_pools` | 学习率控制 | `False` | 布尔值 | 默认整个参数组共用 1 个学习率；开启后按网络浅、中、深层拆分独立调节。在 LoRA 或残差等前后层耦合结构中容易使部分分组学习率持续走低，常规保持关闭 |
+| `dir_decay` | 更新计算 | `0.9` | `[0, 1)` | 追踪二维及以上矩阵主梯度方向的平滑系数（约 10 步），供旋转归一使用；通常保持默认 |
+| `move_decay` | 历史方向 | `0.984375` | 仅 `beta1=0`；`[0, 1)` | 关闭一阶动量后参数更新本身不再平滑，仅用此项记录约 64 步（`63/64`）的历史方向供判断升降学习率 |
+| `fused` | 显存与速度 | `False` | 布尔值 | 反向传播梯度就绪时立即更新并释放梯度以节省显存（覆盖上游默认 `True`）；须满足下方融合限制 |
+| `use_triton` | 显存与速度 | `False` | 布尔值 | 在已安装 Triton 的 NVIDIA CUDA 环境下使用融合内核加速优化器步进（覆盖上游默认 `True`），首次运行需编译缓存；常规 LoRA 收益较小，大 Rank 或大参数量时再开启对照；未安装时自动回退 PyTorch，AMD ROCm 与 CPU 下强制关闭 |
+| `eps` / `weight_decay` | 数值与正则 | `1e-30` / `0` | `> 0` / `≥ 0` | 除零保护与解耦权重衰减，常规保持默认 |
+
+**运行与续训限制**：外部调度锁定为 `constant`、外部预热锁定为 `0`；**不支持 [LoRA+](#loraplus)**（分组倍率会拆出独立学习率分组并破坏 `lora_down` 与 `lora_up` 的比例关系）；可训练参数强制保持 FP32（自动关闭 `full_bf16`，BF16 混合精度前向计算仍可用；上游 `kahan` / `kahan_bits` 仅作用于 BF16 权重，界面不展示）。开启 `fused=True` 要求**单 GPU、梯度累积 `1`、`max_grad_norm=0`、禁用 `mixed_precision=fp16`**。带状态断点续训会恢复自适应学习率与动量状态，方向一致性统计在续训后重新积累，前几步学习率会有短暂过渡。
 
 <a name="emosens-options"></a>
 ### EmoSens v3.9.3 参数

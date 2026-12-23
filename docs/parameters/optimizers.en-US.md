@@ -26,7 +26,7 @@ An optimizer controls how gradients update trainable weights, directly shaping c
 <span id="stable-comparison"></span>
 <span id="starting-configs"></span>
 
-The tables below list all 23 optimizers organized by the UI dropdown's five groups, along with project starting learning rates (applied automatically only to unedited default values) and key constraints. Memory notes refer to optimizer state only; peak VRAM also depends on resolution, rank, batch size, caching, and preview generation.
+The tables below list all 24 optimizers organized by the UI dropdown's five groups, along with project starting learning rates (applied automatically only to unedited default values) and key constraints. Memory notes refer to optimizer state only; peak VRAM also depends on resolution, rank, batch size, caching, and preview generation.
 
 **1. AdamW and storage variants**
 
@@ -61,7 +61,8 @@ The tables below list all 23 optimizers organized by the UI dropdown's five grou
 | `ProdigyPlusScheduleFree` | Automatic `D` estimation with Schedule-Free weight averaging | `1.0` (locked) | SDXL / MOSS / Krea 2: `1.0` (locked) | Locks `learning_rate=1.0` and external scheduler to `constant`; locks `max_grad_norm=0` while internal scaling is active; incompatible with LoRA+ |
 | `RAdamScheduleFree` | RAdam variance rectification with Schedule-Free averaging; needs neither warmup nor decay schedule | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant` and external warmup to `0`; no internal warmup needed |
 | `AdamWScheduleFree` | Replaces external LR decay schedules with iterate averaging | `1e-4` | SDXL / MOSS / Krea 2: `3e-4` | Locks external scheduler to `constant`; internal [`warmup_steps`](#schedulefree-warmup) defaults to `50` |
-| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
+| `Automagic3` / `Automagic4` | Per-group sign-agreement LR adaptation; v4 also scales down high-sensitivity elements (v4 deprecated upstream) | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Locks scheduler to `constant` and keeps trainable weights in FP32; `fused=True` requires 1 GPU, accumulation `1`, `max_grad_norm=0`, and no `fp16` |
+| `Automagic5` | 8-bit first-moment momentum; adapts per-group LR from alignment between gradients and recent update directions, and isolates dominant 2D gradient directions to curb overshoot | `1e-4` | SDXL / MOSS / Krea 2: `1e-4` | Locks scheduler to `constant`, keeps trainable weights in FP32, and disables [LoRA+](#loraplus); same `fused=True` requirements; optional CUDA Triton acceleration |
 | `EmoSens` | Loss-driven global automatic LR control with convergence notifications | `0.1` | MOSS / Krea 2: `0.1`; SDXL: `1.0` | Requires 1 GPU, accumulation `1`, and no `fp16`; locks scheduler to `constant`; ignores component LRs and incompatible with LoRA+ |
 
 **5. Matrix-structure updates**
@@ -94,7 +95,7 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 
 **Optimizer-owned scheduling and automatic rules:**
 
-- **Locked to `constant` with `0` external warmup**: `RAdamScheduleFree`, `AdamWScheduleFree`, `ProdigyPlusScheduleFree`, `Automagic3`, `Automagic4`, `EmoSens`, and `AdaFactor` when `relative_step=True`.
+- **Locked to `constant` with `0` external warmup**: `RAdamScheduleFree`, `AdamWScheduleFree`, `ProdigyPlusScheduleFree`, `Automagic3`, `Automagic4`, `Automagic5`, `EmoSens`, and `AdaFactor` when `relative_step=True`.
 - **Prodigy schedule pairing**: selecting `Prodigy` switches an unedited scheduler to `cosine`. Avoid `cosine_with_restarts` with `Prodigy` (restarts disturb `D` estimation); setting nonzero `lr_warmup_steps` automatically enables `safeguard_warmup=True` on both sd-scripts and Krea 2.
 
 | Scheduler | Curve behavior and when to use | Dedicated controls and notes |
@@ -130,7 +131,7 @@ Labeled **Gradient clipping threshold** in the form. Standard optimizers default
 Weight decay shrinks trainable weights to restrain unbounded growth. Excessive values hinder feature fitting; `0` disables decay. Project starting values fall into two groups:
 
 - **Default `0.01`**: `AdamW`, `AdamW8bit`, `PagedAdamW8bit`, `Adan` (overrides library `0`), `EmoSens`.
-- **Default `0`**: `StableAdamW` (overrides library `0.01`), `ADOPT`, `CAME`, `AdaFactor`, `MARS`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `Automagic3/4`, `Muon` (overrides PyTorch's `0.1`), `LoRA-Muon`, `LoRA-RITE`, `SOAP` (overrides library `0.01`).
+- **Default `0`**: `StableAdamW` (overrides library `0.01`), `ADOPT`, `CAME`, `AdaFactor`, `MARS`, `Lion` family, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `Automagic3/4/5`, `Muon` (overrides PyTorch's `0.1`), `LoRA-Muon`, `LoRA-RITE`, `SOAP` (overrides library `0.01`).
 
 Keep the project default for character LoRAs first; match `weight_decay` across runs when isolating pure algorithm differences (such as `AdamW8bit` vs `StableAdamW`).
 
@@ -156,7 +157,7 @@ Keep the project default for character LoRAs first; match `weight_decay` across 
 `eps` prevents division by tiny denominators. Keep defaults unless investigating reproducible NaNs:
 
 - **Default `1e-8`**: `AdamW` family, `StableAdamW`, `Prodigy`, `ProdigyPlusScheduleFree`, `RAdamScheduleFree`, `AdamWScheduleFree`, `EmoSens`, `Adan`, `MARS`, `SOAP`.
-- **Special defaults**: `ADOPT` uses `1e-6` (previous-step RMS floor); `Muon` uses `1e-7` (orthogonalization floor); `LoRA-RITE` uses `1e-6` (root epsilon, squared internally); `Automagic3/4` uses `1e-30`; `ProdigyPlusScheduleFree` accepts `None` to switch to scale-invariant Adam-atan2 updates (locking `max_grad_norm=0`). `AdaFactor` and `CAME` expose separate stabilizer fields.
+- **Special defaults**: `ADOPT` uses `1e-6` (previous-step RMS floor); `Muon` uses `1e-7` (orthogonalization floor); `LoRA-RITE` uses `1e-6` (root epsilon, squared internally); `Automagic3/4/5` uses `1e-30`; `ProdigyPlusScheduleFree` accepts `None` to switch to scale-invariant Adam-atan2 updates (locking `max_grad_norm=0`). `AdaFactor` and `CAME` expose separate stabilizer fields.
 
 <a name="min-8bit-size"></a>
 ### Minimum 8-bit tensor size (min_8bit_size)
@@ -180,7 +181,7 @@ Available for `AdamW`. **Enabled** (`true`) dispatches a fused CUDA optimizer ke
 <a name="loraplus"></a>
 ### LoRA+ compatibility
 
-LoRA+ works with most optimizers except **`Prodigy`, `ProdigyPlusScheduleFree`, `EmoSens`, `LoRA-RITE`, and `LoRA-Muon`** (whose global step adaptation or A/B factor pairing conflicts with split group rates; the UI disables and locks LoRA+ automatically).
+LoRA+ works with most optimizers except **`Prodigy`, `ProdigyPlusScheduleFree`, `Automagic5`, `EmoSens`, `LoRA-RITE`, and `LoRA-Muon`** (whose global step adaptation, independent LR groups, or A/B factor pairing conflicts with split group rates; the UI disables and locks LoRA+ automatically).
 
 - `AdaFactor` requires turning off both [`relative_step` and `warmup_init`](#adafactor-options).
 - `Automagic3 / Automagic4` require every group's multiplied starting rate to stay within `[min_lr, max_lr]`. See the [LoRA+ guide](lora-plus.en-US.md#optimizer-compatibility) for ratio recommendations.
@@ -288,7 +289,7 @@ BF16 stochastic rounding follows the library default without a separate form tog
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 parameters
 
-Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward).
+Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward). Automagic4 was removed from the upstream UI due to LR instability; prefer [`Automagic5`](#automagic5-options) for new runs (Automagic4 remains available here for legacy configs).
 
 | Parameter | Default | Accepted range | Role and tuning guidance |
 | --- | ---: | --- | --- |
@@ -303,6 +304,35 @@ Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-t
 | `eps` / `weight_decay` | `1e-30` / `0` | `> 0` / `≥ 0` | Division floor and weight shrinkage |
 
 **Execution and resume constraints**: external scheduler is locked to `constant`, and trainable parameters stay in FP32 (`full_bf16` is auto-disabled while BF16 mixed-precision compute remains available). `fused=True` requires **1 GPU, gradient accumulation `1`, `max_grad_norm=0`, and `mixed_precision` set to `bf16` or `no`**. Resuming with optimizer state restores saved adaptive rates and sign history (changes to the LR bounds apply on the next adjustment step).
+
+<a name="automagic5-options"></a>
+### Automagic5 parameters
+
+Adaptive optimizer from AI Toolkit ([Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)). Each step runs in two stages:
+
+1. **Compute the update**: `beta1` maintains 8-bit first-moment momentum and `beta2` scales gradient magnitudes; on 2D+ weight matrices, `dir_decay` also tracks the strongest shared gradient direction and normalizes it separately via Householder rotation, preventing element-wise scaling from over-amplifying that direction and causing overshoot.
+2. **Adapt the learning rate**: each step measures cosine alignment between the current gradient and recent update direction, smooths that multi-step consistency via `snr_decay`, and adjusts the group learning rate within `[min_lr, max_lr]` at a rate bounded by `lr_rate` (raising when directions stay aligned, lowering when they alternate, and decaying as late-stage signal fades).
+
+**Primary parameters (tune these first):**
+
+- **`learning_rate`** (default `1e-4`, overrides upstream `1e-6`): starting learning rate. Per-step adjustments are bounded by `lr_rate` (at most about ±3.2% per step by default), so climbing from `1e-6` to `1e-4` takes several hundred steps; starting at `1e-4` avoids a long ramp-up on short LoRA runs. Lower to `5e-5` if early steps overfit or show artifacts.
+- **`min_lr` / `max_lr`** (default `1e-8` / `1e-3`, overrides upstream `max_lr=1e3`): lower and upper bounds for adaptive learning rates. Raise `max_lr` if the monitor's learning-rate curve stays at the ceiling while samples remain underfit.
+- **`beta1` / `beta2`** (default `0.9` / `0.99`): `beta1` sets the 8-bit first-moment momentum smoothing and also serves as the historical direction for learning-rate decisions, giving smoother updates closer to `1` (setting `0` disables momentum and delegates direction tracking to `move_decay`). `beta2` smooths squared-gradient statistics: `0.99–0.995` works well around `1000` steps (`0.995` for `batch=1`), `0.999` for `≥ 2000` steps, and generally `≥ 0.98`.
+
+**LR control and runtime parameters (keep defaults for routine runs):**
+
+| Parameter | Stage | Default | Accepted range | Role and tuning guidance |
+| --- | --- | ---: | --- | --- |
+| `snr_decay` | LR control | `0.875` | `[0, 1)` | Smooths the multi-step direction-consistency decision (`7/8`, ~8-step window) so single-step gradient noise does not whip the learning rate around; raise to `0.9–0.95` if the LR curve fluctuates heavily |
+| `lr_rate` | LR control | `0.03125` | `> 0` | Maximum per-step learning-rate adjustment (`1/32`, ~±3.2%/step); higher values react faster, while excessively high values can cause repeated oscillation |
+| `auto_pools` | LR control | `False` | Boolean | Each parameter group shares one learning rate by default; enabling this adjusts shallow, middle, and deep layers independently. In coupled architectures such as LoRA or residual blocks, some groups tend to drift downward; keep off for routine runs |
+| `dir_decay` | Update | `0.9` | `[0, 1)` | Smoothing factor tracking the dominant gradient direction on 2D+ matrices (~10-step window) for Householder normalization; usually keep default |
+| `move_decay` | History direction | `0.984375` | `beta1=0` only; `[0, 1)` | When first-moment momentum is off, weight updates themselves are not smoothed; this tracks only a ~64-step (`63/64`) historical direction used to decide learning-rate changes |
+| `fused` | Memory & speed | `False` | Boolean | Updates each parameter as its gradient arrives during backpropagation and frees the gradient immediately to save VRAM (overrides upstream `True`); subject to the fused constraints below |
+| `use_triton` | Memory & speed | `False` | Boolean | Uses fused Triton kernels on NVIDIA CUDA with Triton installed to accelerate optimizer steps (overrides upstream `True`), with first-step compilation caching; gains are minor on typical LoRAs, so enable mainly at large ranks or parameter counts; falls back to PyTorch automatically if Triton is missing, and is forced off on AMD ROCm and CPU |
+| `eps` / `weight_decay` | Numerics & decay | `1e-30` / `0` | `> 0` / `≥ 0` | Division-by-zero floor and decoupled weight decay; keep defaults for routine runs |
+
+**Execution and resume constraints**: external scheduler is locked to `constant` and external warmup to `0`; **incompatible with [LoRA+](#loraplus)** (per-group multipliers split parameters into independent adaptive LR groups and break the `lora_down` / `lora_up` ratio); trainable parameters remain in FP32 (`full_bf16` is auto-disabled while BF16 mixed-precision forward compute stays available; upstream `kahan` / `kahan_bits` apply only to BF16 weights and are omitted from the UI). `fused=True` requires **1 GPU, gradient accumulation `1`, `max_grad_norm=0`, and `mixed_precision=fp16` disabled**. Resuming with optimizer state restores adaptive learning rates and momentum state, while direction-consistency statistics re-accumulate over a brief transition during the first few resumed steps.
 
 <a name="emosens-options"></a>
 ### EmoSens v3.9.3 options

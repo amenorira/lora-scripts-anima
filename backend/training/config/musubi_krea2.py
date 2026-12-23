@@ -204,7 +204,11 @@ def _build_krea2_optimizer_args(config: dict[str, Any]) -> list[str]:
     """Use the same profile-specific mapping for native import and export."""
     warnings: list[str] = []
     arguments = _collect_krea2_arguments(
-        config, _KREA2_OPTIMIZER_DEFAULTS, _KREA2_OPTIMIZER_ARGUMENTS, warnings=warnings
+        config,
+        _KREA2_OPTIMIZER_DEFAULTS,
+        _KREA2_OPTIMIZER_ARGUMENTS,
+        warnings=warnings,
+        strip_reserved=True,
     )
     for warning in warnings:
         logging.getLogger("anima-trainer").warning(warning)
@@ -423,7 +427,9 @@ def _validate_krea2_scheduler(config: dict, errors: list[str]) -> None:
             errors.append("lr_scheduler_min_lr_ratio: must be <= 1 / 不能大于 1")
 
 
-def _validate_krea2_optimizer_arguments(config: dict, optimizer_type: str, errors: list[str]) -> None:
+def _validate_krea2_optimizer_arguments(
+    config: dict, optimizer_type: str, errors: list[str], gpu_ids: Any = None
+) -> None:
     if not _is_empty(config.get("krea_optimizer_weight_decay")):
         _as_float(config, "krea_optimizer_weight_decay", errors, 0.0)
     if not _is_empty(config.get("krea_optimizer_betas")):
@@ -466,7 +472,8 @@ def _validate_krea2_optimizer_arguments(config: dict, optimizer_type: str, error
     if optimizer_type in _KREA2_VISIBLE_OPTIMIZERS:
         try:
             arguments = _collect_krea2_arguments(config, _KREA2_OPTIMIZER_DEFAULTS, _KREA2_OPTIMIZER_ARGUMENTS)
-            errors.extend(_validate_krea2_optimizer(config, arguments, config.get("gpu_ids")))
+            effective_gpu_ids = gpu_ids if gpu_ids is not None else config.get("gpu_ids")
+            errors.extend(_validate_krea2_optimizer(config, arguments, effective_gpu_ids))
             if optimizer_type == _KREA2_PRODIGYPLUS_OPTIMIZER and (
                 arguments.get("use_stableadamw", True) is not False or arguments.get("eps", 1e-8) is None
             ):
@@ -498,7 +505,7 @@ def _validate_krea2_samples(config: dict, errors: list[str]) -> None:
             errors.append("turbo_dit: cannot be combined with blocks_to_swap / 不能与 blocks_to_swap 同时使用")
 
 
-def validate_krea2_config(config: dict[str, Any]) -> list[str]:
+def validate_krea2_config(config: dict[str, Any], gpu_ids: Any = None) -> list[str]:
     """Validate and normalize the strict Krea 2 UI payload."""
     _normalize_krea2_defaults(config)
 
@@ -593,7 +600,7 @@ def validate_krea2_config(config: dict[str, Any]) -> list[str]:
 
     _validate_krea2_scheduler(config, errors)
 
-    _validate_krea2_optimizer_arguments(config, optimizer_type, errors)
+    _validate_krea2_optimizer_arguments(config, optimizer_type, errors, gpu_ids=gpu_ids)
 
     for key, message in (
         ("krea_optimizer_custom_type", "custom optimizer classes are not supported / 不支持自定义优化器类"),

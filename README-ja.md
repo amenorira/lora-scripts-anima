@@ -91,7 +91,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 - **グループ別フォームと設定管理**：ステップ数計算と生成される TOML をリアルタイムに確認しながら編集でき、YAML エクスポートや YAML / 旧フラット TOML のインポート（未対応項目の通知付き）に対応します。過去の実行は **学習履歴** から確認できます。
 - **LyCORIS アダプタ設定**：LoCon / LoHa / LoKr に対応し、カーネルバックエンド（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA、対象モジュール（Attention、MLP、AdaLN など）の絞り込みを設定できます。
-- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE に加え、内蔵の Automagic3 / Automagic4、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` 収録。損失変化に応じて学習率を自動調整し停止目安をログ表示。既定値は SDXL `1.0`、Anima / MOSS-Image / Krea 2 `0.1`、`constant` スケジューラ・ウォームアップ `0`、単一 GPU・勾配累積 `1`・fp16 無効が必須、LoRA+・コンポーネント別学習率は非対応）を搭載しています。切り替え時は既定の開始値を自動入力し、制約事項を案内します。
+- **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE に加え、内蔵の Automagic3 / Automagic4 / Automagic5、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` 収録。損失変化に応じて学習率を自動調整し停止目安をログ表示。既定値は SDXL `1.0`、Anima / MOSS-Image / Krea 2 `0.1`、`constant` スケジューラ・ウォームアップ `0`、単一 GPU・勾配累積 `1`・fp16 無効が必須、LoRA+・コンポーネント別学習率は非対応）を搭載しています。切り替え時は既定の開始値を自動入力し、制約事項を案内します。
 - **プレビュープロンプト編集**：品質・ポジティブ・ネガティブプロンプトの直接入力に加え、学習データのタグから選択・並べ替えできます。
 
 | プレビューのサンプリングとプロンプト設定 | 学習データのタグからプロンプトを編集 |
@@ -228,7 +228,7 @@ lora-scripts-anima/
 │   ├── musubi-tuner/           ← Krea 2 学習エンジン（上流の固定スナップショット）
 │   ├── lycoris/                ← LyCORIS アダプタバックエンド（上流の固定スナップショット）
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 適応型オプティマイザ
-│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 適応型オプティマイザ
+│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 適応型オプティマイザ
 │   └── lora_muon/              ← 実験的な LoRA-Muon オプティマイザ
 ├── backend/                    ← FastAPI バックエンド
 │   ├── server/                 ← アプリ構成、HTTP ルート、静的配信、プロキシ

@@ -22,3 +22,15 @@ compatibility and configuration safety checks live outside that file.
 Automagic4 inherits the vendored Automagic3 implementation. Its algorithm and
 state restoration follow upstream; the project wrapper supplies the same
 FP32 and validated fused-update constraints for both versions.
+
+## Automagic5
+
+- Source: `toolkit/optimizers/automagic5.py`
+- Source commit: `e933fafb58cd88407dd244fbd0adcbbc84b21781` (2026-12-21)
+- Imported: 2026-12-23
+- Only source adaptation: use the local relative import `.automagic3`.
+
+Automagic5 inherits the vendored Automagic3 implementation. Its algorithm and
+state restoration follow upstream; the project wrapper enforces FP32 trainable
+parameters, validated `fused_guard`, safe defaults (`fused=False`,
+`use_triton=False`), and disables Triton on ROCm.

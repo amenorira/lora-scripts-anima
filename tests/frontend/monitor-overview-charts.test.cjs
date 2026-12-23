@@ -43,13 +43,15 @@ test('cosine LR schedule projects future decay for deterministic optimizers and 
   assert.equal(future.at(-1).step, 1000);
   assert.ok(future.at(-1).value < 1e-6);
 
-  const adaptive = makeOverview({
-    trainParams: [
-      { key: 'optimizer_type', value: 'automagic4' },
-      { key: 'lr_scheduler', value: 'cosine' },
-    ],
-  });
-  assert.deepEqual(adaptive._projectLrSchedule([{ step: 500, value: 4e-4 }], 1000), []);
+  for (const optimizer of ['automagic4', 'automagic5']) {
+    const adaptive = makeOverview({
+      trainParams: [
+        { key: 'optimizer_type', value: optimizer },
+        { key: 'lr_scheduler', value: 'cosine' },
+      ],
+    });
+    assert.deepEqual(adaptive._projectLrSchedule([{ step: 500, value: 4e-4 }], 1000), [], optimizer);
+  }
 });
 
 test('hero chart downsampling keeps endpoints and extrema while the diagnostic window compares two sets of 40 points', () => {

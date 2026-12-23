@@ -19,11 +19,22 @@ from backend.training.config.optimizer_contracts import (
     ADAFACTOR_OPTIMIZER_TYPE,
     AUTOMAGIC_BETA2_DEFAULT,
     AUTOMAGIC_MAX_LR_DEFAULT,
+    AUTOMAGIC_MERGED_ARG_MAP,
     AUTOMAGIC_START_LR_DEFAULT,
+    AUTOMAGIC_V34_MERGED_ARG_MAP,
+    AUTOMAGIC_V34_OPTIMIZERS,
     AUTOMAGIC4_OPTIMIZER_TYPE,
     AUTOMAGIC4_MERGED_ARG_MAP,
+    AUTOMAGIC5_OPTIMIZER_TYPE,
+    AUTOMAGIC5_MERGED_ARG_MAP,
+    AUTOMAGIC5_BETA1_DEFAULT,
+    AUTOMAGIC5_MOVE_DECAY_DEFAULT,
+    AUTOMAGIC5_SNR_DECAY_DEFAULT,
+    AUTOMAGIC5_LR_RATE_DEFAULT,
+    AUTOMAGIC5_DIR_DECAY_DEFAULT,
     AUTOMAGIC_OPTIMIZERS,
     MUON_OPTIMIZER_TYPE,
+    automagic5_uses_move_decay,
     collect_optimizer_args,
     get_automagic_fused_conflicts,
     is_empty_optimizer_value as _is_empty,
@@ -189,6 +200,42 @@ def _validate_loraplus(
     return errors
 
 
+_AUTOMAGIC_RANGE_CHECKS = {
+    "gt0": (lambda x: x > 0, "must be > 0 / 必须大于 0"),
+    "ge0": (lambda x: x >= 0, "must be >= 0 / 不能小于 0"),
+    "unit_half_open": (lambda x: 0 <= x < 1, "must be in [0, 1) / 必须在 [0, 1) 范围内"),
+    "unit_open_closed": (lambda x: 0 < x <= 1, "must be in (0, 1] / 必须在 (0, 1] 范围内"),
+    "open_0_2": (lambda x: 0 < x < 2, "must be in (0, 2) / 必须在 (0, 2) 范围内"),
+}
+_AUTOMAGIC_COMMON_NUMBERS: dict[str, tuple[float, str]] = {
+    "min_lr": (1e-8, "gt0"),
+    "max_lr": (AUTOMAGIC_MAX_LR_DEFAULT, "gt0"),
+    "beta2": (AUTOMAGIC_BETA2_DEFAULT, "unit_half_open"),
+    "eps": (1e-30, "gt0"),
+    "weight_decay": (0.0, "ge0"),
+}
+_AUTOMAGIC_V34_NUMBERS: dict[str, tuple[float, str]] = {
+    "clip_threshold": (1.0, "gt0"),
+}
+_AUTOMAGIC4_NUMBERS: dict[str, tuple[float, str]] = {
+    "sensitivity_quantile": (0.9, "unit_open_closed"),
+    "step_target": (0.1, "open_0_2"),
+}
+_AUTOMAGIC5_NUMBERS: dict[str, tuple[float, str]] = {
+    "beta1": (AUTOMAGIC5_BETA1_DEFAULT, "unit_half_open"),
+    "move_decay": (AUTOMAGIC5_MOVE_DECAY_DEFAULT, "unit_half_open"),
+    "snr_decay": (AUTOMAGIC5_SNR_DECAY_DEFAULT, "unit_half_open"),
+    "lr_rate": (AUTOMAGIC5_LR_RATE_DEFAULT, "gt0"),
+    "dir_decay": (AUTOMAGIC5_DIR_DECAY_DEFAULT, "unit_half_open"),
+}
+_AUTOMAGIC5_BOOLS: dict[str, bool] = {
+    "kahan": True,
+    "auto_pools": False,
+    "use_triton": False,
+}
+_AUTOMAGIC5_KAHAN_BITS = (0, 4, 8, 16)
+
+
 def _validate_automagic(
     config: dict[str, Any], args: dict[str, Any], gpu_ids: Any = None
 ) -> list[str]:
@@ -197,41 +244,50 @@ def _validate_automagic(
         return []
 
     name = optimizer_type.rsplit(".", 1)[-1]
+    is_v5 = optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE
     errors: list[str] = []
-    if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE:
-        # Reject explicit non-finite values before the shared form codec treats
-        # NaN as an unset field.
-        for form_key in AUTOMAGIC4_MERGED_ARG_MAP:
-            value = config.get(form_key)
-            if isinstance(value, float) and math.isnan(value):
-                errors.append(f"{form_key}: must be finite / 必须是有限数字")
-    supported_args = {
-        "min_lr",
-        "max_lr",
-        "beta2",
-        "eps",
-        "clip_threshold",
-        "weight_decay",
-        "polarity_history",
-        "fused",
-    }
-    if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE:
-        supported_args.update({"sensitivity_quantile", "step_target"})
+
+    # Reject explicit non-finite values before the shared form codec treats
+    # NaN as an unset field (especially needed on Krea 2, which skips FIELDS).
+    v5_guard_keys = (
+        AUTOMAGIC5_MERGED_ARG_MAP
+        if automagic5_uses_move_decay(config)
+        else tuple(key for key in AUTOMAGIC5_MERGED_ARG_MAP if key != "automagic_move_decay")
+    )
+    nan_guard_keys = (
+        *AUTOMAGIC_MERGED_ARG_MAP,
+        *(
+            v5_guard_keys
+            if is_v5
+            else (
+                *AUTOMAGIC_V34_MERGED_ARG_MAP,
+                *(AUTOMAGIC4_MERGED_ARG_MAP if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE else ()),
+            )
+        ),
+    )
+    for form_key in nan_guard_keys:
+        value = config.get(form_key)
+        if isinstance(value, float) and math.isnan(value):
+            errors.append(f"{form_key}: must be finite / 必须是有限数字")
+
+    numeric_specs = dict(_AUTOMAGIC_COMMON_NUMBERS)
+    bool_specs: dict[str, bool] = {"fused": False}
+    if is_v5:
+        numeric_specs.update(_AUTOMAGIC5_NUMBERS)
+        bool_specs.update(_AUTOMAGIC5_BOOLS)
+        extra_args = {"kahan_bits"}
+    else:
+        numeric_specs.update(_AUTOMAGIC_V34_NUMBERS)
+        if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE:
+            numeric_specs.update(_AUTOMAGIC4_NUMBERS)
+        extra_args = {"polarity_history"}
+
+    supported_args = set(numeric_specs) | set(bool_specs) | extra_args
     for key in sorted(args.keys() - supported_args):
         errors.append(f"{name} optimizer_args: unsupported argument {key!r} / 不支持此参数")
 
-    defaults = {
-        "min_lr": 1e-8,
-        "max_lr": AUTOMAGIC_MAX_LR_DEFAULT,
-        "beta2": AUTOMAGIC_BETA2_DEFAULT,
-        "eps": 1e-30,
-        "clip_threshold": 1.0,
-        "weight_decay": 0.0,
-    }
-    if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE:
-        defaults.update(sensitivity_quantile=0.9, step_target=0.1)
     numbers: dict[str, float] = {}
-    for key, default in defaults.items():
+    for key, (default, range_rule) in numeric_specs.items():
         value = args.get(key, default)
         try:
             if isinstance(value, bool):
@@ -244,34 +300,32 @@ def _validate_automagic(
             errors.append(f"{name} {key}: must be finite / 必须是有限数字")
             continue
         numbers[key] = number
+        check, message = _AUTOMAGIC_RANGE_CHECKS[range_rule]
+        if not check(number):
+            errors.append(f"{name} {key}: {message}")
 
-    for key in ("min_lr", "max_lr", "eps", "clip_threshold"):
-        if key in numbers and numbers[key] <= 0:
-            errors.append(f"{name} {key}: must be > 0 / 必须大于 0")
-    if "weight_decay" in numbers and numbers["weight_decay"] < 0:
-        errors.append(f"{name} weight_decay: must be >= 0 / 不能小于 0")
-    if "beta2" in numbers and not 0 <= numbers["beta2"] < 1:
-        errors.append(f"{name} beta2: must be in [0, 1) / 必须在 [0, 1) 范围内")
-    if "sensitivity_quantile" in numbers and not 0 < numbers["sensitivity_quantile"] <= 1:
-        errors.append(f"{name} sensitivity_quantile: must be in (0, 1] / 必须在 (0, 1] 范围内")
-    if "step_target" in numbers and not 0 < numbers["step_target"] < 2:
-        errors.append(f"{name} step_target: must be in (0, 2) / 必须在 (0, 2) 范围内")
-    fused = args.get("fused", False)
-    if not isinstance(fused, bool):
-        errors.append(f"{name} fused: must be true or false / 必须是布尔值")
-    elif fused:
-        for conflict in get_automagic_fused_conflicts(config, gpu_ids):
-            errors.append(f"{name} fused: {conflict}")
+    for key, default in bool_specs.items():
+        value = args.get(key, default)
+        if not isinstance(value, bool):
+            errors.append(f"{name} {key}: must be true or false / 必须是布尔值")
+        elif key == "fused" and value:
+            for conflict in get_automagic_fused_conflicts(config, gpu_ids):
+                errors.append(f"{name} fused: {conflict}")
 
-    history = args.get("polarity_history", 8)
-    try:
-        if isinstance(history, bool):
-            raise ValueError
-        history_number = float(history)
-        if not history_number.is_integer() or not 2 <= history_number <= 64:
-            raise ValueError
-    except (TypeError, ValueError):
-        errors.append(f"{name} polarity_history: must be an integer from 2 to 64 / 必须是 2 到 64 的整数")
+    if is_v5:
+        kahan_bits = args.get("kahan_bits", 8)
+        if isinstance(kahan_bits, bool) or not isinstance(kahan_bits, int) or kahan_bits not in _AUTOMAGIC5_KAHAN_BITS:
+            errors.append(f"{name} kahan_bits: must be one of 0, 4, 8, 16 / 必须是 0、4、8 或 16")
+    else:
+        history = args.get("polarity_history", 8)
+        try:
+            if isinstance(history, bool):
+                raise ValueError
+            history_number = float(history)
+            if not history_number.is_integer() or not 2 <= history_number <= 64:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"{name} polarity_history: must be an integer from 2 to 64 / 必须是 2 到 64 的整数")
 
     min_lr = numbers.get("min_lr")
     max_lr = numbers.get("max_lr")
@@ -302,7 +356,8 @@ def _validate_automagic(
             parsed_start_rates[key] = rate
 
     if (
-        config.get("enable_loraplus") is True
+        optimizer_type in AUTOMAGIC_V34_OPTIMIZERS
+        and config.get("enable_loraplus") is True
         and loraplus_applies(config.get("network_module"), config.get("lycoris_algo"))
         and min_lr is not None
         and max_lr is not None
@@ -393,7 +448,7 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
         # valid Krea values and, worse, normalize them into invalid flags.
         from backend.training.config.musubi_krea2 import validate_krea2_config
 
-        return validate_krea2_config(config)
+        return validate_krea2_config(config, gpu_ids=gpu_ids)
     profile = PROFILES.get(train_type)
     group = profile.group if profile else None
     if train_type in ("anima-lora", "moss-image-lora") and config.get("enable_preview"):
@@ -422,6 +477,12 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
         field = {**field, **field.get("constraints_by_group", {}).get(group, {})}
         key = field["key"]
         if key in _SCHEDULER_PARAMETER_MODES and config.get("lr_scheduler") not in _SCHEDULER_PARAMETER_MODES[key]:
+            continue
+        if (
+            key == "automagic_move_decay"
+            and config.get("optimizer_type") == AUTOMAGIC5_OPTIMIZER_TYPE
+            and not automagic5_uses_move_decay(config)
+        ):
             continue
         value = config.get(key)
         required = bool(field.get("required")) or group in (field.get("requiredGroups") or [])

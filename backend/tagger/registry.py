@@ -1,15 +1,35 @@
-"""Local model capabilities and presets shared by the API and workspace UI."""
+"""Local model capabilities, presets, and snapshot downloader shared by the API and workspace UI."""
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
 
 from backend.constants import HF_CACHE_DIR
+from backend.log import log
 from backend.monitor.hardware import gpu_info
 from backend.tagger.interrogators.base import CAMIE_THRESHOLD_PRESETS
 from backend.tagger.interrogators.pixai import FILES, REPO_ID, REVISION
+from backend.utils.downloader import download_hub_file, download_progress
 
 DEFAULT_MODEL_ID = "pixai-tagger-v1.0"
+
+# Verified 2026-12-21 against HF commit 9fe10addf9326e292da8a85a98ea74cd91b41771 and ModelScope master.
+_PIXAI_FILE_SHA256: dict[str, str] = {
+    "config.json": "f8a19b38661c37dc5fd519f2137be70f6f897972021b4ebc17b7d35a0e27b9dd",
+    "preprocessor_config.json": "20451575e627950993de7b00641d5b263eceb3e7436e4ad518fea2411b60e49d",
+    "tagger_pipeline.py": "3431279fdfff234f62664999fc1fe6bb20f1e8756f7435d0e165ebd4456f7fcd",
+    "model.safetensors": "f29e475205cbcbc25b52a075840c7809d6215be15f45375113ba09c49bf90292",
+}
+_PIXAI_FILE_SIZES: dict[str, int] = {
+    "config.json": 693_918,
+    "preprocessor_config.json": 600,
+    "tagger_pipeline.py": 43_696,
+    "model.safetensors": 1_945_425_796,
+}
+
 
 @dataclass(frozen=True)
 class TaggerModelSpec:
@@ -29,6 +49,10 @@ class TaggerModelSpec:
     files: tuple[str, ...]
     revision: str = "main"
     threshold_presets: dict[str, dict[str, float]] = field(default_factory=dict)
+    ms_repo: str | None = None
+    ms_revision: str = "master"
+    file_sha256: dict[str, str] = field(default_factory=dict)
+    file_sizes: dict[str, int] = field(default_factory=dict)
 
 
 MODEL_SPECS: tuple[TaggerModelSpec, ...] = (
@@ -85,11 +109,71 @@ MODEL_SPECS: tuple[TaggerModelSpec, ...] = (
                 "copyright": 0.46, "meta": 0.47, "rating": 0.43,
             },
         },
+        ms_repo=REPO_ID,
+        ms_revision="master",
+        file_sha256=_PIXAI_FILE_SHA256,
+        file_sizes=_PIXAI_FILE_SIZES,
     ),
 )
 
 MODEL_SPEC_BY_ID = {spec.id: spec for spec in MODEL_SPECS}
+_MODEL_SPEC_BY_REPO = {spec.repo_id: spec for spec in MODEL_SPECS}
+_WEIGHT_SUFFIXES = (".onnx", ".safetensors", ".bin", ".pt", ".pth")
 _install_cache: dict[str, tuple[float, bool]] = {}
+
+
+def _snapshot_path(repo_id: str, filename: str, cache_dir: Optional[str],
+                   repo_type: str, revision: str = "main") -> Path:
+    """构造与 hf_hub_download 一致的本地 snapshots 缓存路径。"""
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+    cache = cache_dir or constants.HF_HUB_CACHE
+    folder = repo_folder_name(repo_id=repo_id, repo_type=repo_type)
+    return Path(cache) / folder / "snapshots" / revision / filename
+
+
+def tagger_hub_download(
+    repo_id: str,
+    filename: str,
+    cache_dir: Optional[str] = None,
+    repo_type: str = "model",
+    revision: str = "main",
+) -> Path:
+    """下载单个 Tagger 模型文件到本地 snapshots 布局，复用通用多源下载器与进度条。"""
+    dest = _snapshot_path(repo_id, filename, cache_dir, repo_type, revision)
+    if dest.is_file() and dest.stat().st_size > 0:
+        log.info(f"[tagger-dl] {filename} already exists, skipping / 已存在，跳过下载")
+        return dest
+
+    spec = _MODEL_SPEC_BY_REPO.get(repo_id)
+    expected_size = spec.file_sizes.get(filename) if spec else None
+    expected_sha256 = spec.file_sha256.get(filename) if spec else None
+    probe_speed = None if expected_size is not None else filename.lower().endswith(_WEIGHT_SUFFIXES)
+
+    log.info(f"[tagger-dl] Downloading {filename} from {repo_id} / 正在下载")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    shared: dict = {}
+    lock = threading.Lock()
+    try:
+        with download_progress(shared, lock, filename) as on_progress:
+            download_hub_file(
+                repo_id, filename, dest, revision=revision, repo_type=repo_type,
+                ms_repo=spec.ms_repo if spec else None,
+                ms_revision=spec.ms_revision if spec else "master",
+                expected_size=expected_size,
+                expected_sha256=expected_sha256,
+                probe_speed=probe_speed,
+                progress=shared, lock=lock, on_progress=on_progress,
+                on_log=lambda msg: log.info(f"[tagger-dl] {msg}"),
+                file_index=0, file_total=1,
+            )
+    except Exception as exc:
+        log.error(f"[tagger-dl] {filename} download failed / 下载失败: {type(exc).__name__}: {exc}")
+        raise
+
+    log.info(f"[tagger-dl] {filename} download complete / 下载完成: {dest}")
+    return dest
 
 
 def invalidate_install_cache(model_id: str) -> None:
@@ -132,6 +216,8 @@ def model_payload() -> dict:
     for spec in MODEL_SPECS:
         installed = _model_installed(spec)
         data = asdict(spec)
+        for key in ("file_sha256", "file_sizes", "ms_repo", "ms_revision"):
+            data.pop(key, None)
         data.update({
             "installed": installed,
             "status": "ready" if installed else "download_on_first_use",

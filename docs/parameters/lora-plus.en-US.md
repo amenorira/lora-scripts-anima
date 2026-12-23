@@ -98,10 +98,11 @@ Selecting an incompatible optimizer or adaptive mode automatically disables LoRA
 | Automagic3 / Automagic4 | Conditional | Every group's initial rate (including the scaled `plus` group) must lie within `min_lr`–`max_lr`; groups adapt independently during training |
 | AdaFactor | Manual-LR mode (default) | Defaults to `relative_step=False` and `warmup_init=False` so LoRA+ works out of the box; enabling relative step locks LoRA+ off. In manual `optimizer_args` or API payloads, omitting `relative_step` (treated as `True` by default on the backend) or setting `warmup_init=True` (which automatically enables `relative_step=True`) is rejected by the backend |
 | Prodigy, ProdigyPlusScheduleFree | Unsupported | Per-group ratios are not preserved reliably; both UI and backend block this combination across all model types (including Krea 2) |
+| Automagic5 | Unsupported | Maintains independent adaptive learning rates per parameter group; splitting `lora_down` and `lora_up` into separate groups breaks their coupled ratio, so UI and backend block this combination across all model types |
 | EmoSens | Unsupported | Applies one global `emoPulse` and resets all parameter groups to the same rate every step |
 | LoRA-Muon, LoRA-RITE | Unsupported | Paired-factor joint updates require intact low-rank factor pairs and cannot split `lora_down` and `lora_up` into separate groups |
 
-Watch upper bounds with Automagic: a starting rate of `1e-4` with a ratio of `12` puts the `plus` group at `1.2e-3`, exceeding the default `max_lr` (`1e-3`)—lower the ratio or raise `max_lr` before launching. Conventional external schedulers and warmup scale all parameter groups by the same factor, keeping the configured ratio intact.
+Watch upper bounds with Automagic3 / Automagic4: a starting rate of `1e-4` with a ratio of `12` puts the `plus` group at `1.2e-3`, exceeding the default `max_lr` (`1e-3`)—lower the ratio or raise `max_lr` before launching. Conventional external schedulers and warmup scale all parameter groups by the same factor, keeping the configured ratio intact.
 
 <a name="support"></a>
 ### Supported network modules

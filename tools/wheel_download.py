@@ -3,8 +3,8 @@ import hashlib
 from pathlib import Path
 import threading
 
-from backend.utils.hf_download import download_url_with_fallback
-from tools.network_mirror import invalidate_hf_cache, wheel_download_urls
+from backend.utils.downloader import download_file
+from tools.network_mirror import wheel_download_sources
 
 
 def verified_wheel(path: Path, entry: dict) -> bool:
@@ -15,7 +15,7 @@ def verified_wheel(path: Path, entry: dict) -> bool:
 
 
 def fetch_wheel(entry: dict, dest: Path, emit, *, detailed_progress: bool) -> Path:
-    urls = wheel_download_urls(entry)
+    sources = wheel_download_sources(entry)
     progress: dict = {}
     lock = threading.Lock()
     if not detailed_progress:
@@ -24,10 +24,8 @@ def fetch_wheel(entry: dict, dest: Path, emit, *, detailed_progress: bool) -> Pa
     def on_log(message: str) -> None:
         with lock:
             phase = progress.get("phase")
-        if detailed_progress and "next source" in message:
-            emit(stage="retrying", message=message)
-        elif detailed_progress and phase == "connecting":
-            emit(stage="connecting", message=message)
+        if detailed_progress and phase in ("connecting", "retrying"):
+            emit(stage=phase, message=message)
         else:
             emit(message=message)
 
@@ -39,10 +37,9 @@ def fetch_wheel(entry: dict, dest: Path, emit, *, detailed_progress: bool) -> Pa
                 event["speed"] = float(progress.get("speed") or 0.0) * 1048576.0
         emit(stage="downloading", **event)
 
-    download_url_with_fallback(
-        urls, dest, progress=progress, lock=lock, on_log=on_log, on_progress=on_progress,
+    download_file(
+        sources, dest, progress=progress, lock=lock, on_log=on_log, on_progress=on_progress,
         label=entry["name"], expected_size=entry["size"], expected_sha256=entry["sha256"],
-        on_source_fail=lambda _url, _err: invalidate_hf_cache(),
     )
     emit(stage="downloaded" if detailed_progress else "downloading", downloaded=entry["size"], total=entry["size"])
     return dest

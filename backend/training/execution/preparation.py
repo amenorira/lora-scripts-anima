@@ -12,7 +12,11 @@ from backend.log import log
 from backend.monitor.run_registry import write_output_dir_reference
 from backend.training.cache.krea2_cache import mark_cache_manifest, prepare_cache_manifest
 from backend.training.config.krea2_network import KREA2_PRESET_FILENAME
-from backend.training.config.optimizer_contracts import is_bitsandbytes_8bit_optimizer
+from backend.training.config.optimizer_contracts import (
+    AUTOMAGIC5_OPTIMIZER_TYPE,
+    is_bitsandbytes_8bit_optimizer,
+    parse_optimizer_args,
+)
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.config.training_config import TRAINING_CONFIG_NAME, write_training_config
 from backend.training.execution import run_files
@@ -52,6 +56,52 @@ def triton_available(triton: dict) -> bool:
     # Package metadata can survive a backend switch. Linux ROCm bundles Triton
     # and has no standalone installer even when the runtime is usable.
     return triton.get("supported") is not False and bool(triton.get("installed"))
+
+
+def resolve_automagic_triton(
+    optimizer_type: object,
+    optimizer_args: list[str] | None,
+    accelerator: dict,
+) -> tuple[list[str] | None, str]:
+    """Downgrade Automagic5 use_triton=True when the active backend cannot run it."""
+    if optimizer_type != AUTOMAGIC5_OPTIMIZER_TYPE or not optimizer_args:
+        return optimizer_args, ""
+    parsed, errors = parse_optimizer_args({"optimizer_args": optimizer_args})
+    if errors or parsed.get("use_triton") is not True:
+        return optimizer_args, ""
+
+    backend = accelerator.get("backend", "cpu")
+    triton_cap = (accelerator.get("capabilities") or {}).get("triton") or {}
+    if backend == "rocm":
+        warning = (
+            "Automagic5 use_triton is not supported on AMD ROCm; falling back to PyTorch / "
+            "AMD ROCm 后端不支持 Automagic5 Triton 内核，已自动回退为 PyTorch"
+        )
+    elif backend == "cpu":
+        warning = (
+            "Automagic5 use_triton requires CUDA; falling back to PyTorch / "
+            "Automagic5 Triton 内核需要 CUDA 环境，已自动回退为 PyTorch"
+        )
+    elif not triton_available(triton_cap):
+        warning = (
+            "Automagic5 use_triton requires Triton, which is not installed; falling back to PyTorch / "
+            "当前环境未安装 Triton，Automagic5 已自动回退为 PyTorch"
+        )
+    else:
+        return optimizer_args, ""
+
+    rewritten: list[str] = []
+    replaced = False
+    for item in optimizer_args:
+        if isinstance(item, str) and item.split("=", 1)[0].strip() == "use_triton":
+            if not replaced:
+                rewritten.append("use_triton=False")
+                replaced = True
+        else:
+            rewritten.append(item)
+    if not replaced:
+        rewritten.append("use_triton=False")
+    return rewritten, warning
 
 
 def compile_capability_error(config: dict, accelerator: dict) -> dict | None:

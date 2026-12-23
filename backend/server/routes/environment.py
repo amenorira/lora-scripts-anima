@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from uuid import uuid4
 
@@ -113,21 +114,16 @@ class _UnknownDownloadTargetError(RuntimeError):
 
 def _start_download_job(only_file: str | None = None, group: str | None = None) -> str | None:
     """启动训练模型下载后台线程，已有下载任务时返回 None。"""
-    from backend.utils.hf_download import download_progress
-    from tools.download_anima_model import MODEL_FILES, download_anima_files
+    from backend.utils.downloader import download_progress
+    from tools.download_models import download_model_files, select_model_files
 
-    files = [
-        item
-        for item in MODEL_FILES
-        if (not group or item[4] == group)
-        and (not only_file or item[2] == only_file or item[1] == only_file)
-    ]
+    files = select_model_files(group=group, file=only_file)
     if not files:
         raise _UnknownDownloadTargetError(group, only_file)
 
     job_id = uuid4().hex[:12]
     shared_progress: dict = {"group": group or "all"}
-    log_lines: list[str] = []
+    log_lines: deque[str] = deque(maxlen=50)
     with _download_jobs_lock:
         if any(not job.get("done") for job in _download_jobs.values()):
             return None
@@ -142,9 +138,8 @@ def _start_download_job(only_file: str | None = None, group: str | None = None) 
 
     def _run():
         def _on_log(message: str):
-            log_lines.append(message)
-            if len(log_lines) > 50:
-                del log_lines[: len(log_lines) - 50]
+            with _download_jobs_lock:
+                log_lines.append(message)
             try:
                 log.info(f"[model-dl] {message}")
             except Exception:
@@ -152,7 +147,7 @@ def _start_download_job(only_file: str | None = None, group: str | None = None) 
 
         try:
             with download_progress(shared_progress, _download_jobs_lock) as on_progress:
-                paths = download_anima_files(
+                paths = download_model_files(
                     dest_dir=SD_MODELS_DIR, progress=shared_progress, files=files,
                     on_log=_on_log, on_progress=on_progress, progress_lock=_download_jobs_lock,
                 )
@@ -162,8 +157,8 @@ def _start_download_job(only_file: str | None = None, group: str | None = None) 
                 _download_jobs[job_id]["success"] = success
                 shared_progress.setdefault("phase", "done" if success else "error")
         except Exception as exc:
-            log_lines.append(f"[ERROR] {exc}")
             with _download_jobs_lock:
+                log_lines.append(f"[ERROR] {exc}")
                 shared_progress.update({
                     "phase": "error",
                     "error": str(exc),
@@ -185,7 +180,7 @@ def _start_download_job(only_file: str | None = None, group: str | None = None) 
 @router.get("/anima-model/status")
 async def anima_model_status() -> dict:
     """扫描 models/ 目录，返回全部训练模型的下载状态。"""
-    from tools.download_anima_model import list_local_model_files
+    from tools.download_models import list_local_model_files
 
     files = await asyncio.to_thread(list_local_model_files, SD_MODELS_DIR)
     try:

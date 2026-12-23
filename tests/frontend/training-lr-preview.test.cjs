@@ -39,4 +39,13 @@ for (const profile of ['anima-lora', 'krea2-lora']) {
       assert.equal(data.milestoneRates.at(-1), '6.325e-6');
     }
   });
+
+  test(`${profile}: Automagic5 uses internal LR scheduling note`, () => {
+    const data = preview(profile, {
+      optimizer_type: 'vendor.automagic_optimizer.integration.Automagic5',
+      lr_scheduler: 'constant',
+    });
+    assert.equal(data.unavailable, 'lrPreview.internalNote');
+    assert.deepEqual(Array.from(data.milestoneRates), []);
+  });
 }

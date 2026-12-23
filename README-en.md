@@ -91,7 +91,7 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 
 - **Grouped form and config management**: Edit parameters alongside live step estimates and TOML output; export YAML presets, import YAML or legacy flat TOML files (with notices for ignored fields), and inspect past runs under **Training Records**.
 - **LyCORIS adapter modal**: Configure LoCon / LoHa / LoKr with algorithm-specific fields, selectable kernel backends (`auto` / `Triton` / `TileLang` / `compile` / `Torch`), LoRA+, DoRA, and module-level target filtering (attention, MLP, AdaLN, etc.).
-- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, and LoRA-RITE, plus bundled Automagic3 / Automagic4, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image / Krea 2 with `constant` scheduler (warmup `0`); requires single GPU, gradient accumulation `1`, and no fp16, with LoRA+ and component LRs disabled), each with default starting values and constraint hints.
+- **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, and LoRA-RITE, plus bundled Automagic3 / Automagic4 / Automagic5, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image / Krea 2 with `constant` scheduler (warmup `0`); requires single GPU, gradient accumulation `1`, and no fp16, with LoRA+ and component LRs disabled), each with default starting values and constraint hints.
 - **Preview prompt authoring**: Configure quality, positive, and negative sampling prompts or assemble them directly from dataset tags.
 
 | Preview sampling and prompt settings | Assembling preview prompts from dataset tags |
@@ -228,7 +228,7 @@ lora-scripts-anima/
 │   ├── musubi-tuner/           ← Krea 2 training core (pinned upstream snapshot)
 │   ├── lycoris/                ← LyCORIS adapter backend (pinned upstream snapshot)
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 adaptive optimizer
-│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 adaptive optimizers
+│   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 adaptive optimizers
 │   └── lora_muon/              ← LoRA-Muon experimental optimizer
 ├── backend/                    ← FastAPI backend
 │   ├── server/                 ← App assembly, HTTP routes, static assets, and proxy

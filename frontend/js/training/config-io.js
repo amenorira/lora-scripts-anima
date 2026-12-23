@@ -99,6 +99,9 @@ window.trainingConfigIoMixin = {
     if (this._lycorisKernelBlocked?.(imported.lycoris_kernel_backend)) {
       record('lycoris_kernel_backend', defaults.lycoris_kernel_backend || 'auto');
     }
+    if ((backend === 'rocm' || backend === 'cpu') && imported.automagic_use_triton === true) {
+      record('automagic_use_triton', false);
+    }
     if ((backend === 'rocm' || backend === 'cpu') && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType)) {
       if (imported.cuda_allow_tf32 === true) record('cuda_allow_tf32', false);
       if (imported.cuda_cudnn_benchmark === true) record('cuda_cudnn_benchmark', false);

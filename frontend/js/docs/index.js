@@ -291,6 +291,13 @@ window.docsMixin = {
     ) {
       return this.openParameterDoc(slug, 'prodigyplus-options');
     }
+    if (
+      slug === 'optimizers'
+      && anchor === 'automagic-lr'
+      && String(this.form?.optimizer_type || '').includes('Automagic5')
+    ) {
+      return this.openParameterDoc(slug, 'automagic5-options');
+    }
     return this.openParameterDoc(slug, anchor);
   },
 

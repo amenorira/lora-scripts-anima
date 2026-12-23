@@ -4,6 +4,31 @@
 
 本项目的重要版本变更记录于此。
 
+## v26.1223.53bed - 2026-12-23
+
+本次更新重点接入源自 [AI Toolkit](https://github.com/ostris/ai-toolkit) 的 **Automagic5 自适应优化器（实验性）**，更新优化器标识与三语参数指南，并为模型与打标组件接入 **ModelScope 下载源与多源自动选路**。
+
+> **实验性提示**：`Automagic5` 目前在 AI Toolkit 上游仍处于实验与活跃开发阶段，后续版本中其算法细节、参数项或默认行为可能随上游更新而调整，建议在重要任务中先小规模对比测试并留意后续更新日志。
+
+### Automagic5 自适应优化器
+
+- **接入 Automagic5（覆盖全部四种训练类型）**：支持 Anima、SDXL、MOSS-Image 与 Krea 2，补齐参数校验、自适应学习率日志与断点续训。相比 Automagic3 / Automagic4，Automagic5 引入 8-bit 一阶动量，按梯度与历史更新方向的一致性自动升降并自然衰减学习率，同时对二维及以上矩阵分离主梯度方向以缓解敏感层过冲，减少旧版全参微调学习率塌缩与学习率失控问题。
+- **完整表单参数与安全默认**：界面开放全部生效参数（`beta1`、`beta2`、`snr_decay`、`lr_rate`、`dir_decay`、`auto_pools`、`fused`、`use_triton`，以及 `beta1=0` 时的 `move_decay`）。针对短程 LoRA 默认从 `1e-4` 起步、上限 `1e-3`，默认关闭融合更新与 Triton 内核，保持可训练权重为 FP32 并禁用 LoRA+。
+- **跨平台 Triton 兼容**：CUDA 环境可按需开启融合 Triton 内核加速优化器步进；AMD ROCm、CPU 与未安装 Triton 的环境在表单、配置导入、开训预检与运行时均自动回退至 PyTorch 并给出提示。
+
+### 优化器界面、文档与边界修复
+
+- **优化器徽章与三语说明**：为 `Automagic5` 新增「实验性」标签，为 AI Toolkit 上游已停用的 `Automagic4` 标注「已弃用」并保留旧配置与断点兼容，移除冗余的「停用外部调度」标签；重写并精简中、英、日三语 Automagic 选项说明、字段提示与参数指南。
+- **修复表单与校验边界**：统一 `beta1=0` / `0.0` 在前后端及 YAML 导出中的条件判定，隔离未启用状态下的 `move_decay` 残留值；修复开区间数值输入被钳制到非法边界、清空梯度裁剪阈值误解锁融合更新，以及 Krea 2 校验漏传 `gpu_ids` 的问题。
+
+### ModelScope 下载源与多源选路
+
+- **接入 ModelScope 下载源**：为 Anima、Krea 2、MOSS-Image 及 PixAI Tagger 等官方仓库接入 ModelScope 源（PixAI 同步启用 SHA-256 校验），并统一模型、Tagger、词典与预编译轮子的下载流程。
+- **自动测速选路与线路显示**：下载前按实测延迟与吞吐在 ModelScope、hf-mirror 与 Hugging Face 之间自动择优，支持通过环境变量手动指定下载源；环境管理页在下载进度条旁显示当前命中的下载源域名。
+- **增强多源下载稳定性**：补齐 ModelScope 分块探测、按源隔离认证头、跨源断点续传一致性校验，以及遇到 429 限流时的自动降并发重试。
+
+[完整变更](https://github.com/amenorira/lora-scripts-anima/compare/v26.1220.13658...v26.1223.53bed)
+
 ## v26.1220.13658 - 2026-12-20
 
 更改项目许可证为 MITNC-1.0（MIT + NO CLAUDE）。

@@ -1,7 +1,7 @@
 """Tag Editor 词典：从 Hugging Face 取数据、构建紧凑静态资源、对外提供状态与文件。
 
 词典数据约 9MB，不进仓库，也不做运行时查询接口：
-    下载（backend/utils/hf_download，带镜像回退与续传）
+    下载（backend/utils/downloader，带镜像回退与续传）
     → 构建（tools/dev/build_tag_dictionary.py 的校验与 core/detail 拆分）
     → $HF_HOME/tag_dictionary/asset/ 落盘
     → 浏览器按同源静态文件加载，查询全在 Web Worker 里完成
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from huggingface_hub import HfApi
 
-from backend.utils.hf_download import IntegrityError, download_hf_file
+from backend.utils.downloader import IntegrityError, download_hub_file
 from tools.network_mirror import invalidate_hf_cache, resolve_hf_endpoints
 from tools.dev.build_tag_dictionary import (
     CATEGORY_FILES,
@@ -364,7 +364,7 @@ def _download_sources(force: bool) -> None:
                                   "file_total": total, "downloaded": 0, "total": 0,
                                   "speed": 0.0, "phase": "connecting"})
             kind, expected = remote[hf_path]
-            download_hf_file(
+            download_hub_file(
                 SOURCE_REPO, hf_path, target,
                 progress=progress, lock=_lock,
                 file_index=index, file_total=total,
@@ -372,6 +372,7 @@ def _download_sources(force: bool) -> None:
                 repo_type="dataset",   # 数据源是数据集仓库，地址要带 /datasets/
                 revision=revision,
                 expected_sha256=(expected if kind == "sha256" else None),
+                probe_speed=False,
             )
             if not matches(target, remote[hf_path]):
                 target.unlink(missing_ok=True)

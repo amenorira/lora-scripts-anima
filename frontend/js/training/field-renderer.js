@@ -45,12 +45,11 @@ const _SELECT_STATIC_BADGES = {
     lion8bit: [['lowVram', 'ok'], ['lowLr', 'warn']],
     pagedlion8bit: [['offloadRam', 'ok'], ['lowLr', 'warn']],
     prodigy: [['autoLr', 'accent']],
-    prodigyplusschedulefree: [['autoLr', 'accent'], ['noExtSched', 'warn']],
-    radamschedulefree: [['noExtSched', 'warn']],
-    adamwschedulefree: [['noExtSched', 'warn']],
-    automagic3: [['autoLr', 'accent'], ['noExtSched', 'warn']],
-    automagic4: [['autoLr', 'accent'], ['noExtSched', 'warn']],
-    emosens: [['autoLr', 'accent'], ['noExtSched', 'warn']],
+    prodigyplusschedulefree: [['autoLr', 'accent']],
+    automagic3: [['autoLr', 'accent']],
+    automagic4: [['deprecated', 'warn'], ['autoLr', 'accent']],
+    automagic5: [['experimental', 'experimental'], ['autoLr', 'accent']],
+    emosens: [['autoLr', 'accent']],
     lora_muon: [['tuneLr', 'warn']],
     soap: [['highCompute', 'warn']],
   },
@@ -738,19 +737,15 @@ window.trainingFieldRenderer = {
         const condMet = sf.every(c => this._evalShowIfCond(c));
         condClass = condMet ? ' field-conditional' : ' field-conditional field-hidden';
       } else {
-        // Single condition (existing logic)
-        const parentVal = this.form[sf.key];
-        let condMet = false;
+        // Single condition: evaluate through _evalShowIfCond so DOM matches JS semantics
+        const condMet = this._evalShowIfCond(sf);
         condAttrs = ` data-show-if-key="${this.escapeAttr(sf.key)}"`;
         if (sf.eq !== undefined) {
-          condMet = String(parentVal) === String(sf.eq);
           condAttrs += ` data-show-if-eq="${this.escapeAttr(sf.eq)}"`;
           if (sf.or && Array.isArray(sf.or)) {
-            condMet = condMet || sf.or.some(function(v) { return String(parentVal) === String(v); });
             condAttrs += ` data-show-if-or="${this.escapeAttr(sf.or.join(','))}"`;
           }
         } else if (sf.neq !== undefined) {
-          condMet = String(parentVal) !== String(sf.neq) && parentVal !== null && parentVal !== undefined && parentVal !== '';
           condAttrs += ` data-show-if-neq="${this.escapeAttr(sf.neq)}"`;
         }
         condClass = condMet ? ' field-conditional' : ' field-conditional field-hidden';
@@ -767,18 +762,14 @@ window.trainingFieldRenderer = {
     let readonlyWarnHtml = '';
     if (field.readonlyIf) {
       const rf = field.readonlyIf;
-      const parentVal = this.form[rf.key];
-      let readonlyMet = false;
+      const readonlyMet = this._evalShowIfCond(rf);
       readonlyAttrs = ` data-readonly-if-key="${this.escapeAttr(rf.key)}"`;
       if (rf.eq !== undefined) {
-        readonlyMet = String(parentVal) === String(rf.eq);
         readonlyAttrs += ` data-readonly-if-eq="${this.escapeAttr(rf.eq)}"`;
         if (rf.or && Array.isArray(rf.or)) {
-          readonlyMet = readonlyMet || rf.or.some(v => String(parentVal) === String(v));
           readonlyAttrs += ` data-readonly-if-or="${this.escapeAttr(rf.or.join(','))}"`;
         }
       } else if (rf.neq !== undefined) {
-        readonlyMet = String(parentVal) !== String(rf.neq) && parentVal !== null && parentVal !== undefined && String(parentVal) !== '';
         readonlyAttrs += ` data-readonly-if-neq="${this.escapeAttr(rf.neq)}"`;
       }
       if (readonlyMet) {
@@ -812,7 +803,7 @@ window.trainingFieldRenderer = {
 
     // ── Capability one-way lock (unsupported toggles locked when OFF; imported ON stays editable to turn off) ──
     let capabilityReadonlyActive = false;
-    if (!field.readonlyIf && !field.readonlyIfAny && dataKey === 'xformers') {
+    if (!field.readonlyIf && !field.readonlyIfAny && ['xformers', 'automagic_use_triton'].includes(dataKey)) {
       readonlyAttrs = ' data-capability-readonly="1"';
       const capReason = this._capabilityReadonlyReasonKey?.(dataKey) || '';
       if (capReason) {
@@ -942,7 +933,8 @@ window.trainingFieldRenderer = {
 
   _capabilityReadonlyReasonKey(key) {
     // Allow a stale draft to turn the option off.
-    return key === 'xformers' && this.form && !this.form.xformers ? this._envHintKey(key, true, true) : '';
+    if (!this.form || !['xformers', 'automagic_use_triton'].includes(key)) return '';
+    return !this.form[key] ? this._envHintKey(key, true, true) : '';
   },
 
   _envHintKey(dataKey, value = this.form?.[dataKey], blockedOnly = false) {
@@ -978,6 +970,14 @@ window.trainingFieldRenderer = {
       case 'convrot_int8_bwd':
         return value === 'int8' ? component('triton', 'environment.envHintConvrotInt8BwdUnsupported',
           'environment.envHintConvrotInt8BwdTritonNotInstalled') : '';
+      case 'automagic_use_triton': {
+        if (!value) return '';
+        const backend = String(this.systemCapabilities?.backend || '').toLowerCase();
+        if (backend === 'rocm' || backend === 'cpu') return 'environment.envHintAutomagicTritonCudaOnly';
+        if (blockedOnly) return '';
+        const st = this._envComponentState('triton');
+        return st && !st.installed ? 'environment.envHintTritonNotInstalled' : '';
+      }
       default:
         return '';
     }
@@ -1018,7 +1018,8 @@ window.trainingFieldRenderer = {
       case 'torch_compile':
       case 'optimizer_type':
       case 'lycoris_kernel_backend':
-      case 'convrot_int8_bwd': {
+      case 'convrot_int8_bwd':
+      case 'automagic_use_triton': {
         const keyLit = this.escapeJsString(dataKey);
         return `<div x-show="envHintText('${keyLit}')" x-cloak class="field-hint field-hint-warn" x-text="envHintText('${keyLit}')">${this.esc(this.envHintText(dataKey))}</div>`;
       }

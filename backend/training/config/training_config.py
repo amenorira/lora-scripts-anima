@@ -1,6 +1,7 @@
 """Versioned application-level training configuration snapshots."""
 from __future__ import annotations
 
+import math
 import os
 from backend.utils.file_io import atomic_write_text, read_text
 from datetime import datetime
@@ -106,21 +107,39 @@ def _condition_keys(field: dict[str, Any]) -> list[str]:
 def _value_text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return str(int(value))
     return str(value)
+
+
+def _values_equal(value: Any, expected: Any) -> bool:
+    if _value_text(value) == _value_text(expected):
+        return True
+    if (
+        isinstance(expected, (int, float))
+        and not isinstance(expected, bool)
+        and not isinstance(value, bool)
+    ):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return False
+        return math.isfinite(number) and number == float(expected)
+    return False
 
 
 def _condition_matches(condition: dict[str, Any], form: dict[str, Any]) -> bool:
     value = form.get(condition.get("key"))
     if "eq" in condition:
         expected = condition["eq"]
-        if _value_text(value) == _value_text(expected):
+        if _values_equal(value, expected):
             return True
         alternatives = condition.get("or")
         return isinstance(alternatives, list) and any(
-            _value_text(value) == _value_text(item) for item in alternatives
+            _values_equal(value, item) for item in alternatives
         )
     if "neq" in condition:
-        return value not in (None, "") and _value_text(value) != _value_text(condition["neq"])
+        return value not in (None, "") and not _values_equal(value, condition["neq"])
     return True
 
 
