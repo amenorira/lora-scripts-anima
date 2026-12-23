@@ -4,6 +4,31 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1223.53bed - 2026-12-23
+
+This release introduces the **Automagic5 adaptive optimizer (experimental)** from [AI Toolkit](https://github.com/ostris/ai-toolkit) across all four training types, updates optimizer badges and trilingual guides, and adds **ModelScope model downloads with automatic multi-source routing**.
+
+> **Experimental notice:** `Automagic5` is still experimental and under active development upstream in AI Toolkit. Its parameters, defaults, or internal update behavior may change in future releases; run small comparison tests before relying on it for long runs and watch future changelogs.
+
+### Automagic5 Adaptive Optimizer
+
+- **Added Automagic5 across all four training types:** Supported on Anima, SDXL, MOSS-Image, and Krea 2 with full parameter validation, adaptive LR logging, and checkpoint resume. Compared with Automagic3 / Automagic4, Automagic5 adds 8-bit first-moment momentum, adapts and naturally decays learning rates from gradient-to-update alignment, and isolates dominant gradient directions on 2D+ matrices to curb overshoot, mitigating both LR collapse and LR runaway seen in earlier versions.
+- **Full UI controls with safe defaults:** Exposes all active parameters (`beta1`, `beta2`, `snr_decay`, `lr_rate`, `dir_decay`, `auto_pools`, `fused`, `use_triton`, plus `move_decay` when `beta1=0`). Defaults to a `1e-4` starting rate and `1e-3` ceiling for short LoRA runs, keeps fused updates and Triton kernels off by default, preserves FP32 trainable weights, and disables LoRA+.
+- **Cross-platform Triton handling:** CUDA users can opt in to fused Triton kernels for faster optimizer steps; AMD ROCm, CPU, and CUDA environments without Triton automatically fall back to PyTorch across the UI, config import, preflight checks, and runtime with clear notices.
+
+### Optimizer UI, Docs & Fixes
+
+- **Updated optimizer badges and trilingual copy:** Added an **Experimental** badge for `Automagic5`, marked `Automagic4` (retired upstream in AI Toolkit) as **Deprecated** while preserving legacy config and checkpoint compatibility, and removed the redundant **Ignores scheduler** badge. Rewrote Automagic dropdown descriptions, field hints, and parameter guides in Chinese, English, and Japanese.
+- **Fixed form and validation edge cases:** Aligned `beta1=0` / `0.0` matching for `move_decay` across the UI, backend validation, and YAML export while ignoring inactive `move_decay` values; fixed manual input clamping onto exclusive numeric bounds, empty `max_grad_norm` unlocking fused updates, and `gpu_ids` forwarding in Krea 2 validation.
+
+### ModelScope & Multi-Source Downloads
+
+- **Added ModelScope mirror support:** Enabled ModelScope downloads for official Anima, Krea 2, MOSS-Image, and PixAI Tagger repositories (with SHA-256 verification for PixAI) under a unified download pipeline shared by models, taggers, dictionaries, and prebuilt wheels.
+- **Automatic route selection and active host display:** Benchmarks latency and throughput before downloading to choose between ModelScope, hf-mirror, and Hugging Face, with environment variable overrides for manual source selection, and displays the active download host beside progress bars on the Environment page.
+- **Improved multi-source reliability:** Added ModelScope chunk size probing, per-host auth header isolation, cross-source resume consistency checks, and automatic concurrency backoff on HTTP 429 rate limits.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1220.13658...v26.1223.53bed)
+
 ## v26.1220.13658 - 2026-12-20
 
 Changed the project license to MITNC-1.0 (MIT + NO CLAUDE).
