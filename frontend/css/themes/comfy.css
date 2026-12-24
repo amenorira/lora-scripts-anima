@@ -23,6 +23,7 @@
   --bg-sidebar: #171718;
   --bg-preview: #1d1d1f;
   --bg-input: rgba(255, 255, 255, 0.06);   /* ComfyUI input-surface */
+  --timestep-range-dim: rgba(0, 0, 0, 0.32);
   --bg-input-hover: rgba(255, 255, 255, 0.09);
   --bg-input-action: #131314;
   --bg-overlay: rgba(0, 0, 0, 0.38);

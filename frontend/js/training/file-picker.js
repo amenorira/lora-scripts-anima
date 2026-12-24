@@ -115,7 +115,9 @@ window.trainingFilePicker = {
   get filteredPickerFiles() {
     const filter = (this._pickerFilter || '').toLowerCase();
     if (!filter) return this._pickerFiles || [];
-    return (this._pickerFiles || []).filter(f => f.name.toLowerCase().includes(filter));
+    return (this._pickerFiles || []).filter(f =>
+      f.name.toLowerCase().includes(filter) || String(f.path || '').toLowerCase().includes(filter)
+    );
   },
 
   _groupPickerFiles(files) {

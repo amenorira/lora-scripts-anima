@@ -392,6 +392,10 @@ window.docsMixin = {
     this._parameterDocAbortController?.abort();
     this._parameterDocAbortController = null;
     this.parameterDocLoading = false;
+  },
+
+  clearParameterDocContent() {
+    if (this.parameterDocOpen) return;
     this.parameterDocHtml = '';
     this.parameterDocError = '';
   },

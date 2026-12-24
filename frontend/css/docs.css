@@ -53,7 +53,7 @@
   padding: 6px 8px;
   overflow-y: auto;
 }
-@container (max-width: 1000px) {
+@container (max-width: 1018px) {
   .docs-layout {
     grid-template-columns: minmax(160px, 200px) minmax(0, 1fr);
     min-width: 0;
@@ -270,7 +270,7 @@
 .markdown-body blockquote {
   margin: 16px 0 22px;
   padding: 10px 14px;
-  border-left: 3px solid var(--warning);
+  border-left: 2px solid var(--border-input);
   background: var(--bg-surface-raised);
   color: var(--text-secondary);
 }

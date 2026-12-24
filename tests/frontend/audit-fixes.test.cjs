@@ -737,6 +737,36 @@ test('non-Krea TOML preview skips non-finite numbers and escapes newlines', () =
   assert.match(joined, /note = "line1\\r\\nline2"/);
 });
 
+test('file picker filter matches subdirectory path and docs dialog clears HTML only after close', () => {
+  const fp = loadFrontend(['training/file-picker']).window.trainingFilePicker;
+  const fpApp = composeMixins(fp, {
+    _pickerFilter: 'sdxl/',
+    _pickerFiles: [
+      { name: 'a.safetensors', path: 'models/sdxl/a.safetensors' },
+      { name: 'b.safetensors', path: 'models/anima/b.safetensors' },
+    ],
+  });
+  assert.deepEqual(Array.from(fpApp.filteredPickerFiles, f => f.name), ['a.safetensors']);
+
+  const docs = loadFrontend(['docs/index']).window.docsMixin;
+  const docsApp = composeMixins(docs, {
+    parameterDocOpen: true,
+    parameterDocHtml: '<p>Guide</p>',
+    parameterDocError: '',
+    _parameterDocRequestId: 0,
+    _parameterDocAbortController: null,
+    parameterDocLoading: false,
+  });
+  docsApp.closeParameterDoc();
+  assert.equal(docsApp.parameterDocHtml, '<p>Guide</p>');
+  docsApp.parameterDocOpen = true;
+  docsApp.clearParameterDocContent();
+  assert.equal(docsApp.parameterDocHtml, '<p>Guide</p>');
+  docsApp.parameterDocOpen = false;
+  docsApp.clearParameterDocContent();
+  assert.equal(docsApp.parameterDocHtml, '');
+});
+
 test('i18n startup fetches only the active locale JSON without preloading unused locales', async () => {
   const fetched = [];
   const storage = createMemoryStorage();

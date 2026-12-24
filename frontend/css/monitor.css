@@ -1991,6 +1991,7 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 /* ── 开始训练按钮内联提示（替代旧黄色提示条）── */
 .start-blocked-inline {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  width: 100%; background: none; border: none; font: inherit; text-align: left;
   margin-top: 8px; padding: 6px 4px; font-size: 11.5px;
   color: var(--text-tertiary); cursor: pointer; transition: color 0.15s;
 }

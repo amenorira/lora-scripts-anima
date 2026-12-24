@@ -90,7 +90,7 @@ input[type="text"].te-inline-edit-input:focus { background: transparent; box-sha
 }
 .te-snapshot-actions button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 
-.te-snapshot-actions button:hover {
+.te-snapshot-actions button:hover:not(:disabled) {
   color: var(--accent);
 }
 .te-history-text-diff pre {

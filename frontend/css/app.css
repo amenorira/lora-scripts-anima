@@ -118,7 +118,7 @@ html[data-sidebar-collapsed="1"] .sidebar {
 }
 html[data-app-boot="loading"] .main-area,
 html[data-app-boot="loading"] .right-panel,
-html[data-app-boot="loading"] .resize-handle {
+html[data-app-boot="loading"] .panel-resizer {
   opacity: 0;
   pointer-events: none;
 }
@@ -1388,8 +1388,9 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   transition: background var(--duration-fast), color var(--duration-fast);
   user-select: none;
 }
-.stepper button:hover { background: var(--accent-soft); color: var(--accent); }
-.stepper button:active { background: var(--accent-muted); }
+.stepper button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.stepper button:active:not(:disabled) { background: var(--accent-muted); }
+.stepper button:disabled { opacity: var(--disabled-opacity, 0.45); cursor: not-allowed; }
 
 /* ── Toggle Switch ───────────────────────────────────────── */
 .toggle {
@@ -1503,7 +1504,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   display: inline-flex; align-items: center; justify-content: center;
   transition: background-color var(--duration-fast), color var(--duration-fast), opacity var(--duration-fast);
 }
-.btn-icon:hover { background: var(--bg-surface-raised); color: var(--text-primary); }
+.btn-icon:hover:not(:disabled) { background: var(--bg-surface-raised); color: var(--text-primary); }
+.btn-icon:disabled { opacity: var(--disabled-opacity, 0.45); cursor: not-allowed; }
 .btn-icon svg { width: 15px; height: 15px; }
 
 .spinner {
