@@ -891,7 +891,12 @@ window.monitorHistoryRenderMixin = {
       }
       const undo = JSON.parse(JSON.stringify({
         form: this.form, drafts: this._profileFormDrafts, sources: this._profileFieldSources,
-        fieldSources: this._fieldSources, documentId: this._trainingDocumentId,
+        fieldSources: this._fieldSources,
+        lockStashes: this._profileLockStashes || {},
+        lockStash: this._lockStash || {},
+        activeLockedKeys: this._profileActiveLockedKeys || {},
+        activeLocked: this._activeLockedKeys || {},
+        documentId: this._trainingDocumentId,
         formHistory: this.formHistory, formHistoryIdx: this.formHistoryIdx, formDefaults: this.formDefaults,
         storedDrafts, preserveUnloaded, editedProfiles: Array.from(this._sessionEditedProfiles || []),
       }));
@@ -954,6 +959,17 @@ window.monitorHistoryRenderMixin = {
       this._profileFormDrafts = undo.drafts || {};
       this._profileFieldSources = undo.sources || {};
       this._fieldSources = undo.fieldSources || {};
+      this._profileLockStashes = undo.lockStashes || {};
+      const restoredType = this.form?.model_train_type || this._activeTrainType;
+      this._lockStash = undo.lockStash
+        ? { ...undo.lockStash }
+        : (restoredType && this._profileLockStashes[restoredType] ? this._profileLockStashes[restoredType] : {});
+      if (restoredType) this._profileLockStashes[restoredType] = this._lockStash;
+      this._profileActiveLockedKeys = undo.activeLockedKeys || {};
+      this._activeLockedKeys = undo.activeLocked
+        ? { ...undo.activeLocked }
+        : (restoredType && this._profileActiveLockedKeys[restoredType] ? this._profileActiveLockedKeys[restoredType] : {});
+      if (restoredType) this._profileActiveLockedKeys[restoredType] = this._activeLockedKeys;
       this._trainingDocumentId = undo.documentId || null;
       if (undo.formDefaults) this.formDefaults = undo.formDefaults;
       this.formHistory = undo.formHistory || [this.formDefaults];

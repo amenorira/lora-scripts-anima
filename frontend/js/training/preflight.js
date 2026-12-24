@@ -652,10 +652,8 @@ window.trainingPreflight = {
       if (this.form.convrot_int8 === true && !this.form.fp8_base) return;
       this.form.convrot_int8 = true;
       this._setFieldSource('convrot_int8', 'auto');
-      this._enforceSharedTrainingUiConstraints();
+      this._reconcileTrainingForm?.({ mode: 'edit', changedKey: 'convrot_int8', deferReadonly: false });
       this._persistProfileFieldSources();
-      this.updateReadonlyStates();
-      this._refreshTrainingOptionErrors();
       this.pushHistory({ ...this.form });
       this.updateTomlDebounced();
       this.toast(this.t('krea2.int8ModelAutoConfigured'), 'info');

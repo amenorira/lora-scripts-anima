@@ -27,11 +27,6 @@ window.trainingTomlMixin = {
       this._updateKrea2Toml();
       return;
     }
-    // Export the effective settings after imports, undo and field resets as well.
-    this._enforceImageAugmentationUiConstraints();
-    this._enforceCheckpointingUiConstraints?.();
-    this._enforceMossTextEncoderFreeze();
-    if (this.form.lr_scheduler === 'piecewise_constant') this.form.lr_warmup_steps = 0;
     const allSections = window.getVisibleSections(trainType);
     const fieldByKey = new Map(
       allSections.flatMap(section => (section.fields || []).map(field => [field.key, field]))
@@ -479,8 +474,6 @@ window.trainingTomlMixin = {
   },
 
   _collectTrainingPayload() {
-    this._enforceCheckpointingUiConstraints?.();
-    this._enforceMossTextEncoderFreeze();
     const profile = this.form.model_train_type || 'anima-lora';
     const payload = { model_train_type: profile };
     window.getVisibleSections(profile).forEach(section => {
@@ -502,24 +495,6 @@ window.trainingTomlMixin = {
 
   _collectTrainingFormSnapshot() {
     return JSON.parse(JSON.stringify(this.form));
-  },
-
-  // Helper: check if a field's showIf condition is met
-  _fieldShowIfMet(f) {
-    const sf = f.showIf;
-    if (sf) {
-      if (Array.isArray(sf)) {
-        // Multi-condition AND: all conditions must match
-        return sf.every(c => this._evalShowIfCond(c));
-      }
-      // Single condition
-      return this._evalShowIfCond(sf);
-    }
-    if (f.showIfAny) {
-      // OR-of-ANDs: 任一内层 AND 组全成立
-      return f.showIfAny.some(group => group.every(c => this._evalShowIfCond(c)));
-    }
-    return true;
   },
 
   copyToml() {
@@ -672,8 +647,6 @@ window.trainingTomlMixin = {
       }
       if (this.form.model_train_type === 'krea2-lora' && !await this.ensureKreaDitFormat()) return;
       if (!onStartPage()) return;
-      this._enforceCheckpointingUiConstraints();
-      this._enforceMossTextEncoderFreeze();
       if (!this.validateForm()) {
         this.toast(this.t('common.formErrors'), 'error');
         return;

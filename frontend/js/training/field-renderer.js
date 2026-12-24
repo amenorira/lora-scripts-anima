@@ -400,35 +400,68 @@ window.trainingFieldRenderer = {
     return { ...field, ...((field.constraintsByGroup || {})[group] || {}) };
   },
 
+  _optimizerValuesFromWhen(when, trainType) {
+    if (!when) return { optimizers: [], profileWide: false };
+    const clauses = Array.isArray(when) ? when : [when];
+    let optimizers = null;
+    let matchedProfile = false;
+    for (const clause of clauses) {
+      if (!clause || typeof clause !== 'object') return { optimizers: [], profileWide: false };
+      if (clause.key === 'model_train_type') {
+        if (clause.eq === undefined) return { optimizers: [], profileWide: false };
+        const matches = String(clause.eq) === String(trainType)
+          || (Array.isArray(clause.or) && clause.or.some(v => String(v) === String(trainType)));
+        if (!matches) return { optimizers: [], profileWide: false };
+        matchedProfile = true;
+        continue;
+      }
+      if (clause.key === 'optimizer_type' && clause.eq !== undefined) {
+        const values = [clause.eq, ...(Array.isArray(clause.or) ? clause.or : [])]
+          .filter(v => v !== null && v !== undefined);
+        if (optimizers !== null) return { optimizers: [], profileWide: false };
+        optimizers = values;
+        continue;
+      }
+      return { optimizers: [], profileWide: false };
+    }
+    return { optimizers: optimizers || [], profileWide: matchedProfile && optimizers === null };
+  },
+
   _optimizerAutoValueMap(field, trainType = this.form.model_train_type || 'anima-lora') {
     const map = {};
-    const rules = field && Array.isArray(field.autoValue) ? field.autoValue : [];
-    rules.forEach(rule => {
-      let optimizer = null;
-      if (rule.watch && typeof rule.watch === 'object' && !Array.isArray(rule.watch)) {
-        const watch = rule.watch;
-        if (watch.model_train_type && String(watch.model_train_type) !== String(trainType)) return;
-        const extraKeys = Object.keys(watch).filter(key => key !== 'optimizer_type' && key !== 'model_train_type');
-        if (extraKeys.length > 0 || !watch.optimizer_type) return;
-        optimizer = watch.optimizer_type;
-      } else if (rule.watch === 'optimizer_type') {
-        optimizer = rule.when;
-      }
-      if (optimizer === null || optimizer === undefined || rule.set === null || rule.set === undefined) return;
-      if (!Object.prototype.hasOwnProperty.call(map, optimizer)) map[optimizer] = rule.set;
-    });
+    if (!field) return map;
+    const valuedLocks = Array.isArray(field.locks)
+      ? field.locks.filter(r => r && Object.prototype.hasOwnProperty.call(r, 'value') && r.value !== undefined)
+      : [];
+    const defaultRules = Array.isArray(field.defaultRules) ? field.defaultRules : [];
+    for (const rule of [...valuedLocks, ...defaultRules]) {
+      if (!rule || rule.value === null || rule.value === undefined) continue;
+      const { optimizers, profileWide } = this._optimizerValuesFromWhen(rule.when, trainType);
+      if (profileWide && valuedLocks.includes(rule)) break;
+      optimizers.forEach(optimizer => {
+        if (!Object.prototype.hasOwnProperty.call(map, optimizer)) {
+          map[optimizer] = rule.value;
+        }
+      });
+    }
     return map;
   },
 
-  _fieldDefinition(fieldKey, trainType = this.form.model_train_type || 'anima-lora') {
-    const sections = window.getVisibleSections
-      ? window.getVisibleSections(trainType)
-      : (window.TRAIN_SECTIONS || []);
+  _fieldDefinition(fieldKey, trainType) {
+    const sections = trainType === undefined && typeof this._allSections === 'function'
+      ? this._allSections()
+      : (window.getVisibleSections
+        ? window.getVisibleSections(trainType || this.form?.model_train_type || 'anima-lora')
+        : (window.TRAIN_SECTIONS || []));
     for (const section of sections) {
       const field = (section.fields || []).find(item => item.key === fieldKey);
       if (field) return field;
     }
     return null;
+  },
+
+  findFieldDef(key, trainType) {
+    return this._fieldDefinition(key, trainType);
   },
 
   _trainingTranslationSuffix(trainType) {
@@ -447,21 +480,8 @@ window.trainingFieldRenderer = {
   },
 
   _isFieldReadonlyWithReason(field, values) {
-    if (!field) return false;
-    const prev = this.form;
-    const useCustomValues = values && values !== prev;
-    if (useCustomValues) this.form = values;
-    try {
-      if (field.readonlyIf && field.readonlyIf.reasonKey && typeof this._evalShowIfCond === 'function') {
-        return !!this._evalShowIfCond(field.readonlyIf);
-      }
-      if (field.readonlyIfAny && field.readonlyReasonKey && typeof this._readonlyIfAnyMet === 'function') {
-        return !!this._readonlyIfAnyMet(field.readonlyIfAny);
-      }
-      return false;
-    } finally {
-      if (useCustomValues) this.form = prev;
-    }
+    if (!field || typeof this._readonlyReason !== 'function') return false;
+    return Boolean(this._readonlyReason(field, values || this.form));
   },
 
   _resolveFieldHintOverrideKey(field, values) {
@@ -747,6 +767,8 @@ window.trainingFieldRenderer = {
           }
         } else if (sf.neq !== undefined) {
           condAttrs += ` data-show-if-neq="${this.escapeAttr(sf.neq)}"`;
+        } else if (sf.gt !== undefined) {
+          condAttrs += ` data-show-if-gt="${this.escapeAttr(sf.gt)}"`;
         }
         condClass = condMet ? ' field-conditional' : ' field-conditional field-hidden';
       }
@@ -757,61 +779,21 @@ window.trainingFieldRenderer = {
       condClass = condMet ? ' field-conditional' : ' field-conditional field-hidden';
     }
 
-    // ── Readonly If ──
+    // ── Dynamic readonly locks (field.locks + capability one-way lock) ──
     let readonlyAttrs = '';
     let readonlyWarnHtml = '';
-    if (field.readonlyIf) {
-      const rf = field.readonlyIf;
-      const readonlyMet = this._evalShowIfCond(rf);
-      readonlyAttrs = ` data-readonly-if-key="${this.escapeAttr(rf.key)}"`;
-      if (rf.eq !== undefined) {
-        readonlyAttrs += ` data-readonly-if-eq="${this.escapeAttr(rf.eq)}"`;
-        if (rf.or && Array.isArray(rf.or)) {
-          readonlyAttrs += ` data-readonly-if-or="${this.escapeAttr(rf.or.join(','))}"`;
-        }
-      } else if (rf.neq !== undefined) {
-        readonlyAttrs += ` data-readonly-if-neq="${this.escapeAttr(rf.neq)}"`;
-      }
-      if (readonlyMet) {
-        readonlyAttrs += ` data-readonly-if-active="1"`;
-        const reasonText = rf.reasonKey ? this.t(rf.reasonKey) : '';
-        if (reasonText) {
-          readonlyWarnHtml = `<div class="field-readonly-warn">${reasonText}</div>`;
-        }
-      }
-      if (rf.reasonKey) {
-        readonlyAttrs += ` data-readonly-if-reason="${this.escapeAttr(rf.reasonKey)}"`;
-      }
-    }
-
-    // ── Readonly If Any ──
-    // OR clauses; nested arrays represent AND groups.
-    if (!field.readonlyIf && field.readonlyIfAny && Array.isArray(field.readonlyIfAny)) {
-      const met = this._readonlyIfAnyMet(field.readonlyIfAny);
-      readonlyAttrs = ` data-readonly-if-any='${this.esc(JSON.stringify(field.readonlyIfAny))}'`;
-      if (field.readonlyReasonKey) {
-        readonlyAttrs += ` data-readonly-if-reason="${this.escapeAttr(field.readonlyReasonKey)}"`;
-      }
-      if (met) {
-        readonlyAttrs += ` data-readonly-if-active="1"`;
-        const reasonText = field.readonlyReasonKey ? this.t(field.readonlyReasonKey) : '';
-        if (reasonText) {
-          readonlyWarnHtml = `<div class="field-readonly-warn">${reasonText}</div>`;
-        }
-      }
-    }
-
-    // ── Capability one-way lock (unsupported toggles locked when OFF; imported ON stays editable to turn off) ──
-    let capabilityReadonlyActive = false;
-    if (!field.readonlyIf && !field.readonlyIfAny && ['xformers', 'automagic_use_triton'].includes(dataKey)) {
-      readonlyAttrs = ' data-capability-readonly="1"';
-      const capReason = this._capabilityReadonlyReasonKey?.(dataKey) || '';
-      if (capReason) {
-        capabilityReadonlyActive = true;
-        readonlyAttrs += ` data-readonly-if-active="1" data-readonly-if-reason="${this.escapeAttr(capReason)}"`;
-        const reasonText = this.t(capReason);
-        if (reasonText) {
-          readonlyWarnHtml = `<div class="field-readonly-warn">${this.esc(reasonText)}</div>`;
+    let dynamicReadonlyActive = false;
+    if (!isStaticReadonly && typeof this._fieldReadonlyState === 'function') {
+      const { locked, reasonKey } = this._fieldReadonlyState(field);
+      if (locked) {
+        dynamicReadonlyActive = true;
+        readonlyAttrs = ' data-readonly-if-active="1"';
+        if (reasonKey) {
+          readonlyAttrs += ` data-readonly-if-reason="${this.escapeAttr(reasonKey)}"`;
+          const reasonText = this.t(reasonKey);
+          if (reasonText) {
+            readonlyWarnHtml = `<div class="field-readonly-warn">${this.esc(reasonText)}</div>`;
+          }
         }
       }
     }
@@ -866,7 +848,7 @@ window.trainingFieldRenderer = {
           <button type="button" class="btn-menu" x-ref="trigger" :aria-label="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="mounted ? $id('field-menu') : null" @click="toggle()">${_dotsSvg}</button>
           ${_menuPopupHtml}
         </div>`;
-    const staticReadonlyClass = (isStaticReadonly || capabilityReadonlyActive) ? ' field-readonly' : '';
+    const staticReadonlyClass = (isStaticReadonly || dynamicReadonlyActive) ? ' field-readonly' : '';
     const valueChangedExpr = `String(form.${dataKey}) !== String(formDefaults.${dataKey})`;
     const changedExpr = toggleKey
       ? `form.${toggleKey} && (${valueChangedExpr} || String(form.${toggleKey}) !== String(formDefaults.${toggleKey}))`
@@ -931,10 +913,10 @@ window.trainingFieldRenderer = {
     return hint ? this.t(hint) : '';
   },
 
-  _capabilityReadonlyReasonKey(key) {
+  _capabilityReadonlyReasonKey(key, state = this.form) {
     // Allow a stale draft to turn the option off.
-    if (!this.form || !['xformers', 'automagic_use_triton'].includes(key)) return '';
-    return !this.form[key] ? this._envHintKey(key, true, true) : '';
+    if (!state || !['xformers', 'automagic_use_triton'].includes(key)) return '';
+    return !state[key] ? this._envHintKey(key, true, true) : '';
   },
 
   _envHintKey(dataKey, value = this.form?.[dataKey], blockedOnly = false) {
@@ -1053,15 +1035,6 @@ window.trainingFieldRenderer = {
   // JS string escape for embedding values into @click="func('...')" etc.
   escapeJsString(s) { if (s == null) return ''; return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'); },
   escJson(obj) { try { return btoa(new TextEncoder().encode(JSON.stringify(obj)).reduce((s,b)=>s+String.fromCharCode(b),'')); } catch (e) { console.error('escJson failed:', e); return btoa('{"options":[]}'); } },
-
-  findFieldDef(key) {
-    const sections = this._allSections();
-    for (const s of sections) {
-      const f = s.fields.find(x => x.key === key);
-      if (f) return f;
-    }
-    return null;
-  },
 
   // ── Nest level: depth of explicit/conditional layout ancestry ──
   // 一个字段的层级 = 其布局父字段层级 + 1；无则为 0。

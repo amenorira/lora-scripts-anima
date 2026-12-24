@@ -78,11 +78,16 @@ KREA2_NETWORK_FIELDS = [
            show_if=[_LYCORIS, {"key": "dora_wd", "eq": True}], hint_key="field.wd_on_outputHint"),
     _field("bypass_mode", "toggle", False, show_if=_LYCORIS,
            hint_key="field.krea_bypass_modeHint",
-           auto_value=[{"watch": "fp8_base", "when": True, "set": True},
-                       {"watch": "convrot_int8", "when": True, "set": True},
-                       {"watch": "dora_wd", "when": True, "set": False}],
-           readonly_if_any=[{"key": "fp8_base", "eq": True}, {"key": "convrot_int8", "eq": True}, {"key": "dora_wd", "eq": True}],
-           readonly_reason_key="field.krea_bypass_modeHint"),
+           locks=[
+               {"when": [_LYCORIS, {"key": "fp8_base", "eq": True}], "value": True,
+                "reason_key": "field.krea_bypass_modeHint"},
+               {"when": [_LYCORIS, {"key": "convrot_int8", "eq": True}], "value": True,
+                "reason_key": "field.krea_bypass_modeHint"},
+               {"when": [_LYCORIS, {"key": "dora_wd", "eq": True}], "value": False,
+                "reason_key": "field.krea_bypass_modeHint"},
+               {"when": [_LYCORIS, {"key": "lycoris_algo", "eq": "lora"}, {"key": "dropout", "gt": 0}], "value": True,
+                "reason_key": "field.krea_bypass_modeDropoutLocked"},
+           ]),
     shared_training_field('lycoris_kernel_backend', default="auto", profiles=['krea2-lora']),
 ]
 

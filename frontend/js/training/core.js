@@ -118,7 +118,7 @@ window.trainingCoreMixin = {
     this._cancelProfileFieldWatcherSetup();
     this._disposeKreaDitFormatWatcher();
     this._cancelReadonlyDomUpdate();
-    ['_autoValueWatchers', '_showIfWatchers', '_readonlyWatchers'].forEach(key => {
+    ['_showIfWatchers', '_readonlyWatchers'].forEach(key => {
       (this[key] || []).forEach(stop => { if (typeof stop === 'function') stop(); });
       this[key] = [];
     });
@@ -141,7 +141,6 @@ window.trainingCoreMixin = {
       this._profileWatcherSetupHandle = null;
       this._profileWatcherSetupUsesIdle = false;
       if ((this.form.model_train_type || this._activeTrainType) !== trainType) return;
-      this.setupAutoValueWatchers();
       this.setupShowIfWatchers();
       this.setupReadonlyWatchers();
       this.setupKreaDitFormatWatcher();
@@ -261,11 +260,13 @@ window.trainingCoreMixin = {
     if (previousType && previousType !== v) {
       this._captureProfileDraft(previousType, { ...this.form, model_train_type: previousType });
       this._captureProfileFieldSources(previousType);
+      this._captureProfileLockStash?.(previousType);
     }
     const newDefaults = this._buildFormDefaults(v);
     const nextDraft = this._profileFormDrafts[v] || null;
     this.form = this._profileFormFromDraft(v, newDefaults, nextDraft);
     this._activateProfileFieldSources(v, newDefaults, nextDraft, !!nextDraft);
+    this._activateProfileLockStash?.(v);
     if (v === 'krea2-lora') this._applyKrea2ModelDefaults(this.form, newDefaults);
     this._normalizeProfileSelectValues(v, newDefaults);
     this.formDefaults = { ...newDefaults };
@@ -275,6 +276,7 @@ window.trainingCoreMixin = {
     // is musubi-specific and must never inherit an sd-scripts selection.
     const targetMod = ['moss-image-lora', 'krea2-lora'].includes(v) ? this.form.network_module : this._defaultNetworkModule(v);
     if (this.form.network_module !== targetMod) this.form.network_module = targetMod;
+    this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
     this._syncKrea2CacheDir();
     this._captureProfileDraft(v, this.form, newDefaults);
     this._persistProfileDrafts();
@@ -339,7 +341,7 @@ window.trainingCoreMixin = {
     };
     dispose('_formWatcher');
     dispose('_trainTypeWatcher');
-    ['_autoValueWatchers', '_showIfWatchers', '_readonlyWatchers'].forEach(key => {
+    ['_showIfWatchers', '_readonlyWatchers'].forEach(key => {
       (this[key] || []).forEach(stop => { if (typeof stop === 'function') stop(); });
       this[key] = [];
     });
@@ -408,14 +410,17 @@ window.trainingCoreMixin = {
       if (this._preserveUnloadedTrainingDrafts) {
         this._profileFormDrafts = {};
         this._profileFieldSources = {};
+        this._profileLockStashes = {};
+        this._profileActiveLockedKeys = {};
       } else {
         try { const raw = localStorage.getItem(savedKey); if (raw) saved = JSON.parse(raw); } catch (e) {}
         this._profileFormDrafts = this._loadProfileDrafts(r);
         this._profileFieldSources = this._loadProfileFieldSources(r);
+        this._profileLockStashes = this._loadProfileLockStashes?.(r) || {};
+        this._profileActiveLockedKeys = {};
       }
     }
     this._optimizerDrafts = {};
-    this._optimizerRestore = null;
 
     // Use saved train type if valid, otherwise fall back to route default
     const validTrainTypes = this.trainTypes.map(t => t.v);
@@ -434,6 +439,7 @@ window.trainingCoreMixin = {
     );
     const hasSavedDraft = Object.keys(savedProfileDraft).length > 0 || !!saved;
     this._activateProfileFieldSources(trainType, defaults, mergedSavedDraft, hasSavedDraft);
+    this._activateProfileLockStash?.(trainType);
     this._activeTrainType = trainType;
     this._normalizeProfileSelectValues(this.form.model_train_type, defaults);
     if (this.form.model_train_type === 'krea2-lora') {
@@ -441,6 +447,7 @@ window.trainingCoreMixin = {
     }
     this.formDefaults = { ...defaults };
     if (applyPendingPath) this.regApplyPendingTrainingPath?.();
+    this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
     this._syncKrea2CacheDir();
     this._captureProfileDraft(this.form.model_train_type, this.form, defaults);
     this.formHistory = [{ ...this.form }];
@@ -533,10 +540,10 @@ window.trainingCoreMixin = {
     this.renderTrainingForm(trainType, null);
     this._trainFormMountedRoute = r;
     this._trainFormLocale = this.locale;
-    this.setupAutoValueWatchers();
     this.setupShowIfWatchers();
     this.setupReadonlyWatchers();
     this.setupKreaDitFormatWatcher();
+    this._refreshTrainingOptionErrors?.();
     this._captureProfileDraft(this.form.model_train_type, this.form, defaults);
     this._persistProfileDrafts(r);
     this._persistProfileFieldSources(r);
@@ -803,6 +810,12 @@ window.trainingCoreMixin = {
   undoField(key) {
     if (this.formHistoryIdx <= 0) return;
     const keys = this._fieldControlKeys(key);
+    const defs = keys.map(fieldKey => this._fieldDefinition?.(fieldKey)).filter(Boolean);
+    if (defs.some(field => field.readonly === true || this._fieldReadonlyState?.(field)?.locked)) {
+      return;
+    }
+    // Filter out snapshots where the target field was overridden by an active valued lock.
+    const inScope = snapshot => defs.every(field => !this._activeValuedLock?.(field, snapshot));
     // A toggled input is one control: restore its text and enabled state together.
     const previous = this._takeTrainingUndo(
       state => Object.fromEntries(keys.filter(fieldKey => fieldKey in state).map(fieldKey => [fieldKey, state[fieldKey]])),
@@ -811,6 +824,7 @@ window.trainingCoreMixin = {
         ...(key === 'train_data_dir' && 'subset_timestep_offsets' in state
           ? { subset_timestep_offsets: { ...snapshot.subset_timestep_offsets } } : {}),
       }),
+      inScope,
     );
     // No earlier change remains for this control.
     if (!previous) return;
@@ -823,6 +837,9 @@ window.trainingCoreMixin = {
         this._setFieldSource(fieldKey, 'user');
       }
     });
+    if (key !== 'optimizer_type') {
+      this._reconcileTrainingForm?.({ mode: 'edit', changedKey: key });
+    }
     if (key === 'train_data_dir') {
       this._syncKrea2CacheDir();
       this.resetDatasetRepeatDrafts?.();
@@ -853,6 +870,7 @@ window.trainingCoreMixin = {
     if (String(value ?? '').trim() !== '' && !['default', 'auto'].includes(source)) return;
     const changed = value !== fallback;
     if (changed) this.form[key] = fallback;
+    if (this.formDefaults) this.formDefaults[key] = fallback;
     if (source !== 'default') this._setFieldSource(key, 'default');
     if (changed) {
       if (this.lrPreviewOpen) this.refreshLrPreview();
@@ -861,31 +879,48 @@ window.trainingCoreMixin = {
   },
 
   resetField(key) {
-    // formDefaults may reflect imported values. "Reset to default"
-    // must use the active dependency-aware default. Optimizer fields commonly
-    // replace the static registry default through autoValue rules.
     const keys = this._fieldControlKeys(key);
-    const history = keys.length > 1 ? this.formHistory : null;
-    const historyIdx = this.formHistoryIdx;
-    let unchanged = true;
+    const primaryField = this._fieldDefinition?.(key);
+    if (primaryField && (primaryField.readonly === true || this._fieldReadonlyState?.(primaryField)?.locked)) {
+      return;
+    }
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const baseDefaults = this._baseDefaults(trainType);
+    const lockStash = this._ensureActiveLockStash?.(trainType);
+    const activeLocks = this._ensureActiveLockedKeys?.(trainType);
+    const oldVal = this.form[key];
+    let changed = false;
     keys.forEach(fieldKey => {
-      const { value, source } = this._resolveFieldDefault(fieldKey);
-      if (this.form[fieldKey] !== value) unchanged = false;
-      this.setField(fieldKey, value);
-      this.formDefaults[fieldKey] = value;
-      this._setFieldSource(fieldKey, source);
+      if (lockStash) delete lockStash[fieldKey];
+      if (activeLocks) delete activeLocks[fieldKey];
+      const { value, source } = this._resolveFieldDefault(fieldKey, baseDefaults);
+      if (this.form[fieldKey] !== value) changed = true;
+      if (fieldKey === 'optimizer_type') {
+        if (this.form.optimizer_type !== value) {
+          this._switchOptimizer(value, source);
+        } else {
+          this._setFieldSource(fieldKey, source);
+          if (this.formDefaults) this.formDefaults[fieldKey] = value;
+        }
+      } else {
+        this.form[fieldKey] = value;
+        this._setFieldSource(fieldKey, source);
+        if (this.formDefaults) this.formDefaults[fieldKey] = value;
+      }
     });
-    if (history && !unchanged) {
-      // Keep dependency handling in setField, but record one composite action.
-      this.formHistory = history;
-      this.formHistoryIdx = historyIdx;
-      this.pushHistory({ ...this.form });
+    if (key !== 'optimizer_type') {
+      this._reconcileTrainingForm?.({ mode: 'edit', changedKey: key });
+    }
+    if (changed) {
+      const rawForm = window.Alpine?.raw ? window.Alpine.raw(this.form) : this.form;
+      this.pushHistory({ ...rawForm });
+      this._runPostEditFieldHooks?.(key, oldVal, this.form[key]);
+      this._refreshTrainingFieldPreviews?.(key);
+      if (this.formErrors && this.formErrors[key]) this.formErrors[key] = null;
     }
     this._persistProfileFieldSources();
-    if (unchanged) {
-      if (typeof this.queueTomlPreviewChange === 'function') this.queueTomlPreviewChange(key);
-      if (typeof this.updateToml === 'function') this.updateToml();
-    }
+    if (typeof this.queueTomlPreviewChange === 'function') this.queueTomlPreviewChange(key);
+    if (typeof this.updateToml === 'function') this.updateToml();
   },
 
   resetAllParams() {
@@ -905,7 +940,7 @@ window.trainingCoreMixin = {
     const currentTrainType = this.form.model_train_type;
     this._markTrainingDraftEdited(currentTrainType);
     this._optimizerDrafts = { ...this._optimizerDrafts, [currentTrainType]: {} };
-    this._optimizerRestore = null;
+    this._resetProfileLockStash?.(currentTrainType);
     const profileDefaults = this._buildFormDefaults(currentTrainType);
     this.formDefaults = { ...profileDefaults };
     this.form = { ...profileDefaults, model_train_type: currentTrainType };
@@ -918,7 +953,7 @@ window.trainingCoreMixin = {
     // Adjust network_module based on train type
     const targetNetworkModule = this._defaultNetworkModule(currentTrainType);
     this.form.network_module = targetNetworkModule;
-    this._applyInitialAutoValues();
+    this._reconcileTrainingForm?.({ mode: 'reset', skipUi: true });
     this._activeTrainType = currentTrainType;
     this._syncKrea2CacheDir();
     this._captureProfileDraft(currentTrainType, this.form, profileDefaults);
@@ -928,7 +963,7 @@ window.trainingCoreMixin = {
     this.formHistory = [{ ...this.form }];
     this.formHistoryIdx = 0;
     this.updateToml();
-    this.rebuildForm();
+    this.rebuildForm({ skipReconcile: true });
 
     // Ensure network_module is correct after rebuild
     this.$nextTick(() => {
@@ -949,19 +984,20 @@ window.trainingCoreMixin = {
     this.formHistoryIdx = this.formHistory.length - 1;
   },
 
-  rebuildForm() {
+  rebuildForm({ skipReconcile = false } = {}) {
     const r = this.currentRoute;
     if (!r || !r.startsWith('train-')) return;
     const activeType = this.form.model_train_type || 'anima-lora';
-    const profileDefaults = this._buildFormDefaults(activeType);
+    const profileDefaults = this._baseDefaults(activeType);
     this._normalizeProfileSelectValues(activeType, profileDefaults);
     this._normalizeProfileSelectValues(activeType, profileDefaults, this.formDefaults);
-    // Re-apply autoValue rules so select fields, locked fields etc. stay consistent
-    // after config import or full reset.
-    this._applyInitialAutoValues();
+    if (!skipReconcile) {
+      this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
+    }
     const cachePathChanged = this._syncKrea2CacheDir();
     this.renderTrainingForm(activeType);
     this.updateReadonlyStates();
+    this._refreshTrainingOptionErrors?.();
     if (cachePathChanged) this.updateToml();
   },
 

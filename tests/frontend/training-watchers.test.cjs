@@ -116,7 +116,7 @@ test('disposing the training form stops save and type listeners and clears pendi
     _persistProfileDrafts() {}, _persistProfileFieldSources() {}, _captureProfileDraft() {},
     _persistActiveTrainingForm() { calls.saves++; },
     buildSectionNav() {}, renderTrainingForm() {},
-    setupAutoValueWatchers() {}, setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
+    setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
     scheduleShapeEstimate() { calls.estimates++; }, scheduleStepEstimate() {}, scheduleOutputPathInfo() {},
     switchTrainType() { calls.switches++; },
     refreshTrainingRealtimeState() {}, xfRefresh: async () => {},
@@ -214,7 +214,7 @@ test('split _formWatcher tracks shallowly without JSON.stringify and only trigge
     _persistProfileDrafts() {}, _persistProfileFieldSources() {}, _captureProfileDraft() {},
     _persistActiveTrainingForm() { calls.saves++; },
     buildSectionNav() {}, renderTrainingForm() {},
-    setupAutoValueWatchers() {}, setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
+    setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
     scheduleShapeEstimate() { calls.shape++; },
     scheduleStepEstimate() { calls.step++; },
     scheduleOutputPathInfo() { calls.output++; },
@@ -476,7 +476,7 @@ test('closed lycorisDialog does not recompute preview bindings and renders panel
   stops.forEach(s => alpine.release(s));
 });
 
-test('auto-value changes and unmounted LyCORIS showIf parents still trigger updateToml, and in-place gpu_ids edits trigger step estimate', () => {
+test('reconciled lock changes and unmounted LyCORIS showIf parents still trigger updateToml, and in-place gpu_ids edits trigger step estimate', () => {
   let tomlCalls = 0;
   const sections = [
     {
@@ -491,14 +491,14 @@ test('auto-value changes and unmounted LyCORIS showIf parents still trigger upda
       key: 'optimizer',
       fields: [
         { key: 'optimizer_type', default: 'Prodigy' },
-        { key: 'lr_scheduler', default: 'cosine', autoValue: [{ watch: 'optimizer_type', when: 'Prodigy', set: 'constant' }] },
+        { key: 'lr_scheduler', default: 'cosine', locks: [{ when: { key: 'optimizer_type', eq: 'Prodigy' }, value: 'constant', reasonKey: 'field.lr_scheduler_locked' }] },
         { key: 'lr_scheduler_power', default: '1.0', showIf: { key: 'lr_scheduler', eq: 'polynomial' } },
       ],
     },
   ];
   const { window } = loadFrontend(TRAINING_CORE_SCRIPTS, {
     window: { TRAIN_SECTIONS: sections, getVisibleSections: () => sections },
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, querySelectorAll: () => [] },
   });
   const app = Object.assign({}, window.trainingCoreMixin, {
     form: {
@@ -510,22 +510,19 @@ test('auto-value changes and unmounted LyCORIS showIf parents still trigger upda
     },
     formDefaults: { lr_scheduler: 'cosine' },
     _fieldSources: {},
+    _profileFieldSources: {},
+    _profileLockStashes: {},
+    _lockStash: {},
     _trainTypePanel: { isConnected: true, querySelectorAll: () => [] },
     _setConditionalState() {},
     _queueConditionalMotion() {},
     _syncLrTimescaleDefault() {},
-    _enforceDataLoaderUiConstraints() {},
-    _enforceImageAugmentationUiConstraints() {},
-    _enforceMossTextEncoderFreeze() {},
-    _enforceSharedTrainingUiConstraints() {},
-    _enforceAutomagicFusedUiConstraints() {},
     _refreshTrainingOptionErrors() {},
     updateToml() { tomlCalls++; },
   });
-  app._autoValueRules = app._collectAutoValueRules(sections);
-  app._applyInitialAutoValues();
+  app._reconcileTrainingForm({ mode: 'init' });
   assert.equal(app.form.lr_scheduler, 'constant');
-  assert.equal(tomlCalls, 1, '_applyInitialAutoValues updates TOML even when 0 conditional rows animate');
+  assert.equal(tomlCalls, 1, '_reconcileTrainingForm updates TOML even when 0 conditional rows animate');
 
   // Changing an unmounted LyCORIS parent key still refreshes TOML.
   app.form.lycoris_preset = 'custom';
@@ -567,7 +564,7 @@ test('auto-value changes and unmounted LyCORIS showIf parents still trigger upda
     },
     _persistProfileDrafts() { saveCalls++; }, _persistProfileFieldSources() {}, _captureProfileDraft() {}, _persistActiveTrainingForm() {},
     buildSectionNav() {}, renderTrainingForm() {},
-    setupAutoValueWatchers() {}, setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
+    setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
     scheduleShapeEstimate() {},
     scheduleStepEstimate() { stepCalls++; },
     scheduleOutputPathInfo() {},
@@ -636,7 +633,7 @@ test('real Alpine reactive proxy does not infinite-loop between _effectTrainingS
     },
     _persistProfileDrafts() {}, _persistProfileFieldSources() {}, _captureProfileDraft() {}, _persistActiveTrainingForm() {},
     buildSectionNav() {}, renderTrainingForm() {},
-    setupAutoValueWatchers() {}, setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
+    setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
     scheduleStepEstimate() {}, scheduleOutputPathInfo() {},
     refreshTrainingRealtimeState() {}, xfRefresh: async () => {},
     _invalidateTrainingPickers() {}, _cancelTrainingPreflight() {}, stopSectionScroll() {}, _destroyTrainTypePanel() {},

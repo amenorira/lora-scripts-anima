@@ -143,3 +143,32 @@ test('editing and undo refresh only the affected open preview without adding und
     assert.equal(calls.timestep.length, open ? 2 : 0, 'Unrelated edits must not redraw timestep previews');
   }
 });
+
+test('undoField rejects locked fields, skips phantom lock snapshots, and unlocks when undoing trigger field', () => {
+  const app = application();
+  const emosens = 'vendor.emo_optimizer.emosens.EmoSens';
+  app._reconcileTrainingForm({ mode: 'init' });
+  app.setField('gradient_accumulation_steps', 2);
+  app.setField('gradient_accumulation_steps', 4);
+  app.setField('optimizer_type', emosens);
+  assert.equal(app.form.gradient_accumulation_steps, 1);
+
+  // Attempting to undo a currently locked field is rejected.
+  app.undoField('gradient_accumulation_steps');
+  assert.equal(app.form.gradient_accumulation_steps, 1);
+
+  // Leaving EmoSens restores 4; undoing grad_acc must skip EmoSens's phantom 1 and jump to 2.
+  app.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(app.form.gradient_accumulation_steps, 4);
+  app.undoField('gradient_accumulation_steps');
+  assert.equal(app.form.gradient_accumulation_steps, 2);
+
+  // Undoing a lock trigger field (attn_mode: xformers -> torch) reconciles and restores split_attn from lockStash.
+  app.setField('attn_mode', 'torch');
+  app.setField('split_attn', false);
+  app.setField('attn_mode', 'xformers');
+  assert.equal(app.form.split_attn, true);
+  app.undoField('attn_mode');
+  assert.equal(app.form.attn_mode, 'torch');
+  assert.equal(app.form.split_attn, false);
+});

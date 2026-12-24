@@ -82,7 +82,6 @@ window.trainingShapePreviewMixin = {
   },
 
   _shapeEstimatePayload() {
-    this._enforceMossTextEncoderFreeze?.();
     const profile = this.form?.model_train_type || 'anima-lora';
     const { entries } = this._shapeEstimateSpec(profile);
     const payload = {};
