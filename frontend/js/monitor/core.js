@@ -9,7 +9,7 @@ window.monitorCoreMixin = {
   monitorData: null, monitorDetailError: false,
   previewsVersion: 0, trainParamsVersion: 0,
   runDetailLoading: false, runDetailError: '',
-  gpuInfo: null, sysInfo: null, _hardwareBarDirty: false, lossSeries: [], lossDataVersion: 0, trainParams: [],
+  gpuInfo: null, sysInfo: null, _hardwareSampledAt: 0, _hardwareReceived: false, _hardwareBarDirty: false, lossSeries: [], lossDataVersion: 0, trainParams: [],
   previews: [], previewStep: 0, previewsLoading: false, historyItems: [], runningTask: null,
   // Refresh ownership and cacheable snapshot freshness advance independently.
   _previewRequestSeq: 0, _previewSnapshotSeq: 0, _previewRefreshPending: false,
@@ -215,6 +215,7 @@ window.monitorCoreMixin = {
     this.taskId = id;
     this.activeTaskId = id;
     this.liveTaskBoundaryAt = Date.now();
+    this.clearRecentTrainingCompletion?.();
     this._setMonitorRealtimeTask(id);
   },
 
@@ -230,6 +231,7 @@ window.monitorCoreMixin = {
   _applyTaskView(status, label) {
     const code = String(status || 'IDLE').toUpperCase();
     const active = code === 'CREATED' || code === 'RUNNING';
+    if (active) this.clearRecentTrainingCompletion?.();
     this.trainingActive = active;
     this.trainingBlocked = active;
     this.isTraining = active;
@@ -299,6 +301,7 @@ window.monitorCoreMixin = {
       this._saveRealtimeInstanceId();
       if (restarted) this._handleRealtimeServerRestart();
     }
+    if (snapshot && snapshot.server) this._applyRealtimeServerMeta?.(snapshot.server);
     // WS 掉线时资源圆环仍有数据（状态轮询顺带带回硬件采样）。
     if (!this.realtimeReady && snapshot.hardware) this.handleRealtimeHardware(snapshot.hardware);
     this.applyRegularizationActivity(snapshot, requestedAt);
@@ -346,7 +349,11 @@ window.monitorCoreMixin = {
       this.releaseLiveTask();
       this._setMonitorRealtimeTask(null);
       this._applyTaskView(status);
-      if (finished) this.handleTaskCompletion(prevStatus, finished.status);
+      if (finished) {
+        if (finished.status === 'FINISHED') this.recordRecentTrainingCompletion?.();
+        else this.clearRecentTrainingCompletion?.();
+        this.handleTaskCompletion(prevStatus, finished.status);
+      }
       if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') void this.refreshMonitorRealtimeDetail();
       return;
     }
@@ -516,6 +523,8 @@ window.monitorCoreMixin = {
     this._monitorClockSample = null;
     this.gpuInfo = null;
     this.sysInfo = null;
+    this._hardwareSampledAt = 0;
+    this._hardwareReceived = false;
     this.runningTask = null;
     this.taskId = null;
     this.monitorPerfSamples = [];
@@ -732,6 +741,8 @@ window.monitorCoreMixin = {
 
     this.gpuInfo = hw.gpu || null;
     this.sysInfo = hw.system || null;
+    this._hardwareSampledAt = Date.now();
+    this._hardwareReceived = true;
 
     if (typeof document !== 'undefined' && document.hidden) {
       this._hardwareBarDirty = true;

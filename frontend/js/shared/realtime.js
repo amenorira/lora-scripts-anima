@@ -9,7 +9,15 @@ window.realtimeMixin = {
   realtimeReady: false,
   realtimeInstanceId: null,
   realtimeTaskStateUnknown: false,
+  realtimeRttMs: null,
+  realtimeServerPlatform: '',
+  realtimeServerRemoteEnv: false,
+  realtimeServerHeadless: false,
+  realtimeServerWsl: false,
+  _realtimePingSeq: 0,
+  _realtimePendingPings: null,
   _realtimeTopics: null,
+  _realtimeTopicOwners: null,
   _realtimeCursors: null,
   _realtimeReplayTopics: null,
   _realtimeLastMessageAt: 0,
@@ -56,7 +64,9 @@ window.realtimeMixin = {
 
   startRealtime() {
     this._realtimeTopics = new Set();
+    this._realtimeTopicOwners = new Map();
     this._loadRealtimeState();
+    this.realtimeSubscribe('server', 'backend-status');
     setInterval(() => this._checkRealtimeFreshness(), 500);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
@@ -85,7 +95,7 @@ window.realtimeMixin = {
     } else if (this.realtimeSocket.readyState === WebSocket.OPEN) {
       const socket = this.realtimeSocket;
       const sentAt = Date.now();
-      this._sendRealtime({ op: 'ping' });
+      this._sendRealtimePing();
       this._realtimeWakeProbeTimer = setTimeout(() => {
         this._realtimeWakeProbeTimer = null;
         if (this.realtimeSocket === socket && this._realtimeLastMessageAt < sentAt) {
@@ -106,7 +116,7 @@ window.realtimeMixin = {
     if (!this.realtimeSocket || this.realtimeSocket.readyState > WebSocket.OPEN) {
       void this._connectRealtimeWithAuth();
     } else if (this.realtimeSocket.readyState === WebSocket.OPEN) {
-      this._sendRealtime({ op: 'ping' });
+      this._sendRealtimePing();
     }
     void this._pollTrainingState();
   },
@@ -172,6 +182,7 @@ window.realtimeMixin = {
     if (socket) { try { socket.close(); } catch (_) {} }
     this.realtimeReady = false;
     this.realtimeState = 'offline';
+    this.realtimeRttMs = null;
     this.backendConnected = false;
     this.setPreviewMediaPaused?.(true);
     const msg = (typeof this.t === 'function' && this.t('common.backendAuthExpiredToast') !== 'common.backendAuthExpiredToast')
@@ -229,9 +240,10 @@ window.realtimeMixin = {
       try { message = JSON.parse(event.data); } catch (_) { return; }
       if (!message || typeof message !== 'object') return;
       this._realtimeLastMessageAt = Date.now();
+      const receivedAt = message.op === 'pong' ? this._realtimeNowMs() : 0;
       const previous = this._realtimeInboundChain || Promise.resolve();
       this._realtimeInboundChain = previous
-        .then(() => this._handleRealtimeMessage(message, socket))
+        .then(() => this._handleRealtimeMessage(message, socket, receivedAt))
         .catch(error => console.error('Realtime event processing failed', error));
     };
     socket.onerror = () => { /* onclose owns state changes */ };
@@ -247,6 +259,7 @@ window.realtimeMixin = {
       this._stopRealtimePing();
       const wasReady = this.realtimeReady;
       this.realtimeReady = false;
+      this.realtimeRttMs = null;
       this._realtimeSocketClosed = true;
       if (this._realtimeAuthBlocked) return;
       if ((event && event.code === 1008) || (!wasReady && this._realtimeWsToken)) {
@@ -282,11 +295,69 @@ window.realtimeMixin = {
     try { socket.send(JSON.stringify(message)); return true; } catch (_) { return false; }
   },
 
+  _realtimeNowMs() {
+    if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+      return performance.now();
+    }
+    return Date.now();
+  },
+
+  _applyRealtimeServerMeta(meta) {
+    if (!meta || typeof meta !== 'object') return;
+    const platform = meta.server_platform ?? meta.platform;
+    if (typeof platform === 'string' && platform) this.realtimeServerPlatform = platform;
+    const remoteEnv = meta.server_remote_env ?? meta.remote_env;
+    if (typeof remoteEnv === 'boolean') this.realtimeServerRemoteEnv = remoteEnv;
+    const headless = meta.server_headless ?? meta.headless;
+    if (typeof headless === 'boolean') this.realtimeServerHeadless = headless;
+    const wsl = meta.server_wsl ?? meta.wsl;
+    if (typeof wsl === 'boolean') this.realtimeServerWsl = wsl;
+  },
+
+  _clearRealtimePendingPings() {
+    if (this._realtimePendingPings) this._realtimePendingPings.length = 0;
+  },
+
+  _sendRealtimePing(measureRtt = true) {
+    const canMeasure = measureRtt && !!this.realtimeReady;
+    const pingId = canMeasure ? ++this._realtimePingSeq : 0;
+    const payload = pingId ? { op: 'ping', ping_id: pingId } : { op: 'ping' };
+    if (!this._sendRealtime(payload)) return false;
+    if (pingId) {
+      if (!this._realtimePendingPings) this._realtimePendingPings = [];
+      this._realtimePendingPings.push({ id: pingId, sentAt: this._realtimeNowMs() });
+      if (this._realtimePendingPings.length > 16) {
+        this._realtimePendingPings.splice(0, this._realtimePendingPings.length - 16);
+      }
+    }
+    return true;
+  },
+
+  _recordRealtimePongRtt(message, receivedAt) {
+    const pending = this._realtimePendingPings;
+    if (!pending || !pending.length) return;
+    const nowMs = receivedAt > 0 ? receivedAt : this._realtimeNowMs();
+    let entry = null;
+    if (message && message.ping_id != null) {
+      const idx = pending.findIndex(item => String(item.id) === String(message.ping_id));
+      if (idx === -1) return;
+      entry = pending[idx];
+      pending.splice(0, idx + 1);
+    } else {
+      entry = pending.shift();
+    }
+    if (!entry) return;
+    const rtt = nowMs - entry.sentAt;
+    if (Number.isFinite(rtt) && rtt >= 0) {
+      this.realtimeRttMs = Math.max(1, Math.round(rtt));
+    }
+  },
+
   _startRealtimePing() {
     if (this._realtimePingTimer) return;
     const ping = () => {
       if (!this.realtimeReady) return;
-      this._sendRealtime({ op: 'ping' });
+      this._sendRealtimePing();
     };
     ping();
     this._realtimePingTimer = setInterval(ping, this._realtimeTiming().pingIntervalMs);
@@ -295,12 +366,21 @@ window.realtimeMixin = {
   _stopRealtimePing() {
     if (this._realtimePingTimer) clearInterval(this._realtimePingTimer);
     this._realtimePingTimer = null;
+    this._clearRealtimePendingPings();
   },
 
-  realtimeSubscribe(topic) {
+  realtimeSubscribe(topic, owner = 'default') {
     if (!topic) return;
     if (!this._realtimeTopics) this._realtimeTopics = new Set();
-    if (this._realtimeTopics.has(topic)) return;
+    if (!this._realtimeTopicOwners) this._realtimeTopicOwners = new Map();
+    const alreadySubscribed = this._realtimeTopics.has(topic);
+    let owners = this._realtimeTopicOwners.get(topic);
+    if (!owners) {
+      owners = alreadySubscribed ? new Set(['default']) : new Set();
+      this._realtimeTopicOwners.set(topic, owners);
+    }
+    owners.add(owner || 'default');
+    if (alreadySubscribed) return;
     this._realtimeTopics.add(topic);
     if (this.realtimeReady) {
       const resume = {}; resume[topic] = (this._realtimeCursors || {})[topic] || 0;
@@ -308,11 +388,22 @@ window.realtimeMixin = {
     }
   },
 
-  realtimeUnsubscribe(topic) {
+  realtimeUnsubscribe(topic, owner = 'default') {
     if (!topic || !this._realtimeTopics || !this._realtimeTopics.has(topic)) return;
+    const key = owner || 'default';
+    if (this._realtimeTopicOwners && this._realtimeTopicOwners.has(topic)) {
+      const owners = this._realtimeTopicOwners.get(topic);
+      owners.delete(key);
+      if (owners.size > 0) return;
+      this._realtimeTopicOwners.delete(topic);
+    } else if (key !== 'default') {
+      return;
+    }
     this._realtimeTopics.delete(topic);
     this._realtimeReplayTopics?.delete(topic);
-    this._sendRealtime({ op: 'unsubscribe', topics: [topic] });
+    if (this.realtimeReady) {
+      this._sendRealtime({ op: 'unsubscribe', topics: [topic] });
+    }
   },
 
   _sendRealtimeSubscriptions() {
@@ -322,7 +413,7 @@ window.realtimeMixin = {
     this._sendRealtime({ op: 'subscribe', topics, resume });
   },
 
-  async _handleRealtimeMessage(message, socket) {
+  async _handleRealtimeMessage(message, socket, receivedAt = 0) {
     if (socket && (this.realtimeSocket !== socket || socket.readyState > WebSocket.OPEN)) return;
     if (message.op === 'ready') {
       await this._handleRealtimeReady(message, socket);
@@ -330,12 +421,14 @@ window.realtimeMixin = {
     }
     if (message.op === 'pong') {
       if (message.server_instance_id && this.realtimeInstanceId && message.server_instance_id !== this.realtimeInstanceId) {
+        this._clearRealtimePendingPings();
         await this._handleRealtimeResync({
           op: 'resync_required', topics: [], reason: 'server_instance_changed',
           server_instance_id: message.server_instance_id,
         }, socket);
         return;
       }
+      this._recordRealtimePongRtt(message, receivedAt);
       // A pong is useful only after ready + snapshot established a coherent
       // browser state; before that it must not mark the backend as connected.
       if (this.realtimeReady && Date.now() - this._realtimeLastMessageAt <= this._realtimeTiming().degradedAgeMs) this._setRealtimeState('online');
@@ -388,6 +481,7 @@ window.realtimeMixin = {
     if (this._realtimeConnectTimer) { clearTimeout(this._realtimeConnectTimer); this._realtimeConnectTimer = null; }
     const nextId = message.server_instance_id;
     if (!nextId) return;
+    this._applyRealtimeServerMeta(message);
     const previousId = this.realtimeInstanceId;
     const restarted = !!previousId && previousId !== nextId;
     this.realtimeInstanceId = nextId;
@@ -495,13 +589,18 @@ window.realtimeMixin = {
     if (expectedInstanceId !== this.realtimeInstanceId || snapshot.server_instance_id !== expectedInstanceId) return false;
     const applyMonitor = requestedTaskId === this.liveTaskId
       && taskBoundaryAt === this.liveTaskBoundaryAt;
+    const applyBackendStatus = !topics?.length || topics.includes('server');
     const domainSnapshot = topics?.length ? {
       ...snapshot,
       hardware: topics.includes('hardware') ? snapshot.hardware : null,
       tasks: { ...snapshot.tasks, tracked: (snapshot.tasks?.tracked || []).filter(task => topics.includes('task:' + task.task_id)) },
     } : snapshot;
     try {
-      this._applyRealtimeSnapshot(domainSnapshot, { applyMonitor });
+      this._applyRealtimeSnapshot(domainSnapshot, {
+        applyMonitor,
+        applyBackendStatus,
+        backendStatusSnapshot: snapshot,
+      });
       if (topics) {
         if (topics.length) topics.forEach(topic => { delete this._realtimeCursors?.[topic]; this._realtimeReplayTopics?.delete(topic); });
         else { this._realtimeCursors = {}; this._realtimeReplayTopics = null; }
@@ -537,6 +636,9 @@ window.realtimeMixin = {
   },
 
   _applyRealtimeSnapshot(snapshot, options) {
+    if (snapshot && snapshot.server) {
+      this._applyRealtimeServerMeta(snapshot.server);
+    }
     // 训练生命周期状态不在这里拼装：轮询（_applyManagedTrainingState）是唯一
     // 写入方。这里只回填各领域快照（监控详情/打标/环境）。
     if (!options || options.applyMonitor !== false) {
@@ -546,6 +648,9 @@ window.realtimeMixin = {
     this.applyRealtimeRegularizationSnapshot(snapshot);
     this.applyRealtimeLoraResizeSnapshot?.(snapshot);
     this.applyRealtimeEnvironmentSnapshot(snapshot);
+    if (!options || options.applyBackendStatus !== false) {
+      this.applyRealtimeBackendStatusSnapshot?.(options?.backendStatusSnapshot || snapshot);
+    }
   },
 
   _dispatchRealtimeEvent(event) {
@@ -554,6 +659,7 @@ window.realtimeMixin = {
     this.handleRealtimeRegularizationEvent(event);
     this.handleRealtimeLoraResizeEvent?.(event);
     this.handleRealtimeEnvironmentEvent(event);
+    this.handleRealtimeBackendStatusEvent?.(event);
   },
 
   _handleRealtimeServerRestart() {
@@ -565,6 +671,7 @@ window.realtimeMixin = {
     hadLiveTask = this.resetRealtimeTaggerState() || hadLiveTask;
     hadLiveTask = this.resetRealtimeEnvironmentState() || hadLiveTask;
     this.resetRealtimeRegularizationState();
+    this.resetRealtimeBackendStatusState?.();
     hadLiveTask = Boolean(this.resetRealtimeLoraResizeState?.()) || hadLiveTask;
     this.realtimeTaskStateUnknown = hadLiveTask;
     this.toast(
@@ -645,12 +752,14 @@ window.realtimeMixin = {
       return;
     }
     if (state === 'degraded') {
-      // Keep the previous confirmed-connectivity bit. Transient tunnel jitter
-      // marks realtime degraded briefly; do not abort active preview thumbnail
-      // fetches unless the backend actually transitions to offline.
+      // Keep the previous confirmed-connectivity bit and any in-flight ping IDs
+      // so a delayed pong still records its true spike, but hide stale low RTT.
+      this.realtimeRttMs = null;
       return;
     }
     if (state === 'offline') {
+      this.realtimeRttMs = null;
+      this._clearRealtimePendingPings();
       this.setPreviewMediaPaused(true);
       if (this.backendConnected) {
         this.backendConnected = false;

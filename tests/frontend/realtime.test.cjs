@@ -211,3 +211,71 @@ test('a failed task event replays on a new socket before later events', async ()
   assert.equal(app._realtimeCursors['task:a'], 7);
   assert.equal(app._realtimeReplayTopics.has('task:a'), false);
 });
+
+test('partial resync preserves backendTrackedTasks for non-server topics and restores them for server topic', async () => {
+  const snapshotData = {
+    server_instance_id: 'server-1',
+    server_now: 200,
+    server: { platform: 'linux', remote_env: false, headless: false, wsl: true },
+    cursors: { server: 12, 'task:train-1': 5 },
+    tasks: {
+      tracked: [
+        { task_id: 'dl-1', kind: 'model-download', status: 'RUNNING', data: { progress: { filename: 'a.safetensors', downloaded: 50, total: 100, speed: 12 } } },
+      ],
+    },
+  };
+  const { window } = loadFrontend(['shared/realtime', 'shared/backend-status'], {
+    window: {}, WebSocket: { OPEN: 1 }, AbortController, setTimeout, clearTimeout,
+    fetch: async () => response(snapshotData),
+  });
+  const socket = { readyState: 1 };
+  const app = composeMixins(window.realtimeMixin, window.backendStatusMixin, {
+    realtimeSocket: socket, realtimeInstanceId: 'server-1',
+    _realtimeTopics: new Set(['server', 'task:train-1']),
+    _realtimeCursors: { server: 10, 'task:train-1': 3 },
+    applyRealtimeMonitorSnapshot() {},
+    applyRealtimeTaggerSnapshot() {},
+    applyRealtimeRegularizationSnapshot() {},
+    applyRealtimeEnvironmentSnapshot() {},
+  });
+
+  // Existing tracked task must survive a partial resync for task:train-1
+  app.backendTrackedTasks = {
+    'tag-existing': { taskId: 'tag-existing', kind: 'tagger', status: 'RUNNING', data: { current: 1, total: 5 }, terminalAtMs: null },
+  };
+  assert.equal(await app._refreshRealtimeSnapshot('server-1', socket, { topics: ['task:train-1'] }), true);
+  assert.ok(app.backendTrackedTasks['tag-existing']);
+  assert.equal(app.backendTrackedTasks['dl-1'], undefined);
+  assert.equal(app.realtimeServerPlatform, 'linux');
+  assert.equal(app.realtimeServerWsl, true);
+
+  // Partial resync for 'server' MUST restore full tracked tasks from snapshot
+  assert.equal(await app._refreshRealtimeSnapshot('server-1', socket, { topics: ['server'] }), true);
+  assert.equal(app.backendTrackedTasks['tag-existing'], undefined);
+  assert.ok(app.backendTrackedTasks['dl-1']);
+  assert.equal(app._realtimeCursors.server, 12);
+});
+
+test('state poll applies server platform/env/headless/wsl metadata when WS has not bootstrapped', async () => {
+  const { window } = loadFrontend(['shared/realtime', 'monitor/core'], {
+    window: {}, AbortController, setTimeout, clearTimeout,
+    fetch: async () => response({
+      server_instance_id: 'srv-1',
+      server: { platform: 'linux', remote_env: true, headless: true, wsl: false, regularization_active: false },
+      tasks: { managed: [] },
+    }),
+  });
+  const app = composeMixins(window.realtimeMixin, window.monitorCoreMixin, {
+    realtimeInstanceId: 'srv-1',
+    realtimeReady: false,
+    _recordRealtimeHttpResult() {},
+    _saveRealtimeInstanceId() {},
+    applyRegularizationActivity() {},
+    _applyManagedTrainingState() {},
+  });
+  await app._pollTrainingState();
+  assert.equal(app.realtimeServerPlatform, 'linux');
+  assert.equal(app.realtimeServerRemoteEnv, true);
+  assert.equal(app.realtimeServerHeadless, true);
+  assert.equal(app.realtimeServerWsl, false);
+});

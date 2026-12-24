@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import sys
 import time
 from typing import Any
 
@@ -27,12 +29,58 @@ router = APIRouter()
 _MAX_CONNECTION_QUEUE = 64
 _ALLOWED_STATIC_TOPICS = {"server", "hardware", "artifacts"}
 _HEARTBEAT_INTERVAL = 25.0
+_REMOTE_ENV_KEYS = (
+    "SSH_CONNECTION",
+    "SSH_CLIENT",
+    "SSH_TTY",
+    "COLAB_RELEASE_TAG",
+    "COLAB_GPU",
+    "COLAB_BACKEND_VERSION",
+    "COLAB_JUPYTER_TRANSPORT",
+    "KAGGLE_KERNEL_RUN_TYPE",
+    "RUNPOD_POD_ID",
+    "VAST_CONTAINERLABEL",
+    "CODESPACES",
+    "SPACE_ID",
+    "DSW_INSTANCE_ID",
+    "KUBERNETES_SERVICE_HOST",
+    "AUTODL_ROOT",
+    "JUPYTER_SERVER_ROOT",
+    "JPY_PARENT_PID",
+)
+_REMOTE_FS_MARKERS = ("/.dockerenv", "/run/.containerenv", "/root/autodl-tmp")
 
 
 def _valid_topic(topic: Any) -> bool:
     return isinstance(topic, str) and (
         topic in _ALLOWED_STATIC_TOPICS or (topic.startswith("task:") and len(topic) > 5)
     )
+
+
+def _env_non_empty(key: str) -> bool:
+    return bool((os.environ.get(key) or "").strip())
+
+
+def _server_wsl() -> bool:
+    return sys.platform.startswith("linux") and (
+        _env_non_empty("WSL_DISTRO_NAME") or _env_non_empty("WSL_INTEROP")
+    )
+
+
+def _server_headless() -> bool:
+    return (
+        sys.platform.startswith("linux")
+        and not _server_wsl()
+        and not (_env_non_empty("DISPLAY") or _env_non_empty("WAYLAND_DISPLAY"))
+    )
+
+
+def _server_remote_env() -> bool:
+    if any(_env_non_empty(key) for key in _REMOTE_ENV_KEYS):
+        return True
+    if _server_headless():
+        return any(os.path.exists(marker) for marker in _REMOTE_FS_MARKERS)
+    return False
 
 
 def _managed_state() -> dict[str, Any]:
@@ -45,6 +93,10 @@ def _managed_state() -> dict[str, Any]:
             "started_at": SERVER_STARTED_AT,
             "training_active": any(task.get("status") in {"CREATED", "RUNNING"} for task in tasks),
             "regularization_active": tm.regularization_active(),
+            "platform": sys.platform,
+            "remote_env": _server_remote_env(),
+            "headless": _server_headless(),
+            "wsl": _server_wsl(),
         },
         "tasks": {"managed": tasks},
     }
@@ -89,6 +141,7 @@ async def _snapshot_payload(
     monitor["system"] = system
     return {
         **state,
+        "server_now": sampled_at,
         "hardware": {
             "gpu": gpu,
             "system": system,
@@ -191,29 +244,46 @@ async def realtime_socket(websocket: WebSocket) -> None:
                     "protocol": PROTOCOL_VERSION,
                     "server_instance_id": SERVER_INSTANCE_ID,
                     "started_at": SERVER_STARTED_AT,
+                    "server_platform": sys.platform,
+                    "server_remote_env": _server_remote_env(),
+                    "server_headless": _server_headless(),
+                    "server_wsl": _server_wsl(),
                 })
                 continue
             if not handshaken:
                 enqueue({"op": "error", "code": "hello_required"})
                 continue
             if op == "subscribe":
-                resume = message.get("resume") or {}
-                for topic in message.get("topics") or []:
-                    await open_subscription(topic, resume.get(topic, 0) if isinstance(resume, dict) else 0)
+                resume = message.get("resume")
+                resume_map = resume if isinstance(resume, dict) else {}
+                topics = message.get("topics")
+                if isinstance(topics, list):
+                    for topic in topics:
+                        resume_seq = resume_map.get(topic, 0) if isinstance(topic, str) else 0
+                        await open_subscription(topic, resume_seq)
+                elif topics is not None:
+                    enqueue({"op": "error", "code": "invalid_topic", "topic": topics})
             elif op == "unsubscribe":
-                for topic in message.get("topics") or []:
-                    await close_subscription(topic)
+                topics = message.get("topics")
+                if isinstance(topics, list):
+                    for topic in topics:
+                        if isinstance(topic, str):
+                            await close_subscription(topic)
             elif op == "resume":
                 cursors = message.get("cursors") or {}
                 if isinstance(cursors, dict):
                     for topic, seq in cursors.items():
                         await open_subscription(topic, seq)
             elif op == "ping":
-                enqueue({
+                pong: dict[str, Any] = {
                     "op": "pong",
                     "server_instance_id": SERVER_INSTANCE_ID,
                     "emitted_at": time.time(),
-                })
+                }
+                ping_id = message.get("ping_id")
+                if isinstance(ping_id, (str, int)) and not isinstance(ping_id, bool):
+                    pong["ping_id"] = ping_id
+                enqueue(pong)
             else:
                 enqueue({"op": "error", "code": "unknown_operation"})
 

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from backend.core.realtime import RealtimeHub, RealtimeTaskRegistry, task_topic
+from backend.core.realtime import RealtimeHub, RealtimeTaskRegistry, _normalize_status, task_topic
 from backend.tasks import TaskManager, TaskStatus
 from backend.training.execution import supervisor
 from tests.helpers import stub_supervisor
@@ -32,12 +32,156 @@ class RealtimeTaskTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(resync)
             self.assertEqual([event["payload"]["status"] for event in replay], ["CREATED", "RUNNING", "FINISHED"])
             self.assertEqual(replay[-1]["payload"], snapshot[0])
+            self.assertEqual(snapshot[0]["terminal_at"], 100)
             self.assertEqual(snapshot[0]["data"]["current"], 2)
+            # Mutating returned snapshot must not corrupt stored terminal payload or replay history.
+            snapshot[0]["data"]["current"] = 999
+            self.assertEqual((await registry.snapshot())[0]["data"]["current"], 2)
+            self.assertEqual(replay[-1]["payload"]["data"]["current"], 2)
             cleanup.assert_not_called()
             clock.return_value = 701
             await registry.poll()
             self.assertEqual(await registry.snapshot(), [])
             cleanup.assert_called_once_with()
+
+    async def test_server_tracked_task_summary_dedups_volatile_fields_and_strips_logs(self):
+        hub = RealtimeHub()
+        registry = RealtimeTaskRegistry(hub)
+        provider = Mock(side_effect=[
+            {
+                "status": "running",
+                "elapsed": 1.0,
+                "logs": ["line 1"],
+                "lines": "line 1",
+                "plan": {"items": [1, 2, 3]},
+                "caption_options": {"prompt": "secret"},
+                "current_result": {"tags": ["a"]},
+                "analysis": {"layers": [1]},
+                "model_path": "models/a.safetensors",
+                "progress": {"filename": "a.safetensors", "file_total": 2, "file_index": 0, "downloaded": 100, "total": 1000, "speed": 10.5, "percent": 10.0, "batch": ["a", "b"]},
+            },
+            # Only volatile elapsed + logs change: task:<id> should emit task.progress, server must dedup.
+            {
+                "status": "running",
+                "elapsed": 2.0,
+                "logs": ["line 1", "line 2"],
+                "lines": "line 1\nline 2",
+                "model_path": "models/a.safetensors",
+                "progress": {"filename": "a.safetensors", "file_total": 2, "file_index": 0, "downloaded": 100, "total": 1000, "speed": 10.5, "percent": 10.0, "batch": ["a", "b"]},
+            },
+            # Meaningful progress change: server should emit updated compact summary.
+            {
+                "status": "running",
+                "elapsed": 3.0,
+                "logs": ["line 1", "line 2"],
+                "model_path": "models/a.safetensors",
+                "progress": {"filename": "a.safetensors", "file_total": 2, "file_index": 0, "downloaded": 500, "total": 1000, "speed": 12.0, "percent": 50.0},
+            },
+            {
+                "status": "done",
+                "elapsed": 4.0,
+                "logs": ["done"],
+                "model_path": "models/a.safetensors",
+                "result": {"save_to": "output/resized.safetensors", "extra": "omitted"},
+            },
+        ])
+        # Register and poll with zero subscribers on "server" to verify unconditional publish.
+        with patch("backend.core.realtime.time.time", return_value=250.0):
+            await registry.register("dl-1", "model-download", provider)
+            for _ in range(4):
+                await registry.poll()
+
+        _, task_replay, task_resync = await hub.subscribe(task_topic("dl-1"))
+        _, server_replay, server_resync = await hub.subscribe("server")
+        self.assertFalse(task_resync)
+        self.assertFalse(server_resync)
+        # task:<id> receives CREATED, RUNNING (status), progress (elapsed/logs), progress (50%), FINISHED.
+        self.assertEqual([e["type"] for e in task_replay], ["task.status", "task.status", "task.progress", "task.progress", "task.status"])
+        # server receives CREATED, RUNNING (10%), RUNNING (50%), FINISHED — the elapsed/logs-only tick is deduped.
+        self.assertEqual([e["type"] for e in server_replay], ["server.tracked_task"] * 4)
+        self.assertEqual([e["payload"]["status"] for e in server_replay], ["CREATED", "RUNNING", "RUNNING", "FINISHED"])
+
+        first_running = server_replay[1]["payload"]["data"]
+        for stripped in ("elapsed", "logs", "lines", "plan", "caption_options", "current_result", "analysis"):
+            self.assertNotIn(stripped, first_running)
+        self.assertEqual(first_running["model_path"], "models/a.safetensors")
+        self.assertEqual(first_running["progress"], {
+            "filename": "a.safetensors",
+            "file_total": 2,
+            "file_index": 0,
+            "downloaded": 100,
+            "total": 1000,
+            "speed": 10.5,
+            "percent": 10.0,
+        })
+        self.assertEqual(server_replay[2]["payload"]["data"]["progress"]["percent"], 50.0)
+        finished = server_replay[3]["payload"]
+        self.assertEqual(finished["terminal_at"], 250.0)
+        self.assertEqual(finished["data"]["result"], {"save_to": "output/resized.safetensors"})
+
+    async def test_poll_ignores_unregistered_in_flight_and_samples_terminal_at_per_task(self):
+        hub = RealtimeHub()
+        registry = RealtimeTaskRegistry(hub)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocking_provider():
+            entered.set()
+            release.wait(5)
+            return {"status": "running", "current": 5}
+
+        await registry.register("t-race", "tagger", blocking_provider)
+        poll_task = asyncio.create_task(registry.poll())
+        await asyncio.to_thread(entered.wait, 5)
+
+        with patch("backend.core.realtime.time.time", return_value=300.0):
+            registry.unregister("t-race")
+        release.set()
+        await poll_task
+
+        task_queue, task_replay, _ = await hub.subscribe(task_topic("t-race"))
+        _, server_replay, _ = await hub.subscribe("server")
+        # Stale in-flight snapshot must not publish after unregister.
+        self.assertEqual([e["payload"]["status"] for e in task_replay], ["CREATED"])
+        self.assertEqual([e["payload"]["status"] for e in server_replay], ["CREATED", "CANCELLED"])
+        self.assertEqual(server_replay[-1]["payload"]["terminal_at"], 300.0)
+        # Task topic was marked terminal so pruning reclaims it after TTL.
+        await hub.unsubscribe(task_topic("t-race"), task_queue)
+        with patch("backend.core.realtime.time.time", return_value=901.0):
+            await hub.prune()
+        _, after_prune, _ = await hub.subscribe(task_topic("t-race"))
+        self.assertEqual(after_prune, [])
+
+        # Per-task terminal_at sampling: second task gets later timestamp after first task finishes.
+        clock = [400.0]
+
+        def first_done():
+            clock[0] += 5.0
+            return {"status": "done"}
+
+        def second_done():
+            clock[0] += 7.0
+            return {"status": "done"}
+
+        with patch("backend.core.realtime.time.time", side_effect=lambda: clock[0]):
+            await registry.register("t1", "tagger", first_done)
+            await registry.register("t2", "tagger", second_done)
+            await registry.poll()
+        snap = {item["task_id"]: item for item in await registry.snapshot()}
+        self.assertEqual(snap["t1"]["terminal_at"], 405.0)
+        self.assertEqual(snap["t2"]["terminal_at"], 412.0)
+
+        # Unregistering an already-terminal task does not emit CANCELLED.
+        before_count = len((await hub.subscribe("server"))[1])
+        registry.unregister("t1")
+        after_count = len((await hub.subscribe("server"))[1])
+        self.assertEqual(after_count, before_count)
+
+    def test_normalize_status_done_with_empty_or_pending_status_respects_failure(self):
+        self.assertEqual(_normalize_status({"status": "", "done": True, "success": False}), "FAILED")
+        self.assertEqual(_normalize_status({"status": "pending", "done": True, "returncode": 2}), "FAILED")
+        self.assertEqual(_normalize_status({"status": "", "done": True, "success": True}), "FINISHED")
+        self.assertEqual(_normalize_status({"status": "idle", "done": False}), "CREATED")
 
 
 class TaskStateMachineTests(unittest.TestCase):

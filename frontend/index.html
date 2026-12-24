@@ -79,6 +79,7 @@
   <script src="anima-ui/js/app/config.js" defer></script>
   <script src="anima-ui/js/shared/anima-select.js" defer></script>
   <script src="anima-ui/js/shared/realtime.js" defer></script>
+  <script src="anima-ui/js/shared/backend-status.js" defer></script>
   <script src="anima-ui/js/monitor/logs.js" defer></script>
   <script src="anima-ui/js/monitor/previews.js" defer></script>
   <script src="anima-ui/js/monitor/sample-layout.js" defer></script>
@@ -324,13 +325,154 @@
     </div>
 
     <div class="sidebar-bottom">
-      <!-- Backend connectivity and global GPU task indicator -->
-      <div class="backend-status" :class="{ connected: realtimeState === 'online' && !trainingActive && !regularizationActive, paused: realtimeState === 'online' && trainingActive && controlState?.state === 'paused', training: realtimeState === 'online' && ((trainingActive && controlState?.state !== 'paused') || regularizationActive), degraded: realtimeState === 'degraded' || realtimeState === 'connecting', disconnected: realtimeState === 'offline' }"
-           :title="backendStatusLabel">
-        <span class="backend-status-dot"></span>
+      <!-- Backend connectivity and global read-only status popover -->
+      <button type="button" id="backendStatusBtn" class="backend-status" :class="backendStatusTriggerClass"
+              popovertarget="backendStatusPopover"
+              :aria-expanded="backendStatusPopoverOpen ? 'true' : 'false'"
+              aria-controls="backendStatusPopover"
+              :aria-label="sidebarCollapsed ? backendStatusLabel : null"
+              :title="backendStatusLabel"
+              @click="onBackendStatusTriggerClick($event)">
+        <span class="backend-status-dot backend-status-dot-inline" aria-hidden="true"></span>
+        <span class="backend-status-ring" aria-hidden="true">
+          <svg viewBox="0 0 22 22" fill="none">
+            <circle class="backend-status-ring-track" cx="11" cy="11" r="9" stroke-width="2"></circle>
+            <circle class="backend-status-ring-fill" cx="11" cy="11" r="9" stroke-width="2" stroke-linecap="round"
+                    stroke-dasharray="56.55"
+                    :stroke-dashoffset="backendRingDashoffset"
+                    :style="backendPrimaryProgress > 0 ? 'opacity:1' : 'opacity:0'"></circle>
+          </svg>
+          <span class="backend-status-dot"></span>
+        </span>
         <span class="backend-status-label" x-text="backendStatusLabel"></span>
+        <span class="backend-status-pct" x-show="realtimeState !== 'offline' && backendActiveTaskCount <= 1 && backendPrimaryProgress > 0"
+              x-text="backendPrimaryProgress + '%'" x-cloak></span>
+        <span class="backend-status-count" x-show="realtimeState !== 'offline' && backendActiveTaskCount > 1"
+              x-text="backendActiveTaskCount" x-cloak></span>
         <span class="backend-status-time" x-show="realtimeState === 'offline' && backendDisconnectedDuration"
-              x-text="backendDisconnectedDuration"></span>
+              x-text="backendDisconnectedDuration" x-cloak></span>
+        <svg class="backend-status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="18 15 12 9 6 15"></polyline>
+        </svg>
+        <span class="backend-status-corner-dot" x-show="realtimeState !== 'offline' && backendActiveTaskCount > 1" x-cloak aria-hidden="true"></span>
+        <span class="backend-status-progress" aria-hidden="true"
+              :style="backendPrimaryProgress > 0 ? 'width:' + backendPrimaryProgress + '%;opacity:0.72' : 'width:0%;opacity:0'"></span>
+      </button>
+      <div id="backendStatusPopover" popover="auto" class="backend-status-popover"
+           :class="{ 'is-open': backendStatusPopoverFallbackOpen, 'is-sidebar-collapsed': sidebarCollapsed }"
+           role="region" :aria-label="t('common.backendStatusRegion')">
+        <div class="bsp-header">
+          <div class="bsp-state" :class="backendStatusTriggerClass">
+            <span class="bsp-dot" aria-hidden="true"></span>
+            <span class="bsp-state-title" :title="backendPopoverTitle" x-text="backendPopoverTitle"></span>
+          </div>
+          <div class="bsp-conn">
+            <span class="bsp-conn-mode" x-text="backendConnectionModeLabel"></span>
+            <span class="bsp-signal" :data-grade="backendRttGrade" aria-hidden="true">
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 1 }" style="height:3px"></span>
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 2 }" style="height:5.5px"></span>
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 3 }" style="height:8px"></span>
+            </span>
+            <span class="bsp-rtt" :data-grade="backendRttGrade" x-text="backendHeaderRttText"></span>
+          </div>
+        </div>
+        <template x-if="backendPopoverNote">
+          <div class="bsp-note" x-text="backendPopoverNote"></div>
+        </template>
+        <template x-if="realtimeState !== 'offline' && (backendStatusTasks.length > 0 || backendStatusGpu)">
+          <div class="bsp-body" tabindex="0">
+            <template x-if="backendStatusTasks.length > 0">
+              <div class="bsp-section">
+                <div class="bsp-section-head">
+                  <span class="bsp-section-title" x-text="t('common.backendTasksTitle')"></span>
+                  <span class="bsp-section-meta" x-text="backendTasksSectionMeta"></span>
+                </div>
+                <template x-for="item in backendStatusTasks" :key="item.key">
+                  <div class="bsp-task-item">
+                    <template x-if="item.isTraining">
+                      <div>
+                        <div class="bsp-row-between">
+                          <span class="bsp-task-title" :title="item.title" x-text="item.title"></span>
+                          <span class="bsp-task-pct" :class="{ paused: item.paused, accent: !item.paused }" x-text="item.pctText"></span>
+                        </div>
+                        <div class="bsp-track" x-show="item.pct != null">
+                          <i :class="{ paused: item.paused }" :style="'width:' + (item.pct || 0) + '%'"></i>
+                        </div>
+                        <div class="bsp-train-metrics">
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricSteps')"></div>
+                            <div class="bsp-metric-val" x-text="item.stepText"></div>
+                          </div>
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricEta')"></div>
+                            <div class="bsp-metric-val" x-text="item.etaText"></div>
+                          </div>
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricLoss')"></div>
+                            <div class="bsp-metric-val" x-text="item.lossText"></div>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
+                    <template x-if="!item.isTraining">
+                      <div>
+                        <div class="bsp-row-between">
+                          <span class="bsp-task-title" :title="item.title" x-text="item.title"></span>
+                          <span class="bsp-task-pct" :class="{ done: item.done }" x-text="item.pctText"></span>
+                        </div>
+                        <div class="bsp-track" x-show="!item.done && item.pct != null">
+                          <i :style="'width:' + (item.pct || 0) + '%'"></i>
+                        </div>
+                        <div class="bsp-row-between bsp-task-sub-row" x-show="item.detailLeft || item.detailRight">
+                          <span class="bsp-task-sub bsp-mono" :title="item.detailLeft" x-text="item.detailLeft"></span>
+                          <span class="bsp-task-sub bsp-task-sub-end" x-text="item.detailRight"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
+            <template x-if="backendStatusGpu">
+              <div class="bsp-section">
+                <div class="bsp-row-between">
+                  <span class="bsp-gpu-name" :title="backendStatusGpu?.name || ''" x-text="backendStatusGpu?.name || ''"></span>
+                  <span class="bsp-gpu-meta" x-show="backendStatusGpu?.hasMeta">
+                    <span x-show="backendStatusGpu?.tempText" :data-grade="backendStatusGpu?.tempGrade" x-text="backendStatusGpu?.tempText || ''"></span>
+                    <span x-show="backendStatusGpu?.powerText" x-text="backendStatusGpu?.powerText || ''"></span>
+                  </span>
+                </div>
+                <template x-if="backendStatusGpu?.hasMeters">
+                  <div class="bsp-gpu-grid">
+                    <template x-if="backendStatusGpu?.hasVram">
+                      <div class="bsp-gpu-meter bsp-gpu-meter--vram">
+                        <div class="bsp-meter-head">
+                          <span class="bsp-meter-label" x-text="t('common.backendMetricVram')"></span>
+                          <span class="bsp-meter-val-group">
+                            <span class="bsp-meter-val" :data-grade="backendStatusGpu?.vramGrade" x-text="backendStatusGpu?.vramPctText || ''"></span>
+                            <span class="bsp-meter-sub" x-text="backendStatusGpu?.vramText || ''"></span>
+                          </span>
+                        </div>
+                        <div class="bsp-track"><i :data-grade="backendStatusGpu?.vramGrade" :style="'width:' + (backendStatusGpu?.vramPct || 0) + '%'"></i></div>
+                      </div>
+                    </template>
+                    <template x-if="backendStatusGpu?.hasLoad">
+                      <div class="bsp-gpu-meter bsp-gpu-meter--load">
+                        <div class="bsp-meter-head">
+                          <span class="bsp-meter-label" x-text="t('common.backendMetricGpu')"></span>
+                          <span class="bsp-meter-val-group">
+                            <span class="bsp-meter-val" data-grade="ok" x-text="backendStatusGpu?.loadPctText || ''"></span>
+                          </span>
+                        </div>
+                        <div class="bsp-track"><i data-grade="ok" :style="'width:' + (backendStatusGpu?.loadPct || 0) + '%'"></i></div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+        </template>
       </div>
       <!-- Theme dropdown -->
       <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @focusout="focusOut($event)">
