@@ -48,7 +48,7 @@ window.monitorCoreMixin = {
   _logFullResultQuery: '',     // 已返回的匹配所属的搜索词
   _logFullResultLevel: 'all',  // 已返回的匹配所属的级别筛选
   logFullMatchIdx: -1,         // 当前定位的匹配在 logFullMatches 中的下标
-  logFullLoading: false, logRefreshFeedback: false, _logRefreshFeedbackTimer: null,
+  logFullLoading: false,
   logTotal: 0,                 // 当前日志源的规范化总行数
   logFilteredTotal: 0,         // 当前筛选/仅匹配下的总行数
   logLevel: 'all',             // 'all' | 'warn' | 'error'
@@ -77,6 +77,10 @@ window.monitorCoreMixin = {
   _logJumpFlashLine: null,     // 跳转后 2s 瞬时柔光高亮的 1-based 行号
   _logJumpFlashTimer: null,
   _logScrollToBottomOnce: false,
+  _logRestoreScroll: null,
+  _logSavedScroll: null,
+  _logManualPause: false,
+  _logSlideDeferred: false,
   _logEdgeLoading: false,
   _logEdgeHintTimer: null,
   _logPendingScrollAnchor: null,
@@ -422,10 +426,6 @@ window.monitorCoreMixin = {
       this._resetLogPage();
       this._logSliceRequestSeq++;
       this.logFullLoading = false;
-      this.logFullMatchIdx = -1;
-      this._logFullLoaded = false;
-      this._logFullNeedsResync = false;
-      this._logFullSlide = false;
     }
     if (nextLogSourceKey) this._logFullSourceKey = nextLogSourceKey;
 
@@ -643,8 +643,6 @@ window.monitorCoreMixin = {
       this._resetLogPage();
       this._logSliceRequestSeq++;
       this.logFullLoading = false;
-      this.logFullMatchIdx = -1;
-      this._logFullLoaded = false;
       this._logFullNeedsResync = true;
     }
     if (eventSourceKey) this._logFullSourceKey = eventSourceKey;
@@ -679,8 +677,7 @@ window.monitorCoreMixin = {
     if (logData.truncated || gap) this._logFullNeedsResync = true;
 
     if (!following && !logData.reset && logData.log_total > prevTotal) {
-      const base = this._logPausedAtTotal || prevTotal;
-      this.logUnreadCount = Math.max(0, logData.log_total - base);
+      this._updateLogUnreadCount(logData.log_total, prevTotal);
     }
 
     // 总数始终更新；只有当前末页正在跟随且非稀疏筛选态时才增量合并分页内容。

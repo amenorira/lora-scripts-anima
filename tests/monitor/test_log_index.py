@@ -337,6 +337,148 @@ class LogIndexFastPathTests(unittest.TestCase):
             # Only the batched prefix up to MAX_SEARCH_MATCHES plus the 20-line page slice should be decoded.
             self.assertLess(decoded_rows, log_index_mod.MAX_SEARCH_MATCHES + log_index_mod._SPARSE_SEARCH_BATCH + 100)
 
+    def test_lycoris_warning_classification_and_incremental_dedup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_lycoris.log"
+            index = LogIndex()
+
+            path.write_bytes(
+                b"2026-11-01 21:38:15|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
+                b"2026-11-01 21:38:16|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
+                b"2026-11-01 21:38:17|[LyCORIS]-WARNING: UNet: No modules matched\n"
+            )
+            res1 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res1["warn_count"], 2)
+            self.assertEqual(res1["warn_lines"], 3)
+            self.assertEqual(res1["error_count"], 0)
+
+            # Appending an INFO line forces rescan from row 1 and must preserve dedup against row 0.
+            with path.open("ab") as handle:
+                handle.write(b"2026-11-01 21:38:18 INFO     ready train.py:10\n")
+            res2 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res2["warn_count"], 2)
+            self.assertEqual(res2["warn_lines"], 3)
+            self.assertEqual(res2["error_count"], 0)
+
+    def test_python_and_glog_warnings_are_classified_without_false_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_misc_warns.log"
+            index = LogIndex()
+            path.write_bytes(
+                b"/root/lib/lpw_stable_diffusion.py:64: SyntaxWarning: invalid escape sequence '\\('\n"
+                b"    pattern = r'\\('\n"
+                b"/root/lib/custom.py:10: UserWarning: deprecated flag\n"
+                b"UserWarning:\n"
+                b"  W1212 13:20:30.835000 30414 venv/lib/python3.12/site-packages/torch/_inductor/utils.py:1717] [0/0] Not enough SMs\n"
+                b"See W1212 13:20:30.835000 in prose should not match\n"
+                b"2026-12-12 10:00:00 INFO     mean ar error: 0.012 train.py:5\n"
+            )
+            res = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res["warn_count"], 4)
+            self.assertEqual(res["warn_lines"], 4)
+            self.assertEqual(res["error_count"], 0)
+            warn_slice = indexed_slice(path, 0, 20, "", False, index=index, level="warn")
+            self.assertEqual(warn_slice["line_numbers"], [1, 3, 4, 5])
+
+    def test_standalone_error_variants_and_info_lines_stay_clean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_standalone_err.log"
+            index = LogIndex()
+            path.write_bytes(
+                b"2026-12-12 10:00:00 INFO     mean ar error: 0.02 train.py:1\n"
+                b"2026-12-12 10:00:01 INFO     RuntimeError: example in info log train.py:2\n"
+                b"error: lowercase prose should not match\n"
+                b"cuda out of memory\n"
+                b"RuntimeError: device-side assert triggered\n"
+                b"  KeyError: 'missing'\n"
+                b"TypeError: bad operand\n"
+                b"AttributeError: 'NoneType' object has no attribute 'x'\n"
+                b"process exited with code 1\n"
+            )
+            res = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res["error_count"], 6)
+            self.assertEqual(res["error_lines"], 6)
+            err_slice = indexed_slice(path, 0, 20, "", False, index=index, level="error")
+            self.assertEqual(err_slice["line_numbers"], [4, 5, 6, 7, 8, 9])
+
+    def test_consecutive_distinct_errors_count_separately_and_identical_dedup_across_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_err_dedup.log"
+            index = LogIndex()
+            path.write_bytes(
+                b"2026-12-12 10:00:01 ERROR    first failure mod.py:10\n"
+                b"2026-12-12 10:00:02 ERROR    first failure mod.py:10\n"
+                b"2026-12-12 10:00:03 ERROR    second failure mod.py:20\n"
+            )
+            res1 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res1["error_count"], 2)
+            self.assertEqual(res1["error_lines"], 3)
+            self.assertEqual(len(index.error_summaries), 2)
+            self.assertEqual(res1["error_line"], 3)
+            self.assertEqual(res1["error_headline"], "second failure")
+
+            # Appending INFO forces rescan from row 1 (second identical first failure).
+            with path.open("ab") as handle:
+                handle.write(b"2026-12-12 10:00:04 INFO     recovery attempted mod.py:30\n")
+            res2 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res2["error_count"], 2)
+            self.assertEqual(res2["error_lines"], 3)
+            self.assertEqual(len(index.error_summaries), 2)
+            self.assertEqual(res2["error_line"], 3)
+            self.assertEqual(res2["error_headline"], "second failure")
+
+            # Repeating the same error after an INFO line creates a new event.
+            with path.open("ab") as handle:
+                handle.write(b"2026-12-12 10:00:05 ERROR    second failure mod.py:20\n")
+            res3 = indexed_slice(path, 0, 20, "", False, index=index)
+            self.assertEqual(res3["error_count"], 3)
+            self.assertEqual(res3["error_lines"], 4)
+
+    def test_deep_traceback_keeps_single_event_and_upgrades_anchor_headline(self):
+        lines = [
+            "2026-12-12 10:00:00 INFO     starting train.py:1\n",
+            "Traceback (most recent call last):\n",
+        ]
+        for i in range(48):
+            lines.append(f'  File "mod_{i}.py", line {i + 1}, in fn_{i}\n')
+        lines.append("ValueError: deep stack failure\n")
+        lines.append("2026-12-12 10:00:05 INFO     done train.py:99\n")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_deep_tb.log"
+            index = LogIndex()
+            path.write_text("".join(lines), encoding="utf-8")
+
+            res = indexed_slice(path, 0, 100, "", False, index=index)
+            self.assertEqual(res["error_count"], 1)
+            self.assertEqual(res["error_lines"], 50)
+            self.assertEqual(res["error_line"], 2)
+            self.assertEqual(res["error_headline"], "ValueError: deep stack failure")
+            self.assertEqual(len(index.error_summaries), 1)
+            self.assertEqual(index.error_summaries[0], (1, "ValueError: deep stack failure"))
+
+    def test_error_line_followed_immediately_by_traceback_upgrades_merged_anchor(self):
+        lines = [
+            "2026-12-12 10:00:00 ERROR    Training crashed train.py:10\n",
+            "Traceback (most recent call last):\n",
+            '  File "train.py", line 12, in run\n',
+            "    backward()\n",
+            "RuntimeError: CUDA out of memory\n",
+            "2026-12-12 10:00:05 INFO     cleanup train.py:20\n",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_err_tb.log"
+            index = LogIndex()
+            path.write_text("".join(lines), encoding="utf-8")
+
+            res = indexed_slice(path, 0, 50, "", False, index=index)
+            self.assertEqual(res["error_count"], 1)
+            self.assertEqual(res["error_lines"], 5)
+            self.assertEqual(res["error_line"], 1)
+            self.assertEqual(res["error_headline"], "RuntimeError: CUDA out of memory")
+            self.assertEqual(len(index.error_summaries), 1)
+            self.assertEqual(index.error_summaries[0], (0, "RuntimeError: CUDA out of memory"))
+
 
 if __name__ == "__main__":
     unittest.main()

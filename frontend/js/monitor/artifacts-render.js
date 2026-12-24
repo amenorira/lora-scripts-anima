@@ -38,14 +38,13 @@ window.monitorArtifactsRenderMixin = {
 
   _monitorRefreshButtonHtml(t, type) {
     const sample = type === 'sample';
-    const log = type === 'log';
-    const id = sample ? 'sampleRefresh' : log ? 'logRefresh' : 'outputRefresh';
-    const action = sample ? 'refreshPreviews' : log ? 'refreshFullLog' : 'refreshOutputFiles';
-    const loading = sample ? 'previewsLoading' : log ? 'logFullLoading' : 'outputFilesLoading';
-    const feedback = sample ? 'previewRefreshFeedback' : log ? 'logRefreshFeedback' : 'outputRefreshFeedback';
-    const disabled = log ? 'false' : '!currentOutputRunDir';
+    const id = sample ? 'sampleRefresh' : 'outputRefresh';
+    const action = sample ? 'refreshPreviews' : 'refreshOutputFiles';
+    const loading = sample ? 'previewsLoading' : 'outputFilesLoading';
+    const feedback = sample ? 'previewRefreshFeedback' : 'outputRefreshFeedback';
+    const disabled = '!currentOutputRunDir';
     return '<button type="button" id="' + id + '" class="btn btn-sm btn-secondary refresh-button"'
-      + (!log && !this.currentOutputRunDir ? ' disabled' : '')
+      + (!this.currentOutputRunDir ? ' disabled' : '')
       + ' :class="{ \'is-loading\': ' + loading + ' || ' + feedback + ' }" @click="' + action + '()" :disabled="' + disabled + '"'
       + ' :aria-disabled="' + loading + ' || ' + disabled + ' ? \'true\' : \'false\'" :aria-busy="' + loading + ' ? \'true\' : \'false\'">'
       + this._refreshIconHtml()

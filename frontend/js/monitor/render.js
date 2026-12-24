@@ -156,6 +156,9 @@ window.monitorRenderMixin = {
       if (prevTab === 'outputs' && tab !== 'outputs') {
         contentEl.querySelector?.('.m-tab-panel[data-tab="outputs"]')?._outputsMarqueeBinding?.clear?.();
       }
+      if (prevTab === 'logs' && tab !== 'logs') {
+        this._saveLogTabScroll?.(contentEl.querySelector('.m-tab-panel[data-tab="logs"]'));
+      }
       if (prevTab === 'dataset' && tab !== 'dataset') {
         this._suspendDatasetDiagnostics?.();
         this.closeDatasetDiagModal?.();
@@ -188,7 +191,7 @@ window.monitorRenderMixin = {
     }
 
     if (tab === 'logs') {
-      this._renderLogs(panel, d, t, panelEmpty);
+      this._renderLogs(panel, d, t, panelEmpty, tabChanged);
       return;
     }
     if (tab === 'overview') {

@@ -26,15 +26,19 @@ _RECORD_RE = re.compile(
     r"(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s+(.*)$"
 )
 _SOURCE_TAIL_RE = re.compile(r"^(.*\S)[ \t]+([\w.-]+\.py:\d+)$")
+_PIPE_WARN_RE = re.compile(r"(?:^\s*\[[^\s\]]+\]|\|[^|\r\n]*)-WARNING:\s*(.+)$")
+_PY_WARN_RE = re.compile(
+    r"(?:^|:\s*)(?:Syntax|User|Future|Deprecation|PendingDeprecation|Runtime|Resource|Import|Bytes|Unicode)Warning:\s*(.*)$"
+)
+_GLOG_WARN_RE = re.compile(r"^[ \t]*W\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+(.*)$")
 _TRACEBACK_START_RE = re.compile(r"^\s*Traceback \(most recent call last\):", re.IGNORECASE)
 _EXC_LINE_RE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)(?::.*)?$")
 _STANDALONE_ERR_RE = re.compile(
-    r"(?:CUDA out of memory|OutOfMemoryError|exited with code [1-9]|RuntimeError:|ValueError:|OSError:|FileNotFoundError:|ModuleNotFoundError:|ImportError:|AssertionError:)",
-    re.IGNORECASE,
+    r"(?i:CUDA out of memory|OutOfMemoryError|exited with code [1-9])|^[ \t]*[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit):"
 )
-_FAST_SEVERITY_MARKERS = (
-    b"WARN", b"ERROR", b"CRITICAL", b"FATAL", b"Traceback",
-    b"Error", b"Exception", b"out of memory", b"exited with code",
+_FAST_SEVERITY_MARKERS_LOWER = (
+    b"warn", b"error", b"critical", b"fatal", b"traceback",
+    b"exception:", b"interrupt:", b"exit:", b"out of memory", b"exited with code",
 )
 
 
@@ -51,6 +55,7 @@ class LogIndex:
     error_event_rows: array = field(default_factory=lambda: array("I"))
     error_summaries: list[tuple[int, str]] = field(default_factory=list)
     last_warn_run: tuple[int, int, str] = (-2, -2, "")
+    last_error_run: tuple[int, int, str] = (-2, -2, "")
     in_traceback_row: int = -2
     last_tb_range: tuple[int, int] = (-2, -2)
     lock: object = field(default_factory=threading.RLock)
@@ -104,6 +109,41 @@ def _trim_array(arr: array, limit: int) -> None:
         del arr[pos:]
 
 
+def _trim_dedup_run(
+    run: tuple[int, int, str],
+    changed_row: int,
+    indices: array,
+    event_rows: array,
+    extractor,
+    handle,
+    prev_slice: tuple[int, int] | None,
+    *,
+    allow_restore: bool = True,
+) -> tuple[int, int, str]:
+    start, end, body = run
+    if start >= 0 and start < changed_row <= end + 1:
+        return (start, changed_row - 1, body)
+    if start >= changed_row:
+        # If the trimmed tail discarded a later run (e.g. A, A, B -> rescan from second A),
+        # restore the preceding row's body so consecutive identical entries stay deduped.
+        if (
+            allow_restore
+            and changed_row > 0
+            and indices
+            and indices[-1] == changed_row - 1
+            and handle is not None
+            and prev_slice is not None
+        ):
+            handle.seek(prev_slice[0])
+            raw_prev = handle.read(max(0, prev_slice[1] - prev_slice[0]))
+            prev_body = extractor(clean_bytes(raw_prev.rstrip(b"\r\n")))
+            if prev_body is not None:
+                prev_start = event_rows[-1] if event_rows else (changed_row - 1)
+                return (prev_start, changed_row - 1, prev_body)
+        return (-2, -2, "")
+    return run
+
+
 def _trim_severity_state(index: LogIndex, changed_row: int, handle=None, prev_slice: tuple[int, int] | None = None) -> None:
     _trim_array(index.warn_indices, changed_row)
     _trim_array(index.warn_event_rows, changed_row)
@@ -111,26 +151,6 @@ def _trim_severity_state(index: LogIndex, changed_row: int, handle=None, prev_sl
     _trim_array(index.error_event_rows, changed_row)
     if index.error_summaries:
         index.error_summaries = [item for item in index.error_summaries if item[0] < changed_row]
-    w_start, w_end, w_body = index.last_warn_run
-    if w_start >= 0 and w_start < changed_row <= w_end + 1:
-        index.last_warn_run = (w_start, changed_row - 1, w_body)
-    elif w_start >= changed_row:
-        index.last_warn_run = (-2, -2, "")
-        # If the trimmed tail discarded a later run (e.g. A, A, B -> rescan from second A),
-        # restore the preceding row's warning body so consecutive identical warnings stay deduped.
-        if (
-            changed_row > 0
-            and index.warn_indices
-            and index.warn_indices[-1] == changed_row - 1
-            and handle is not None
-            and prev_slice is not None
-        ):
-            handle.seek(prev_slice[0])
-            raw_prev = handle.read(max(0, prev_slice[1] - prev_slice[0]))
-            rec = _RECORD_RE.match(clean_bytes(raw_prev.rstrip(b"\r\n")))
-            if rec and rec.group(1) in ("WARNING", "WARN"):
-                prev_start = index.warn_event_rows[-1] if index.warn_event_rows else (changed_row - 1)
-                index.last_warn_run = (prev_start, changed_row - 1, _strip_source_tail(rec.group(2)))
     tb_start, tb_end = index.last_tb_range
     if tb_start >= 0 and tb_start < changed_row <= tb_end + 1:
         index.in_traceback_row = changed_row - 1
@@ -141,6 +161,16 @@ def _trim_severity_state(index: LogIndex, changed_row: int, handle=None, prev_sl
     elif index.in_traceback_row >= changed_row:
         index.in_traceback_row = -2
 
+    index.last_warn_run = _trim_dedup_run(
+        index.last_warn_run, changed_row, index.warn_indices, index.warn_event_rows,
+        _extract_warning_body, handle, prev_slice,
+    )
+    index.last_error_run = _trim_dedup_run(
+        index.last_error_run, changed_row, index.error_indices, index.error_event_rows,
+        _extract_error_body, handle, prev_slice,
+        allow_restore=index.in_traceback_row != changed_row - 1,
+    )
+
 
 def _reset_severity_state(index: LogIndex) -> None:
     index.warn_indices = array("I")
@@ -149,6 +179,7 @@ def _reset_severity_state(index: LogIndex) -> None:
     index.error_event_rows = array("I")
     index.error_summaries = []
     index.last_warn_run = (-2, -2, "")
+    index.last_error_run = (-2, -2, "")
     index.in_traceback_row = -2
     index.last_tb_range = (-2, -2)
 
@@ -158,18 +189,85 @@ def _strip_source_tail(msg: str) -> str:
     return m.group(1).strip() if m else msg.strip()
 
 
-def _record_error_headline(index: LogIndex, row_idx: int, text: str, *, replace_if_recent: bool = False) -> None:
+def _extract_non_record_warning_body(line: str) -> str | None:
+    m = _PIPE_WARN_RE.search(line)
+    if m:
+        return _strip_source_tail(m.group(1))
+    m = _PY_WARN_RE.search(line)
+    if m:
+        return _strip_source_tail(m.group(1)) or line.strip()
+    m = _GLOG_WARN_RE.match(line)
+    if m:
+        return _strip_source_tail(m.group(1))
+    return None
+
+
+def _extract_warning_body(line: str) -> str | None:
+    rec = _RECORD_RE.match(line)
+    if rec:
+        if rec.group(1) in ("WARNING", "WARN"):
+            return _strip_source_tail(rec.group(2))
+        return None
+    return _extract_non_record_warning_body(line)
+
+
+def _extract_error_body(line: str) -> str | None:
+    rec = _RECORD_RE.match(line)
+    if rec:
+        if rec.group(1) in ("ERROR", "CRITICAL", "FATAL"):
+            return _strip_source_tail(rec.group(2))
+        return None
+    if _TRACEBACK_START_RE.match(line) or _extract_non_record_warning_body(line) is not None:
+        return None
+    if _STANDALONE_ERR_RE.search(line):
+        return line.strip()
+    return None
+
+
+def _record_warning_row(index: LogIndex, row_idx: int, body: str) -> None:
+    index.warn_indices.append(row_idx)
+    w_start, w_end, w_body = index.last_warn_run
+    if w_end == row_idx - 1 and w_body == body:
+        index.last_warn_run = (w_start, row_idx, body)
+    else:
+        index.warn_event_rows.append(row_idx)
+        index.last_warn_run = (row_idx, row_idx, body)
+
+
+def _record_error_row(index: LogIndex, row_idx: int, body: str) -> None:
+    index.error_indices.append(row_idx)
+    e_start, e_end, e_body = index.last_error_run
+    if e_end == row_idx - 1 and e_body == body:
+        index.last_error_run = (e_start, row_idx, body)
+    else:
+        index.error_event_rows.append(row_idx)
+        index.last_error_run = (row_idx, row_idx, body)
+        _record_error_headline(index, row_idx, body)
+
+
+def _record_error_headline(index: LogIndex, row_idx: int, text: str, *, from_traceback: bool = False) -> None:
     headline = " ".join(text.split())[:220]
     if not headline:
         return
-    if replace_if_recent and index.error_summaries and row_idx - index.error_summaries[-1][0] <= 40:
-        # Keep the earliest anchor row of the traceback block, upgrade headline to the final exception message.
-        anchor_row = index.error_summaries[-1][0]
-        index.error_summaries[-1] = (anchor_row, headline)
-    else:
-        index.error_summaries.append((row_idx, headline))
-        if len(index.error_summaries) > 32:
-            del index.error_summaries[:-32]
+    if from_traceback and index.last_tb_range[0] >= 0:
+        # Match the traceback anchor regardless of stack depth so the final exception upgrades it.
+        anchor_row = index.last_tb_range[0]
+        for i in range(len(index.error_summaries) - 1, -1, -1):
+            if index.error_summaries[i][0] == anchor_row:
+                index.error_summaries[i] = (anchor_row, headline)
+                return
+        # If an ERROR line immediately preceded Traceback, prev_is_err merged them under that ERROR anchor.
+        if (
+            index.error_summaries
+            and index.error_event_rows
+            and index.error_summaries[-1][0] == index.error_event_rows[-1] <= anchor_row
+        ):
+            merged_anchor = index.error_summaries[-1][0]
+            index.error_summaries[-1] = (merged_anchor, headline)
+            return
+    index.error_summaries.append((row_idx, headline))
+    if len(index.error_summaries) > 32:
+        del index.error_summaries[:-32]
 
 
 def _classify_row(index: LogIndex, row_idx: int, raw_slice: bytes) -> None:
@@ -178,8 +276,11 @@ def _classify_row(index: LogIndex, row_idx: int, raw_slice: bytes) -> None:
         stripped = raw_slice.lstrip()
         if not stripped or stripped.startswith((b"steps:", b"Sampling:")):
             return
-        if not any(marker in raw_slice for marker in _FAST_SEVERITY_MARKERS):
-            return
+        is_glog_warn = len(stripped) > 1 and stripped[0] == 87 and 48 <= stripped[1] <= 57
+        if not is_glog_warn:
+            raw_lower = raw_slice.lower()
+            if not any(marker in raw_lower for marker in _FAST_SEVERITY_MARKERS_LOWER):
+                return
 
     line = clean_bytes(raw_slice.rstrip(b"\r\n"))
     if not line.strip():
@@ -192,21 +293,11 @@ def _classify_row(index: LogIndex, row_idx: int, raw_slice: bytes) -> None:
         body = _strip_source_tail(rec.group(2))
         if lvl in ("WARNING", "WARN"):
             index.in_traceback_row = -2
-            index.warn_indices.append(row_idx)
-            w_start, w_end, w_body = index.last_warn_run
-            if w_end == row_idx - 1 and w_body == body:
-                index.last_warn_run = (w_start, row_idx, body)
-            else:
-                index.warn_event_rows.append(row_idx)
-                index.last_warn_run = (row_idx, row_idx, body)
+            _record_warning_row(index, row_idx, body)
             return
         if lvl in ("ERROR", "CRITICAL", "FATAL"):
             index.in_traceback_row = -2
-            prev_is_err = bool(index.error_indices and index.error_indices[-1] == row_idx - 1)
-            index.error_indices.append(row_idx)
-            if not prev_is_err:
-                index.error_event_rows.append(row_idx)
-            _record_error_headline(index, row_idx, body)
+            _record_error_row(index, row_idx, body)
             return
         # INFO / DEBUG terminates any active traceback block.
         index.in_traceback_row = -2
@@ -232,16 +323,17 @@ def _classify_row(index: LogIndex, row_idx: int, raw_slice: bytes) -> None:
         if _EXC_LINE_RE.match(line.strip()):
             index.error_indices.append(row_idx)
             index.in_traceback_row = -2
-            _record_error_headline(index, row_idx, line.strip(), replace_if_recent=True)
+            _record_error_headline(index, row_idx, line.strip(), from_traceback=True)
             return
         index.in_traceback_row = -2
 
+    warn_body = _extract_non_record_warning_body(line)
+    if warn_body is not None:
+        _record_warning_row(index, row_idx, warn_body)
+        return
+
     if _STANDALONE_ERR_RE.search(line):
-        prev_is_err = bool(index.error_indices and index.error_indices[-1] == row_idx - 1)
-        index.error_indices.append(row_idx)
-        if not prev_is_err:
-            index.error_event_rows.append(row_idx)
-        _record_error_headline(index, row_idx, line.strip(), replace_if_recent=prev_is_err)
+        _record_error_row(index, row_idx, line.strip())
 
 
 def _sync_index_locked(handle, index: LogIndex) -> tuple[int, int]:

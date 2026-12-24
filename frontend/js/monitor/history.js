@@ -168,8 +168,6 @@ window.monitorHistoryMixin = {
     this._abortRunDetailFetch();
     this._logSliceRequestSeq++;
     this._resetLogPage();
-    this.logFullQuery = '';
-    this.logFullMatchIdx = -1;
     this.logFullLoading = false;
     this._logFullSourceKey = 'run:' + runDir;
     this.selectedRunDir = runDir;
@@ -276,14 +274,9 @@ window.monitorHistoryMixin = {
     this.previewStep = 0;
     this._resetOutputFilesForRun('');
     this._resetDatasetDiagForRun?.('');
-    this.logFullQuery = '';
-    this.logFullMatchIdx = -1;
     this.logFullLoading = false;
     this._shellBuilt = false;
     this._forceLogRebuild = true;
-    this._logFullLoaded = false;
-    this._logFullNeedsResync = false;
-    this._logFullSlide = false;
     this._logFullSourceKey = '';
   },
 };

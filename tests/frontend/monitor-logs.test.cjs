@@ -76,13 +76,17 @@ function createFakeDocument() {
     addEventListener(evt, fn) { (this._listeners[evt] ||= []).push(fn); }
     setAttribute(k, v) { (this._attrs ||= {})[k] = String(v); }
     querySelectorAll(selector) {
+      const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
       const out = [];
       const walk = (node) => {
         for (const ch of node.childNodes) {
           if (ch.nodeType === 1) {
-            const matchTag = selector.toUpperCase() === ch.tagName;
-            const matchClass = selector.startsWith('.') && ch.className.split(/\s+/).includes(selector.slice(1));
-            if (matchTag || matchClass) out.push(ch);
+            const matches = parts.some(part => {
+              const matchTag = part.toUpperCase() === ch.tagName;
+              const matchClass = part.startsWith('.') && ch.className.split(/\s+/).includes(part.slice(1));
+              return matchTag || matchClass;
+            });
+            if (matches) out.push(ch);
             walk(ch);
           }
         }
@@ -741,6 +745,10 @@ test('slow edge load >160ms shows loading hint in place without rebuilding or re
     const idx = inner.childNodes.indexOf(node);
     if (idx >= 0) { inner.childNodes.splice(idx, 1); container.scrollHeight -= 28; }
   };
+  const moreBtn = doc.createElement('button');
+  moreBtn.className = 'log-edge-more';
+  moreBtn.hidden = false;
+  inner.appendChild(moreBtn);
   container.appendChild(inner);
   container.querySelector = sel => (sel === '.log-lines' ? inner : null);
   container.scrollTop = 20500;
@@ -756,12 +764,14 @@ test('slow edge load >160ms shows loading hint in place without rebuilding or re
   hintTimer.fn();
   assert.equal(rebuilds, 0, 'showing loading hint must not trigger full dashboard rebuild');
   assert.equal(inner.querySelectorAll('.log-edge-loading').length, 1);
+  assert.equal(moreBtn.hidden, true, 'load-earlier button hides while loading hint is shown');
   assert.equal(container.scrollTop, 20528, 'scrollTop stays anchored with top hint height delta, never resets to 0');
 
-  // Abort / fail cleanly and confirm hint is removed in place with scrollTop restored.
+  // Abort / fail cleanly and confirm hint is removed and load-earlier button is restored.
   requests[0].reject(new Error('network timeout'));
   await pending;
   assert.equal(inner.querySelectorAll('.log-edge-loading').length, 0);
+  assert.equal(moreBtn.hidden, false, 'load-earlier button reappears after failed upward load');
   assert.equal(container.scrollTop, 20500);
 });
 
@@ -922,4 +932,450 @@ test('_populateFullLogs parses each log line once and highlights source filename
   assert.equal(parseCalls, 4, 'each raw log line should be parsed exactly once per render pass');
   const srcMarks = container.querySelectorAll('.log-line-source')[0].querySelectorAll('mark');
   assert.equal(srcMarks.map(m => m.textContent).join(''), 'anima_utils');
+});
+
+test('_resetLogPage clears full query, match index, result level, follow flags, loaded flag, and restore scroll', () => {
+  const { app } = makeLogApp({
+    logFullQuery: 'loss',
+    logFullMatchIdx: 3,
+    _logFullResultQuery: 'loss',
+    _logFullResultLevel: 'error',
+    logLevel: 'error',
+    logOnlyMatches: true,
+    logAutoScroll: false,
+    _logAtBottom: false,
+    _logFullLoaded: true,
+    _logFullNeedsResync: true,
+    _logFullSlide: true,
+    _logManualPause: true,
+    _logRestoreScroll: 420,
+    _logSavedScroll: { top: 300, left: 10 },
+  });
+
+  app._resetLogPage();
+  assert.equal(app.logFullQuery, '');
+  assert.equal(app.logFullMatchIdx, -1);
+  assert.equal(app._logFullResultLevel, 'all');
+  assert.equal(app.logLevel, 'all');
+  assert.equal(app.logOnlyMatches, false);
+  assert.equal(app.logAutoScroll, true);
+  assert.equal(app._logAtBottom, true);
+  assert.equal(app._logFullLoaded, false);
+  assert.equal(app._logFullNeedsResync, false);
+  assert.equal(app._logFullSlide, false);
+  assert.equal(app._logManualPause, false);
+  assert.equal(app._logRestoreScroll, null);
+  assert.equal(app._logSavedScroll, null);
+});
+
+test('clearLogSearch preserves scrollTop when highlight-only and anchors around visible line when exiting onlyMatches', async () => {
+  const { app, doc, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logTotal: 3000,
+    logFilteredTotal: 3000,
+    logFullOffset: 1000,
+    logFullLines: ['ok', 'loss=0.1'],
+    logFullQuery: 'loss',
+    _logFullResultQuery: 'loss',
+    logFullMatches: [1001],
+    logFullMatchIdx: 0,
+    logOnlyMatches: false,
+    logFullLoading: false,
+  });
+
+  const container = doc.createElement('div');
+  container.scrollTop = 360;
+  const line = doc.createElement('div');
+  line.className = 'log-line log-line-match log-line-current-match';
+  line.dataset.lineNo = '1500';
+  line.offsetTop = 350;
+  line.offsetHeight = 20;
+  line.classList = {
+    remove(...names) {
+      const set = new Set(line.className.split(/\s+/).filter(Boolean));
+      names.forEach(n => set.delete(n));
+      line.className = Array.from(set).join(' ');
+    },
+    contains(name) { return line.className.split(/\s+/).includes(name); },
+  };
+  const mark = doc.createElement('mark');
+  mark.appendChild(doc.createTextNode('loss'));
+  line.appendChild(mark);
+  line.insertBefore = (node, ref) => {
+    if (node.parentNode && Array.isArray(node.parentNode.childNodes)) {
+      const oldIdx = node.parentNode.childNodes.indexOf(node);
+      if (oldIdx >= 0) node.parentNode.childNodes.splice(oldIdx, 1);
+    }
+    node.parentNode = line;
+    const idx = line.childNodes.indexOf(ref);
+    if (idx >= 0) line.childNodes.splice(idx, 0, node);
+    else line.childNodes.push(node);
+  };
+  line.removeChild = (node) => {
+    const idx = line.childNodes.indexOf(node);
+    if (idx >= 0) line.childNodes.splice(idx, 1);
+    node.parentNode = null;
+  };
+  container.appendChild(line);
+  doc.elementsById.monitorDashboardLogs = container;
+
+  // 1. Highlight-only clear strips marks in place, issues 0 requests, and preserves exact scrollTop.
+  app.clearLogSearch('loss');
+  assert.equal(requests.length, 0);
+  assert.equal(container.scrollTop, 360);
+  assert.equal(container.querySelectorAll('mark').length, 0);
+  assert.equal(line.classList.contains('log-line-match'), false);
+  assert.equal(line.classList.contains('log-line-current-match'), false);
+
+  // 2. Exiting onlyMatches fetches unfiltered slice centered around anchor line 1500.
+  app.logFullQuery = 'loss';
+  app._logFullResultQuery = 'loss';
+  app.logOnlyMatches = true;
+  app.logFullMatches = [1499];
+  app.logFullMatchIdx = 0;
+  app.logLineNumbers = [1500];
+  app.clearLogSearch('loss');
+  assert.equal(requests.length, 1);
+  const expectedOffset = 1500 - 1 - Math.floor(app._logPageSize() / 3);
+  assert.match(requests[0].url, new RegExp(`offset=${expectedOffset}`));
+  assert.doesNotMatch(requests[0].url, /only_matches=true/);
+  requests[0].resolve(response({ offset: expectedOffset, total: 3000, filtered_total: 3000, lines: [] }));
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('toggleLogOnlyMatches preserves current matchIdx without offset=0 override in a single request', async () => {
+  const { app, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logFullQuery: 'error',
+    _logFullResultQuery: 'error',
+    logFullMatches: [5, 1200, 2500],
+    logFullMatchIdx: 2,
+    logOnlyMatches: false,
+  });
+
+  app.toggleLogOnlyMatches();
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /only_matches=true/);
+  assert.match(requests[0].url, /match_idx=2/);
+  requests[0].resolve(response({
+    offset: 0, total: 3000, filtered_total: 3,
+    lines: ['e1', 'e2', 'e3'], line_numbers: [6, 1201, 2501],
+    match_indices: [5, 1200, 2500],
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(app.logFullMatchIdx, 2);
+});
+
+test('logFullNextMatch and logFullPrevMatch navigate in-place without HTTP request and clear collapsed burst override', () => {
+  const { app, doc, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logTotal: 20,
+    logFilteredTotal: 20,
+    logFullOffset: 0,
+    logFullLines: new Array(20).fill('line'),
+    logFullQuery: 'loss',
+    _logFullResultQuery: 'loss',
+    logFullMatches: [2, 8],
+    logFullMatchIdx: 0,
+    _logExpandedBursts: { 7: false },
+  });
+
+  const container = doc.createElement('div');
+  container.scrollTop = 0;
+  container.scrollHeight = 1000;
+  container.clientHeight = 400;
+  container.getBoundingClientRect = () => ({ top: 0 });
+  const makeRow = (lineNo, top, cls) => {
+    const el = doc.createElement('div');
+    el.className = cls;
+    el.dataset.lineNo = String(lineNo);
+    el.offsetHeight = 20;
+    el.getBoundingClientRect = () => ({ top });
+    el.classList = {
+      add(n) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); s.add(n); el.className = Array.from(s).join(' '); },
+      remove(n) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); s.delete(n); el.className = Array.from(s).join(' '); },
+      contains(n) { return el.className.split(/\s+/).includes(n); },
+    };
+    return el;
+  };
+  const r3 = makeRow(3, 60, 'log-line log-line-match log-line-current-match');
+  const r9 = makeRow(9, 500, 'log-line log-line-match');
+  const fold = doc.createElement('button');
+  fold.className = 'log-fold-row';
+  fold.dataset.burstStart = '7';
+  fold.dataset.burstEnd = '12';
+  container.appendChild(r3);
+  container.appendChild(fold);
+  container.appendChild(r9);
+  const origQSA = container.querySelectorAll.bind(container);
+  container.querySelectorAll = (sel) => {
+    if (sel === '.log-fold-row[data-burst-start]') return [fold];
+    return origQSA(sel);
+  };
+  container.querySelector = (sel) => {
+    const m = sel.match(/data-line-no="(\d+)"/);
+    if (m) return [r3, r9].find(el => el.dataset.lineNo === m[1]) || null;
+    return null;
+  };
+  doc.elementsById.monitorDashboardLogs = container;
+
+  app.logFullNextMatch();
+  assert.equal(requests.length, 0, 'in-window match navigation must not issue HTTP request');
+  assert.equal(app.logFullMatchIdx, 1);
+  assert.equal(r3.classList.contains('log-line-current-match'), false);
+  assert.equal(r9.classList.contains('log-line-current-match'), true);
+  assert.equal(app._logExpandedBursts[7], undefined, 'manual collapse override covering match line should be cleared');
+  assert.equal(container.scrollTop, 310, 'should center target match line in viewport');
+
+  app.logFullPrevMatch();
+  assert.equal(requests.length, 0);
+  assert.equal(app.logFullMatchIdx, 0);
+  assert.equal(r3.classList.contains('log-line-current-match'), true);
+});
+
+test('gotoLogLine ignores empty, zero, and negative inputs and clamps values beyond logTotal', async () => {
+  const { app, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    logTotal: 500,
+    logFilteredTotal: 500,
+    logFullOffset: 0,
+    logFullLines: ['first'],
+  });
+
+  await app.gotoLogLine('');
+  await app.gotoLogLine('   ');
+  await app.gotoLogLine(0);
+  await app.gotoLogLine(-12);
+  await app.gotoLogLine('abc');
+  assert.equal(requests.length, 0);
+  assert.equal(app._logScrollTarget ?? null, null);
+
+  const pending = app.gotoLogLine(99999);
+  assert.equal(requests.length, 1);
+  requests[0].resolve(response({ offset: 166, total: 500, filtered_total: 500, lines: ['end'] }));
+  await pending;
+  assert.equal(app._logScrollTarget, 499, 'target should be clamped to logTotal (1-based 500 -> 0-based 499)');
+  clearTimeout(app._logJumpFlashTimer);
+  clearTimeout(app._logFloatIdleTimer);
+});
+
+test('history mode setLogFoldProgress and setLogWordWrap anchor by visible line instead of jumping to top', () => {
+  const { app, doc } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logAutoScroll: true,
+    _logAtBottom: true,
+    logFoldProgress: true,
+    logWordWrap: true,
+    logTotal: 20,
+    logFilteredTotal: 20,
+    logFullOffset: 0,
+    logFullLines: ['L1', 'L2'],
+  });
+  const container = doc.createElement('div');
+  container.scrollTop = 200;
+  container.scrollHeight = 1200;
+  container.clientHeight = 400;
+  const row = doc.createElement('div');
+  row.className = 'log-line';
+  row.dataset.lineNo = '5';
+  row.offsetTop = 210;
+  row.offsetHeight = 20;
+  container.appendChild(row);
+  container.querySelectorAll = (sel) => sel.includes('.log-line[data-line-no]') ? [row] : [];
+  container.querySelector = (sel) => sel.includes('data-line-no="5"') ? row : null;
+  container.classList = { toggle() {} };
+  doc.elementsById.monitorDashboardLogs = container;
+
+  app.setLogFoldProgress(false);
+  assert.equal(app._logPendingScrollAnchor?.lineNo, 5);
+  assert.equal(app._logPendingScrollAnchor?.deltaTop, 10);
+
+  // Move row position to simulate wrap height change, then disable word wrap.
+  row.offsetTop = 180;
+  container.scrollTop = 170;
+  app.setLogWordWrap(false);
+  assert.equal(container.scrollTop, 170);
+});
+
+test('_logExpandedBursts migrates key when upward chunk prepends and shifts startLineNo', () => {
+  const { app } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    logFoldProgress: true,
+    _logExpandedBursts: { 1002: true },
+  });
+  const lines = [
+    'steps:  10%|#         | 1/10 [00:01<00:09, 1.00s/it, avr_loss=0.12]',
+    'steps:  20%|##        | 2/10 [00:02<00:08, 1.01s/it, avr_loss=0.11]',
+    'steps:  30%|###       | 3/10 [00:03<00:07, 1.02s/it, avr_loss=0.10]',
+  ];
+  const items = app._buildDisplayItems(lines, 999, '', null);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].type, 'burst');
+  assert.equal(items[0].startLineNo, 1000);
+  assert.equal(items[0].expanded, true);
+  assert.equal(app._logExpandedBursts[1000], true);
+  assert.equal(app._logExpandedBursts[1002], undefined);
+});
+
+test('manual pause at bottom resists 1px auto-resume and downward edge-load updates logUnreadCount', async () => {
+  const { app, doc, requests } = makeLogApp({
+    _logFullSourceKey: 'task:T1',
+    _monitorRealtimeTopic: 'task:T1',
+    logTotal: 110,
+    logFilteredTotal: 110,
+    _liveLogEnd: 110,
+    logFullOffset: 0,
+    logFullLines: new Array(100).fill('line'),
+    logAutoScroll: true,
+    _logAtBottom: true,
+  });
+  const shell = doc.createElement('div');
+  const container = doc.createElement('div');
+  container.scrollTop = 600;
+  container.scrollHeight = 1000;
+  container.clientHeight = 400;
+  shell.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
+  doc.elementsById.monitorDashboardLogs = container;
+  app._bindLogScroll(shell);
+
+  // Manual pause at bottom sets _logManualPause; a 1px scroll jitter at tail must NOT auto-resume.
+  app.logTotal = 100;
+  app.toggleLogFollow();
+  assert.equal(app.logAutoScroll, false);
+  assert.equal(app._logManualPause, true);
+  container.scrollTop = 599;
+  container.onscroll();
+  assert.equal(app.logAutoScroll, false, 'manual pause at bottom must not auto-resume on 1px nudge');
+
+  // Downward edge load pulls 5 of 10 unloaded tail lines -> unread drops to 5.
+  app.logTotal = 110;
+  app.logUnreadCount = 10;
+  const downPending = app._loadAdjacentLogChunk('down');
+  requests[0].resolve(response({
+    offset: 100, total: 110, filtered_total: 110,
+    lines: new Array(5).fill('new'),
+  }));
+  await downPending;
+  assert.equal(app.logUnreadCount, 5);
+  clearTimeout(app._logFloatIdleTimer);
+  clearTimeout(app._logJumpFlashTimer);
+});
+
+test('tab switch scroll save and restore preserves scrollTop and scrollLeft', () => {
+  const { app, doc } = makeLogApp();
+  const panel = doc.createElement('div');
+  const container = doc.createElement('div');
+  container.scrollTop = 740;
+  container.scrollLeft = 42;
+  panel.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
+  doc.elementsById.monitorDashboardLogs = container;
+
+  app._saveLogTabScroll(panel);
+  container.scrollTop = 0;
+  container.scrollLeft = 0;
+
+  app._restoreLogTabScroll(panel);
+  assert.equal(container.scrollTop, 740);
+  assert.equal(container.scrollLeft, 42);
+  assert.equal(app._logSavedScroll, null);
+});
+
+test('frontend severity matches LyCORIS, Python warnings, glog W-prefix, and ignores lowercase error prose', () => {
+  const { app } = makeLogApp();
+  assert.equal(app._classifyDisplaySeverity('2026-12-12 |[LyCORIS]-WARNING: rank mismatch'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('[LyCORIS]-WARNING: rank mismatch'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('UserWarning: falling back to slow path'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('SyntaxWarning: invalid escape sequence'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('/root/lib/lpw.py:64: SyntaxWarning: invalid escape'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('W1212 13:20:30.835000 12345 torch/_inductor/utils.py:42] foo'), 'warn');
+  assert.equal(app._classifyDisplaySeverity('error: this is just lowercase prose'), 'normal');
+  assert.equal(app._classifyDisplaySeverity('KeyError: missing_key'), 'error');
+  assert.equal(app._classifyDisplaySeverity('cuda out of memory'), 'error');
+});
+
+test('syntax highlighting fixes 832x1216, apostrophes, bare domains, Windows paths with spaces, and Rich indent', () => {
+  const { app } = makeLogApp();
+
+  // Both numbers in 832x1216 highlight as .log-num.
+  const resDom = app._buildLogLineDom('bucket 832x1216 ready', '', '', 1);
+  assert.deepEqual(resDom.querySelectorAll('.log-num').map(s => s.textContent), ['832', '1216']);
+
+  // English apostrophes do not turn prose into a string token.
+  const aposDom = app._buildLogLineDom("it's okay and we don't care", '', '', 2);
+  assert.equal(aposDom.querySelectorAll('.log-str').length, 0);
+
+  // Bare module-like names (backend.app, model.net) are NOT colored as URLs.
+  const domDom = app._buildLogLineDom('imported backend.app and model.net', '', '', 3);
+  assert.equal(domDom.querySelectorAll('.log-url').length, 0);
+
+  // Real URLs and www/path domains still highlight as .log-url.
+  const realUrlDom = app._buildLogLineDom('see https://example.com/a and www.example.org/b', '', '', 4);
+  assert.equal(realUrlDom.querySelectorAll('.log-url').length, 2);
+
+  // Windows path containing spaces highlights as a single .log-path token without swallowing trailing prose.
+  const winDom = app._buildLogLineDom('Loading C:\\Program Files\\App\\model.safetensors done', '', '', 5);
+  assert.deepEqual(winDom.querySelectorAll('.log-path').map(s => s.textContent), ['C:\\Program Files\\App\\model.safetensors']);
+  const winProseDom = app._buildLogLineDom('C:\\foo\\bar done loading config.toml', '', '', 7);
+  assert.ok(!winProseDom.querySelectorAll('.log-path').some(s => s.textContent.includes('done loading')));
+
+  // Resolution pairs highlight both numbers while conv3x3 does not half-highlight trailing 3.
+  const convDom = app._buildLogLineDom('layer conv3x3 stride 3x3', '', '', 8);
+  assert.deepEqual(convDom.querySelectorAll('.log-num').map(s => s.textContent), ['3', '3']);
+
+  // Timestamp-less Rich continuation WARNING preserves leading indentation.
+  const richRec = app._parseLogRecord('                    WARNING  retry step 3');
+  assert.equal(richRec.indent, '                    ');
+  const richRoot = app._buildLogLineDom('                    WARNING  retry step 3', '', 'log-line-warn', 6);
+  assert.ok(richRoot.querySelectorAll('.log-line-text')[0].textContent.startsWith('                    WARNING'));
+});
+
+test('repeat-coalesced entry updates displayLineNo when search or target selects a later sub-line', () => {
+  const { app } = makeLogApp();
+  const lines = [
+    '2026-11-29 17:14:10 WARNING  cache miss loader.py:12',
+    '2026-11-29 17:14:11 WARNING  cache miss loader.py:12',
+  ];
+  const entries = app._coalesceRichLogLines(lines, 192, '17:14:11', null);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].count, 2);
+  assert.equal(entries[0].lineNo, 193);
+  assert.equal(entries[0].displayLineNo, 194);
+  assert.match(entries[0].text, /17:14:11/);
+});
+
+test('setLogLevel clears stale _logAtBottom for history sparse views and clearLogSearch is a no-op when empty', () => {
+  let renders = 0;
+  const { app, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logLevel: 'all',
+    _logAtBottom: true,
+    logFullQuery: '',
+    _logFullResultQuery: '',
+    logOnlyMatches: false,
+    logFullLoading: false,
+    renderDashboard() { renders++; },
+  });
+
+  app.clearLogSearch('');
+  assert.equal(renders, 0);
+  assert.equal(requests.length, 0);
+
+  app.setLogLevel('warn');
+  assert.equal(app._logAtBottom, false);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /level=warn/);
+  assert.match(requests[0].url, /offset=0/);
 });
