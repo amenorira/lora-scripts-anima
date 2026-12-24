@@ -218,6 +218,7 @@ window.monitorRenderMixin = {
         const methodFocused = method && document.activeElement === method.querySelector('summary');
         const scrollTop = panel.scrollTop;
         if (rebuild) {
+          this._disconnectOverviewROs?.(panel);
           panel.innerHTML = this._renderOverviewTab(d, t, isHistory);
           panel.dataset.overviewContext = overviewContext;
           delete panel.dataset.diagnosticVersion;
@@ -735,7 +736,15 @@ window.monitorRenderMixin = {
     panel._ddRenderedSearch = '';
   },
 
+  _disconnectOverviewROs(panel) {
+    const target = panel || document.querySelector?.('.m-tab-panel[data-tab="overview"]');
+    if (!target || !target._overviewROs) return;
+    target._overviewROs.forEach(observer => observer.disconnect());
+    target._overviewROs = [];
+  },
+
   _disconnectDatasetDiagUI() {
+    this._disconnectOverviewROs?.();
     const panel = document.querySelector?.('.m-tab-panel[data-tab="dataset"]');
     this._pauseDatasetDiagCharts?.(panel);
     this._clearDatasetDiagImagesMarquee?.(panel?.querySelector?.('[data-dd-images-body]'));
@@ -744,6 +753,8 @@ window.monitorRenderMixin = {
     if (modal) {
       (modal._ddModalROs || []).forEach(observer => observer.disconnect());
       modal._ddModalROs = [];
+      modal._ddBindCtrl?.abort?.();
+      modal._ddBindCtrl = null;
       delete modal._ddChartInput;
     }
   },

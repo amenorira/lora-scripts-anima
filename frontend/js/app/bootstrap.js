@@ -67,8 +67,8 @@
     : Promise.resolve();
   Promise.all([uiStateReady, Promise.resolve(window.I18N.ready)]).then(() => {
     const script = document.createElement('script');
-    const alpineUrl = '/anima-ui/js/vendor/alpine.min.js';
-    script.src = window.animaUrl(alpineUrl);
+    const preloaded = doc?.querySelector?.('link[rel="preload"][as="script"][href*="alpine.min.js"]')?.getAttribute('href');
+    script.src = preloaded || window.animaUrl('/anima-ui/js/vendor/alpine.min.js');
     document.head.appendChild(script);
   });
 })();

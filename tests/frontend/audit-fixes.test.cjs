@@ -406,6 +406,267 @@ test('tagger releases blob previews on source switch/reset and never writes "nul
   assert.equal(app._taggerModeStates.single.previewObjectUrl, '');
 });
 
+test('monitor logs delegate gutter clicks and pause auto-scroll on wheel-up only when scrollable', () => {
+  const { window } = loadFrontend(['monitor/logs']);
+  const pinned = [];
+  let paused = 0;
+  let wheelHandler = null;
+  const container = {
+    scrollHeight: 100,
+    clientHeight: 200,
+    scrollTop: 0,
+    onclick: null,
+    onscroll: null,
+    addEventListener(type, fn) { if (type === 'wheel') wheelHandler = fn; },
+  };
+  const contentEl = { querySelector: sel => (sel === '#monitorDashboardLogs' ? container : null) };
+  const app = composeMixins(window.monitorLogCoreMixin, window.monitorLogRenderMixin, {
+    _setPinnedLine: n => pinned.push(n),
+    _clearLogJumpFlash() {},
+    _logJumpFlashLine: null,
+    isLogLiveMode: () => true,
+    logAutoScroll: true,
+    logFullOffset: 0,
+    _pauseLogFollow() { paused++; },
+    _logEdgeLoading: false,
+    logFullLoading: false,
+  });
+  app._bindLogScroll(contentEl);
+
+  // Delegated gutter click pins line number
+  const lineEl = { dataset: { lineNo: '42' } };
+  const gutterEl = { closest: sel => (sel === '.log-line' ? lineEl : null) };
+  let stopped = false;
+  container.onclick({
+    target: { closest: sel => (sel === '.log-gutter' ? gutterEl : null) },
+    stopPropagation() { stopped = true; },
+  });
+  assert.deepEqual(pinned, [42]);
+  assert.equal(stopped, true);
+
+  // Short unscrollable container does NOT pause follow on wheel-up
+  wheelHandler({ deltaY: -100 });
+  assert.equal(paused, 0);
+
+  // Scrollable container DOES pause follow immediately on wheel-up
+  container.scrollHeight = 800;
+  wheelHandler({ deltaY: -100 });
+  assert.equal(paused, 1);
+});
+
+test('overview ResizeObservers register on panel and disconnect cleanly alongside _ddBindCtrl', () => {
+  let disconnected = 0;
+  let aborted = 0;
+  const observers = [];
+  class FakeRO {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe() {}
+    disconnect() { disconnected++; }
+  }
+  const panel = { _overviewROs: [], querySelector: () => null };
+  const stage = { addEventListener() {}, querySelector: () => null, closest: () => null };
+  const card = {
+    _diagnosticBound: false,
+    addEventListener() {},
+    querySelectorAll: () => [],
+    closest: sel => (sel === '.m-tab-panel[data-tab="overview"]' ? panel : null),
+    querySelector: sel => (sel === '[data-hero-chart-wrap]' ? { querySelector: () => null } : sel === '[data-hero-chart-stage]' ? stage : null),
+  };
+  const grid = { _vizBound: false, addEventListener() {}, querySelector: () => ({}) };
+  const summaryRoot = { _overviewROs: [], querySelector: sel => (sel === '.m-live-metrics' ? grid : null) };
+  const modal = { _ddModalROs: [], _ddBindCtrl: { abort() { aborted++; } } };
+  const { window } = loadFrontend(['monitor/render'], {
+    window: { composeAppMixins() {} },
+    ResizeObserver: FakeRO,
+    document: {
+      querySelector: sel => (sel === '.m-tab-panel[data-tab="overview"]' ? panel : null),
+      getElementById: id => (id === 'datasetDiagModalRight' ? modal : null),
+    },
+  });
+  const app = composeMixins(
+    window.monitorDiagnosticsMixin,
+    window.monitorSummaryMixin,
+    window.monitorRenderMixin,
+    { _pauseDatasetDiagCharts() {}, _clearDatasetDiagImagesMarquee() {}, _releaseDatasetDiagImagesSlot() {} },
+  );
+  app._bindDiagnosticInteractions(card);
+  app._bindSummaryVizInteractions(summaryRoot);
+  assert.equal(panel._overviewROs.length, 1);
+  assert.equal(summaryRoot._overviewROs.length, 1);
+  app._disconnectDatasetDiagUI();
+  assert.equal(disconnected, 1);
+  assert.equal(aborted, 1);
+  assert.equal(modal._ddBindCtrl, null);
+  app._disconnectOverviewROs(summaryRoot);
+  assert.equal(disconnected, 2);
+});
+
+test('overlapping handleTaskCompletion title flashes preserve original document.title', () => {
+  const intervals = [];
+  const cleared = [];
+  const doc = { title: 'Dashboard | lora-scripts-anima' };
+  const { window } = loadFrontend(['monitor/core'], {
+    window: {},
+    document: doc,
+    setInterval: cb => { const id = intervals.length + 1; intervals.push({ id, cb }); return id; },
+    clearInterval: id => cleared.push(id),
+  });
+  const app = composeMixins(window.monitorCoreMixin, {
+    selectedRunDir: 'output/run',
+    t: k => (k === 'monitor.trainCompleted' ? 'DONE' : k),
+    toast() {},
+    desktopNotifications: false,
+  });
+  app.handleTaskCompletion('RUNNING', 'FINISHED');
+  intervals[0].cb(); // doc.title is now 'DONE'
+  assert.equal(doc.title, 'DONE');
+  // Second completion while title reads 'DONE' must keep original title
+  app.handleTaskCompletion('RUNNING', 'FINISHED');
+  assert.ok(cleared.includes(1));
+  app._clearTitleFlash();
+  assert.equal(doc.title, 'Dashboard | lora-scripts-anima');
+  // Natural completion clears _titleFlashOrig so a later route title is preserved
+  app.handleTaskCompletion('RUNNING', 'FINISHED');
+  for (let i = 0; i < 6; i++) intervals[2].cb();
+  assert.equal(doc.title, 'Dashboard | lora-scripts-anima');
+  doc.title = 'Settings | lora-scripts-anima';
+  app.handleTaskCompletion('RUNNING', 'FINISHED');
+  for (let i = 0; i < 6; i++) intervals[3].cb();
+  assert.equal(doc.title, 'Settings | lora-scripts-anima');
+});
+
+test('previewConnector removes dialog-after-open listener from captured dialog after detach', () => {
+  const listeners = new Map();
+  let removed = 0;
+  let factory = null;
+  const dialog = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) { removed++; listeners.delete(type); } },
+  };
+  let attached = true;
+  const root = {
+    append() {},
+    addEventListener() {},
+    removeEventListener() {},
+    closest: sel => (attached && sel === 'dialog' ? dialog : null),
+  };
+  const docListeners = {};
+  loadFrontend(['shared/ui-interactions'], {
+    window: { addEventListener() {}, matchMedia: () => ({ matches: false }) },
+    document: {
+      addEventListener: (ev, cb) => { docListeners[ev] = cb; },
+      createElement: () => ({ className: '', setAttribute() {}, remove() {} }),
+      getElementById: () => null,
+      readyState: 'loading',
+    },
+    Alpine: { data: (name, fn) => { if (name === 'previewConnector') factory = fn; }, directive() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  });
+  docListeners['alpine:init']();
+  const instance = factory();
+  instance.$el = root;
+  instance.init();
+  assert.equal(listeners.has('dialog-after-open'), true);
+  attached = false; // Simulate DOM detach before Alpine destroy()
+  instance.destroy();
+  assert.equal(removed, 1);
+  assert.equal(listeners.size, 0);
+});
+
+test('realtime skips freshness check when hidden and clears disconnectedTimer on auth expiry', () => {
+  const cleared = [];
+  const doc = { hidden: true, baseURI: 'http://127.0.0.1:12333/' };
+  const { window } = loadFrontend(['shared/realtime'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: doc,
+    URL,
+    WebSocket: { OPEN: 1, CONNECTING: 0 },
+    clearInterval: id => cleared.push(id),
+    clearTimeout() {},
+  });
+  let stateChanged = 0;
+  const app = composeMixins(window.realtimeMixin, {
+    realtimeReady: true,
+    _realtimeAuthBlocked: false,
+    _realtimeLastMessageAt: 0,
+    _disconnectedTimer: 77,
+    _setRealtimeState() { stateChanged++; },
+    _stopRealtimePing() {},
+    setPreviewMediaPaused() {},
+    toast() {},
+    t: k => k,
+  });
+  app._checkRealtimeFreshness();
+  assert.equal(stateChanged, 0);
+  app._handleRealtimeAuthRequired();
+  assert.ok(cleared.includes(77));
+  assert.equal(app._disconnectedTimer, null);
+});
+
+test('lora-resize memoizes presets and Distribution SVG while syncing selection in place', () => {
+  let simCalls = 0;
+  let distCalls = 0;
+  const { window } = loadFrontend(['lora-resize/settings', 'lora-resize/interactions', 'lora-resize/simulation'], {
+    window: {
+      loraResizeMath: {
+        simulateModel() { simCalls++; return { sizeReductionPercent: 25, avgFroRetained: 0.98 }; },
+      },
+      loraResizeCharts: {
+        renderDistributionChart() { distCalls++; return '<svg><g data-layer-name="a"></g><g data-layer-name="b"></g></svg>'; },
+      },
+    },
+    localStorage: createMemoryStorage(),
+  });
+  const app = composeMixins(window.loraResizeSettingsMixin, window.loraResizeInteractionsMixin, window.loraResizeSimulationMixin, {
+    loraResizeAnalysis: { analysis_id: 'aid-1', path: '/m.safetensors', layers: [{ name: 'a' }, { name: 'b' }] },
+    loraResizeSettings: { dynamic_method: 'sv_fro', dynamic_param: 0.98, new_rank: 16, new_conv_rank: 0, save_precision: 'fp16', model: '/m.safetensors' },
+    loraResizeSimulation: { estimatedSizeBytes: 1000, avgFroRetained: 0.98 },
+    loraResizeTradeoffSweep: null,
+    loraResizeDistView: 'rank',
+    loraResizeDistSort: 'index',
+    loraResizeSelectedLayerName: 'a',
+    loraResizeTradeoffDragging: false,
+    locale: 'zh-CN',
+    localeRevision: 0,
+    _loraResizeEffectiveNumericSettings: () => ({ new_rank: 16, new_conv_rank: 0 }),
+    loraResizeT: k => k,
+    loraResizeFormatPct: v => `${(v * 100).toFixed(1)}%`,
+    loraResizeSortedDistLayers: () => [{ name: 'a' }, { name: 'b' }],
+    _loraResizeMatchesCurrentModel: () => true,
+    t: k => k,
+    loraResizeGroupLabel: g => g,
+  });
+
+  app.loraResizePresetItems();
+  app.loraResizePresetItems();
+  assert.equal(simCalls, 3); // mild/balanced/compact computed once
+
+  app.loraResizeDistributionHtml();
+  app.loraResizeSelectedLayerName = 'b';
+  app.loraResizeDistributionHtml();
+  assert.equal(distCalls, 1);
+
+  const nodes = [
+    { dataset: { layerName: 'a' }, active: true, classList: { toggle(_, v) { this.owner.active = v; } } },
+    { dataset: { layerName: 'b' }, active: false, classList: { toggle(_, v) { this.owner.active = v; } } },
+  ];
+  nodes[0].classList.owner = nodes[0];
+  nodes[1].classList.owner = nodes[1];
+  app.loraResizeSyncDistSelection({ querySelectorAll: () => nodes });
+  assert.equal(nodes[0].active, false);
+  assert.equal(nodes[1].active, true);
+
+  // Re-analysis invalidates both caches
+  app.loraResizeSetAnalysis({ analysis_id: 'aid-2', path: '/m.safetensors', layers: [{ name: 'a' }, { name: 'b' }] });
+  app.loraResizePresetItems();
+  app.loraResizeDistributionHtml();
+  assert.equal(simCalls, 6);
+  assert.equal(distCalls, 2);
+});
+
 test('regularization picker target provides localized label and invalidates on value change', () => {
   const { window } = loadFrontend(['regularization/index'], { window: {}, localStorage: createMemoryStorage() });
   const app = composeMixins(window.regularizationMixin, {
@@ -476,3 +737,108 @@ test('non-Krea TOML preview skips non-finite numbers and escapes newlines', () =
   assert.match(joined, /note = "line1\\r\\nline2"/);
 });
 
+test('i18n startup fetches only the active locale JSON without preloading unused locales', async () => {
+  const fetched = [];
+  const storage = createMemoryStorage();
+  storage.setItem('anima-locale', 'zh-CN');
+  const { window } = loadFrontend(['shared/i18n'], {
+    window: { dispatchEvent() {} },
+    document: { documentElement: { lang: 'zh-CN' } },
+    navigator: { language: 'zh-CN' },
+    localStorage: storage,
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+    fetch: async url => {
+      fetched.push(url);
+      return { ok: true, json: async () => ({ common: { ok: 'OK' } }) };
+    },
+  });
+  await window.I18N.ready;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fetched, ['/anima-ui/i18n/zh-CN.json']);
+  await window.I18N.setLocale('en-US');
+  assert.deepEqual(fetched, ['/anima-ui/i18n/zh-CN.json', '/anima-ui/i18n/en-US.json']);
+});
+
+test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers and ResizeObserver', async () => {
+  const clearedTimers = [];
+  const cancelledIdle = [];
+  const { window: trWin } = loadFrontend([
+    'training/field-relations', 'training/network-panel', 'training/field-renderer',
+    'training/preview-loras', 'training/timestep-preview', 'training/conditions',
+    'training/sections', 'training/validation', 'training/profiles',
+    'training/preflight', 'training/file-picker', 'training/core',
+  ], {
+    window: { cancelIdleCallback: id => cancelledIdle.push(id) },
+    document: { getElementById: id => id === 'trainFormContent' ? { childElementCount: 1 } : null },
+    clearTimeout: id => clearedTimers.push(id),
+  });
+  let shapeRescheduled = 0;
+  const trApp = composeMixins(trWin.trainingCoreMixin, {
+    _shapeEstimateTimer: 11,
+    _shapeEstimateSignature: '{"dim":16}',
+    _shapeEstimateBusy: false,
+    shapeEstimateLoading: true,
+    _tomlDebounceTimer: 22,
+    _tomlPreviewIdleHandle: 33,
+    _trainFormMountedRoute: 'train-basic',
+    _trainFormLocale: 'en-US',
+    locale: 'en-US',
+    form: {},
+    systemCapabilities: {},
+    buildSectionNav() {},
+    refreshTrainingRealtimeState() {},
+    scheduleStepEstimate() {},
+    scheduleShapeEstimate() { shapeRescheduled++; },
+    scheduleOutputPathInfo() {},
+    $nextTick() {},
+    scheduleKreaDitFormatCheck() {},
+  });
+  trApp._cancelPendingPreviewTimers();
+  assert.deepEqual(clearedTimers, [11, 22]);
+  assert.deepEqual(cancelledIdle, [33]);
+  assert.equal(trApp._shapeEstimateSignature, '');
+  assert.equal(trApp.shapeEstimateLoading, false);
+  trApp._shapeEstimateTimer = 44;
+  trApp._shapeEstimateBusy = true;
+  trApp.shapeEstimateLoading = true;
+  trApp._cancelPendingPreviewTimers();
+  assert.equal(trApp.shapeEstimateLoading, true);
+  assert.equal(trApp._resumeTrainForm('train-basic'), true);
+  assert.equal(shapeRescheduled, 1);
+
+  let roDisconnected = 0;
+  let layoutInited = 0;
+  const teCleared = [];
+  const { window: teWin } = loadFrontend(['tag-editor/session', 'tag-editor/index'], {
+    window: {},
+    clearTimeout: id => teCleared.push(id),
+  });
+  const teApp = composeMixins(teWin.tagEditorMixin, {
+    _teLoadEpoch: 0,
+    tagEditorSessionId: '',
+    tagEditorDir: '',
+    _teGridResizeObserver: { disconnect() { roDisconnected++; } },
+    _tagEditorSnapshotRefreshFeedbackTimer: 99,
+    tagEditorInitLayout() { layoutInited++; },
+    _teClearInlineLookupTimer() {},
+    tagEditorCancelQuickRemove() {},
+    tagEditorClosePanelMenu() {},
+    finishProgress() {},
+    _teStopExternalRefresh() {},
+    _teCancelPageFetch() {},
+    _teCloseSession() {},
+    tagEditorStopResize() {},
+    tagEditorStopPreviewResize() {},
+    tagEditorCloseLightbox() {},
+    _teStopAutoSave() {},
+    _teCloseSuggestions() {},
+    _teDiscardPendingTextEdits() {},
+    tagDictionaryCleanup() {},
+  });
+  teApp.tagEditorCleanup();
+  assert.equal(roDisconnected, 1);
+  assert.equal(teApp._teGridResizeObserver, null);
+  assert.ok(teCleared.includes(99));
+  await teApp.tagEditorLoad('');
+  assert.equal(layoutInited, 1);
+});

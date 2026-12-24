@@ -317,7 +317,22 @@ window.trainingCoreMixin = {
 
     this._saveTrainingScrollPosition?.(route);
     this._cancelTrainingPreflight();
+    this._cancelPendingPreviewTimers?.();
     this.stopSectionScroll();
+  },
+
+  _cancelPendingPreviewTimers() {
+    if (this._shapeEstimateTimer) {
+      clearTimeout(this._shapeEstimateTimer);
+      this._shapeEstimateTimer = null;
+      this._shapeEstimateSignature = '';
+      if (!this._shapeEstimateBusy) this.shapeEstimateLoading = false;
+    }
+    if (this._tomlDebounceTimer) { clearTimeout(this._tomlDebounceTimer); this._tomlDebounceTimer = null; }
+    if (this._tomlPreviewIdleHandle !== null && this._tomlPreviewIdleHandle !== undefined) {
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(this._tomlPreviewIdleHandle);
+      this._tomlPreviewIdleHandle = null;
+    }
   },
 
   _disposeTrainForm() {
@@ -346,6 +361,7 @@ window.trainingCoreMixin = {
       this[key] = [];
     });
     this._cancelTrainingPreflight();
+    this._cancelPendingPreviewTimers?.();
     clearTimeout(this._conditionalMotionTimer);
     this._conditionalMotionTimer = null;
     this._conditionalMotionQueue = null;
@@ -377,6 +393,7 @@ window.trainingCoreMixin = {
     this.buildSectionNav();
     this.refreshTrainingRealtimeState();
     this.scheduleStepEstimate();
+    this.scheduleShapeEstimate?.();
     this.scheduleOutputPathInfo();
     this.$nextTick(() => this.updateToml());
     this.scheduleKreaDitFormatCheck();

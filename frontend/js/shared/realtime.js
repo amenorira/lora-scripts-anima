@@ -165,6 +165,7 @@ window.realtimeMixin = {
     if (this._realtimeHealthTimer) { clearInterval(this._realtimeHealthTimer); this._realtimeHealthTimer = null; }
     if (this._realtimeSnapshotRetryTimer) { clearTimeout(this._realtimeSnapshotRetryTimer); this._realtimeSnapshotRetryTimer = null; }
     if (this._realtimeWakeProbeTimer) { clearTimeout(this._realtimeWakeProbeTimer); this._realtimeWakeProbeTimer = null; }
+    if (this._disconnectedTimer) { clearInterval(this._disconnectedTimer); this._disconnectedTimer = null; }
     this._stopRealtimePing();
     const socket = this.realtimeSocket;
     this.realtimeSocket = null;
@@ -575,7 +576,7 @@ window.realtimeMixin = {
   },
 
   _checkRealtimeFreshness() {
-    if (!this.realtimeReady) return;
+    if (!this.realtimeReady || this._realtimeAuthBlocked || document?.hidden) return;
     const now = Date.now();
     if (now < (this._realtimeWakeGraceUntil || 0)) return;
     const age = now - this._realtimeLastMessageAt;

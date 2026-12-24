@@ -40,7 +40,7 @@ mimetypes.add_type(ext=".css", type="text/css")
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 _PUBLIC_CACHE_RE = re.compile(r"\bpublic\b", re.IGNORECASE)
 _INDEX_ASSET = re.compile(
-    rb'<(?:script src|link rel="stylesheet" href)="anima-ui/'
+    rb'<(?:script src|link rel="(?:stylesheet|preload)" href)="anima-ui/'
     rb'((?:css|js)/(?:[\w-]+/)*[\w.-]+\.(?:js|css))(?=")'
 )
 _ASSET_CACHE = "private, max-age=31536000, immutable"

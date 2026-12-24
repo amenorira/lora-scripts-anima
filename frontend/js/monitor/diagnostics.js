@@ -554,6 +554,8 @@ window.monitorDiagnosticsMixin = {
           }
         });
         ro.observe(stage);
+        const overviewPanel = card.closest?.('.m-tab-panel[data-tab="overview"]') || card;
+        (overviewPanel._overviewROs ||= []).push(ro);
       }
     }
   },

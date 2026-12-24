@@ -582,13 +582,29 @@ window.monitorCoreMixin = {
     if (this.desktopNotifications && 'Notification' in window && Notification.permission === 'granted') {
       new Notification('lora-scripts-anima', { body: msg });
     }
-    const origTitle = document.title;
+    if (this._titleFlashTimer) { clearInterval(this._titleFlashTimer); this._titleFlashTimer = null; }
+    const origTitle = this._titleFlashOrig || document.title;
+    this._titleFlashOrig = origTitle;
     let flashCount = 0;
-    const flashTimer = setInterval(() => {
+    this._titleFlashTimer = setInterval(() => {
       document.title = flashCount % 2 === 0 ? msg : origTitle;
       flashCount++;
-      if (flashCount >= 6) { clearInterval(flashTimer); document.title = origTitle; }
+      if (flashCount >= 6) {
+        clearInterval(this._titleFlashTimer);
+        this._titleFlashTimer = null;
+        this._titleFlashOrig = '';
+        document.title = origTitle;
+      }
     }, 800);
+  },
+
+  _clearTitleFlash() {
+    if (this._titleFlashTimer) {
+      clearInterval(this._titleFlashTimer);
+      this._titleFlashTimer = null;
+      if (this._titleFlashOrig) document.title = this._titleFlashOrig;
+    }
+    this._titleFlashOrig = '';
   },
 
   _sameSamplingProgress(a, b) {
@@ -822,6 +838,7 @@ window.monitorCoreMixin = {
     return request.promise;
   },
   stopMonitorRealtime() {
+    this._clearTitleFlash?.();
     this.monitorDetailError = false;
     this._invalidatePreviewRequest();
     this._sampleLayoutAction++;

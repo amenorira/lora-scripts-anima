@@ -2119,10 +2119,6 @@ window.monitorLogRenderMixin = {
     gutter.textContent = lineNo != null ? String(lineNo) : '';
     if (lineNo != null) {
       gutter.title = this.t('monitor.logPinLineHint').replace('{n}', String(lineNo));
-      gutter.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        this._setPinnedLine(lineNo);
-      });
     }
     div.appendChild(gutter);
 
@@ -2257,7 +2253,17 @@ window.monitorLogRenderMixin = {
   _bindLogScroll(contentEl) {
     const container = contentEl.querySelector('#monitorDashboardLogs');
     if (!container) return;
-    container.onclick = () => {
+    container.onclick = (ev) => {
+      const gutter = ev?.target?.closest?.('.log-gutter');
+      if (gutter) {
+        const lineEl = gutter.closest?.('.log-line');
+        const lineNo = Number(lineEl?.dataset?.lineNo);
+        if (lineEl?.dataset?.lineNo != null && Number.isFinite(lineNo)) {
+          ev.stopPropagation();
+          this._setPinnedLine(lineNo);
+          return;
+        }
+      }
       if (this._logJumpFlashLine != null) this._clearLogJumpFlash();
     };
     container.onscroll = () => {
@@ -2308,6 +2314,10 @@ window.monitorLogRenderMixin = {
     if (!container._logWheelBound && typeof container.addEventListener === 'function') {
       container._logWheelBound = true;
       container.addEventListener('wheel', (ev) => {
+        if (ev.deltaY < 0 && this.isLogLiveMode() && this.logAutoScroll
+            && (container.scrollHeight > container.clientHeight || this.logFullOffset > 0)) {
+          this._pauseLogFollow(false);
+        }
         if (this._logEdgeLoading || this.logFullLoading) return;
         const bottomDist = container.scrollHeight - container.scrollTop - container.clientHeight;
         if (ev.deltaY < 0 && container.scrollTop <= 0 && this.logFullOffset > 0) {
