@@ -624,13 +624,20 @@ window.trainingFieldRelations = {
     if (key === 'output_dir') this.scheduleOutputPathInfo?.();
   },
 
-  setField(key, value) {
-    if (key.startsWith('reg__')) { this.regSetField(key.slice(5), value); return; }
+  setField(key, value, options = {}) {
+    if (key.startsWith('reg__')) { this.regSetField(key.slice(5), value, options); return; }
     if (key === 'dataset_cache_dir' && this.form.model_train_type === 'krea2-lora') {
       value = this._deriveKrea2CacheDir(this.form.train_data_dir);
     }
     const oldVal = this.form[key];
-    if (oldVal === value) {
+    if (options.onlyIfChanged) {
+      const edit = this._normalizeTrainingFieldEdit(key, value, oldVal, options);
+      if (!edit) return;
+      const sameValue = Object.is(edit.value, oldVal)
+        || (typeof edit.value === 'number' && typeof oldVal === 'string' && oldVal.trim() !== '' && Number(oldVal) === edit.value);
+      if (sameValue) return;
+      value = edit.value;
+    } else if (oldVal === value) {
       const field = this.findFieldDef(key);
       if (!this._fieldReadonlyState?.(field)?.locked) {
         this._setFieldSource(key, 'user');
@@ -644,9 +651,11 @@ window.trainingFieldRelations = {
       this._scheduleTrainTypeSwitch(value);
       return;
     }
-    const edit = this._normalizeTrainingFieldEdit(key, value, oldVal);
-    if (!edit) return;
-    value = edit.value;
+    if (!options.onlyIfChanged) {
+      const edit = this._normalizeTrainingFieldEdit(key, value, oldVal, options);
+      if (!edit) return;
+      value = edit.value;
+    }
 
     if (key === 'optimizer_type') {
       this._switchOptimizer(value);
@@ -660,7 +669,7 @@ window.trainingFieldRelations = {
     this._refreshTrainingFieldUi(key);
   },
 
-  _normalizeTrainingFieldEdit(key, value, oldVal) {
+  _normalizeTrainingFieldEdit(key, value, oldVal, { commit = true } = {}) {
     const field = this.findFieldDef(key);
     if (field && (field.type === 'number' || field.type === 'stepper')
         && value !== '' && value !== null && value !== undefined) {
@@ -668,7 +677,8 @@ window.trainingFieldRelations = {
       if (!isNaN(numVal)) value = numVal;
     }
 
-    // Enforce min/max bounds on number fields (skip empty/unset — means "disabled")
+    // Enforce min/max bounds on number fields (skip empty/unset — means "disabled").
+    // Defer min clamping while typing (commit: false) so multi-digit or decimal input isn't hijacked.
     if (field && field.type === 'number') {
       const constraints = this._numberConstraints(field);
       if (value === '' || value === null || value === undefined) {
@@ -678,7 +688,7 @@ window.trainingFieldRelations = {
         if (!isNaN(numVal)) {
           const step = Number(constraints.step) || 0;
           const decimals = (String(step).split('.')[1] || '').length;
-          if (constraints.min !== undefined && numVal < constraints.min) {
+          if (commit && constraints.min !== undefined && numVal < constraints.min) {
             value = constraints.minExclusive && step > 0
               && (constraints.max === undefined || constraints.min + step < constraints.max)
               ? Number((constraints.min + step).toFixed(decimals))

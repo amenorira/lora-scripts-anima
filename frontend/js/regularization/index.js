@@ -275,12 +275,14 @@ window.regularizationMixin = {
     localStorage.setItem('anima-reg-settings', JSON.stringify(this.regSettings));
     if (this.regPreviewDirty) this.regScheduleScan();
   },
-  regSetField(key, value) {
+  regSetField(key, value, { commit = true } = {}) {
     if (this.regRunning || this.regBusy) return;
     if (typeof this.regDefaults[key] === 'number') value = value === '' ? '' : Number(value);
     const field = this._regFields[key];
     if (field?.type === 'number' && Number.isFinite(value)) {
-      value = Math.max(field.min ?? -Infinity, Math.min(field.max ?? Infinity, value));
+      value = commit
+        ? Math.max(field.min ?? -Infinity, Math.min(field.max ?? Infinity, value))
+        : Math.min(field.max ?? Infinity, value);
     }
     if (Object.is(this.regSettings[key], value)) return;
     const previousSampler = this.regSettings.sampler;
@@ -311,19 +313,29 @@ window.regularizationMixin = {
       if (this.currentRoute === 'regularization' && !this.regBusy && !this.regRunning) void this.regScan({ quiet: true });
     }, 500);
   },
+  regPickerTarget(key) {
+    const root = this;
+    const initialValue = root.regSettings[key];
+    return {
+      label: root.t('regularization.' + key),
+      getValue: () => root.regSettings[key] || '',
+      setValue: path => root.regSetField(key, path),
+      isCurrent: () => root.currentRoute === 'regularization' && !root.regRunning && root.regSettings[key] === initialValue,
+    };
+  },
   regFormControls() {
     const root = this;
     return {
       form: root.regSettings, formDefaults: root.regDefaults, formErrors: {},
       regImportTraining() { root.regImportTraining(); },
-      setField(key, value) { root.regSetField(key, value); },
+      setField(key, value, options) { root.regSetField(key, value, options); },
       findFieldDef(key) { return root._regFields[key]; },
       _numberConstraints(field) { return field || {}; },
       stepField(key, delta) { root.stepField.call(this, key, delta); },
       resetField(key) { root.regSetField(key, root.regDefaults[key]); },
       undoField(key) { if (key in root._regUndo) root.regSetField(key, root._regUndo[key]); },
-      localFilePicker(key, role) { return root.localFilePicker('reg__' + key, role); },
-      builtinFilePicker(key, role) { return root.builtinFilePicker('reg__' + key, role); },
+      localFilePicker(key, role) { return root.localFilePicker(key, role, root.regPickerTarget(key)); },
+      builtinFilePicker(key, role) { return root.builtinFilePicker(key, role, root.regPickerTarget(key)); },
     };
   },
   regToggleSection(key, header) {

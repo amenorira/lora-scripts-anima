@@ -59,6 +59,7 @@ window.environmentComponentsMixin = {
   mossAccelRefresh(silent) { return this._refreshComponentStatus('mossAccel', silent); },
 
   async mossAccelInstall() {
+    if (this.mossAccelBusy || this.mossAccelStatus?.can_install === false) return;
     this.mossAccelBusy = true; this.mossAccelError = null;
     this.mossAccelInstallLog = ''; this.mossAccelInstallElapsed = 0;
     this._envForceOpen('mossAccel'); this.startProgress(); this.renderEnvironment();

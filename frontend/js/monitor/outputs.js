@@ -276,6 +276,10 @@ window.monitorOutputsMixin = {
     ), 0);
   },
 
+  _normalizeRunPath(value) {
+    return String(value || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  },
+
   _isOutputRunActive() {
     if (!this.selectedRunDir) {
       const state = String(this.monitorData?.state || '').toUpperCase();
@@ -283,7 +287,8 @@ window.monitorOutputsMixin = {
     }
     const detailState = String(this.runDetailData?.state || '').toUpperCase();
     if (detailState === 'RUNNING' || detailState === 'CREATED') return true;
-    if (this.trainingActive && this.monitorData?.run_dir && this.selectedRunDir === this.monitorData.run_dir) {
+    if (this.trainingActive && this.monitorData?.run_dir
+        && this._normalizeRunPath(this.selectedRunDir) === this._normalizeRunPath(this.monitorData.run_dir)) {
       return true;
     }
     return false;

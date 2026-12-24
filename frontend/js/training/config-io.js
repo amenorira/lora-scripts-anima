@@ -135,9 +135,10 @@ window.trainingConfigIoMixin = {
     // Draft recovery may use defaults; an import must report unsupported values.
     window.getVisibleSections(importedType).forEach(section => {
       (section.fields || []).forEach(field => {
-        if (field.type !== 'select' || !Array.isArray(field.options) || !field.options.length
-            || !Object.hasOwn(migrated, field.key)) return;
-        if (!this._profileSelectValues(field, importedType).includes(migrated[field.key])) {
+        if (field.type !== 'select' || !Object.hasOwn(migrated, field.key)) return;
+        const validValues = this._profileSelectValues(field, importedType);
+        if (!validValues.length) return;
+        if (!validValues.includes(migrated[field.key])) {
           throw new Error(this.t('common.unsupportedConfigOption')
             .replace('{field}', () => field.key).replace('{value}', () => JSON.stringify(migrated[field.key])));
         }

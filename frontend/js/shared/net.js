@@ -109,27 +109,45 @@
     }
   }
 
+  let _downloadFrameSeq = 0;
+  const _activeDownloadFrames = [];
+
   function triggerSafeDownload(url, options = {}) {
     const targetUrl = animaUrl(url);
     if (!targetUrl || typeof document === 'undefined' || !document.body) return null;
-    const frameId = options.frameId || 'anima-safe-download-frame';
-    document.getElementById?.(frameId)?.remove?.();
+    const baseId = options.frameId || 'anima-safe-download-frame';
     const frame = document.createElement('iframe');
-    frame.id = frameId;
+    frame.id = `${baseId}-${++_downloadFrameSeq}`;
     frame.hidden = true;
-    frame.onload = () => {
-      if (typeof options.isCurrent === 'function' && !options.isCurrent()) return;
-      let result = {};
-      try {
-        const doc = frame.contentDocument;
-        if (doc?.URL === 'about:blank') return;
-        const text = doc?.querySelector?.('pre')?.textContent || doc?.body?.textContent || '';
-        if (text.trim()) result = JSON.parse(text);
-      } catch (_) {
-        // Browser network-error pages or non-JSON responses may be opaque.
-      }
-      if (typeof options.onError === 'function') options.onError(result);
+    const entry = { frame, cleanup: null };
+    const cleanup = () => {
+      if (cleanupTimer !== null && typeof clearTimeout === 'function') { clearTimeout(cleanupTimer); cleanupTimer = null; }
+      const idx = _activeDownloadFrames.indexOf(entry);
+      if (idx >= 0) _activeDownloadFrames.splice(idx, 1);
+      frame.remove?.();
     };
+    entry.cleanup = cleanup;
+    let cleanupTimer = typeof setTimeout === 'function' ? setTimeout(cleanup, 60000) : null;
+    frame.onload = () => {
+      let shouldCleanup = true;
+      try {
+        if (typeof options.isCurrent === 'function' && !options.isCurrent()) return;
+        let result = {};
+        try {
+          const doc = frame.contentDocument;
+          if (doc?.URL === 'about:blank') { shouldCleanup = false; return; }
+          const text = doc?.querySelector?.('pre')?.textContent || doc?.body?.textContent || '';
+          if (text.trim()) result = JSON.parse(text);
+        } catch (_) {
+          // Browser network-error pages or non-JSON responses may be opaque.
+        }
+        if (typeof options.onError === 'function') options.onError(result);
+      } finally {
+        if (shouldCleanup) cleanup();
+      }
+    };
+    _activeDownloadFrames.push(entry);
+    while (_activeDownloadFrames.length > 8) _activeDownloadFrames.shift()?.cleanup?.();
     frame.src = targetUrl;
     document.body.appendChild(frame);
     return frame;

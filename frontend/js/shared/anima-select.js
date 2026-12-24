@@ -180,8 +180,13 @@ document.addEventListener('alpine:init', () => {
     destroy() {
       const root = this._rootElement || this.$el;
       window.AnimaUI?.unregisterPopup(root);
-      if (this._closeAnimation) this._closeAnimation.cancel();
-      if (this._reopenAnimation) this._reopenAnimation.cancel();
+      if (this._closeAnimation) {
+        this._closeAnimation.onfinish = null;
+        this._closeAnimation.oncancel = null;
+        this._closeAnimation.cancel();
+        this._closeAnimation = null;
+      }
+      if (this._reopenAnimation) { this._reopenAnimation.cancel(); this._reopenAnimation = null; }
       if (this._keyHandler) {
         root.removeEventListener('keydown', this._keyHandler);
       }
@@ -225,17 +230,21 @@ document.addEventListener('alpine:init', () => {
         { opacity: 0, transform: `scale(${style.getPropertyValue('--menu-scale-exit').trim() || '.99'})` }
       ], { duration: parseFloat(style.getPropertyValue('--duration-menu-exit')) || 150,
         easing: style.getPropertyValue('--ease-out').trim() || 'ease-out', fill: 'forwards' });
-      this._closeAnimation = animation;
-      animation.onfinish = () => {
+      const finishClose = () => {
+        if (this._closeAnimation !== animation) return;
         this.open = false;
         this._closeAnimation = null;
       };
+      this._closeAnimation = animation;
+      animation.onfinish = finishClose;
+      animation.oncancel = finishClose;
     },
 
     dismiss() {
       this._captureScrollTop();
       if (this._closeAnimation) {
         this._closeAnimation.onfinish = null;
+        this._closeAnimation.oncancel = null;
         this._closeAnimation.cancel();
         this._closeAnimation = null;
       }
@@ -307,6 +316,7 @@ document.addEventListener('alpine:init', () => {
         const style = menu && getComputedStyle(menu);
         const from = style && { opacity: style.opacity, transform: style.transform };
         this._closeAnimation.onfinish = null;
+        this._closeAnimation.oncancel = null;
         this._closeAnimation.cancel();
         this._closeAnimation = null;
         if (menu) {
@@ -337,8 +347,21 @@ document.addEventListener('alpine:init', () => {
     },
 
     onKeydown(event) {
-      if (!event.target.closest(triggerSelector) || event.target.disabled || event.isComposing) return;
+      if (event.isComposing) return;
       const key = event.key;
+      const inTrigger = !!event.target.closest?.(triggerSelector);
+      const inMenu = !!event.target.closest?.(menuSelector);
+      if (key === 'Escape' && (inTrigger || inMenu)) {
+        if (this.open && !this._closeAnimation) {
+          event.preventDefault();
+          event.stopPropagation();
+          const root = this._rootElement || this.$el;
+          this.close();
+          root.querySelector?.(triggerSelector)?.focus?.();
+        }
+        return;
+      }
+      if (!inTrigger || event.target.disabled) return;
       if (key.length === 1 && key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         const opening = !this.open || this._closeAnimation;
@@ -363,15 +386,6 @@ document.addEventListener('alpine:init', () => {
       if (this._closeAnimation && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(key)) {
         event.preventDefault(); this.show(key); return;
       }
-      if (key === 'Escape') {
-        if (this.open && !this._closeAnimation) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.close();
-          event.target.focus();
-        }
-        return;
-      }
       if (key === 'Tab') {
         if (this.open) this.close();
         return;
@@ -395,8 +409,12 @@ document.addEventListener('alpine:init', () => {
       else {
         const current = enabled.indexOf(this.activeIndex);
         const direction = key === 'ArrowDown' ? 1 : -1;
-        this.activeIndex = preview ? enabled[Math.max(0, Math.min(enabled.length - 1, current + direction))]
-          : enabled[(current + direction + enabled.length) % enabled.length];
+        if (current < 0) {
+          this.activeIndex = key === 'ArrowDown' ? enabled[0] : enabled[enabled.length - 1];
+        } else {
+          this.activeIndex = preview ? enabled[Math.max(0, Math.min(enabled.length - 1, current + direction))]
+            : enabled[(current + direction + enabled.length) % enabled.length];
+        }
       }
       this._savedScrollTop = null;
       if (this.positioned) this._syncOptionA11y();

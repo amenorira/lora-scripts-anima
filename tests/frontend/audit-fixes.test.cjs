@@ -1,0 +1,478 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadFrontend, composeMixins, createMemoryStorage } = require('./helpers.cjs');
+
+test('numeric fields defer min clamping until commit while still enforcing max', () => {
+  const { window } = loadFrontend(['training/field-relations']);
+  const app = composeMixins(window.trainingFieldRelations, {
+    form: { min_bucket_reso: 512 },
+    findFieldDef: () => ({ key: 'min_bucket_reso', type: 'number', min: 64, max: 2048, step: 64 }),
+    _numberConstraints: field => field,
+    _fieldReadonlyState: () => ({ locked: false, reasonKey: '' }),
+  });
+
+  // Live typing preserves intermediate values below min
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512, { commit: false }).value, 5);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '51', 5, { commit: false }).value, 51);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '512', 51, { commit: false }).value, 512);
+  // Max is still enforced while typing
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '9999', 512, { commit: false }).value, 2048);
+  // Commit (blur / programmatic) enforces min
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512, { commit: true }).value, 64);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512).value, 64);
+});
+
+test('regularization numeric fields defer min clamping until commit', () => {
+  const { window } = loadFrontend(['regularization/index'], {
+    window: {},
+    localStorage: createMemoryStorage(),
+  });
+  const app = composeMixins(window.regularizationMixin, {
+    regRunning: false,
+    regBusy: false,
+    regDefaults: { width: 1024 },
+    regSettings: { width: 1024 },
+    _regFields: { width: { key: 'width', type: 'number', min: 256, max: 2048, step: 64 } },
+    _regUndo: {},
+    regChanged() {},
+    regNormalizeModelSettings() {},
+    _regLoaded: false,
+  });
+
+  app.regSetField('width', '5', { commit: false });
+  assert.equal(app.regSettings.width, 5);
+  app.regSetField('width', '51', { commit: false });
+  assert.equal(app.regSettings.width, 51);
+  app.regSetField('width', '512', { commit: false });
+  assert.equal(app.regSettings.width, 512);
+  app.regSetField('width', '5', { commit: true });
+  assert.equal(app.regSettings.width, 256);
+});
+
+test('weak-network preview thumbnails cap retries with exponential backoff', async () => {
+  const observed = new Set();
+  const delays = [];
+  let fetched = 0;
+  let nextRetry = null;
+  const { window } = loadFrontend(['monitor/previews'], {
+    window: {},
+    URL: { createObjectURL: () => 'blob:ok', revokeObjectURL() {} },
+    AbortController,
+    IntersectionObserver: class {
+      constructor(cb) { this.cb = cb; }
+      observe(el) { if (observed.has(el)) return; observed.add(el); queueMicrotask(() => this.cb([{ target: el, isIntersecting: true }])); }
+      unobserve(el) { observed.delete(el); }
+      disconnect() { observed.clear(); }
+    },
+    fetch: async () => { fetched++; throw new Error('404'); },
+    setTimeout: (cb, ms) => { delays.push(ms); nextRetry = cb; return delays.length; },
+    clearTimeout() {},
+  });
+  const app = composeMixins(window.monitorPreviewsMixin, {
+    weakNetworkMode: true,
+    _previewMediaQueue: [],
+    _previewMediaObjectUrls: [],
+    _previewMediaGeneration: 0,
+    _previewMediaLoading: false,
+    _previewMediaPaused: false,
+    currentRoute: 'monitor-dashboard',
+    monitorTab: 'samples',
+  });
+  const image = { isConnected: true, dataset: { previewUrl: '/missing.png?v=1' }, closest: () => ({ classList: { add() {}, remove() {} } }) };
+  const root = { querySelectorAll: () => [image] };
+  app.schedulePreviewMediaLoads(root);
+  for (let i = 0; i < 6; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (!nextRetry) break;
+    const fn = nextRetry;
+    nextRetry = null;
+    app._previewMediaRetryNeeded = false;
+    fn();
+    app.schedulePreviewMediaLoads(root);
+  }
+  assert.equal(fetched, 4);
+  assert.deepEqual(delays, [1000, 2000, 4000]);
+});
+
+test('AnimaImages.display clears request cache when element disconnects before completion', async () => {
+  let resolveDecode;
+  let createCalls = 0;
+  const { window } = loadFrontend(['shared/image-loading'], {
+    window: {},
+    document: { addEventListener() {} },
+    Image: class {
+      constructor() { createCalls++; }
+      set src(v) { this._src = v; }
+      get src() { return this._src; }
+      decode() { return new Promise(resolve => { resolveDecode = resolve; }); }
+    },
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+  });
+  const el = {
+    isConnected: true,
+    decoding: '',
+    removeAttribute() { delete this.src; },
+    dispatchEvent() {},
+  };
+  const first = window.AnimaImages.display(el, '/a.png');
+  el.isConnected = false;
+  resolveDecode();
+  assert.equal(await first, false);
+
+  el.isConnected = true;
+  const second = window.AnimaImages.display(el, '/a.png');
+  resolveDecode();
+  assert.equal(await second, true);
+  assert.equal(createCalls, 2);
+});
+
+test('animaSelect cleans up on cancelled exit animation and selects last option on ArrowUp with no active index', () => {
+  let activeAnim = null;
+  let capturedMenu = null;
+  let factory = null;
+  const listeners = {};
+  loadFrontend(['shared/anima-select'], {
+    window: {
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '' }),
+      AnimaUI: { unregisterPopup() {}, settleDialog() {}, registerPopup() {} },
+    },
+    Alpine: { data: (name, fn) => { if (name === 'animaSelect') factory = fn; } },
+    document: { activeElement: null, addEventListener: (ev, cb) => { listeners[ev] = cb; } },
+    getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '' }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  });
+  listeners['alpine:init']();
+  const sel = factory({ options: [{ v: 'a', l: 'A' }, { v: 'b', l: 'B' }, { v: 'c', l: 'C' }] }, '');
+  capturedMenu = {
+    inert: false,
+    animate() {
+      activeAnim = { onfinish: null, oncancel: null, cancel() { this.oncancel?.(); } };
+      return activeAnim;
+    },
+  };
+  sel._rootElement = {
+    querySelector: s => (s.includes('menu') ? capturedMenu : { setAttribute() {}, focus() {} }),
+  };
+  sel.open = true;
+  sel.close();
+  assert.equal(sel.open, true);
+  activeAnim.oncancel();
+  assert.equal(sel.open, false);
+  assert.equal(sel._closeAnimation, null);
+
+  sel.open = true;
+  sel.activeIndex = -1;
+  sel.positioned = false;
+  sel.onKeydown({
+    key: 'ArrowUp',
+    isComposing: false,
+    target: { disabled: false, closest: s => s.includes('trigger') },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(sel.activeIndex, 2);
+});
+
+test('grouped select fields like optimizer_type validate against field.groups', () => {
+  const sections = [{
+    key: 'optimizer',
+    fields: [{
+      key: 'optimizer_type',
+      type: 'select',
+      groups: [{ label: 'Basic', options: [{ v: 'AdamW', l: 'AdamW' }, { v: 'Lion', l: 'Lion' }] }],
+    }],
+  }];
+  const { window } = loadFrontend(['training/profiles'], {
+    window: {
+      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
+      getVisibleSections: () => sections,
+    },
+  });
+  const app = composeMixins(window.trainingProfiles, {});
+  assert.deepEqual(Array.from(app._profileSelectValues(sections[0].fields[0], 'anima-lora')), ['AdamW', 'Lion']);
+  const target = { optimizer_type: 'BogusOptimizer' };
+  app._normalizeProfileSelectValues('anima-lora', { optimizer_type: 'AdamW' }, target);
+  assert.equal(target.optimizer_type, 'AdamW');
+});
+
+test('_isOutputRunActive normalizes Windows backslashes and trailing slashes', () => {
+  const { window } = loadFrontend(['monitor/outputs']);
+  const app = composeMixins(window.monitorOutputsMixin, {
+    selectedRunDir: 'output/run_1/',
+    runDetailData: { state: 'FINISHED' },
+    trainingActive: true,
+    monitorData: { run_dir: 'output\\run_1' },
+  });
+  assert.equal(app._isOutputRunActive(), true);
+});
+
+test('resource-bar safely formats partial sys payloads without throwing', () => {
+  const { window } = loadFrontend(['monitor/resource-bar']);
+  const app = composeMixins(window.resourceBar, {
+    esc: s => String(s ?? ''),
+    _resMeterHtml: (_k, _l, _p, _id, text) => text || '',
+  });
+  const html = app._sysChip({ cpu_name: 'CPU', cpu_pct: 12, ram_pct: 50 }, k => k);
+  assert.match(html, /—/);
+});
+
+test('Krea 2 validation accepts cleared empty max_timestep as default 1000', () => {
+  const { window } = loadFrontend(['training/validation']);
+  const app = composeMixins(window.trainingValidation, {
+    form: { model_train_type: 'krea2-lora', min_timestep: 0, max_timestep: '' },
+    t: k => k,
+  });
+  const errors = app._kreaOptionErrors();
+  assert.equal(errors.max_timestep, undefined);
+});
+
+test('triggerSafeDownload keeps concurrent iframes alive instead of removing the previous one', () => {
+  const appended = [];
+  let removedCount = 0;
+  const { window } = loadFrontend(['shared/net'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: {
+      baseURI: 'http://127.0.0.1:12333/',
+      createElement: () => ({
+        contentDocument: { URL: 'about:blank' },
+        remove() { removedCount++; },
+      }),
+      body: { appendChild: el => appended.push(el) },
+    },
+    URL,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  const f1 = window.triggerSafeDownload('/api/a', { frameId: 'dl' });
+  const f2 = window.triggerSafeDownload('/api/b', { frameId: 'dl' });
+  assert.equal(appended.length, 2);
+  assert.notEqual(f1.id, f2.id);
+  assert.equal(removedCount, 0);
+  // about:blank initial load must NOT remove the iframe before the real response arrives
+  f1.onload();
+  assert.equal(removedCount, 0);
+  f1.contentDocument.URL = 'http://127.0.0.1:12333/api/a';
+  f1.onload();
+  assert.equal(removedCount, 1);
+});
+
+test('number field blur with onlyIfChanged does not overwrite field source when value is unchanged', () => {
+  const { window } = loadFrontend(['training/field-relations']);
+  const markedSources = [];
+  const app = composeMixins(window.trainingFieldRelations, {
+    form: { lr_scheduler_timescale: 100 },
+    findFieldDef: () => ({ key: 'lr_scheduler_timescale', type: 'number', min: 1, max: 10000, step: 1 }),
+    _numberConstraints: field => field,
+    _fieldReadonlyState: () => ({ locked: false, reasonKey: '' }),
+    _setFieldSource: (k, s) => markedSources.push([k, s]),
+    _persistProfileFieldSources() { markedSources.push(['persist', true]); },
+    _reconcileTrainingForm() { markedSources.push(['reconcile', true]); },
+  });
+  app.setField('lr_scheduler_timescale', '100', { commit: true, onlyIfChanged: true });
+  assert.equal(markedSources.length, 0);
+  // Numeric-string equivalence must also be treated as unchanged
+  app.form.lr_scheduler_timescale = '100';
+  app.setField('lr_scheduler_timescale', '100', { commit: true, onlyIfChanged: true });
+  assert.equal(markedSources.length, 0);
+});
+
+test('caption-workspace bounds polling, provides UUID fallback, and supports O(1) item image lookup', async () => {
+  let stateCalls = 0;
+  let cancelCalls = 0;
+  const { window } = loadFrontend(['tagger/caption-workspace'], {
+    window: { location: { protocol: 'http:', host: '192.168.1.10:12333', hostname: '192.168.1.10', pathname: '/' } },
+    document: { baseURI: 'http://192.168.1.10:12333/' },
+    URL,
+    URLSearchParams,
+    crypto: {},
+    setTimeout: cb => { cb(); return 1; },
+    fetch: async url => {
+      if (String(url).includes('preview-state')) {
+        stateCalls++;
+        return { ok: false, status: 502, json: async () => { throw new Error('HTML error page'); } };
+      }
+      cancelCalls++;
+      return { ok: false, status: 503, json: async () => { throw new Error('HTML error page'); } };
+    },
+  });
+  const app = composeMixins(window.captionWorkspaceMixin, {
+    captionPreviewRequestId: 'req-1',
+    captionPreviewStatus: 'preparing',
+    captionPreviewError: '',
+    get captionPreviewBusy() { return this.captionPreviewStatus !== 'idle'; },
+    get captionPreviewCancelling() { return this.captionPreviewStatus === 'cancelling'; },
+    t: k => k,
+    captionBatchState: () => ({ source: { source_token: 'tok' } }),
+    captionOverviewItems: [{ index: 7, path: '/img.png', image_version: 'v2' }],
+    captionOverviewDetail: null,
+  });
+
+  // Fallback ID works without crypto.randomUUID
+  assert.match(app._captionPreviewId(), /^caption-[a-z0-9]+-[a-z0-9]+$/);
+
+  // waitCaptionPreviewSettled exits after 8 consecutive errors and resets state
+  await app.waitCaptionPreviewSettled();
+  assert.equal(stateCalls, 8);
+  assert.equal(app.captionPreviewStatus, 'idle');
+  assert.equal(app.captionPreviewError, 'common.requestFailed');
+
+  // cancelCaptionPreview exits after 8 consecutive errors instead of spinning forever
+  app.captionPreviewStatus = 'preparing';
+  await app.cancelCaptionPreview();
+  assert.equal(cancelCalls, 8);
+
+  // captionOverviewImage accepts item object directly AND numeric index
+  const byItem = app.captionOverviewImage({ index: 9, path: '/direct.png', image_version: 'v9' });
+  assert.match(byItem, /index=9/);
+  assert.match(byItem, /identity=%2Fdirect\.png/);
+  assert.match(byItem, /version=v9/);
+  const byIndex = app.captionOverviewImage(7);
+  assert.match(byIndex, /identity=%2Fimg\.png/);
+
+  // Long-running preview stays active past 120s when API timeout is 600s, exiting after 630s
+  let fakeNow = 0;
+  let longPolls = 0;
+  const { window: longWin } = loadFrontend(['tagger/caption-workspace'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: { baseURI: 'http://127.0.0.1:12333/' },
+    Date: { now: () => fakeNow },
+    setTimeout: (cb, ms) => { fakeNow += ms; cb(); return 1; },
+    fetch: async () => {
+      longPolls++;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: { active: true, request_id: 'req-1' } }) };
+    },
+  });
+  const longApp = composeMixins(longWin.captionWorkspaceMixin, {
+    captionPreviewRequestId: 'req-1',
+    captionPreviewStatus: 'preparing',
+    captionPreviewError: '',
+    taggerApiSettings: { timeout: 600 },
+    get captionPreviewBusy() { return this.captionPreviewStatus !== 'idle'; },
+    get captionPreviewCancelling() { return this.captionPreviewStatus === 'cancelling'; },
+    t: k => k,
+  });
+  await longApp.waitCaptionPreviewSettled();
+  assert.ok(longPolls > 150 && fakeNow >= 630000);
+  assert.equal(longApp.captionPreviewStatus, 'idle');
+  assert.equal(longApp.captionPreviewError, 'common.requestFailed');
+});
+
+test('tagger releases blob previews on source switch/reset and never writes "null" storage key', () => {
+  const revoked = [];
+  const storage = createMemoryStorage();
+  let releaseCalls = 0;
+  const { window } = loadFrontend(['tagger/sources', 'tagger/tasks'], {
+    window: {},
+    URL: { revokeObjectURL: url => revoked.push(url), createObjectURL: () => 'blob:new' },
+    localStorage: storage,
+  });
+  const app = composeMixins(window.taggerSourcesMixin, window.taggerTasksMixin, {
+    taggerRunning: false,
+    taggerSourceMode: 'api-single',
+    taggerSource: null,
+    taggerSourcePath: '',
+    taggerItems: [],
+    taggerSelectedIndex: 0,
+    taggerResultText: '',
+    taggerResultCategories: {},
+    taggerCategoryState: {},
+    _taggerLoadedResultKey: '',
+    _taggerTasks: {},
+    _taggerModeStates: { single: { previewObjectUrl: 'blob:mode-old', source: {}, items: [] } },
+    taggerViewport: { reset() {} },
+    _releaseTaggerPreview() { releaseCalls++; },
+    _clearTaggerTask() {},
+    _clearStoredTaggerResult() {},
+    _setTaggerRealtimeTask() {},
+    _pruneTaggerTasks() {},
+    _taggerTaskStorageKey: mode => (mode === 'api-single' ? null : 'anima-tagger-task-id'),
+    saveTaggerSettings() {},
+    taggerHasActiveTask: () => false,
+  });
+
+  app.setTaggerSource({ path: '/a.png', items: [] }, { preservePreview: true });
+  assert.equal(releaseCalls, 0);
+  app.setTaggerSource({ path: '/b.png', items: [] });
+  assert.equal(releaseCalls, 1);
+
+  app.attachTaggerTask('task-1', 'api-single');
+  assert.equal(storage.getItem('null'), null);
+
+  app.resetRealtimeTaggerState();
+  assert.equal(releaseCalls, 2);
+  assert.deepEqual(revoked, ['blob:mode-old']);
+  assert.equal(app._taggerModeStates.single.previewObjectUrl, '');
+});
+
+test('regularization picker target provides localized label and invalidates on value change', () => {
+  const { window } = loadFrontend(['regularization/index'], { window: {}, localStorage: createMemoryStorage() });
+  const app = composeMixins(window.regularizationMixin, {
+    currentRoute: 'regularization',
+    regRunning: false,
+    regSettings: { source_dir: '/old' },
+    t: k => `tr:${k}`,
+    regSetField(k, v) { this.regSettings[k] = v; },
+  });
+  const target = app.regPickerTarget('source_dir');
+  assert.equal(target.label, 'tr:regularization.source_dir');
+  assert.equal(target.getValue(), '/old');
+  assert.equal(target.isCurrent(), true);
+  app.regSettings.source_dir = '/changed';
+  assert.equal(target.isCurrent(), false);
+  target.setValue('/picked');
+  assert.equal(app.regSettings.source_dir, '/picked');
+});
+
+test('mossAccelInstall guards duplicate clicks and disallowed installs', async () => {
+  let fetches = 0;
+  const { window } = loadFrontend(['environment/components'], {
+    window: {},
+    fetch: async () => { fetches++; return { ok: true, json: async () => ({ success: true, job_id: 'j1' }) }; },
+  });
+  const app = composeMixins(window.environmentComponentsMixin, {
+    mossAccelBusy: true,
+    mossAccelStatus: { can_install: true },
+    _envForceOpen() {},
+    startProgress() {},
+    renderEnvironment() {},
+  });
+  await app.mossAccelInstall();
+  assert.equal(fetches, 0);
+  app.mossAccelBusy = false;
+  app.mossAccelStatus = { can_install: false };
+  await app.mossAccelInstall();
+  assert.equal(fetches, 0);
+});
+
+test('non-Krea TOML preview skips non-finite numbers and escapes newlines', () => {
+  let capturedLines = [];
+  const { window } = loadFrontend(['training/toml'], {
+    window: {
+      getVisibleSections: () => [{
+        key: 'general',
+        fields: [
+          { key: 'bad_num', type: 'number' },
+          { key: 'inf_num', type: 'number' },
+          { key: 'note', type: 'text' },
+        ],
+      }],
+    },
+  });
+  const app = composeMixins(window.trainingTomlMixin, {
+    form: { model_train_type: 'anima-lora', bad_num: NaN, inf_num: Infinity, str_inf: 'Infinity', note: 'line1\r\nline2' },
+    _allSections: () => [{ key: 'general', fields: [{ key: 'bad_num', type: 'number' }, { key: 'inf_num', type: 'number' }, { key: 'str_inf', type: 'number' }, { key: 'note', type: 'text' }] }],
+    _fieldShowIfMet: () => true,
+    _coerceNum: v => (v === 'Infinity' ? Infinity : v),
+    t: k => k,
+    _renderTomlPreview(lines) { capturedLines = lines; },
+  });
+  app.updateToml();
+  const joined = capturedLines.join('\n');
+  assert.doesNotMatch(joined, /bad_num/);
+  assert.doesNotMatch(joined, /inf_num/);
+  assert.doesNotMatch(joined, /str_inf/);
+  assert.match(joined, /note = "line1\\r\\nline2"/);
+});
+

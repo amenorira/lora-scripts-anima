@@ -605,17 +605,26 @@ window.trainingProfiles = {
     });
   },
 
+  _selectFieldOptions(field) {
+    if (Array.isArray(field?.options) && field.options.length) return field.options;
+    if (Array.isArray(field?.groups) && field.groups.length) {
+      return field.groups.flatMap(group => Array.isArray(group?.options) ? group.options : []);
+    }
+    return [];
+  },
+
   _profileSelectValues(field, trainType) {
     const group = window.TRAIN_GROUP_MAP?.[trainType];
-    return field.options.filter(option => !group || !option.group || option.group === 'all'
+    return this._selectFieldOptions(field).filter(option => !group || !option.group || option.group === 'all'
       || (Array.isArray(option.group) ? option.group.includes(group) : option.group === group)).map(option => option.v);
   },
 
   _normalizeProfileSelectValues(trainType, defaults = this._buildFormDefaults(trainType), target = this.form) {
     window.getVisibleSections(trainType).forEach(section => {
       section.fields.forEach(field => {
-        if (field.type !== 'select' || !Array.isArray(field.options) || !field.options.length) return;
+        if (field.type !== 'select') return;
         const validValues = this._profileSelectValues(field, trainType);
+        if (!validValues.length) return;
         if (!validValues.includes(target[field.key])) {
           target[field.key] = defaults[field.key] ?? validValues[0];
         }

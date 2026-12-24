@@ -234,7 +234,8 @@ dialog.te-shortcuts::backdrop, dialog.te-lightbox::backdrop { background: transp
 .te-card-check input[type=checkbox]:checked { background: var(--accent-solid); border-color: var(--accent-solid); }
 .te-card-check input[type=checkbox]:checked::after { content: ''; position: absolute; left: 3px; top: 0; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .te-card-mod { position: absolute; top: 4px; right: 4px; z-index: 3; color: var(--warning); opacity: 0.85; }
-.te-card-nocap { position: absolute; top: 4px; left: 4px; z-index: 3; color: var(--danger, #e53e3e); opacity: 0.85; }
+.te-card-nocap { position: absolute; top: 4px; left: 4px; z-index: 3; color: var(--danger, #e53e3e); opacity: 0.85; pointer-events: none; transition: opacity 0.1s; }
+.te-card:is(:hover, :focus-within, .selected) .te-card-nocap { opacity: 0; }
 .te-card.te-card-no-cap { outline: 1px dashed var(--text-muted); outline-offset: -3px; }
 .te-card-overlay { position: absolute; bottom: 0; left: 0; right: 0; padding: 4px 6px; background: rgba(0,0,0,0.55); z-index: 2; opacity: 0; transition: opacity 0.1s; pointer-events: none; }
 .te-card:hover .te-card-overlay, .te-card:focus-within .te-card-overlay { opacity: 1; }

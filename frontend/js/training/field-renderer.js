@@ -694,10 +694,13 @@ window.trainingFieldRenderer = {
     } else if (field.type === 'stepper' || field.type === 'number') {
       const constraints = this._numberConstraints(field);
       const sStep = constraints.step || 1;
+      const isNumber = field.type === 'number';
       const defaultOnBlur = dataKey === 'lr_scheduler_timescale'
-        ? ` x-data="{ editing: false }" x-effect="_syncLrTimescaleDefault(editing)" :class="{ 'is-default': ['default', 'auto'].includes(_fieldSources?.lr_scheduler_timescale) }" @focus="editing = true" @blur="editing = false; if (String(form.${dataKey} ?? '').trim() === '') resetField('${dataKey}')"` : '';
+        ? ` x-data="{ editing: false }" x-effect="_syncLrTimescaleDefault(editing)" :class="{ 'is-default': ['default', 'auto'].includes(_fieldSources?.lr_scheduler_timescale) }" @focus="editing = true" @blur="editing = false; if (String(form.${dataKey} ?? '').trim() === '') resetField('${dataKey}'); else setField('${dataKey}', $event.target.value, { commit: true, onlyIfChanged: true })"`
+        : (isNumber ? ` @blur="setField('${dataKey}', $event.target.value, { commit: true, onlyIfChanged: true })"` : '');
+      const inputHandler = isNumber ? `setField('${dataKey}', $event.target.value, { commit: false })` : `setField('${dataKey}', $event.target.value)`;
       const numberAttrs = `${constraints.min !== undefined ? ` min="${this.escapeAttr(constraints.min)}"` : ''}${constraints.max !== undefined ? ` max="${this.escapeAttr(constraints.max)}"` : ''} step="${this.escapeAttr(sStep)}"`;
-      inputHtml = `<div class="stepper"><button type="button" aria-label="${stepDownLabel}"${labelAttrs} data-training-field-step="decrease" @click="stepField('${dataKey}', -${sStep})">−</button><input type="number" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)"${numberAttrs}${defaultOnBlur}${staticReadonlyAttrs}><button type="button" aria-label="${stepUpLabel}"${labelAttrs} data-training-field-step="increase" @click="stepField('${dataKey}', ${sStep})">+</button></div>`;
+      inputHtml = `<div class="stepper"><button type="button" aria-label="${stepDownLabel}"${labelAttrs} data-training-field-step="decrease" @click="stepField('${dataKey}', -${sStep})">−</button><input type="number" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="${inputHandler}"${numberAttrs}${defaultOnBlur}${staticReadonlyAttrs}><button type="button" aria-label="${stepUpLabel}"${labelAttrs} data-training-field-step="increase" @click="stepField('${dataKey}', ${sStep})">+</button></div>`;
     } else {
       // Placeholders use the same profile defaults and auto-value rules as the form.
       const placeholders = this._optimizerAutoValueMap(field);

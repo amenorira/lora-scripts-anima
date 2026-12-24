@@ -205,7 +205,11 @@ window.trainingValidation = {
       if (this.form.convrot_int8) errors.turbo_dit = this.t('field.kreaTurboQuantizationConflict');
       if (String(this.form.turbo_lora || '').trim()) errors.turbo_lora = this.t('field.kreaTurboSourceConflict');
     }
-    if (!(Number(this.form.min_timestep ?? 0) < Number(this.form.max_timestep ?? 1000))) {
+    const minTsRaw = this.form.min_timestep;
+    const maxTsRaw = this.form.max_timestep;
+    const minTs = minTsRaw === '' || minTsRaw === null || minTsRaw === undefined ? 0 : Number(minTsRaw);
+    const maxTs = maxTsRaw === '' || maxTsRaw === null || maxTsRaw === undefined ? 1000 : Number(maxTsRaw);
+    if (!(minTs < maxTs)) {
       errors.max_timestep = this.t('field.kreaTimestepRangeError');
     }
     return errors;
