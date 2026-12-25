@@ -613,10 +613,22 @@ window.trainingProfiles = {
     return [];
   },
 
+  _canonicalizeSelectValue(field, value) {
+    const aliases = field?.valueAliases;
+    if (!aliases || typeof value !== 'string') return value;
+    if (Object.prototype.hasOwnProperty.call(aliases, value)) return aliases[value];
+    const normalized = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(aliases, normalized) ? aliases[normalized] : value;
+  },
+
   _profileSelectValues(field, trainType) {
     const group = window.TRAIN_GROUP_MAP?.[trainType];
-    return this._selectFieldOptions(field).filter(option => !group || !option.group || option.group === 'all'
+    const visible = this._selectFieldOptions(field).filter(option => !group || !option.group || option.group === 'all'
       || (Array.isArray(option.group) ? option.group.includes(group) : option.group === group)).map(option => option.v);
+    if (Array.isArray(field?.legacyValues) && field.legacyValues.length) {
+      return [...visible, ...field.legacyValues];
+    }
+    return visible;
   },
 
   _normalizeProfileSelectValues(trainType, defaults = this._buildFormDefaults(trainType), target = this.form) {
@@ -625,6 +637,9 @@ window.trainingProfiles = {
         if (field.type !== 'select') return;
         const validValues = this._profileSelectValues(field, trainType);
         if (!validValues.length) return;
+        if (Object.prototype.hasOwnProperty.call(target, field.key)) {
+          target[field.key] = this._canonicalizeSelectValue(field, target[field.key]);
+        }
         if (!validValues.includes(target[field.key])) {
           target[field.key] = defaults[field.key] ?? validValues[0];
         }

@@ -322,12 +322,7 @@ window.trainingCoreMixin = {
   },
 
   _cancelPendingPreviewTimers() {
-    if (this._shapeEstimateTimer) {
-      clearTimeout(this._shapeEstimateTimer);
-      this._shapeEstimateTimer = null;
-      this._shapeEstimateSignature = '';
-      if (!this._shapeEstimateBusy) this.shapeEstimateLoading = false;
-    }
+    this.cancelShapeEstimate?.();
     if (this._tomlDebounceTimer) { clearTimeout(this._tomlDebounceTimer); this._tomlDebounceTimer = null; }
     if (this._tomlPreviewIdleHandle !== null && this._tomlPreviewIdleHandle !== undefined) {
       if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(this._tomlPreviewIdleHandle);
@@ -808,20 +803,26 @@ window.trainingCoreMixin = {
     return toggleKey ? [key, toggleKey] : [key];
   },
 
-  _takeTrainingUndo(readValue, replaceValue, inScope = () => true) {
+  _findTrainingUndo(readValue, inScope = () => true) {
     const current = JSON.stringify(readValue(this.form));
     for (let i = this.formHistoryIdx - 1; i >= 0; i--) {
       const snapshot = this.formHistory[i];
       if (!inScope(snapshot)) continue;
       const value = readValue(snapshot);
       if (JSON.stringify(value) === current) continue;
-      // Consume only this control's changes. Other controls keep their history,
-      // and new edits can still append to the current end of the shared list.
-      this.formHistory = this.formHistory.map((entry, index) =>
-        index > i && inScope(entry) ? replaceValue(entry, value, snapshot) : entry);
-      return { value, snapshot };
+      return { index: i, value, snapshot };
     }
     return null;
+  },
+
+  _takeTrainingUndo(readValue, replaceValue, inScope = () => true) {
+    const found = this._findTrainingUndo(readValue, inScope);
+    if (!found) return null;
+    // Consume only this control's changes. Other controls keep their history,
+    // and new edits can still append to the current end of the shared list.
+    this.formHistory = this.formHistory.map((entry, index) =>
+      index > found.index && inScope(entry) ? replaceValue(entry, found.value, found.snapshot) : entry);
+    return { value: found.value, snapshot: found.snapshot };
   },
 
   undoField(key) {
@@ -831,16 +832,14 @@ window.trainingCoreMixin = {
     if (defs.some(field => field.readonly === true || this._fieldReadonlyState?.(field)?.locked)) {
       return;
     }
-    // Filter out snapshots where the target field was overridden by an active valued lock.
-    const inScope = snapshot => defs.every(field => !this._activeValuedLock?.(field, snapshot));
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const baseDefaults = this._baseDefaults?.(trainType) || {};
+    const inScope = this._undoFieldScope
+      ? this._undoFieldScope(keys, defs, baseDefaults)
+      : (snapshot => defs.every(field => !this._activeValuedLock?.(field, snapshot)));
     // A toggled input is one control: restore its text and enabled state together.
-    const previous = this._takeTrainingUndo(
+    const previous = this._findTrainingUndo(
       state => Object.fromEntries(keys.filter(fieldKey => fieldKey in state).map(fieldKey => [fieldKey, state[fieldKey]])),
-      // Offsets belong to the restored directory, including in rewritten history.
-      (state, value, snapshot) => ({ ...state, ...value,
-        ...(key === 'train_data_dir' && 'subset_timestep_offsets' in state
-          ? { subset_timestep_offsets: { ...snapshot.subset_timestep_offsets } } : {}),
-      }),
       inScope,
     );
     // No earlier change remains for this control.
@@ -857,6 +856,7 @@ window.trainingCoreMixin = {
     if (key !== 'optimizer_type') {
       this._reconcileTrainingForm?.({ mode: 'edit', changedKey: key });
     }
+    this._rewriteHistoryAfterFieldUndo?.(previous.index, previous.snapshot, keys, previous.value, inScope, baseDefaults);
     if (key === 'train_data_dir') {
       this._syncKrea2CacheDir();
       this.resetDatasetRepeatDrafts?.();

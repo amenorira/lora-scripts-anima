@@ -130,12 +130,15 @@ window.trainingConfigIoMixin = {
     if (Object.hasOwn(parsed, 'preview_loras') && this._normalizePreviewLoras) {
       parsed = { ...parsed, preview_loras: this._normalizePreviewLoras(parsed.preview_loras) };
     }
-    const migrated = this._migrateSdOptionModes ? this._migrateSdOptionModes(parsed, importedType) : parsed;
+    const migrated = { ...(this._migrateSdOptionModes ? this._migrateSdOptionModes(parsed, importedType) : parsed) };
     // Validate supplied selections before profile switching or draft persistence.
     // Draft recovery may use defaults; an import must report unsupported values.
     window.getVisibleSections(importedType).forEach(section => {
       (section.fields || []).forEach(field => {
         if (field.type !== 'select' || !Object.hasOwn(migrated, field.key)) return;
+        if (typeof this._canonicalizeSelectValue === 'function') {
+          migrated[field.key] = this._canonicalizeSelectValue(field, migrated[field.key]);
+        }
         const validValues = this._profileSelectValues(field, importedType);
         if (!validValues.length) return;
         if (!validValues.includes(migrated[field.key])) {

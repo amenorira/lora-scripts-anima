@@ -15,6 +15,7 @@ window.trainingShapePreviewMixin = {
   _shapeEstimateRevision: 0,
   _shapeEstimateTimer: null,
   _shapeEstimateBusy: false,
+  _shapeEstimateAbort: null,
 
   shapePreviewSupported() {
     return ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form?.model_train_type);
@@ -101,6 +102,21 @@ window.trainingShapePreviewMixin = {
     return payload;
   },
 
+  cancelShapeEstimate() {
+    if (this._shapeEstimateTimer == null && !this._shapeEstimateBusy && !this.shapeEstimateLoading) return;
+    if (this._shapeEstimateTimer != null) {
+      clearTimeout(this._shapeEstimateTimer);
+      this._shapeEstimateTimer = null;
+    }
+    if (this._shapeEstimateAbort) {
+      this._shapeEstimateAbort.abort();
+      this._shapeEstimateAbort = null;
+    }
+    this._shapeEstimateRevision++;
+    this._shapeEstimateSignature = '';
+    this.shapeEstimateLoading = false;
+  },
+
   scheduleShapeEstimate(force = false) {
     const payload = this._shapeEstimatePayload();
     const signature = JSON.stringify(payload);
@@ -109,6 +125,7 @@ window.trainingShapePreviewMixin = {
     this._shapeEstimateSignature = signature;
     this._shapeEstimateRevision++;
     clearTimeout(this._shapeEstimateTimer);
+    this._shapeEstimateTimer = null;
     this.shapeEstimateError = '';
     const cached = this._shapeEstimateCache.get(signature);
     if (cached) {
@@ -122,12 +139,14 @@ window.trainingShapePreviewMixin = {
   },
 
   async refreshShapeEstimate() {
-    if (this._shapeEstimateBusy || !this.shapePreviewSupported()) return;
+    if (this._shapeEstimateBusy || !this.shapePreviewSupported() || !this._shapeEstimateSignature) return;
     clearTimeout(this._shapeEstimateTimer);
+    this._shapeEstimateTimer = null;
     this._shapeEstimateBusy = true;
     const revision = this._shapeEstimateRevision;
     const signature = this._shapeEstimateSignature;
     const controller = new AbortController();
+    this._shapeEstimateAbort = controller;
     let timedOut = false;
     // Includes cold worker imports and the response body over an SSH tunnel.
     const timeout = setTimeout(() => {
@@ -153,9 +172,10 @@ window.trainingShapePreviewMixin = {
       }
     } finally {
       clearTimeout(timeout);
+      if (this._shapeEstimateAbort === controller) this._shapeEstimateAbort = null;
       this._shapeEstimateBusy = false;
       if (revision === this._shapeEstimateRevision) this.shapeEstimateLoading = false;
-      else if (this.shapeEstimateLoading) this.refreshShapeEstimate();
+      else if (this.shapeEstimateLoading && this._shapeEstimateSignature) this.refreshShapeEstimate();
     }
   },
 

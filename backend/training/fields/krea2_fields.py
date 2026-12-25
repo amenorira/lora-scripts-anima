@@ -21,6 +21,8 @@ from backend.training.config.krea2_options import (
     KREA2_PROFILE_ID,
     BETA_HINTS as _KREA2_BETA_HINTS,
     EPS_OPTIMIZER_ORDER as _KREA2_EPS_OPTIMIZER_ORDER,
+    HIDDEN_LEGACY_OPTIMIZERS as _KREA2_HIDDEN_LEGACY_OPTIMIZERS,
+    LEGACY_OPTIMIZER_ALIASES as _KREA2_LEGACY_OPTIMIZER_ALIASES,
     MIXED_PRECISIONS as _KREA2_MIXED_PRECISIONS,
     PRODIGYPLUS_OPTIMIZER as _KREA2_PRODIGYPLUS_OPTIMIZER,
 )
@@ -469,6 +471,8 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "desc_key": "field.optimizer_type",
         # Group supported optimizers by update mechanism.
         "groups": optimizer_groups(KREA2_PROFILE),
+        "legacy_values": sorted(_KREA2_HIDDEN_LEGACY_OPTIMIZERS),
+        "value_aliases": dict(_KREA2_LEGACY_OPTIMIZER_ALIASES),
         "doc_slug": "optimizers",
         "doc_anchor": "optimizer-type",
         "profiles": [KREA2_PROFILE_ID],

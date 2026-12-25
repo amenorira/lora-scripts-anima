@@ -122,6 +122,145 @@ window.trainingFieldRelations = {
     return false;
   },
 
+  _matchedDefaultRule(field, state = this.form) {
+    const defaultRules = Array.isArray(field?.defaultRules) ? field.defaultRules : [];
+    if (!defaultRules.length) return null;
+    return defaultRules.find(rule =>
+      rule && rule.value !== null && rule.value !== undefined
+      && rule.when !== undefined && this._evalShowIfCond?.(rule.when, state)
+    ) || null;
+  },
+
+  _fieldBaselineValue(field, state = this.form, baseDefaults = null) {
+    const matched = this._matchedDefaultRule(field, state);
+    if (matched) return cloneDefaultValue(matched.value);
+    const defaults = baseDefaults
+      || this._baseDefaults?.(state?.model_train_type || this.form?.model_train_type || this._activeTrainType || 'anima-lora')
+      || {};
+    return Object.prototype.hasOwnProperty.call(defaults, field.key)
+      ? cloneDefaultValue(defaults[field.key])
+      : '';
+  },
+
+  _undoFieldScope(keys, defs, baseDefaults) {
+    const optimizerKeys = this._optimizerFieldKeySet();
+    const isOptimizerField = keys.some(fieldKey => optimizerKeys.has(fieldKey));
+    const activeOptimizer = this.form.optimizer_type;
+    const ruleFields = defs.filter(field => Array.isArray(field.defaultRules) && field.defaultRules.length > 0);
+    const currentBaselines = ruleFields.length
+      ? new Map(ruleFields.map(field => [field.key, this._fieldBaselineValue(field, this.form, baseDefaults)]))
+      : null;
+    return snapshot => {
+      if (!snapshot) return false;
+      if (isOptimizerField && snapshot.optimizer_type !== activeOptimizer) return false;
+      if (!defs.every(field => !this._activeValuedLock?.(field, snapshot))) return false;
+      if (currentBaselines) {
+        for (const field of ruleFields) {
+          if (!Object.prototype.hasOwnProperty.call(snapshot, field.key)) continue;
+          const snapBaseline = this._fieldBaselineValue(field, snapshot, baseDefaults);
+          const curBaseline = currentBaselines.get(field.key);
+          if (!this._ruleValuesEqual(field, snapBaseline, curBaseline)
+              && this._ruleValuesEqual(field, snapshot[field.key], snapBaseline)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+  },
+
+  _rewriteHistoryAfterFieldUndo(afterIndex, snapshot, keys, value, inScope, baseDefaults) {
+    const sections = this._allSections();
+    const optimizerKeys = this._optimizerFieldKeySet(sections);
+    const ordered = this._ruleEvalOrder(sections);
+    const keySet = new Set(keys);
+    const undoingOptimizer = keySet.has('optimizer_type');
+    const undoingTrainDir = keySet.has('train_data_dir');
+    const activeOptimizer = this.form.optimizer_type;
+
+    const lastUnlockedGlobal = new Map();
+    const lastUnlockedByOptimizer = new Map();
+    const optimizerTracker = opt => {
+      if (!lastUnlockedByOptimizer.has(opt)) lastUnlockedByOptimizer.set(opt, new Map());
+      return lastUnlockedByOptimizer.get(opt);
+    };
+
+    for (const field of ordered) {
+      const fieldKey = field.key;
+      if (keySet.has(fieldKey)) continue;
+      const isWorkspace = optimizerKeys.has(fieldKey);
+      if (undoingOptimizer && isWorkspace) continue;
+      const snapUnlocked = Boolean(snapshot)
+        && Object.prototype.hasOwnProperty.call(snapshot, fieldKey)
+        && !this._activeValuedLock?.(field, snapshot);
+      if (!isWorkspace) {
+        if (snapUnlocked) lastUnlockedGlobal.set(fieldKey, snapshot[fieldKey]);
+        else if (Object.prototype.hasOwnProperty.call(this.form, fieldKey)) lastUnlockedGlobal.set(fieldKey, this.form[fieldKey]);
+      } else {
+        if (snapUnlocked && snapshot.optimizer_type !== undefined) {
+          optimizerTracker(snapshot.optimizer_type).set(fieldKey, snapshot[fieldKey]);
+        }
+        if (activeOptimizer !== undefined && Object.prototype.hasOwnProperty.call(this.form, fieldKey)
+            && !optimizerTracker(activeOptimizer).has(fieldKey)) {
+          optimizerTracker(activeOptimizer).set(fieldKey, this.form[fieldKey]);
+        }
+      }
+    }
+
+    this.formHistory = this.formHistory.map((oldEntry, index) => {
+      if (index <= afterIndex || !inScope(oldEntry)) return oldEntry;
+      const nextEntry = {
+        ...oldEntry,
+        ...value,
+        ...(undoingTrainDir && 'subset_timestep_offsets' in oldEntry
+          ? { subset_timestep_offsets: { ...snapshot.subset_timestep_offsets } }
+          : {}),
+      };
+      if (undoingOptimizer) {
+        for (const wKey of optimizerKeys) {
+          if (Object.prototype.hasOwnProperty.call(nextEntry, wKey)
+              && Object.prototype.hasOwnProperty.call(this.form, wKey)) {
+            nextEntry[wKey] = cloneDefaultValue(this.form[wKey]);
+          }
+        }
+      }
+      for (const field of ordered) {
+        const fieldKey = field.key;
+        if (keySet.has(fieldKey) || !Object.prototype.hasOwnProperty.call(nextEntry, fieldKey)) continue;
+        const isWorkspace = optimizerKeys.has(fieldKey);
+        if (undoingOptimizer && isWorkspace) continue;
+
+        const tracker = isWorkspace ? optimizerTracker(oldEntry.optimizer_type) : lastUnlockedGlobal;
+        const wasLocked = Boolean(this._activeValuedLock?.(field, oldEntry));
+        const newLock = this._activeValuedLock?.(field, nextEntry);
+        if (newLock) {
+          nextEntry[fieldKey] = cloneDefaultValue(newLock.value);
+          continue;
+        }
+        if (wasLocked) {
+          if (tracker.has(fieldKey)) {
+            nextEntry[fieldKey] = cloneDefaultValue(tracker.get(fieldKey));
+          }
+          continue;
+        }
+        const hasDefaultRules = Array.isArray(field.defaultRules) && field.defaultRules.length > 0;
+        if (hasDefaultRules) {
+          const oldBaseline = this._fieldBaselineValue(field, oldEntry, baseDefaults);
+          const newBaseline = this._fieldBaselineValue(field, nextEntry, baseDefaults);
+          if (!this._ruleValuesEqual(field, oldBaseline, newBaseline)
+              && this._ruleValuesEqual(field, oldEntry[fieldKey], oldBaseline)) {
+            if (tracker.has(fieldKey)) {
+              nextEntry[fieldKey] = cloneDefaultValue(tracker.get(fieldKey));
+            }
+            continue;
+          }
+        }
+        tracker.set(fieldKey, oldEntry[fieldKey]);
+      }
+      return nextEntry;
+    });
+  },
+
   _optimizerFields(sections = this._allSections()) {
     const rateKeys = new Set(['learning_rate', 'unet_lr', 'text_encoder_lr', 'optimizer_args_custom']);
     return (sections || []).flatMap(section => section.fields || [])
@@ -429,18 +568,11 @@ window.trainingFieldRelations = {
         this._setFieldSource(key, stashed.source || 'default');
       }
 
-      const defaultRules = Array.isArray(field.defaultRules) ? field.defaultRules : [];
-      const hasDefaultRules = defaultRules.length > 0;
-      const matched = hasDefaultRules
-        ? defaultRules.find(rule =>
-            rule && rule.value !== null && rule.value !== undefined
-            && rule.when !== undefined && this._evalShowIfCond(rule.when)
-          )
-        : null;
-      const rawBase = Object.prototype.hasOwnProperty.call(baseDefaults, key)
-        ? cloneDefaultValue(baseDefaults[key])
-        : '';
-      const baseline = matched ? matched.value : rawBase;
+      const hasDefaultRules = Array.isArray(field.defaultRules) && field.defaultRules.length > 0;
+      const matched = hasDefaultRules ? this._matchedDefaultRule(field) : null;
+      const baseline = matched
+        ? matched.value
+        : (Object.prototype.hasOwnProperty.call(baseDefaults, key) ? cloneDefaultValue(baseDefaults[key]) : '');
       if (this.formDefaults) this.formDefaults[key] = cloneDefaultValue(baseline);
 
       const source = this._fieldSources?.[key] || 'default';
@@ -990,11 +1122,7 @@ window.trainingFieldRelations = {
     if (activeLock) {
       return { value: activeLock.value, source: 'auto' };
     }
-    const defaultRules = Array.isArray(field?.defaultRules) ? field.defaultRules : [];
-    const matched = defaultRules.find(rule =>
-      rule && rule.value !== null && rule.value !== undefined
-      && rule.when !== undefined && this._evalShowIfCond?.(rule.when)
-    );
+    const matched = this._matchedDefaultRule(field);
     if (matched) {
       return { value: matched.value, source: 'auto' };
     }

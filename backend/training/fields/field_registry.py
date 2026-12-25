@@ -899,6 +899,8 @@ _FIELD_KEY_MAP = {
     "lycoris_group": "lycorisGroup",
     "lycoris_order": "lycorisOrder",
     "scheduler_arg": "schedulerArg",
+    "legacy_values": "legacyValues",
+    "value_aliases": "valueAliases",
 }
 
 

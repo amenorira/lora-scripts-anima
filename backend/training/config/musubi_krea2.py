@@ -43,7 +43,7 @@ from backend.training.config.krea2_options import (
     EPS_OPTIMIZERS as _KREA2_EPS_OPTIMIZERS,
     MIN_LR_RATIO_SCHEDULERS as _KREA2_MIN_LR_RATIO_SCHEDULERS,
     NUM_CYCLES_SCHEDULERS as _KREA2_NUM_CYCLES_SCHEDULERS,
-    LEGACY_OPTIMIZER_ALIASES as _KREA2_LEGACY_OPTIMIZER_ALIASES,
+    canonicalize_krea2_optimizer as _canonicalize_krea2_optimizer,
     VISIBLE_OPTIMIZERS as _KREA2_VISIBLE_OPTIMIZERS,
     CURATED_OPTIMIZERS as _KREA2_CURATED_OPTIMIZERS,
     OPTIMIZER_ARGUMENTS as _KREA2_OPTIMIZER_ARGUMENTS,
@@ -219,13 +219,17 @@ def _build_krea2_optimizer_args(config: dict[str, Any]) -> list[str]:
 
 def extract_krea2_optimizer_form(config: dict[str, Any]) -> dict[str, Any]:
     """Restore supported controls; never silently discard unsupported native kwargs."""
+    form = dict(config)
+    raw_optimizer = form.get("optimizer_type")
+    if isinstance(raw_optimizer, str) and raw_optimizer.strip():
+        form["optimizer_type"] = _canonicalize_krea2_optimizer(raw_optimizer)
     if (
         "optimizer_args" not in config
         and not config.get("optimizer_args_custom")
         and "bnb_percentile_clipping" not in config
     ):
-        return dict(config)
-    form = {"optimizer_type": "adamw8bit", "optimizer_args": [], **config}
+        return form
+    form = {"optimizer_type": "adamw8bit", "optimizer_args": [], **form}
     errors: list[str] = []
     _normalize_krea2_optimizer_type(form, errors)
     if errors:
@@ -246,20 +250,10 @@ def extract_krea2_optimizer_form(config: dict[str, Any]) -> dict[str, Any]:
 def _normalize_krea2_optimizer_type(config: dict[str, Any], errors: list[str]) -> str:
     """Resolve legacy aliases into an audited optimizer allowlist entry."""
 
-    requested = str(config.get("optimizer_type") or "").strip()
+    requested = _canonicalize_krea2_optimizer(str(config.get("optimizer_type") or ""))
     if not requested:
         errors.append("optimizer_type: required / 必填")
         return ""
-
-    lowered = requested.lower()
-    if lowered == "adamw8bit":
-        requested = "adamw8bit"
-    elif lowered == "adamw":
-        requested = "AdamW"
-    elif lowered == "adafactor":
-        requested = "AdaFactor"
-    elif lowered in _KREA2_LEGACY_OPTIMIZER_ALIASES:
-        requested = _KREA2_LEGACY_OPTIMIZER_ALIASES[lowered]
     if requested not in _KREA2_CURATED_OPTIMIZERS:
         errors.append(
             "optimizer_type: only the built-in Krea 2 optimizer list is supported "

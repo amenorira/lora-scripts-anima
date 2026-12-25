@@ -423,6 +423,82 @@ class FieldSchemaContractTests(unittest.TestCase):
                 profile_id,
             )
 
+    def test_krea2_optimizer_field_declares_legacy_values_and_aliases_from_single_source(self):
+        from backend.training.config.krea2_options import (
+            CURATED_OPTIMIZERS,
+            HIDDEN_LEGACY_OPTIMIZERS,
+            LEGACY_OPTIMIZER_ALIASES,
+            VISIBLE_OPTIMIZERS,
+        )
+
+        krea_opt = self._profile_fields("krea2-lora")["optimizer_type"]
+        visible = {
+            opt["v"]
+            for group in krea_opt.get("groups", [])
+            for opt in group.get("options", [])
+        }
+        legacy = set(krea_opt.get("legacyValues", []))
+        self.assertEqual(visible, set(VISIBLE_OPTIMIZERS))
+        self.assertEqual(legacy, set(HIDDEN_LEGACY_OPTIMIZERS))
+        self.assertTrue(visible.isdisjoint(legacy))
+        self.assertEqual(visible | legacy, set(CURATED_OPTIMIZERS))
+        self.assertEqual(krea_opt.get("valueAliases"), dict(LEGACY_OPTIMIZER_ALIASES))
+
+    def test_krea2_native_import_normalizes_legacy_aliases_and_adafactor_scheduler(self):
+        from backend.training.config.config_import import import_native_training_form
+        from backend.training.config.musubi_krea2 import extract_krea2_optimizer_form
+
+        # Without optimizer_args, legacy aliases still normalize and hidden legacy torch optimizers survive.
+        self.assertEqual(
+            extract_krea2_optimizer_form({"optimizer_type": "AdamW8bit"})["optimizer_type"],
+            "adamw8bit",
+        )
+        self.assertEqual(
+            extract_krea2_optimizer_form({"optimizer_type": "Prodigy"})["optimizer_type"],
+            "prodigyopt.Prodigy",
+        )
+        self.assertEqual(
+            extract_krea2_optimizer_form({"optimizer_type": "CAME"})["optimizer_type"],
+            "pytorch_optimizer.CAME",
+        )
+        for hidden in ("torch.optim.Adam", "torch.optim.RAdam", "torch.optim.NAdam", "torch.optim.SGD"):
+            self.assertEqual(
+                extract_krea2_optimizer_form({"optimizer_type": hidden})["optimizer_type"],
+                hidden,
+            )
+        # Missing or non-string optimizer_type is safely ignored.
+        self.assertEqual(extract_krea2_optimizer_form({}), {})
+        self.assertEqual(extract_krea2_optimizer_form({"optimizer_type": None}), {"optimizer_type": None})
+        self.assertEqual(extract_krea2_optimizer_form({"optimizer_type": 123}), {"optimizer_type": 123})
+
+        # Native TOML with omitted optimizer_args defaults AdaFactor relative_step=True before normalizing lr_scheduler.
+        ada_default = import_native_training_form(
+            {"optimizer_type": "adafactor", "lr_scheduler": "adafactor"},
+            profile_id="krea2-lora",
+        )
+        self.assertEqual(ada_default["optimizer_type"], "AdaFactor")
+        self.assertIs(ada_default["krea_adafactor_relative_step"], True)
+        self.assertEqual(ada_default["lr_scheduler"], "constant")
+
+        # Explicit relative_step=False or non-AdaFactor must NOT normalize lr_scheduler="adafactor".
+        ada_fixed = import_native_training_form(
+            {
+                "optimizer_type": "AdaFactor",
+                "optimizer_args": ["relative_step=False"],
+                "lr_scheduler": "adafactor",
+            },
+            profile_id="krea2-lora",
+        )
+        self.assertIs(ada_fixed["krea_adafactor_relative_step"], False)
+        self.assertEqual(ada_fixed["lr_scheduler"], "adafactor")
+
+        non_ada = import_native_training_form(
+            {"optimizer_type": "AdamW8bit", "lr_scheduler": "adafactor"},
+            profile_id="krea2-lora",
+        )
+        self.assertEqual(non_ada["optimizer_type"], "adamw8bit")
+        self.assertEqual(non_ada["lr_scheduler"], "adafactor")
+
 
 if __name__ == "__main__":
     unittest.main()
