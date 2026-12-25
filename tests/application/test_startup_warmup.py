@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
+from contextlib import ExitStack, closing
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import zipfile
@@ -392,7 +396,6 @@ class StartupWarmupManagerTests(unittest.TestCase):
             record_mock.assert_called_once_with(constants.REPO_ROOT, "v26.2.0")
 
     def test_terminate_process_absorbs_second_timeout_after_kill(self) -> None:
-        import subprocess
         from backend.utils.startup_warmup import _terminate_process
 
         proc = MagicMock()
@@ -402,6 +405,310 @@ class StartupWarmupManagerTests(unittest.TestCase):
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()
         self.assertEqual(proc.wait.call_count, 2)
+
+    def test_terminate_process_uses_kill_proc_tree_and_cleans_real_venv_tree(self) -> None:
+        import psutil
+        from backend.utils.startup_warmup import _terminate_process
+
+        # 1) Prefers kill_proc_tree when alive and skips redundant terminate/kill.
+        proc = MagicMock(pid=12345)
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        with patch("backend.tasks.kill_proc_tree") as kill_tree:
+            _terminate_process(proc)
+        kill_tree.assert_called_once_with(12345)
+        proc.wait.assert_called_once_with(timeout=2.0)
+        proc.terminate.assert_not_called()
+        proc.kill.assert_not_called()
+
+        # 2) Falls back to terminate() when kill_proc_tree fails.
+        proc2 = MagicMock(pid=12346)
+        proc2.poll.return_value = None
+        proc2.wait.return_value = 0
+        with patch("backend.tasks.kill_proc_tree", side_effect=RuntimeError("boom")):
+            _terminate_process(proc2)
+        proc2.terminate.assert_called_once()
+        proc2.wait.assert_called_once_with(timeout=2.0)
+        proc2.kill.assert_not_called()
+
+        # 3) Real subprocess (including Windows venv outer stub + inner python.exe) exits completely.
+        kwargs: dict = {
+            "cwd": constants.REPO_ROOT,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        real_proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", "import os, threading; print(os.getpid(), flush=True); threading.Event().wait()"],
+            **kwargs,
+        )
+        inner_ps = None
+        try:
+            line = real_proc.stdout.readline().decode("utf-8").strip()
+            self.assertTrue(line.isdigit(), f"unexpected child pid output: {line!r}")
+            inner_ps = psutil.Process(int(line))
+            self.assertTrue(inner_ps.is_running())
+            _terminate_process(real_proc)
+            self.assertIsNotNone(real_proc.poll())
+            _, alive = psutil.wait_procs([inner_ps], timeout=2.0)
+            self.assertEqual(alive, [], "inner python process survived _terminate_process")
+        finally:
+            _cleanup_test_proc(real_proc, inner_ps)
+
+
+def _cleanup_test_proc(proc: subprocess.Popen, inner_ps=None) -> None:
+    import psutil
+    from backend.tasks import kill_proc_tree
+
+    if proc.stdin is not None:
+        proc.stdin.close()
+    if proc.poll() is None:
+        try:
+            kill_proc_tree(proc.pid)
+        except Exception:
+            proc.kill()
+        proc.wait(timeout=2.0)
+    if inner_ps is not None and inner_ps.is_running():
+        try:
+            inner_ps.kill()
+        except psutil.NoSuchProcess:
+            pass
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def _drive_coroutine_sync(coro, *patch_targets: str):
+    async def _sync_to_thread(func, /, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    with ExitStack() as stack:
+        for target in patch_targets:
+            stack.enter_context(patch(target, side_effect=_sync_to_thread))
+        try:
+            coro.send(None)
+        except StopIteration as stop:
+            return stop.value
+        raise AssertionError("Coroutine unexpectedly yielded")
+
+
+class TensorBoardLifecycleTests(unittest.TestCase):
+    def test_stdin_watcher_exits_real_subprocess_tree_on_pipe_close(self) -> None:
+        import psutil
+
+        env = os.environ.copy()
+        env["ANIMA_TB_WATCH_STDIN"] = "1"
+        popen_kwargs: dict = {
+            "cwd": constants.REPO_ROOT,
+            "env": env,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        # 1) Child stays alive while stdin write end stays open, then outer stub + inner python
+        #    both exit immediately once parent closes stdin (or dies).
+        child_code = (
+            "import os, sys, threading; "
+            "from backend.tensorboard.service import _start_parent_stdin_watcher; "
+            "watcher = _start_parent_stdin_watcher(); "
+            "assert watcher is not None and watcher.daemon; "
+            "import numpy; "
+            "print(os.getpid(), flush=True); "
+            "threading.Event().wait()"
+        )
+        proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], **popen_kwargs)
+        inner_ps = None
+        try:
+            line = proc.stdout.readline().decode("utf-8").strip()
+            if not line.isdigit():
+                self.fail(f"unexpected child output: {line!r}, stderr={proc.stderr.read()!r}")
+            inner_ps = psutil.Process(int(line))
+            time.sleep(0.15)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(inner_ps.is_running())
+
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=3.0), 0)
+            _, alive = psutil.wait_procs([inner_ps], timeout=2.0)
+            self.assertEqual(alive, [], "inner python process survived stdin EOF")
+        finally:
+            _cleanup_test_proc(proc, inner_ps)
+
+        # 2) Parent closing stdin before child finishes startup still triggers immediate exit.
+        early_code = (
+            "import time; "
+            "from backend.tensorboard.service import _start_parent_stdin_watcher; "
+            "_start_parent_stdin_watcher(); "
+            "time.sleep(30)"
+        )
+        early_proc = subprocess.Popen([sys.executable, "-B", "-c", early_code], **popen_kwargs)
+        try:
+            early_proc.stdin.close()
+            self.assertEqual(early_proc.wait(timeout=5.0), 0)
+        finally:
+            _cleanup_test_proc(early_proc)
+
+        # 3) Normal child exit while stdin stays open preserves exit code without shutdown lock crash.
+        normal_code = (
+            "import sys, time; "
+            "from backend.tensorboard.service import _start_parent_stdin_watcher; "
+            "_start_parent_stdin_watcher(); "
+            "time.sleep(0.1); "
+            "sys.exit(2)"
+        )
+        normal_proc = subprocess.Popen([sys.executable, "-B", "-c", normal_code], **popen_kwargs)
+        try:
+            self.assertEqual(normal_proc.wait(timeout=5.0), 2)
+            self.assertEqual(normal_proc.stderr.read(), b"")
+        finally:
+            _cleanup_test_proc(normal_proc)
+
+    def test_stdin_watcher_disabled_when_env_unset_and_start_sets_pipe_env(self) -> None:
+        from backend.tensorboard.service import _start_parent_stdin_watcher
+
+        # 1) Unset env + DEVNULL stdin must not trigger premature exit, and module load must not import psutil.
+        env = os.environ.copy()
+        env.pop("ANIMA_TB_WATCH_STDIN", None)
+        child_code = (
+            "import sys, time; "
+            "import backend.tensorboard.service as tb_svc; "
+            "import backend.utils.startup_warmup; "
+            "assert 'psutil' not in sys.modules; "
+            "assert tb_svc._start_parent_stdin_watcher() is None; "
+            "time.sleep(0.15); "
+            "print('alive', flush=True)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", child_code],
+            cwd=constants.REPO_ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "alive")
+
+        with patch.dict(os.environ, {"ANIMA_TB_WATCH_STDIN": "0"}):
+            self.assertIsNone(_start_parent_stdin_watcher())
+
+        # 2) _start() passes stdin=PIPE and ANIMA_TB_WATCH_STDIN="1" without mutating os.environ.
+        captured: dict = {}
+
+        def fake_popen(_cmd, **kwargs):
+            captured.update(kwargs)
+            raise RuntimeError("stop-after-capture")
+
+        svc = TensorBoardService()
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {}, clear=False), \
+             patch("backend.tensorboard.service.CACHE_DIR", Path(tmp)), \
+             patch("backend.tensorboard.service.subprocess.Popen", side_effect=fake_popen), \
+             self.assertLogs(app_log, level="WARNING"):
+            os.environ.pop("ANIMA_TB_WATCH_STDIN", None)
+            _drive_coroutine_sync(
+                svc._start(0, tmp, Path(tmp) / "tb.log"),
+                "backend.tensorboard.service.asyncio.to_thread",
+            )
+            self.assertNotIn("ANIMA_TB_WATCH_STDIN", os.environ)
+        self.assertIs(captured.get("stdin"), subprocess.PIPE)
+        self.assertEqual(captured.get("env", {}).get("ANIMA_TB_WATCH_STDIN"), "1")
+
+    def test_cleanup_closes_stdin_gracefully_and_falls_back_to_kill_proc_tree(self) -> None:
+        # 1) Graceful EOF exit: closes stdin first, waits, never invokes kill_proc_tree or kill().
+        events: list[str] = []
+        state = {"rc": None}
+        proc = MagicMock(pid=43210)
+        proc.stdin = MagicMock()
+        proc.stdin.close.side_effect = lambda: events.append("stdin.close")
+        proc.poll.side_effect = lambda: state["rc"]
+
+        def fake_wait(timeout=None):
+            events.append(f"wait:{timeout}")
+            state["rc"] = 0
+            return 0
+
+        proc.wait.side_effect = fake_wait
+        svc = TensorBoardService()
+        svc.process = proc
+        with patch("backend.tasks.kill_proc_tree") as kill_tree:
+            _drive_coroutine_sync(svc._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        self.assertEqual(events, ["stdin.close", "wait:3"])
+        kill_tree.assert_not_called()
+        proc.kill.assert_not_called()
+        self.assertIsNone(svc.process)
+
+        # 2) Wait timeout -> falls back to kill_proc_tree(pid) and reaps without proc.kill().
+        proc2 = MagicMock(pid=43211)
+        proc2.stdin = MagicMock()
+        proc2.poll.return_value = None
+        proc2.wait.side_effect = [subprocess.TimeoutExpired(cmd="tb", timeout=3), 0]
+        svc2 = TensorBoardService()
+        svc2.process = proc2
+        with patch("backend.tasks.kill_proc_tree") as kill_tree:
+            _drive_coroutine_sync(svc2._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc2.stdin.close.assert_called_once()
+        kill_tree.assert_called_once_with(43211)
+        proc2.kill.assert_not_called()
+        self.assertEqual(proc2.wait.call_count, 2)
+        self.assertIsNone(svc2.process)
+
+        # 3) kill_proc_tree failure -> falls back to proc.kill() + wait(timeout=2) without raising.
+        proc3 = MagicMock(pid=43212)
+        proc3.stdin = MagicMock()
+        proc3.poll.return_value = None
+        proc3.wait.side_effect = [
+            subprocess.TimeoutExpired(cmd="tb", timeout=3),
+            subprocess.TimeoutExpired(cmd="tb", timeout=2),
+        ]
+        svc3 = TensorBoardService()
+        svc3.process = proc3
+        with patch("backend.tasks.kill_proc_tree", side_effect=RuntimeError("psutil failed")) as kill_tree:
+            _drive_coroutine_sync(svc3._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc3.stdin.close.assert_called_once()
+        kill_tree.assert_called_once_with(43212)
+        proc3.kill.assert_called_once()
+        self.assertEqual(proc3.wait.call_count, 2)
+        self.assertIsNone(svc3.process)
+
+        # 4) Already-exited process still closes stdin (no handle leak); stdin=None and close OSError are safe.
+        proc4 = MagicMock(pid=43213)
+        proc4.stdin = MagicMock()
+        proc4.poll.return_value = 1
+        svc4 = TensorBoardService()
+        svc4.process = proc4
+        with patch("backend.tasks.kill_proc_tree") as kill_tree:
+            _drive_coroutine_sync(svc4._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc4.stdin.close.assert_called_once()
+        proc4.wait.assert_not_called()
+        kill_tree.assert_not_called()
+        self.assertIsNone(svc4.process)
+
+        proc5 = MagicMock(pid=43214)
+        proc5.stdin = None
+        proc5.poll.side_effect = [None, 0]
+        proc5.wait.return_value = 0
+        svc5 = TensorBoardService()
+        svc5.process = proc5
+        _drive_coroutine_sync(svc5._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc5.wait.assert_called_once_with(timeout=3)
+        self.assertIsNone(svc5.process)
+
+        proc6 = MagicMock(pid=43215)
+        proc6.stdin = MagicMock()
+        proc6.stdin.close.side_effect = OSError("broken pipe")
+        proc6.poll.side_effect = [None, 0]
+        proc6.wait.return_value = 0
+        svc6 = TensorBoardService()
+        svc6.process = proc6
+        _drive_coroutine_sync(svc6._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc6.wait.assert_called_once_with(timeout=3)
+        self.assertIsNone(svc6.process)
 
 
 if __name__ == "__main__":

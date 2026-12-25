@@ -2,20 +2,110 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import importlib
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from backend.constants import CACHE_DIR, CONFIG_DIR, LOGS_DIR, OUTPUT_DIR, REPO_ROOT, get_root_path
 
 PREFIX = "/tensorboard"
+_WATCH_STDIN_ENV = "ANIMA_TB_WATCH_STDIN"
+_WIN32_FILE_TYPE_PIPE = 3
+_WIN32_STDIN_POLL_INTERVAL = 0.2
 
 
 def _path_prefix() -> str:
     return f"{get_root_path()}{PREFIX}"
+
+
+def _force_kill_process_tree(proc: subprocess.Popen) -> None:
+    try:
+        from backend.tasks import kill_proc_tree
+
+        kill_proc_tree(proc.pid)
+        proc.wait(timeout=2)
+        return
+    except Exception:
+        pass
+    with suppress(OSError):
+        proc.kill()
+    with suppress(OSError, subprocess.TimeoutExpired):
+        proc.wait(timeout=2)
+
+
+def _watch_parent_stdin_posix(fd: int) -> None:
+    """Exit immediately when the parent's stdin pipe closes (normal stop or parent death)."""
+    # Read the raw OS fd directly instead of sys.stdin.buffer to avoid holding
+    # BufferedReader's lock during normal interpreter shutdown.
+    try:
+        while os.read(fd, 1):
+            pass
+    except OSError:
+        pass
+    os._exit(0)
+
+
+def _start_parent_stdin_watcher() -> threading.Thread | None:
+    if os.environ.get(_WATCH_STDIN_ENV) != "1":
+        return None
+    stdin = sys.stdin
+    if stdin is None:
+        return None
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+
+        # Resolve the raw OS handle synchronously so the watcher never touches UCRT fd 0
+        # or holds the pipe's FILE_OBJECT.Lock via blocking ReadFile, which deadlocks
+        # numpy/OpenBLAS DllMain when querying STD_INPUT_HANDLE under the loader lock.
+        try:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+        except OSError:
+            return None
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_uint32
+        kernel32.PeekNamedPipe.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        kernel32.PeekNamedPipe.restype = ctypes.c_int
+        if kernel32.GetFileType(handle) != _WIN32_FILE_TYPE_PIPE:
+            return None
+
+        def _watch_win32() -> None:
+            avail = ctypes.c_uint32(0)
+            while kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+                time.sleep(_WIN32_STDIN_POLL_INTERVAL)
+            os._exit(0)
+
+        target = _watch_win32
+        args = ()
+    else:
+        target = _watch_parent_stdin_posix
+        args = (fd,)
+    watcher = threading.Thread(
+        target=target,
+        args=args,
+        name="tensorboard-parent-stdin-watch",
+        daemon=True,
+    )
+    watcher.start()
+    return watcher
 
 
 class TensorBoardService:
@@ -60,8 +150,12 @@ class TensorBoardService:
             endpoint = Path(endpoint_name)
             self._endpoint = endpoint
             tb_prefix = _path_prefix()
+            env = os.environ.copy()
+            env[_WATCH_STDIN_ENV] = "1"
             popen_kwargs = {
                 "cwd": REPO_ROOT,
+                "env": env,
+                "stdin": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
             }
             if sys.platform == "win32":
@@ -141,19 +235,22 @@ class TensorBoardService:
         return self.state
 
     async def _cleanup(self):
-        if self.client is not None:
-            await self.client.aclose()
-            self.client = None
-        if self.process is not None:
-            if self.process.poll() is None:
-                self.process.terminate()
-                try:
-                    await asyncio.to_thread(self.process.wait, timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    await asyncio.to_thread(self.process.wait)
-            self.process = None
-        self._cleanup_endpoint()
+        client, self.client = self.client, None
+        try:
+            if client is not None:
+                await client.aclose()
+        finally:
+            if self.process is not None:
+                if self.process.stdin is not None:
+                    with suppress(OSError):
+                        self.process.stdin.close()
+                if self.process.poll() is None:
+                    with suppress(OSError, subprocess.TimeoutExpired):
+                        await asyncio.to_thread(self.process.wait, timeout=3)
+                if self.process.poll() is None:
+                    await asyncio.to_thread(_force_kill_process_tree, self.process)
+                self.process = None
+            self._cleanup_endpoint()
 
     def _cleanup_endpoint(self):
         if self._endpoint is None:
@@ -291,9 +388,8 @@ def _wrap_wsgi_initial_reload(wsgi_app, prefix: str, priority_reload_done, full_
 
 def _serve():
     """TensorBoard binds port 0 itself, then publishes its actual bound URL."""
+    _start_parent_stdin_watcher()
     import logging
-    import threading
-    import time
     from tensorboard import default, program
     from tensorboard.backend.event_processing import data_ingester, directory_watcher, plugin_event_multiplexer
     from backend.tensorboard.run_order import newest_first_plugins

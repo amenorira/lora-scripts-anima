@@ -45,6 +45,12 @@ def _parse_probe_json(stdout_bytes: bytes) -> dict[str, Any]:
 def _terminate_process(proc: subprocess.Popen[bytes] | None) -> None:
     if proc is None or proc.poll() is not None:
         return
+    with suppress(Exception):
+        from backend.tasks import kill_proc_tree
+
+        kill_proc_tree(proc.pid)
+        proc.wait(timeout=2.0)
+        return
     with suppress(OSError, subprocess.TimeoutExpired):
         proc.terminate()
         try:
@@ -205,20 +211,19 @@ class StartupWarmupManager:
         self._stopping = True
         tasks = [t for t in (self._wave2_task, self._probe_task, self._io_task) if t is not None]
         waiter = self._probe_waiter
+        probe_proc = self._probe_process
         for task in tasks:
             if not task.done():
                 task.cancel()
-        if self._probe_process is not None and self._probe_process.poll() is None:
-            with suppress(OSError):
-                self._probe_process.terminate()
 
         try:
             await tensorboard.stop()
         finally:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            if self._probe_process is not None:
-                await asyncio.to_thread(_terminate_process, self._probe_process)
+            probe_proc = self._probe_process or probe_proc
+            if probe_proc is not None:
+                await asyncio.to_thread(_terminate_process, probe_proc)
                 self._probe_process = None
             if waiter is not None:
                 accelerator.unregister_pending_probe(waiter)
