@@ -1379,3 +1379,292 @@ test('setLogLevel clears stale _logAtBottom for history sparse views and clearLo
   assert.match(requests[0].url, /level=warn/);
   assert.match(requests[0].url, /offset=0/);
 });
+
+test('clearLogSearch under sparse level sends anchor_line with offset=0 and never cancels unrelated setLogLevel fetches', async () => {
+  const { app, doc, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logTotal: 10000,
+    logFilteredTotal: 2,
+    logLevel: 'warn',
+    logOnlyMatches: true,
+    logFullOffset: 0,
+    logFullLines: ['warn 500 needle', 'warn 8000 needle'],
+    logLineNumbers: [500, 8000],
+    logFullQuery: 'needle',
+    _logFullResultQuery: 'needle',
+    logFullMatches: [499, 7999],
+    logFullMatchIdx: 1,
+    logFullLoading: false,
+  });
+
+  const container = doc.createElement('div');
+  container.scrollTop = 20;
+  const row = doc.createElement('div');
+  row.className = 'log-line';
+  row.dataset.lineNo = '8000';
+  row.offsetTop = 20;
+  row.offsetHeight = 20;
+  container.appendChild(row);
+  container.querySelectorAll = sel => (sel.includes('.log-line[data-line-no]') ? [row] : []);
+  doc.elementsById.monitorDashboardLogs = container;
+
+  // 1. Exiting onlyMatches under warn sends anchor_line=8000 with sparse offset=0 (never 7666).
+  app.clearLogSearch('needle');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /level=warn/);
+  assert.match(requests[0].url, /anchor_line=8000/);
+  assert.match(requests[0].url, /offset=0/);
+  assert.doesNotMatch(requests[0].url, /only_matches=true/);
+  requests[0].resolve(response({
+    offset: 0, total: 10000, filtered_total: 5,
+    lines: ['w1', 'w2', 'w3', 'w4', 'w5'],
+    line_numbers: [500, 1200, 3000, 6000, 8000],
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.logFullLines.length, 5);
+
+  // 2. Fallback anchorLine uses logLineNumbers[0] when DOM anchor & matchIdx are unavailable.
+  container.querySelectorAll = () => [];
+  app.logOnlyMatches = true;
+  app.logFullQuery = 'needle';
+  app._logFullResultQuery = 'needle';
+  app.logFullMatchIdx = -1;
+  app.logFullMatches = [];
+  app.logFullOffset = 2;
+  app.logLineNumbers = [500, 8000];
+  app.clearLogSearch('needle');
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /anchor_line=500/);
+  assert.match(requests[1].url, /offset=0/);
+  requests[1].resolve(response({
+    offset: 0, total: 10000, filtered_total: 5,
+    lines: ['w1', 'w2'], line_numbers: [500, 8000],
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  // 3. Pressing Esc in an empty search box while setLogLevel('warn') is loading does NOT cancel it.
+  app.logLevel = 'all';
+  app.logFullOffset = 5000;
+  app.logLineNumbers = null;
+  app.logFullQuery = '';
+  app._logFullResultQuery = '';
+  app.logFullMatches = [];
+  app.logOnlyMatches = false;
+  app.setLogLevel('warn');
+  assert.equal(requests.length, 3);
+  assert.equal(app.logFullLoading, true);
+  const seqBeforeEsc = app._logSliceRequestSeq;
+  app.clearLogSearch();
+  assert.equal(app._logSliceRequestSeq, seqBeforeEsc, 'empty clearLogSearch must not bump request seq');
+  assert.equal(app.logFullLoading, true, 'empty clearLogSearch must not clear unrelated loading state');
+  assert.equal(requests.length, 3, 'empty clearLogSearch must not issue a replacement request');
+  requests[2].resolve(response({
+    offset: 0, total: 10000, filtered_total: 2,
+    lines: ['warn A', 'warn B'], line_numbers: [500, 8000],
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.logFullLoading, false);
+  assert.deepEqual(Array.from(app.logFullLines), ['warn A', 'warn B']);
+
+  // 4. Clearing an active search while level switch is in flight sends anchor_line + sparse offset=0.
+  app.logLevel = 'all';
+  app.logFullOffset = 5000;
+  app.logLineNumbers = null;
+  app.logFullQuery = 'err';
+  app.setLogLevel('warn');
+  assert.equal(requests.length, 4);
+  app.clearLogSearch();
+  assert.equal(requests.length, 5);
+  assert.match(requests[4].url, /level=warn/);
+  assert.match(requests[4].url, /offset=0/);
+  assert.match(requests[4].url, /anchor_line=5001/);
+  requests[4].resolve(response({
+    offset: 0, total: 10000, filtered_total: 2,
+    lines: ['warn A', 'warn B'], line_numbers: [500, 8000],
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('collapsed burst expansion reads live search context after clearLogSearch, _jumpToMatchIdx, and mid-animation clear', async () => {
+  const animations = [];
+  class FakeAnimElement {}
+  FakeAnimElement.prototype.animate = function animate() {
+    let resolveFinished;
+    const finished = new Promise(resolve => { resolveFinished = resolve; });
+    const anim = {
+      finished,
+      cancel() { resolveFinished(); },
+      complete() { resolveFinished(); },
+    };
+    animations.push(anim);
+    return anim;
+  };
+
+  const { app, doc, requests } = makeLogApp({
+    selectedRunDir: 'output/hist-run',
+    liveTaskId: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
+    logFoldProgress: true,
+    logTotal: 6,
+    logFilteredTotal: 6,
+    logFullOffset: 0,
+    logFullLines: [
+      '2026-12-12 10:00:00 INFO     start train.py:1',
+      'steps:  25%|##        | 1/4 [00:01<00:03, 1.00s/it, avr_loss=0.12]',
+      'steps:  50%|#####     | 2/4 [00:02<00:02, 1.00s/it, avr_loss=0.11]',
+      'steps:  75%|#######   | 3/4 [00:03<00:01, 1.00s/it, avr_loss=0.10]',
+      '2026-12-12 10:00:05 INFO     checkpoint avr_loss=0.09 train.py:20',
+      '2026-12-12 10:00:06 INFO     done train.py:30',
+    ],
+    logFullQuery: 'avr_loss',
+    _logFullResultQuery: 'avr_loss',
+    logFullMatches: [1, 2, 4],
+    logFullMatchIdx: 0,
+  }, null, { Element: FakeAnimElement });
+
+  const enhanceEl = (el) => {
+    el.isConnected = true;
+    el.offsetTop = 20;
+    el.offsetHeight = 20;
+    el.getBoundingClientRect = () => ({ top: 20, height: 120 });
+    el.remove = () => {
+      if (!el.parentNode) return;
+      const idx = el.parentNode.childNodes.indexOf(el);
+      if (idx >= 0) el.parentNode.childNodes.splice(idx, 1);
+      el.parentNode = null;
+    };
+    el.insertBefore = (node, ref) => {
+      if (node.parentNode && Array.isArray(node.parentNode.childNodes)) {
+        const oldIdx = node.parentNode.childNodes.indexOf(node);
+        if (oldIdx >= 0) node.parentNode.childNodes.splice(oldIdx, 1);
+      }
+      node.parentNode = el;
+      const idx = el.childNodes.indexOf(ref);
+      if (idx >= 0) el.childNodes.splice(idx, 0, node);
+      else el.childNodes.push(node);
+    };
+    el.removeChild = (node) => {
+      const idx = el.childNodes.indexOf(node);
+      if (idx >= 0) el.childNodes.splice(idx, 1);
+      node.parentNode = null;
+    };
+    el.classList = {
+      add(...names) {
+        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.add(n));
+        el.className = Array.from(set).join(' ');
+      },
+      remove(...names) {
+        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
+        names.forEach(n => set.delete(n));
+        el.className = Array.from(set).join(' ');
+      },
+      toggle(cls, force) {
+        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
+        if (force) set.add(cls); else set.delete(cls);
+        el.className = Array.from(set).join(' ');
+      },
+      contains(cls) { return (el.className || '').split(/\s+/).includes(cls); },
+    };
+    const origQSA = el.querySelectorAll.bind(el);
+    el.querySelectorAll = (sel) => {
+      if (sel === '.log-fold-row[data-burst-start]') {
+        return origQSA('.log-fold-row').filter(n => n.dataset?.burstStart != null);
+      }
+      if (sel.includes('.log-line[data-line-no]')) {
+        return origQSA('.log-line').filter(n => n.dataset?.lineNo != null);
+      }
+      return origQSA(sel);
+    };
+    el.querySelector = (sel) => {
+      const lineMatch = sel.match(/^\.log-line\[data-line-no="(\d+)"\]$/);
+      if (lineMatch) {
+        return origQSA('.log-line').find(n => n.dataset?.lineNo === lineMatch[1]) || null;
+      }
+      return el.querySelectorAll(sel)[0] || null;
+    };
+    Object.defineProperty(el, 'children', {
+      configurable: true,
+      get() { return el.childNodes.filter(c => c.nodeType === 1); },
+    });
+    Object.defineProperty(el, 'lastElementChild', {
+      configurable: true,
+      get() { const ch = el.children; return ch[ch.length - 1] || null; },
+    });
+    el.animate = FakeAnimElement.prototype.animate;
+    return el;
+  };
+  const origCreate = doc.createElement;
+  doc.createElement = tag => enhanceEl(origCreate(tag));
+
+  const container = doc.createElement('div');
+  container.clientHeight = 360;
+  container.replaceChildren = (child) => { child.parentNode = container; container.childNodes = [child]; };
+  doc.elementsById.monitorDashboardLogs = container;
+  const contentEl = doc.createElement('div');
+  contentEl.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
+
+  app._populateFullLogs(contentEl, false);
+  const group = container.querySelector('.log-burst-group');
+  const foldBtn = group.querySelector('.log-fold-row');
+  assert.equal(foldBtn._burstCtx, undefined, 'fold row must not freeze stale search context');
+
+  // 1. Collapse burst, move active match outside burst via _jumpToMatchIdx fast path, then re-expand.
+  foldBtn._listeners.click[0](); // collapse
+  animations.at(-1).complete();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(group.querySelector('.log-burst-lines'), null);
+
+  app._jumpToMatchIdx(2); // line 5 outside burst
+  assert.equal(requests.length, 0);
+  foldBtn._listeners.click[0](); // expand using live match idx
+  animations.at(-1).complete();
+  await new Promise(resolve => setImmediate(resolve));
+  const currentMatches = container.querySelectorAll('.log-line-current-match');
+  assert.deepEqual(currentMatches.map(el => el.dataset.lineNo), ['5'], 're-expanding collapsed burst must not revive stale current-match');
+
+  // 2. Collapse burst, clear search via DOM fast path, then re-expand -> zero marks/match classes.
+  foldBtn._listeners.click[0](); // collapse
+  animations.at(-1).complete();
+  await new Promise(resolve => setImmediate(resolve));
+  app.clearLogSearch('avr_loss');
+  assert.equal(requests.length, 0);
+  foldBtn._listeners.click[0](); // expand after clear
+  animations.at(-1).complete();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(group.querySelectorAll('mark').length, 0);
+  assert.equal(group.querySelectorAll('.log-line-match').length, 0);
+  assert.equal(group.querySelectorAll('.log-line-current-match').length, 0);
+
+  // 3. Clearing search mid-expand animation ensures deferred off-screen burst rows render without stale <mark>.
+  const largeLines = Array.from({ length: 50 }, (_, i) =>
+    `steps:  50%|#####     | ${i + 1}/50 [00:01<00:01, 1.00s/it, avr_loss=0.10]`
+  );
+  app.logTotal = 50;
+  app.logFilteredTotal = 50;
+  app.logFullLines = largeLines;
+  app.logFullQuery = 'avr_loss';
+  app._logFullResultQuery = 'avr_loss';
+  app.logFullMatches = Array.from({ length: 50 }, (_, i) => i);
+  app.logFullMatchIdx = 0;
+  app._logExpandedBursts = { 1: false };
+  app._populateFullLogs(contentEl, false);
+
+  const largeGroup = container.querySelector('.log-burst-group');
+  const largeBtn = largeGroup.querySelector('.log-fold-row');
+  largeBtn._listeners.click[0](); // starts 180ms expand animation with partial visibleCap rows
+  const midAnim = animations.at(-1);
+  const initialCount = largeGroup.querySelector('.log-burst-lines').children.length;
+  assert.ok(initialCount < 50, 'large burst should stage initial visible slice before animation finishes');
+
+  app.clearLogSearch('avr_loss');
+  midAnim.complete();
+  await new Promise(resolve => setImmediate(resolve));
+  const box = largeGroup.querySelector('.log-burst-lines');
+  assert.equal(box.children.length, 50);
+  assert.equal(box.querySelectorAll('mark').length, 0, 'deferred burst rows appended after mid-animation clear must have no stale <mark>');
+  assert.equal(box.querySelectorAll('.log-line-match').length, 0);
+  assert.equal(box.querySelectorAll('.log-line-current-match').length, 0);
+});

@@ -524,6 +524,7 @@ def indexed_slice(
     level: str = "all",
     only_matches: bool = False,
     match_idx: int | None = None,
+    anchor_line: int | None = None,
 ) -> dict:
     level_key = level if level in ("all", "warn", "error") else "all"
     limit = max(1, limit)
@@ -553,7 +554,7 @@ def indexed_slice(
                 return _build_slice_result(
                     handle, index.offsets, file_size, total, generation, offset, limit,
                     query, tail, tail_cursor, level_key, only_matches, match_idx,
-                    pool, matches, truncated, meta,
+                    pool, matches, truncated, meta, anchor_line=anchor_line,
                 )
 
             # Snapshot offsets and stamp so full-file disk search runs completely outside index.lock.
@@ -570,7 +571,7 @@ def indexed_slice(
         result = _build_slice_result(
             handle, offsets_snap, file_size, total, generation, offset, limit,
             query, tail, tail_cursor, level_key, only_matches, match_idx,
-            pool, matches, truncated, meta,
+            pool, matches, truncated, meta, anchor_line=anchor_line,
         )
 
     with index.lock:
@@ -598,6 +599,8 @@ def _build_slice_result(
     matches: list[int],
     truncated: bool,
     meta: dict,
+    *,
+    anchor_line: int | None = None,
 ) -> dict:
     is_only_matches = bool(query and only_matches)
     active_pool = matches if is_only_matches else pool
@@ -611,6 +614,13 @@ def _build_slice_result(
             target_pos = bisect_left(active_pool, matches[clamped_idx])
         else:
             target_pos = matches[clamped_idx]
+        offset = max(0, min(max(0, filtered_total - limit), target_pos - limit // 3))
+    elif anchor_line is not None and filtered_total > 0:
+        target_row = max(0, anchor_line - 1)
+        if active_pool is not None:
+            target_pos = min(bisect_left(active_pool, target_row), filtered_total - 1)
+        else:
+            target_pos = min(target_row, filtered_total - 1)
         offset = max(0, min(max(0, filtered_total - limit), target_pos - limit // 3))
     elif tail:
         start = (tail_cursor[0] if tail_cursor and tail_cursor[1] == generation else 0) if active_pool is None else 0

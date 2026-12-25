@@ -128,7 +128,8 @@ def empty_log_slice(offset: int = 0, limit: int = 1000, query: str = "",
 def read_log_slice(log_path: Path | None, offset: int = 0, limit: int = 1000,
                    query: str = "", tail: bool = False, *, tail_cursor: tuple[int, int] | None = None,
                    live: LiveRunLog | None = None, level: str = "all",
-                   only_matches: bool = False, match_idx: int | None = None) -> dict:
+                   only_matches: bool = False, match_idx: int | None = None,
+                   anchor_line: int | None = None) -> dict:
     """读取日志文件的指定行区间（分页）+ 可选级别筛选与全文件搜索。"""
     empty = empty_log_slice(offset, limit, query, level, only_matches)
     try:
@@ -141,6 +142,7 @@ def read_log_slice(log_path: Path | None, offset: int = 0, limit: int = 1000,
             log_path, offset, limit, query, tail,
             index=index, tail_cursor=tail_cursor,
             level=level, only_matches=only_matches, match_idx=match_idx,
+            anchor_line=anchor_line,
         )
     except FileNotFoundError:
         return empty

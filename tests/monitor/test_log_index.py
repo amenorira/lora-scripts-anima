@@ -479,6 +479,59 @@ class LogIndexFastPathTests(unittest.TestCase):
             self.assertEqual(len(index.error_summaries), 1)
             self.assertEqual(index.error_summaries[0], (0, "RuntimeError: CUDA out of memory"))
 
+    def test_anchor_line_positions_across_dense_sparse_out_of_range_and_empty_pools(self):
+        warn_lines = {5, 25, 50, 75, 95}
+        rows = [
+            f"2026-12-12 10:00:00 WARNING  warn line {n} ds.py:{n}\n"
+            if n in warn_lines
+            else f"2026-12-12 10:00:00 INFO     info line {n} ds.py:{n}\n"
+            for n in range(1, 101)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "train_anchor.log"
+            path.write_text("".join(rows), encoding="utf-8")
+            index = LogIndex()
+
+            # Dense pool: positions window around 1-based anchor_line 80.
+            dense = indexed_slice(path, 0, 10, "", False, index=index, anchor_line=80)
+            self.assertEqual(dense["offset"], 76)
+            self.assertEqual(len(dense["lines"]), 10)
+            self.assertIn("info line 80", dense["lines"][3])
+
+            # Small sparse warn pool (5 warnings < limit=10): anchor_line 95 stays non-empty at offset=0.
+            warn_small = read_log_slice(path, offset=90, limit=10, query="", level="warn", anchor_line=95)
+            self.assertEqual(warn_small["offset"], 0)
+            self.assertEqual(warn_small["filtered_total"], 5)
+            self.assertEqual(warn_small["line_numbers"], [5, 25, 50, 75, 95])
+
+            # Multi-page sparse warn pool (limit=2): anchor_line 95 lands on the tail slice containing 95.
+            warn_paged = indexed_slice(path, 0, 2, "", False, index=index, level="warn", anchor_line=95)
+            self.assertEqual(warn_paged["offset"], 3)
+            self.assertEqual(warn_paged["line_numbers"], [75, 95])
+
+            # Out-of-range anchor_line beyond last warning clamps to the final sparse window instead of empty.
+            warn_beyond = indexed_slice(path, 0, 2, "", False, index=index, level="warn", anchor_line=99999)
+            self.assertEqual(warn_beyond["offset"], 3)
+            self.assertEqual(warn_beyond["line_numbers"], [75, 95])
+
+            # Empty filtered pool returns empty cleanly.
+            err_empty = indexed_slice(path, 0, 10, "", False, index=index, level="error", anchor_line=50)
+            self.assertEqual(err_empty["offset"], 0)
+            self.assertEqual(err_empty["filtered_total"], 0)
+            self.assertEqual(err_empty["lines"], [])
+
+            # match_idx keeps precedence over anchor_line when both are passed.
+            match_wins = indexed_slice(
+                path, 0, 2, "warn line", False, index=index, level="warn", match_idx=0, anchor_line=95
+            )
+            self.assertEqual(match_wins["offset"], 0)
+            self.assertEqual(match_wins["line_numbers"], [5, 25])
+
+            # Sequential pagination without anchor_line keeps EOF empty-slice semantics.
+            eof = indexed_slice(path, 5, 10, "", False, index=index, level="warn")
+            self.assertEqual(eof["offset"], 5)
+            self.assertEqual(eof["lines"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

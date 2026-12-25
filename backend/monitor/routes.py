@@ -412,6 +412,7 @@ async def monitor_log_slice(
     level: str = Query("all"),
     only_matches: bool = Query(False),
     match_idx: int | None = Query(None, ge=0),
+    anchor_line: int | None = Query(None, ge=1),
 ) -> dict[str, Any]:
     """完整日志分页、级别筛选与全文件搜索。"""
     if not run_dir and not task_id:
@@ -429,6 +430,7 @@ async def monitor_log_slice(
     data = await asyncio.to_thread(
         read_log_slice, log_path, offset, limit, q, tail,
         level=level, only_matches=only_matches, match_idx=match_idx,
+        anchor_line=anchor_line,
     )
     return {"status": "success", "data": data}
 

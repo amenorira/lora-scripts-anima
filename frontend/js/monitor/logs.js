@@ -392,7 +392,7 @@ window.monitorLogCoreMixin = {
   },
 
   // ── 后端分页 / 筛选 / 搜索请求 ─────────────────────────
-  async _requestLogSlice({ runDir, taskId, offset = 0, limit, q = '', level = 'all', onlyMatches = false, matchIdx = null, tail = false }) {
+  async _requestLogSlice({ runDir, taskId, offset = 0, limit, q = '', level = 'all', onlyMatches = false, matchIdx = null, anchorLine = null, tail = false }) {
     const params = new URLSearchParams();
     if (runDir) params.set('run_dir', runDir);
     else params.set('task_id', taskId);
@@ -402,6 +402,7 @@ window.monitorLogCoreMixin = {
     if (level !== 'all') params.set('level', level);
     if (onlyMatches && q) params.set('only_matches', 'true');
     if (matchIdx !== null && q) params.set('match_idx', String(matchIdx));
+    if (anchorLine != null) params.set('anchor_line', String(anchorLine));
     if (tail) params.set('tail', 'true');
 
     const controller = new AbortController();
@@ -434,6 +435,8 @@ window.monitorLogCoreMixin = {
 
     let offset = this.logFullOffset;
     let sendMatchIdx = null;
+    const rawAnchorLine = opts.anchorLine != null ? Number(opts.anchorLine) : NaN;
+    const sendAnchorLine = Number.isFinite(rawAnchorLine) ? Math.max(1, Math.floor(rawAnchorLine)) : null;
     if (opts.offset !== undefined) {
       offset = opts.offset;
     } else if (opts.matchIdx !== undefined) {
@@ -444,6 +447,10 @@ window.monitorLogCoreMixin = {
       } else {
         sendMatchIdx = opts.matchIdx;
       }
+    } else if (sendAnchorLine != null) {
+      offset = (level === 'all' && !onlyMatches)
+        ? Math.max(0, sendAnchorLine - 1 - Math.floor(limit / 3))
+        : 0;
     } else if (opts.tail) {
       offset = 0;
     }
@@ -452,7 +459,7 @@ window.monitorLogCoreMixin = {
     this.renderDashboard();
     try {
       const j = await this._requestLogSlice({
-        runDir, taskId, offset, limit, q, level, onlyMatches, matchIdx: sendMatchIdx, tail: !!opts.tail,
+        runDir, taskId, offset, limit, q, level, onlyMatches, matchIdx: sendMatchIdx, anchorLine: sendAnchorLine, tail: !!opts.tail,
       });
       if (requestSeq !== this._logSliceRequestSeq || sourceKey !== this._currentLogSourceKey()) return;
       if (j.status === 'success' && j.data) {
@@ -470,7 +477,7 @@ window.monitorLogCoreMixin = {
             : (target >= d.offset && target < d.offset + nextLines.length);
           if (!inWindow) {
             await this.fetchLogSlice({
-              offset: Math.floor(target / limit) * limit,
+              anchorLine: target + 1,
               q,
               level,
               onlyMatches,
@@ -697,14 +704,19 @@ window.monitorLogCoreMixin = {
     const prevOnlyMatches = !!this.logOnlyMatches;
     const hadInFlight = !!this.logFullLoading;
     const prevResultQuery = this._logFullResultQuery || '';
-    const hadSearch = !!(prevQuery || this.logFullQuery || prevResultQuery || prevOnlyMatches || hadInFlight);
+    const hadSearch = !!(prevQuery || this.logFullQuery || prevResultQuery || prevOnlyMatches || (this.logFullMatches && this.logFullMatches.length));
+    if (!hadSearch) return;
+
     const anchor = this._captureLogScrollAnchor?.('up') || null;
     const activeMatchLineNo = (this.logFullMatchIdx >= 0 && this.logFullMatches[this.logFullMatchIdx] != null)
       ? (this.logFullMatches[this.logFullMatchIdx] + 1)
       : null;
+    const fallbackLine = (Array.isArray(this.logLineNumbers) && this.logLineNumbers.length > 0)
+      ? this.logLineNumbers[0]
+      : ((this.logFullOffset || 0) + 1);
     const anchorLine = (anchor && anchor.lineNo != null)
       ? anchor.lineNo
-      : (activeMatchLineNo != null ? activeMatchLineNo : ((this.logFullOffset || 0) + 1));
+      : (activeMatchLineNo != null ? activeMatchLineNo : fallbackLine);
 
     // Invalidate any in-flight search request immediately so late responses cannot re-apply highlights.
     this._logSliceRequestSeq = (this._logSliceRequestSeq || 0) + 1;
@@ -717,36 +729,23 @@ window.monitorLogCoreMixin = {
     this.logFullMatchIdx = -1;
     this._logScrollTarget = null;
 
-    if (!hadSearch) return;
-
     if ((prevOnlyMatches || hadInFlight) && this._hasLogSource()) {
       if (this.isLogLiveMode() && this.logAutoScroll) {
         this.fetchLogSlice({ q: '', onlyMatches: false, tail: true, silent: true });
-      } else if (prevOnlyMatches) {
-        const limit = this._logPageSize();
-        const offset = Math.max(0, anchorLine - 1 - Math.floor(limit / 3));
-        this.fetchLogSlice({
-          q: '',
-          onlyMatches: false,
-          offset,
-          targetLineNo: null,
-          _preserveAnchor: anchor ? { ...anchor, lineNo: anchorLine } : null,
-          silent: true,
-        });
       } else {
         this.fetchLogSlice({
           q: '',
           onlyMatches: false,
-          offset: this.logFullOffset,
+          anchorLine,
           targetLineNo: null,
-          _preserveAnchor: anchor,
+          _preserveAnchor: anchor ? { ...anchor, lineNo: anchorLine } : null,
           silent: true,
         });
       }
       return;
     }
 
-    if (hadSearch && typeof document !== 'undefined') {
+    if (typeof document !== 'undefined') {
       const container = document.getElementById('monitorDashboardLogs');
       if (container && container.querySelectorAll && !Array.isArray(this.logLineNumbers)) {
         const prevTop = container.scrollTop;
@@ -1634,6 +1633,22 @@ window.monitorLogRenderMixin = {
     }
   },
 
+  _currentLogRenderContext(scrollTargetLine = null) {
+    const search = this._logFullResultQuery || '';
+    const matches = this.logFullMatches || [];
+    const activeMatchLine = (search && this.logFullMatchIdx >= 0 && matches.length)
+      ? matches[this.logFullMatchIdx]
+      : null;
+    const matchSet = search ? new Set(matches) : null;
+    return {
+      search,
+      activeMatchLine,
+      matchSet,
+      scrollTargetLine: scrollTargetLine != null ? scrollTargetLine : activeMatchLine,
+      activeNode: null,
+    };
+  },
+
   // ── 完整日志渲染（留白行号、语法着色、F3 吸顶折叠、无感边缘续载）──
   _populateFullLogs(contentEl, keepScrollTop = false) {
     const container = contentEl.querySelector('#monitorDashboardLogs');
@@ -1641,10 +1656,8 @@ window.monitorLogRenderMixin = {
 
     const offset = this.logFullOffset || 0;
     const lines = this.logFullLines || [];
-    const search = this._logFullResultQuery || '';
-    const activeMatchLine = (search && this.logFullMatchIdx >= 0 && this.logFullMatches.length)
-      ? this.logFullMatches[this.logFullMatchIdx] : null;
-    const scrollTargetLine = this._logScrollTarget != null ? this._logScrollTarget : activeMatchLine;
+    const burstRenderCtx = this._currentLogRenderContext(this._logScrollTarget);
+    const { search, activeMatchLine, matchSet, scrollTargetLine } = burstRenderCtx;
 
     // Dynamic gutter width so 6-digit line numbers never misalign
     const maxDigits = String(Math.max(this.logTotal || 0, offset + lines.length, 999)).length;
@@ -1665,7 +1678,6 @@ window.monitorLogRenderMixin = {
     }
 
     const displayItems = this._buildDisplayItems(lines, offset, search, scrollTargetLine);
-    const matchSet = search ? new Set(this.logFullMatches) : null;
     const expandedRepeats = this._logExpandedRepeats || (this._logExpandedRepeats = {});
     const prevTop = container.scrollTop;
 
@@ -1720,8 +1732,6 @@ window.monitorLogRenderMixin = {
       targetParent.appendChild(node);
     };
 
-    const burstRenderCtx = { search, activeMatchLine, matchSet, scrollTargetLine, activeNode: null };
-
     for (let idx = 0; idx < displayItems.length; idx++) {
       const item = displayItems[idx];
       if (item.type === 'burst') {
@@ -1729,7 +1739,7 @@ window.monitorLogRenderMixin = {
         const group = document.createElement('div');
         group.className = 'log-burst-group' + (item.expanded ? ' is-expanded' : '');
         group.dataset.burstStart = String(item.startLineNo);
-        group.appendChild(this._buildFoldRowDom(item, group, burstRenderCtx));
+        group.appendChild(this._buildFoldRowDom(item, group));
         if (item.expanded) {
           group.appendChild(this._buildBurstLinesBox(item, burstRenderCtx));
           if (!activeNode && burstRenderCtx.activeNode) activeNode = burstRenderCtx.activeNode;
@@ -1855,7 +1865,7 @@ window.monitorLogRenderMixin = {
     linesBox._lastSeverity = 'normal';
   },
 
-  _toggleBurstGroup(group, burst, expand, ctx) {
+  _toggleBurstGroup(group, burst, expand) {
     const map = this._logExpandedBursts || (this._logExpandedBursts = {});
     map[burst.startLineNo] = expand;
     burst.expanded = expand;
@@ -1901,6 +1911,7 @@ window.monitorLogRenderMixin = {
       if (this.isLogLiveMode() && this.logAutoScroll && !burst.activeTail) {
         this._pauseLogFollow();
       }
+      const ctx = this._currentLogRenderContext(null);
       // Build only the visible viewport slice before animating so 150-1000 row bursts stay 60fps;
       // remaining off-screen rows append silently below the fold once the curtain opens.
       const linesBox = existingBox || this._buildBurstLinesBox(burst, ctx, canAnimate && container ? visibleCap : Infinity);
@@ -1932,7 +1943,7 @@ window.monitorLogRenderMixin = {
           linesBox.style.height = '';
           linesBox.style.contain = '';
           if ((linesBox._renderedCount ?? entries.length) < entries.length) {
-            this._appendBurstEntries(linesBox, burst, ctx, linesBox._renderedCount || 0, entries.length);
+            this._appendBurstEntries(linesBox, burst, this._currentLogRenderContext(null), linesBox._renderedCount || 0, entries.length);
           }
           this._updateLogScrollFlags(container);
           this._refreshLogFloatVisibility();
@@ -2037,7 +2048,7 @@ window.monitorLogRenderMixin = {
     return span;
   },
 
-  _buildFoldRowDom(burst, group = null, ctx = null) {
+  _buildFoldRowDom(burst, group = null) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'log-fold-row' + (burst.expanded ? ' is-expanded' : '');
@@ -2045,7 +2056,6 @@ window.monitorLogRenderMixin = {
     btn.dataset.burstStart = String(burst.startLineNo);
     btn.dataset.burstEnd = String(burst.endLineNo);
     btn._burstRef = burst;
-    btn._burstCtx = ctx;
     const rangeHint = this.t('monitor.logFoldRangeHint')
       .replace('{from}', String(burst.startLineNo))
       .replace('{to}', String(burst.endLineNo));
@@ -2104,7 +2114,7 @@ window.monitorLogRenderMixin = {
     btn.append(gutter, body);
     btn.addEventListener('click', () => {
       const hostGroup = group || btn.closest?.('.log-burst-group') || null;
-      this._toggleBurstGroup(hostGroup, burst, !burst.expanded, ctx);
+      this._toggleBurstGroup(hostGroup, burst, !burst.expanded);
     });
     return btn;
   },
