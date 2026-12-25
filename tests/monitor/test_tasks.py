@@ -6,7 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from backend.core.realtime import RealtimeHub, RealtimeTaskRegistry, _normalize_status, task_topic
+from backend.core.realtime import (
+    RealtimeHub,
+    RealtimeTaskRegistry,
+    _normalize_status,
+    _server_tracked_summary,
+    task_topic,
+)
 from backend.tasks import TaskManager, TaskStatus
 from backend.training.execution import supervisor
 from tests.helpers import stub_supervisor
@@ -184,6 +190,92 @@ class RealtimeTaskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_normalize_status({"status": "idle", "done": False}), "CREATED")
 
 
+class RealtimeTrackedSummaryTests(unittest.TestCase):
+    def test_server_tracked_summary_preserves_assembled_and_all_backend_status_contract_keys(self):
+        # Model download assembling progress must survive summary projection and change dedup signature.
+        asm_a = _server_tracked_summary({
+            "task_id": "dl-1",
+            "kind": "model-download",
+            "status": "RUNNING",
+            "data": {
+                "elapsed": 1.0,
+                "log": ["assembling"],
+                "progress": {
+                    "filename": "krea.safetensors",
+                    "file_index": 0,
+                    "file_total": 2,
+                    "downloaded": 1000,
+                    "assembled": 250,
+                    "total": 1000,
+                    "speed": 150.0,
+                    "phase": "assembling",
+                    "batch": ["krea.safetensors", "vae.safetensors"],
+                    "source": "modelscope.cn",
+                },
+            },
+        })
+        asm_b = _server_tracked_summary({
+            "task_id": "dl-1",
+            "kind": "model-download",
+            "status": "RUNNING",
+            "data": {
+                "elapsed": 2.0,
+                "progress": {
+                    "filename": "krea.safetensors",
+                    "file_index": 0,
+                    "file_total": 2,
+                    "downloaded": 1000,
+                    "assembled": 640,
+                    "total": 1000,
+                    "speed": 150.0,
+                    "phase": "assembling",
+                },
+            },
+        })
+        self.assertEqual(asm_a["data"]["progress"]["assembled"], 250)
+        self.assertEqual(asm_b["data"]["progress"]["assembled"], 640)
+        self.assertNotIn("batch", asm_a["data"]["progress"])
+        self.assertNotIn("source", asm_a["data"]["progress"])
+        self.assertNotIn("elapsed", asm_a["data"])
+        self.assertNotEqual(
+            json.dumps(asm_a, sort_keys=True),
+            json.dumps(asm_b, sort_keys=True),
+        )
+
+        # Contract lock across all remaining tracked task families consumed by backend-status.js.
+        contracts = (
+            (
+                {"task_id": "reg-1", "kind": "regularization", "status": "RUNNING",
+                 "data": {"completed": 2, "excluded": 1, "total": 10, "step": 5, "steps": 20, "updated_at": 9.0}},
+                {"completed": 2, "excluded": 1, "total": 10, "step": 5, "steps": 20},
+            ),
+            (
+                {"task_id": "tag-1", "kind": "tagger", "status": "RUNNING",
+                 "data": {"current": 4, "total": 12, "model_id": "wd-eva02-v3", "logs": ["x"], "plan": {"a": 1}}},
+                {"current": 4, "total": 12, "model_id": "wd-eva02-v3"},
+            ),
+            (
+                {"task_id": "rs-1", "kind": "lora_resize_execute", "status": "FINISHED", "terminal_at": 90.0,
+                 "data": {"model_path": "a.safetensors", "resolved_path": "/abs/a.safetensors",
+                          "progress": {"current": 3, "total": 10, "percent": 30.0, "current_layer": "blk.0"},
+                          "result": {"save_to": "out.safetensors", "resolved_save_to": "/abs/out.safetensors", "extra": 1},
+                          "analysis": {"layers": []}}},
+                {"model_path": "a.safetensors", "resolved_path": "/abs/a.safetensors",
+                 "progress": {"current": 3, "total": 10, "percent": 30.0},
+                 "result": {"save_to": "out.safetensors", "resolved_save_to": "/abs/out.safetensors"}},
+            ),
+            (
+                {"task_id": "fa-1", "kind": "flash-attn-install", "status": "RUNNING",
+                 "data": {"lines": "log", "progress": {"stage": "downloading", "downloaded": 25, "total": 100, "speed": 1024, "percent": 25}}},
+                {"progress": {"stage": "downloading", "downloaded": 25, "total": 100, "speed": 1024, "percent": 25}},
+            ),
+        )
+        for raw, expected_data in contracts:
+            with self.subTest(kind=raw["kind"]):
+                summary = _server_tracked_summary(raw)
+                self.assertEqual(summary["data"], expected_data)
+
+
 class TaskStateMachineTests(unittest.TestCase):
     def _process(self, returncode=0):
         process = Mock()
@@ -295,6 +387,137 @@ class TaskStateMachineTests(unittest.TestCase):
         for outcome in ("invalid", "exception", "process", "stop"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
                 asyncio.run(scenario(directory, outcome))
+
+    def test_supervisor_resolves_hf_endpoint_off_event_loop_respects_override_and_cancel(self):
+        class _SyncFuture:
+            def cancelled(self):
+                return False
+
+            def exception(self):
+                return None
+
+            def add_done_callback(self, cb):
+                cb(self)
+
+        class _SyncLoop:
+            def run_in_executor(self, _executor, func, *args):
+                func(*args)
+                return _SyncFuture()
+
+        # 1) Normal launch resolves HF_ENDPOINT in worker _run(), NOT in _build_train_env().
+        with tempfile.TemporaryDirectory() as directory:
+            manager = TaskManager()
+            reserved = manager.reserve_task()
+            proc = self._process(0)
+            seen_env: dict[str, str] = {}
+
+            def capture_popen(_cmd, *, env, **_kw):
+                seen_env.update(env)
+                return proc
+
+            with stub_supervisor(), \
+                 patch.object(supervisor.asyncio, "get_running_loop", return_value=_SyncLoop()), \
+                 patch.object(supervisor, "_ensure_train_hf_endpoint", side_effect=lambda env: {**env, "HF_ENDPOINT": "https://hf-mirror.com"}) as ensure_hf, \
+                 patch("backend.tasks.subprocess.Popen", side_effect=capture_popen):
+                resp = supervisor.run_train("cfg.toml", run_dir=directory, reserved_task=reserved)
+            self.assertEqual(resp["status"], "success")
+            ensure_hf.assert_called_once()
+            self.assertEqual(seen_env.get("HF_ENDPOINT"), "https://hf-mirror.com")
+
+        # 2) Explicit extra_env HF_ENDPOINT skips probing and preserves caller override.
+        with tempfile.TemporaryDirectory() as directory:
+            manager = TaskManager()
+            reserved = manager.reserve_task()
+            proc = self._process(0)
+            seen_env = {}
+
+            def capture_popen2(_cmd, *, env, **_kw):
+                seen_env.update(env)
+                return proc
+
+            with stub_supervisor(), \
+                 patch.object(supervisor.asyncio, "get_running_loop", return_value=_SyncLoop()), \
+                 patch.object(supervisor, "_ensure_train_hf_endpoint") as ensure_hf, \
+                 patch("backend.tasks.subprocess.Popen", side_effect=capture_popen2):
+                resp = supervisor.run_train(
+                    "cfg.toml", run_dir=directory, reserved_task=reserved,
+                    extra_env={"HF_ENDPOINT": "https://explicit.invalid"},
+                )
+            self.assertEqual(resp["status"], "success")
+            ensure_hf.assert_not_called()
+            self.assertEqual(seen_env.get("HF_ENDPOINT"), "https://explicit.invalid")
+
+        # 3) Stop requested during HF endpoint probe settles cleanly as terminated without spawning.
+        with tempfile.TemporaryDirectory() as directory:
+            manager = TaskManager()
+            reserved = manager.reserve_task()
+
+            def cancel_during_probe(env):
+                reserved.terminate()
+                return {**env, "HF_ENDPOINT": "https://hf-mirror.com"}
+
+            with stub_supervisor(), \
+                 patch.object(supervisor.asyncio, "get_running_loop", return_value=_SyncLoop()), \
+                 patch.object(supervisor, "_ensure_train_hf_endpoint", side_effect=cancel_during_probe), \
+                 patch("backend.tasks.subprocess.Popen") as popen:
+                resp = supervisor.run_train("cfg.toml", run_dir=directory, reserved_task=reserved)
+            self.assertEqual(resp["status"], "success")
+            popen.assert_not_called()
+            result = json.loads((Path(directory) / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["status"], "terminated")
+            self.assertIs(reserved.status, TaskStatus.TERMINATED)
+
+    def test_regularization_resolves_hf_endpoint_outside_lock_before_launch(self):
+        from backend.regularization import service as reg_service
+
+        lock_depth = 0
+        lock_states: list[bool] = []
+
+        class _TrackedLock:
+            def __enter__(self):
+                nonlocal lock_depth
+                lock_depth += 1
+                return self
+
+            def __exit__(self, *args):
+                nonlocal lock_depth
+                lock_depth -= 1
+
+        def fake_prepare_env():
+            lock_states.append(lock_depth > 0)
+            return {"HF_ENDPOINT": "https://hf-mirror.com"}
+
+        # start(), resume(), and mutate(regenerate) resolve env outside _lock; mutate(exclude) skips it.
+        with patch.object(reg_service, "_lock", _TrackedLock()), \
+             patch.object(reg_service, "recover"), \
+             patch.object(reg_service, "_prepare_worker_env", side_effect=fake_prepare_env) as prep:
+            with self.assertRaises(ValueError):
+                reg_service.start("missing-token")
+            with self.assertRaises(ValueError):
+                reg_service.resume("bad/key")
+            with self.assertRaises(ValueError):
+                reg_service.mutate("bad/key", 1, "exclude")
+            with self.assertRaises(ValueError):
+                reg_service.mutate("bad/key", 1, "regenerate")
+        self.assertEqual(prep.call_count, 3)
+        self.assertEqual(lock_states, [False, False, False])
+
+        # _launch applies pre-resolved worker_env onto task.environ before execute.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = TaskManager()
+            task = manager.reserve_task()
+            proc = self._process(0)
+            manifest = {"task_id": "prev", "items": [], "settings": {}, "master_seed": 1}
+            with patch.object(reg_service.storage, "save_manifest"), \
+                 patch.object(reg_service.threading, "Thread"), \
+                 patch("psutil.Process", return_value=Mock(create_time=Mock(return_value=1.0))), \
+                 patch("backend.tasks.subprocess.Popen", return_value=proc):
+                reg_service._launch(task, root, manifest, {"HF_ENDPOINT": "https://hf-mirror.com", "KEEP": "1"})
+            self.assertEqual(task.environ.get("HF_ENDPOINT"), "https://hf-mirror.com")
+            self.assertEqual(task.environ.get("KEEP"), "1")
+            self.assertEqual(task.environ.get("PYTHONUNBUFFERED"), "1")
+            reg_service._tasks.pop(task.task_id, None)
 
 
 if __name__ == "__main__":

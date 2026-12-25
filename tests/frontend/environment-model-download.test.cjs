@@ -91,6 +91,36 @@ test('assembling (with/without byte progress) and retrying render distinct state
   assert.equal(tasks['asm-0'].detailRight, 'environment.animaModel.assembling');
   assert.equal(tasks['retry-1'].pct, null);
   assert.equal(tasks['retry-1'].detailRight, 'environment.animaModel.retrying');
+
+  // Compact WS server.tracked_task payload (no batch/group) must preserve assembling pct and ring progress.
+  const { window: bsWin } = loadFrontend('shared/backend-status', { window: {}, setTimeout, clearTimeout });
+  const wsApp = composeMixins(bsWin.backendStatusMixin, {
+    t: key => key, realtimeState: 'online', trainingActive: false, regularizationActive: false,
+  });
+  wsApp.handleRealtimeBackendStatusEvent({
+    type: 'server.tracked_task',
+    emitted_at: 100,
+    payload: {
+      task_id: 'asm-ws',
+      kind: 'model-download',
+      status: 'RUNNING',
+      data: {
+        progress: {
+          filename: 'krea.safetensors',
+          file_index: 0,
+          file_total: 1,
+          downloaded: TOTAL,
+          assembled: Math.round(TOTAL * 0.64),
+          total: TOTAL,
+          speed: 180.5,
+          phase: 'assembling',
+        },
+      },
+    },
+  });
+  assert.equal(wsApp.backendStatusTasks[0].pct, 64);
+  assert.equal(wsApp.backendStatusTasks[0].pctText, '64%');
+  assert.equal(wsApp.backendPrimaryProgress, 64);
 });
 
 test('stale animaModelJobId survives unrelated partial resync and clears + refreshes on full snapshot reconnect', async () => {

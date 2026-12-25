@@ -48,6 +48,7 @@ _SERVER_TRACKED_DATA_KEYS = (
 _SERVER_TRACKED_PROGRESS_KEYS = (
     "filename",
     "downloaded",
+    "assembled",
     "total",
     "speed",
     "percent",

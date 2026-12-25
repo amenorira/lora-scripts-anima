@@ -740,6 +740,145 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(paths, [Path(".")])
         self.assertEqual(progress["phase"], "error")
 
+    def test_local_storage_error_aborts_without_cross_source_retry_or_cache_invalidation(self):
+        # 1) Multipart assembly ENOSPC fails immediately on source 1: no re-copy, no source 2, no cache invalidation.
+        sources = [
+            DownloadSource("https://modelscope.cn/models/o/r/resolve/master/f.bin", "modelscope"),
+            DownloadSource("https://hf-mirror.com/o/r/resolve/main/f.bin", "hf-mirror"),
+        ]
+        copy_calls = 0
+
+        def fake_get(_url, *, headers, **_kw):
+            rng = headers.get("Range")
+            if rng == "bytes=0-5":
+                return reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+            return reply(b"ghijkl", 206, {"content-range": "bytes 6-11/12"})
+
+        def full_disk_replace(_src, _dst):
+            nonlocal copy_calls
+            copy_calls += 1
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)) as head, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate, \
+             patch.object(dl.os, "replace", side_effect=full_disk_replace), \
+             patch("requests.get", side_effect=fake_get) as get:
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl.download_file(sources, self.dest)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        self.assertEqual(copy_calls, 1)
+        head.assert_called_once()
+        self.assertEqual(get.call_count, 2)
+        invalidate.assert_not_called()
+
+        # 2) Single-stream non-EXDEV replace failure aborts immediately without wiping .partial or re-downloading.
+        dest2 = Path(self.temp.name) / "single.bin"
+        partial2 = Path(f"{dl._staging_prefix(dest2)}.partial")
+        with patch.object(dl, "_head_total", return_value=(6, None)) as head2, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate2, \
+             patch.object(dl.os, "replace", side_effect=PermissionError(errno.EACCES, "File locked")), \
+             patch("requests.get", return_value=reply(b"abcdef")) as get2:
+            with self.assertRaises(dl.LocalStorageError) as ctx2:
+                dl.download_file(sources, dest2)
+        self.assertEqual(ctx2.exception.errno, errno.EACCES)
+        head2.assert_called_once()
+        get2.assert_called_once()
+        invalidate2.assert_not_called()
+        self.assertTrue(partial2.exists())
+
+    def test_copy_to_staged_unlink_failure_never_masks_root_error_and_post_commit_unlink_is_safe(self):
+        part = Path(self.temp.name) / "src.part0"
+        part.write_bytes(b"abcdef")
+        real_unlink = Path.unlink
+
+        def fail_tmp_unlink(path_self, *args, **kwargs):
+            if path_self.suffix == ".tmp":
+                raise PermissionError(errno.EACCES, "locked tmp")
+            return real_unlink(path_self, *args, **kwargs)
+
+        # Unlink failure must not mask ENOSPC (LocalStorageError) or IntegrityError.
+        with patch.object(dl.os, "replace", side_effect=OSError(errno.ENOSPC, "No space left")), \
+             patch.object(Path, "unlink", autospec=True, side_effect=fail_tmp_unlink):
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl._copy_to_staged([part], self.dest, total=6)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+
+        with patch.object(Path, "unlink", autospec=True, side_effect=fail_tmp_unlink):
+            with self.assertRaises(dl.IntegrityError):
+                dl._copy_to_staged([part], self.dest, total=6, expected_sha256="0" * 64)
+
+        # Post-commit staging part unlink failure must not fail an already-committed download.
+        dest_ok = Path(self.temp.name) / "committed.bin"
+
+        def fail_part_unlink(path_self, *args, **kwargs):
+            if ".part" in path_self.name or path_self.suffix == ".meta":
+                raise PermissionError(errno.EACCES, "antivirus lock")
+            return real_unlink(path_self, *args, **kwargs)
+
+        def fake_get(_url, *, headers, **_kw):
+            rng = headers.get("Range")
+            if rng == "bytes=0-5":
+                return reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+            return reply(b"ghijkl", 206, {"content-range": "bytes 6-11/12"})
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)), \
+             patch.object(Path, "unlink", autospec=True, side_effect=fail_part_unlink), \
+             patch("requests.get", side_effect=fake_get):
+            out = dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], dest_ok)
+        self.assertEqual(out.read_bytes(), b"abcdefghijkl")
+
+    def test_buffered_close_enospc_and_multipart_local_error_priority(self):
+        # 1) BufferedWriter flush/close ENOSPC is caught as LocalStorageError without switching sources.
+        class _FailOnCloseFile:
+            def __init__(self):
+                self.buf = bytearray()
+
+            def write(self, data):
+                self.buf.extend(data)
+                return len(data)
+
+            def close(self):
+                raise OSError(errno.ENOSPC, "No space left on close")
+
+        real_open = open
+
+        def open_fail_close(path, mode="r", *args, **kwargs):
+            if str(path).endswith(".partial") and ("w" in mode or "a" in mode):
+                return _FailOnCloseFile()
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch.object(dl, "_head_total", return_value=(6, None)), \
+             patch.object(dl, "invalidate_hf_cache") as invalidate, \
+             patch("builtins.open", side_effect=open_fail_close), \
+             patch("requests.get", return_value=reply(b"abcdef")) as get:
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], self.dest)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        get.assert_called_once()
+        invalidate.assert_not_called()
+
+        # 2) In multipart race, LocalStorageError beats ConnectionError and skips fallback sources.
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        def _race_part(_url, _pf, _rs, _re, idx, _ps, _pb, stop, _tot, _hdrs):
+            barrier.wait()
+            if idx == 0:
+                raise ConnectionError("part 0 dropped")
+            stop.wait(timeout=2.0)
+            raise dl.LocalStorageError(errno.ENOSPC, "disk full")
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)) as head, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate2, \
+             patch.object(dl, "_download_part", side_effect=_race_part):
+            with self.assertRaises(dl.LocalStorageError) as ctx2:
+                dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], self.dest)
+        self.assertEqual(ctx2.exception.errno, errno.ENOSPC)
+        head.assert_called_once()
+        invalidate2.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

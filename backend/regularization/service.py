@@ -284,8 +284,16 @@ def source_preview(token, index):
         return Path(_plans[token]["sources"][index]["source"])
 
 
+def _prepare_worker_env() -> dict[str, str]:
+    """Resolve HF_ENDPOINT outside _lock before launching a regularization worker."""
+    from tools.network_mirror import apply_hf_endpoint_env
+
+    return apply_hf_endpoint_env()
+
+
 def start(token):
     recover()
+    worker_env = _prepare_worker_env()
     with _lock:
         if token not in _plans:
             raise ValueError("Plan expired; scan again / 计划已过期，请重新扫描")
@@ -328,14 +336,14 @@ def start(token):
                             "created_at": time.time(), "run_key": plan["run_key"]}
             if not any(i["status"] in {"pending", "failed", "running"} for i in manifest["items"]):
                 raise ValueError("No unfinished images / 没有待生成图片，请选择新一轮生成")
-            return _launch(task, root, manifest)
+            return _launch(task, root, manifest, worker_env)
         except Exception:
             if task.process is None:
                 tm.release_reserved(task)
             raise
 
 
-def _launch(task, root, manifest):
+def _launch(task, root, manifest, worker_env=None):
     previous_id = manifest.get("task_id")
     if previous_id and previous_id != task.task_id:
         previous = _tasks.setdefault(previous_id, {"root": root, "task": None})
@@ -347,6 +355,8 @@ def _launch(task, root, manifest):
     try:
         if not python.is_file():
             raise RuntimeError("Python interpreter is missing / Python 解释器不存在")
+        if worker_env is not None:
+            task.environ = dict(worker_env)
         task.environ["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + task.environ.get("PYTHONPATH", "")
         task.environ["PYTHONUNBUFFERED"] = "1"
         task.configure_reserved([str(python), "-m", "backend.regularization.worker", "--run-dir", str(root)])
@@ -514,6 +524,7 @@ def cancel(task_id):
 
 
 def resume(key, failed_only=False):
+    worker_env = _prepare_worker_env()
     with _lock:
         recover()
         root = storage.run_path(key)
@@ -537,7 +548,7 @@ def resume(key, failed_only=False):
             else:
                 manifest.pop("selection", None)
             _repair_pairs(root, invalid)
-            return _launch(task, root, manifest)
+            return _launch(task, root, manifest, worker_env)
         except Exception:
             if task.process is None:
                 tm.release_reserved(task)
@@ -548,6 +559,7 @@ def mutate(key, index, action):
     recover()
     if action not in {"exclude", "restore", "regenerate"}:
         raise ValueError("Unknown result action")
+    worker_env = _prepare_worker_env() if action == "regenerate" else None
     with _lock:
         root = storage.run_path(key)
         manifest = storage.read_manifest(root)
@@ -617,7 +629,7 @@ def mutate(key, index, action):
             if not task:
                 raise RuntimeError("GPU slot unavailable; replacement is saved as pending / GPU 被占用，补生成条目已保存为待生成")
             try:
-                return _launch(task, root, manifest)
+                return _launch(task, root, manifest, worker_env)
             except Exception:
                 if task.process is None:
                     tm.release_reserved(task)

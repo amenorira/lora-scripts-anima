@@ -306,50 +306,25 @@ fi
 #   未配置   → 并发探测 PyPI 官方与国内镜像，仅在官方慢/不可达时临时选用镜像
 # torch 的 +cu130 轮子仍由命令行 --extra-index-url 取得，与镜像源互不干扰。
 _fix_pip_mirror() {
-    local hosts=""
-    local skip_probe=0
-    local py="$RUNTIME_PYTHON"
+    local py="${1:-$RUNTIME_PYTHON}"
     [ -f "$py" ] || py="$PYTHON_BIN"
-    # 探测 pip 配置中的 index-url 与 extra-index-url（涵盖 pip.conf 与环境变量合并后的生效值）
-    local key val
-    while IFS=$'\t' read -r key val; do
-        [ -n "$val" ] || continue
-        [ "$key" = "global.no-index" ] && { skip_probe=1; continue; }
-        [ "$key" = "global.index-url" ] && skip_probe=1
-        if [[ "$val" == http://* ]]; then
-            local rest="${val#http://}"
-            [ -n "$rest" ] || continue
-            local var="PIP_INDEX_URL"
-            [ "$key" = "global.extra-index-url" ] && var="PIP_EXTRA_INDEX_URL"
-            export "$var=https://$rest"
-            hosts="$hosts ${rest%%/*}"
+    local upgraded_hosts=""
+    local kind key val
+    while IFS=$'\t' read -r kind key val; do
+        key="${key%$'\r'}"
+        val="${val%$'\r'}"
+        if [ "$kind" = "ENV" ] && [ -n "$val" ]; then
+            case "$key" in
+                PIP_INDEX_URL|PIP_PYPI_URL|PIP_EXTRA_INDEX_URL|PIP_TRUSTED_HOST|ANIMA_AUTO_PIP_INDEX_URL)
+                    export "$key=$val"
+                    ;;
+            esac
+        elif [ "$kind" = "UPGRADED_HOSTS" ] && [ -n "$key" ]; then
+            upgraded_hosts="$key"
         fi
-    done < <("$py" -m tools.pip_index_config 2>/dev/null)
-    # 同时处理已有的 PIP_* 环境变量（兜底：源仅来自 env 而非 config 的情况）
-    for var in PIP_INDEX_URL PIP_PYPI_URL PIP_EXTRA_INDEX_URL; do
-        local val="${!var}"
-        if [ -n "$val" ] && [[ "$val" == http://* ]]; then
-            local rest="${val#http://}"
-            [ -n "$rest" ] || continue
-            export "$var=https://$rest"
-            hosts="$hosts ${rest%%/*}"
-        fi
-    done
-    if [ -n "$hosts" ]; then
-        local merged="$PIP_TRUSTED_HOST"
-        for h in $hosts; do
-            case " $merged " in *" $h "*) ;; *) merged="$merged $h";; esac
-        done
-        export PIP_TRUSTED_HOST="${merged# }"
-        _console_message "[Setup] Upgraded HTTP pip mirror to HTTPS; trusted-host: ${merged# } / 已将 HTTP pip 镜像临时升级为 HTTPS。"
-    fi
-    if [ -z "${PIP_INDEX_URL:-}" ] && [ "$skip_probe" = "0" ]; then
-        local auto_url
-        auto_url="$("$py" -B -m tools.network_mirror pip-index 2>/dev/null | head -n 1 || true)"
-        if [ -n "$auto_url" ]; then
-            export PIP_INDEX_URL="$auto_url"
-            export ANIMA_AUTO_PIP_INDEX_URL="$auto_url"
-        fi
+    done < <("$py" -B -m tools.network_mirror pip-env 2>/dev/null)
+    if [ -n "$upgraded_hosts" ]; then
+        _console_message "[Setup] Upgraded HTTP pip mirror to HTTPS; trusted-host: $upgraded_hosts / 已将 HTTP pip 镜像临时升级为 HTTPS。"
     fi
 }
 
@@ -358,7 +333,7 @@ _ensure_pip_mirror() {
         return
     fi
     PIP_MIRROR_FIXED=1
-    _fix_pip_mirror
+    _fix_pip_mirror "${1:-}"
 }
 
 _pip_install() {
@@ -410,7 +385,7 @@ ensure_musubi_shared_runtime() {
     fi
 
     _console_message "[Sync] Synchronizing shared training dependencies... / 正在同步共享训练依赖……"
-    _ensure_pip_mirror
+    _ensure_pip_mirror "$RUNTIME_PYTHON"
     _pip_install "$RUNTIME_PYTHON" --upgrade-strategy only-if-needed -r "$SCRIPT_DIR/requirements.txt" || { _console_message "[ERROR] shared training dependencies install failed. / 共享训练依赖安装失败。"; exit 1; }
     "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports || { _console_message "[ERROR] Shared musubi runtime verification failed. / musubi 共享运行时校验失败。"; exit 1; }
 }
@@ -420,16 +395,17 @@ do_install() {
     _console_message "[Install] Starting installation... / 开始安装……"
     _console_message ""
 
-    _ensure_pip_mirror
     export PIP_DISABLE_PIP_VERSION_CHECK=1
     export PIP_PREFER_BINARY=1
 
     if [ ! -f "$VENV_PYTHON" ]; then
         _console_message "Creating venv at $VENV_DIR... / 正在创建 venv（$VENV_DIR）……"
         "$PYTHON_BIN" -m venv "$VENV_DIR" || { _console_message "[ERROR] Failed to create venv. / 创建 venv 失败。"; exit 1; }
+        _ensure_pip_mirror "$VENV_PYTHON"
         _console_message "Upgrading pip... / 正在升级 pip……"
         "$VENV_PYTHON" -m pip install --upgrade pip -q 2>/dev/null || true
     fi
+    _ensure_pip_mirror "$VENV_PYTHON"
 
     _console_message "[1/2] Installing PyTorch and GPU acceleration runtime... / [1/2] 正在安装 PyTorch 与显卡加速运行时……"
     "$VENV_PYTHON" -X utf8 -m tools.ensure_runtime --bootstrap --backend "$GPU_BACKEND"

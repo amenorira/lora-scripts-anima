@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import nullcontext
+import os
 import sys
 import threading
 from types import SimpleNamespace
@@ -54,7 +55,7 @@ class PipInstallTests(unittest.TestCase):
 
     def test_mirror_failure_finishes_job_and_releases_claim(self):
         job = asyncio.run(route.triton_install())["job_id"]
-        with patch.dict(route.os.environ, {}, clear=True), \
+        with patch.dict(route.os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
              patch("tools.network_mirror.select_pip_index", side_effect=RuntimeError("mirror failed")):
             self.thread.call_args.kwargs["target"]()
         snapshot = route._triton_jobs.snapshot(job)
@@ -69,6 +70,26 @@ class PipInstallTests(unittest.TestCase):
             self.assertEqual(route._matching_triton_spec("2.10.0+cu128"), ">=3.6,<3.7")
         with patch.object(route.sys, "platform", "win32"):
             self.assertEqual(route._matching_triton_spec(), ">=3.7.1,<3.8")
+
+    def test_pip_install_upgrades_http_env_and_skips_no_index(self):
+        seen_envs: list[dict[str, str]] = []
+
+        def fake_popen(cmd, *, env, **_kw):
+            seen_envs.append(dict(env))
+            return nullcontext(Mock(stdout=[], returncode=0))
+
+        with patch.dict(
+            route.os.environ,
+            {"PIP_CONFIG_FILE": os.devnull, "PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"},
+            clear=True,
+        ), patch.object(route.subprocess, "Popen", side_effect=fake_popen):
+            self.assertEqual(route._pip_install(Mock(), ["pip", "install", "demo"]), 0)
+            self.assertEqual(route._pip_install(Mock(), ["pip", "install", "--no-index", "demo"]), 0)
+
+        self.assertEqual(seen_envs[0].get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
+        self.assertEqual(seen_envs[0].get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com")
+        self.assertEqual(seen_envs[1].get("PIP_INDEX_URL"), "http://mirrors.aliyun.com/pypi/simple")
+        self.assertNotIn("PIP_TRUSTED_HOST", seen_envs[1])
 
     def test_install_routes_offload_status_and_package_checks_off_event_loop(self):
         async def scenario():

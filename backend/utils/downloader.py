@@ -76,12 +76,64 @@ class IntegrityError(IOError):
     """
 
 
+class LocalStorageError(OSError):
+    """本地磁盘/权限/落盘错误（与远端源无关，不触发跨源重试或失效测速缓存）。"""
+
+
 class _StallError(IOError):
     """下载速度持续过低，保留已落盘分块并切换到下一个备用源续传。"""
 
 
 class _RateLimitError(IOError):
     """上游返回 HTTP 429，保留已落盘分块并切备用源或降并发重试。"""
+
+
+def _wrap_local_storage_error(exc: OSError) -> LocalStorageError:
+    if isinstance(exc, LocalStorageError):
+        return exc
+    winerror = getattr(exc, "winerror", None)
+    if exc.errno is not None or winerror is not None:
+        return LocalStorageError(exc.errno, exc.strerror or str(exc), exc.filename, winerror, exc.filename2)
+    return LocalStorageError(str(exc))
+
+
+@contextmanager
+def _local_storage():
+    """将本地文件系统 OSError 转为 LocalStorageError，放行 IntegrityError 与非存储异常。"""
+    try:
+        yield
+    except (IntegrityError, LocalStorageError):
+        raise
+    except OSError as exc:
+        raise _wrap_local_storage_error(exc) from exc
+
+
+class _LocalWriter:
+    """本地写盘句柄：open/write/close 的 OSError 转为 LocalStorageError，异常退出不掩盖原错。"""
+
+    def __init__(self, path: Path, mode: str):
+        self._path, self._mode = path, mode
+
+    def __enter__(self) -> _LocalWriter:
+        with _local_storage():
+            self._fh = open(self._path, self._mode)
+        return self
+
+    def write(self, data: bytes) -> int:
+        try:
+            return self._fh.write(data)
+        except LocalStorageError:
+            raise
+        except OSError as exc:
+            raise _wrap_local_storage_error(exc) from exc
+
+    def __exit__(self, exc_type, _exc, _tb) -> None:
+        if exc_type is not None:
+            with suppress(OSError):
+                self._fh.close()
+        else:
+            with _local_storage():
+                self._fh.close()
 
 
 def _hf_token() -> str | None:
@@ -224,7 +276,8 @@ def _staging_prefix(dest: Path) -> Path:
     from backend.constants import CACHE_DIR
 
     stage_dir = CACHE_DIR / "downloads"
-    stage_dir.mkdir(parents=True, exist_ok=True)
+    with _local_storage():
+        stage_dir.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(str(dest.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:16]
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", dest.name)[:64] or "file"
     return stage_dir / f"{safe_name}.{key}"
@@ -238,60 +291,60 @@ def _copy_to_staged(
     expected_size: int | None = None, expected_sha256: str | None = None,
 ) -> int:
     """将源分块（或单文件）单次流式写入目标目录临时文件，顺带校验并原子替换。"""
-    dest.parent.mkdir(parents=True, exist_ok=True)
     label = filename or dest.name
-    if progress is not None and lock is not None:
-        with lock:
-            progress.update({
-                "filename": label, "file_index": file_index, "file_total": file_total,
-                "downloaded": total, "total": total, "assembled": 0, "speed": 0.0, "phase": "assembling",
-            })
-        _emit_log(on_log, f"{label}: assembling and saving / 正在合并并写入目标位置...")
     staged_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
     hasher = hashlib.sha256() if expected_sha256 else None
     written, last_bytes, last_rep = 0, 0, None
-    try:
-        with open(staged_dest, "wb") as out:
-            for src_path in sources:
-                with open(src_path, "rb") as inp:
-                    while chunk := inp.read(_COPY_BUF):
-                        out.write(chunk)
-                        if hasher is not None:
-                            hasher.update(chunk)
-                        written += len(chunk)
-                        if progress is not None and lock is not None:
-                            now = time.monotonic()
-                            if last_rep is None:
-                                last_rep, last_bytes = now, written
-                                with lock:
-                                    progress.update({"assembled": written, "speed": 0.0, "phase": "assembling"})
-                            elif (dt := now - last_rep) >= _REPORT_INTERVAL or (total > 0 and written >= total):
-                                speed = (written - last_bytes) / max(dt, 1e-6) / (1024 ** 2)
-                                with lock:
-                                    progress.update({"assembled": written, "speed": round(speed, 2), "phase": "assembling"})
-                                last_rep, last_bytes = now, written
-        if expected_size is not None and expected_size > 0 and written != expected_size:
-            raise IntegrityError(f"{label}: size mismatch / 大小不匹配 {written} != {expected_size}")
-        if hasher is not None and hasher.hexdigest().lower() != expected_sha256.lower():
-            raise IntegrityError(f"{label}: sha256 mismatch / 校验值不匹配")
-        os.replace(staged_dest, dest)
-    except BaseException:
-        staged_dest.unlink(missing_ok=True)
-        raise
+    with _local_storage():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if progress is not None and lock is not None:
+            with lock:
+                progress.update({
+                    "filename": label, "file_index": file_index, "file_total": file_total,
+                    "downloaded": total, "total": total, "assembled": 0, "speed": 0.0, "phase": "assembling",
+                })
+            _emit_log(on_log, f"{label}: assembling and saving / 正在合并并写入目标位置...")
+        try:
+            with open(staged_dest, "wb") as out:
+                for src_path in sources:
+                    with open(src_path, "rb") as inp:
+                        while chunk := inp.read(_COPY_BUF):
+                            out.write(chunk)
+                            if hasher is not None:
+                                hasher.update(chunk)
+                            written += len(chunk)
+                            if progress is not None and lock is not None:
+                                now = time.monotonic()
+                                if last_rep is None or (dt := now - last_rep) >= _REPORT_INTERVAL or (total > 0 and written >= total):
+                                    speed = 0.0 if last_rep is None else round((written - last_bytes) / max(dt, 1e-6) / (1024 ** 2), 2)
+                                    with lock:
+                                        progress.update({"assembled": written, "speed": speed, "phase": "assembling"})
+                                    last_rep, last_bytes = now, written
+            if expected_size is not None and expected_size > 0 and written != expected_size:
+                raise IntegrityError(f"{label}: size mismatch / 大小不匹配 {written} != {expected_size}")
+            if hasher is not None and hasher.hexdigest().lower() != expected_sha256.lower():
+                raise IntegrityError(f"{label}: sha256 mismatch / 校验值不匹配")
+            os.replace(staged_dest, dest)
+        except BaseException:
+            with suppress(OSError):
+                staged_dest.unlink(missing_ok=True)
+            raise
     return written
 
 
 def _promote_file(source: Path, dest: Path, **copy_kwargs) -> None:
     """原子发布已校验文件；跨设备（EXDEV）时经目标目录临时文件分块复制再替换。"""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.replace(source, dest)
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
+    with _local_storage():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(source, dest)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
     _copy_to_staged((source,), dest, **copy_kwargs)
-    source.unlink(missing_ok=True)
+    with suppress(OSError):
+        source.unlink(missing_ok=True)
 
 
 def _record_file_done(
@@ -318,11 +371,8 @@ def _read_meta(meta_file: Path) -> str:
 
 
 def _parse_single_meta(saved_meta: str) -> int:
-    if saved_meta.startswith("single:"):
-        raw = saved_meta[7:]
-        if raw.isdigit() and int(raw) > 0:
-            return int(raw)
-    return 0
+    raw = saved_meta[7:] if saved_meta.startswith("single:") else ""
+    return int(raw) if raw.isdigit() and int(raw) > 0 else 0
 
 
 def _finish_download(
@@ -332,15 +382,16 @@ def _finish_download(
     *, expected_size: Optional[int], expected_sha256: Optional[str],
     stream_total: int, display_total: int = 0,
 ) -> Path:
-    got = partial.stat().st_size
-    target_size = expected_size if expected_size is not None else stream_total
-    if target_size > 0 and got != target_size:
-        raise IntegrityError(f"{filename}: size mismatch / 大小不匹配 {got} != {target_size}")
-    if expected_sha256:
-        with open(partial, "rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if digest.lower() != expected_sha256.lower():
-            raise IntegrityError(f"{filename}: sha256 mismatch / 校验值不匹配")
+    with _local_storage():
+        got = partial.stat().st_size
+        target_size = expected_size if expected_size is not None else stream_total
+        if target_size > 0 and got != target_size:
+            raise IntegrityError(f"{filename}: size mismatch / 大小不匹配 {got} != {target_size}")
+        if expected_sha256:
+            with open(partial, "rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest.lower() != expected_sha256.lower():
+                raise IntegrityError(f"{filename}: sha256 mismatch / 校验值不匹配")
     final_total = display_total or stream_total or got
     _promote_file(
         partial, dest, progress=progress, lock=lock, filename=filename,
@@ -370,7 +421,8 @@ def _download_part(url: str, part_file: Path, range_start: int, range_end: int,
     import requests
     if stop.is_set():
         raise RuntimeError("Download cancelled after another part failed")
-    done = part_file.stat().st_size if part_file.exists() else 0
+    with _local_storage():
+        done = part_file.stat().st_size if part_file.exists() else 0
     if done > part_size:
         done = 0
     part_bytes[part_index] = done
@@ -383,10 +435,9 @@ def _download_part(url: str, part_file: Path, range_start: int, range_end: int,
         _check_response(r, reject_416=True)
         if r.status_code == 200:
             raise _RangeUnsupported()
-        actual_total = _range_response(r, start, range_end)
-        if actual_total != expected_total:
+        if _range_response(r, start, range_end) != expected_total:
             raise IntegrityError("Download size changed between HEAD and GET / 下载文件大小已变化")
-        with open(part_file, "ab" if done else "wb") as f:
+        with _LocalWriter(part_file, "ab" if done else "wb") as f:
             for chunk in _iter_chunks(r):
                 if stop.is_set():
                     raise RuntimeError("Download cancelled after another part failed")
@@ -396,7 +447,8 @@ def _download_part(url: str, part_file: Path, range_start: int, range_end: int,
                     raise IntegrityError("Download part exceeds requested size")
                 f.write(chunk)
                 part_bytes[part_index] += len(chunk)
-    got = part_file.stat().st_size
+    with _local_storage():
+        got = part_file.stat().st_size
     if got != part_size:
         if stop.is_set():
             raise RuntimeError("Download cancelled after another part failed")
@@ -420,7 +472,7 @@ def _below_speed_window(samples: deque[tuple[float, int]], now: float, downloade
 
 
 def _select_multipart_error(errors: Sequence[BaseException], first_err: BaseException | None) -> BaseException | None:
-    for exc_type in (IntegrityError, _StallError, _RateLimitError, _RangeUnsupported):
+    for exc_type in (LocalStorageError, IntegrityError, _StallError, _RateLimitError, _RangeUnsupported):
         for err in errors:
             if isinstance(err, exc_type):
                 return err
@@ -443,7 +495,8 @@ def _download_single_stream(
     expected_meta_total = known_total or (expected_size or 0)
     saved_total = _parse_single_meta(_read_meta(meta_file))
 
-    existing = partial.stat().st_size if partial.exists() else 0
+    with _local_storage():
+        existing = partial.stat().st_size if partial.exists() else 0
     if existing > 0 and (
         saved_total <= 0
         or (expected_meta_total > 0 and saved_total != expected_meta_total)
@@ -470,10 +523,11 @@ def _download_single_stream(
         if expected_size is not None and stream_total > 0 and stream_total != expected_size:
             raise IntegrityError(f"{filename}: size mismatch / 大小不匹配 {stream_total} != {expected_size}")
         effective_total = stream_total or expected_meta_total
-        if effective_total > 0:
-            meta_file.write_text(f"single:{effective_total}", encoding="ascii")
-        else:
-            meta_file.unlink(missing_ok=True)
+        with _local_storage():
+            if effective_total > 0:
+                meta_file.write_text(f"single:{effective_total}", encoding="ascii")
+            else:
+                meta_file.unlink(missing_ok=True)
         downloaded = existing
         last_rep = time.monotonic()
         last_bytes = downloaded
@@ -481,7 +535,7 @@ def _download_single_stream(
         with lock:
             progress.update({"downloaded": downloaded, "total": effective_total,
                              "speed": 0.0, "phase": "downloading"})
-        with open(partial, "ab" if existing else "wb") as f:
+        with _LocalWriter(partial, "ab" if existing else "wb") as f:
             for chunk in _iter_chunks(r):
                 if not chunk:
                     continue
@@ -490,8 +544,7 @@ def _download_single_stream(
                 f.write(chunk)
                 downloaded += len(chunk)
                 now = time.monotonic()
-                dt = now - last_rep
-                if dt >= _REPORT_INTERVAL:
+                if (dt := now - last_rep) >= _REPORT_INTERVAL:
                     speed = (downloaded - last_bytes) / max(dt, 1e-6) / (1024 ** 2)
                     with lock:
                         progress.update({"downloaded": downloaded, "speed": round(speed, 2)})
@@ -579,6 +632,8 @@ def download_file(
         _emit_log(on_log, f"{label}: connecting to {host} / 正在连接 {host} ({s_idx + 1}/{len(normalized)})")
         try:
             return _run(_MAX_PARTS, not is_last)
+        except LocalStorageError:
+            raise
         except _RateLimitError as e:
             last_err = e
             _notify_fail(src)
@@ -649,19 +704,19 @@ def _download_multipart(
     n_parts = min(_MAX_PARTS, max(1, total // _PART_MIN))
     meta_file = Path(f"{stage_prefix}.meta")
     expected_meta = f"{total}:{n_parts}"
-    if _read_meta(meta_file) != expected_meta:
-        cleanup_temp(dest)
-        meta_file.write_text(expected_meta, encoding="ascii")
-
     ranges = _split_ranges(total, n_parts)
     part_sizes = [re_ - rs + 1 for rs, re_ in ranges]
     part_files = [Path(f"{stage_prefix}.part{i}") for i in range(n_parts)]
-    part_bytes: list[int] = [0] * n_parts
-
-    for i, pf in enumerate(part_files):
-        if pf.exists():
-            sz = pf.stat().st_size
-            part_bytes[i] = 0 if sz > part_sizes[i] else sz
+    meta_stale = _read_meta(meta_file) != expected_meta
+    if meta_stale:
+        cleanup_temp(dest)
+    with _local_storage():
+        if meta_stale:
+            meta_file.write_text(expected_meta, encoding="ascii")
+        part_bytes = [
+            sz if pf.exists() and (sz := pf.stat().st_size) <= part_sizes[i] else 0
+            for i, pf in enumerate(part_files)
+        ]
 
     with lock:
         progress.update({"filename": filename, "file_index": file_index,
@@ -731,9 +786,9 @@ def _download_multipart(
         expected_size=expected_size if expected_size is not None else total,
         expected_sha256=expected_sha256,
     )
-    for pf in part_files:
-        pf.unlink(missing_ok=True)
-    meta_file.unlink(missing_ok=True)
+    for temp_file in (*part_files, meta_file):
+        with suppress(OSError):
+            temp_file.unlink(missing_ok=True)
     return _record_file_done(
         dest, written, total, progress, lock, filename, file_index, file_total, on_log, on_progress,
     )

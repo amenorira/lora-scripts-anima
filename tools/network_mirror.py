@@ -288,6 +288,7 @@ def resolve_hf_endpoints(*, force_refresh: bool = False) -> list[str]:
             os.environ["HF_ENDPOINT"] = endpoint
             return [endpoint, HF_MIRROR if endpoint == HF_OFFICIAL else HF_OFFICIAL]
         if not force_refresh and _hf_cache is not None and time.monotonic() - _hf_cache[0] < CACHE_TTL:
+            os.environ["HF_ENDPOINT"] = _hf_cache[1][0]
             return list(_hf_cache[1])
         generation = _hf_generation
 
@@ -300,6 +301,9 @@ def resolve_hf_endpoints(*, force_refresh: bool = False) -> list[str]:
         if _hf_generation == generation:
             _hf_cache = (time.monotonic(), probed)
             os.environ["HF_ENDPOINT"] = probed[0]
+            return list(probed)
+        if endpoint := _HF_MODE_ENDPOINTS.get(_download_source):
+            return [endpoint, HF_MIRROR if endpoint == HF_OFFICIAL else HF_OFFICIAL]
         return list(probed)
 
 
@@ -318,6 +322,22 @@ def warm_up_hf_endpoint() -> str:
         return endpoints[0] if endpoints else HF_OFFICIAL
     except Exception:
         return _HF_MODE_ENDPOINTS.get(get_download_source(), HF_OFFICIAL)
+
+
+def apply_hf_endpoint_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an env dict with the active or probed HF_ENDPOINT applied."""
+    target = dict(os.environ if env is None else env)
+    if not _HF_MODE_ENDPOINTS.get(get_download_source()) and (
+        _has_socks_proxy(target) or _has_socks_proxy()
+    ):
+        return target
+    try:
+        endpoints = resolve_hf_endpoints()
+    except Exception:
+        return target
+    if endpoints:
+        target["HF_ENDPOINT"] = endpoints[0]
+    return target
 
 
 def modelscope_resolve_url(repo_id: str, path: str, *, revision: str = "master", repo_type: str = "model") -> str:
@@ -451,34 +471,112 @@ def wheel_download_sources(entry: Mapping[str, object], *, probe_speed: bool | N
     )
 
 
-def _skip_pip_probe(env: Mapping[str, str] | None = None) -> bool:
+_PIP_CONFIG_ENV_KEYS = frozenset({
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "HOME", "USERPROFILE", "VIRTUAL_ENV",
+})
+_PIP_INDEX_ENV_KEYS = ("PIP_INDEX_URL", "PIP_PYPI_URL")
+_PIP_URL_ENV_KEYS = (*_PIP_INDEX_ENV_KEYS, "PIP_EXTRA_INDEX_URL")
+_PIP_OUT_ENV_KEYS = (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL")
+_pip_config_checked = False
+_pip_mirror_probed = False
+
+
+def _pip_config_helpers():
     if __package__:
         from .pip_index_config import pip_flag_enabled, read_indexes
-    else:  # python tools/network_mirror.py pip-index
+    else:  # python tools/network_mirror.py pip-index / pip-env
         from pip_index_config import pip_flag_enabled, read_indexes
+    return pip_flag_enabled, read_indexes
 
-    source = os.environ if env is None else env
-    has_index = any(source.get(key, "").strip() for key in ("PIP_INDEX_URL", "PIP_PYPI_URL"))
-    if has_index or pip_flag_enabled(source.get("PIP_NO_INDEX", "")):
-        return True
+
+def _pip_config_signature(source: Mapping[str, str]) -> dict[str, str]:
+    return {u: v for k, v in source.items() if (u := k.upper()).startswith("PIP_") or u in _PIP_CONFIG_ENV_KEYS}
+
+
+def _read_pip_indexes(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """Read effective pip index config, spawning a subprocess only when pip config env differs."""
+    _, read_indexes = _pip_config_helpers()
     try:
         # pip loads paths such as PIP_CONFIG_FILE from its process environment.
-        if env is not None and dict(env) != dict(os.environ):
+        if env is not None and _pip_config_signature(env) != _pip_config_signature(os.environ):
             output = subprocess.check_output(
                 [sys.executable, "-B", str(Path(__file__).with_name("pip_index_config.py"))],
-                env=env, text=True,
+                env=dict(env), text=True,
             )
-            keys = {line.partition("\t")[0] for line in output.splitlines()}
-        else:
-            keys = read_indexes().keys()
-        return "global.index-url" in keys or "global.no-index" in keys
+            return dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
+        return read_indexes()
     except Exception:
-        return True  # A bootstrap interpreter may have venv but no pip to read its config.
+        return None  # A bootstrap interpreter may have venv but no pip to read its config.
+
+
+def _has_pip_index_env(source: Mapping[str, str]) -> bool:
+    return any(source.get(key, "").strip() for key in _PIP_INDEX_ENV_KEYS)
+
+
+def _upgrade_http_url_list(raw: str) -> tuple[str, list[str]]:
+    """Upgrade http:// URLs in a whitespace-separated list to https://, keeping other tokens."""
+    upgraded: list[str] = []
+    hosts: list[str] = []
+    for token in raw.split():
+        if token[:7].lower() == "http://":
+            secure = "https://" + token[7:]
+            if host := (urlsplit(secure).hostname or "").strip():
+                upgraded.append(secure)
+                hosts.append(host)
+                continue
+        upgraded.append(token)
+    return (" ".join(upgraded) if hosts else raw), hosts
+
+
+def _merge_trusted_hosts(target: dict[str, str], hosts: Sequence[str]) -> list[str]:
+    unique = _dedupe(hosts, str.lower)
+    if unique:
+        target["PIP_TRUSTED_HOST"] = " ".join(_dedupe((*target.get("PIP_TRUSTED_HOST", "").split(), *unique), str.lower))
+    return unique
+
+
+def upgrade_http_pip_mirror_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    include_index_url: bool = True,
+) -> tuple[dict[str, str], list[str]]:
+    """Upgrade http:// pip mirrors (config or env) to https:// and update PIP_TRUSTED_HOST."""
+    pip_flag_enabled, _ = _pip_config_helpers()
+    target = dict(os.environ if env is None else env)
+    if pip_flag_enabled(target.get("PIP_NO_INDEX", "")):
+        return target, []
+    indexes = _read_pip_indexes(env)
+    if indexes and "global.no-index" in indexes:
+        return target, []
+
+    upgraded_hosts: list[str] = []
+
+    def _upgrade_key(env_key: str, raw: str) -> None:
+        if raw:
+            secure, hosts = _upgrade_http_url_list(raw)
+            if hosts:
+                target[env_key] = secure
+                upgraded_hosts.extend(hosts)
+
+    if indexes:
+        if include_index_url and not _has_pip_index_env(target):
+            _upgrade_key("PIP_INDEX_URL", indexes.get("global.index-url", ""))
+        if not target.get("PIP_EXTRA_INDEX_URL", "").strip():
+            _upgrade_key("PIP_EXTRA_INDEX_URL", indexes.get("global.extra-index-url", ""))
+    for key in (_PIP_URL_ENV_KEYS if include_index_url else ("PIP_EXTRA_INDEX_URL",)):
+        _upgrade_key(key, target.get(key, ""))
+    return target, _merge_trusted_hosts(target, upgraded_hosts)
 
 
 def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1.5) -> str | None:
     """Return a fast PyPI mirror URL only when unset and pypi.org is slow/unreachable."""
-    if _skip_pip_probe(env):
+    pip_flag_enabled, _ = _pip_config_helpers()
+    source = os.environ if env is None else env
+    if _has_pip_index_env(source) or pip_flag_enabled(source.get("PIP_NO_INDEX", "")):
+        return None
+    indexes = _read_pip_indexes(env)
+    if indexes is None or "global.index-url" in indexes or "global.no-index" in indexes:
         return None
     probe_urls = [base.rstrip("/") + "/pip/" for base in (PYPI_OFFICIAL, *PYPI_MIRRORS)]
     results = _probe_many(probe_urls, timeout=timeout, byte_range=False)
@@ -489,34 +587,49 @@ def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1
     return min(working, key=lambda item: item[1])[0] if working else None
 
 
-_pip_mirror_checked = False
+def _resolve_pip_env(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    target, upgraded_hosts = upgrade_http_pip_mirror_env(env)
+    if not _has_pip_index_env(target) and (selected := select_pip_index(env=env)):
+        target["PIP_INDEX_URL"] = selected
+        target["ANIMA_AUTO_PIP_INDEX_URL"] = selected
+    return target, upgraded_hosts
 
 
 def apply_pip_index_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return an env dict with auto-selected PIP_INDEX_URL applied if needed."""
-    target = dict(os.environ if env is None else env)
-    if selected := select_pip_index(env=target):
-        target["PIP_INDEX_URL"] = selected
-    return target
+    """Return an env dict with HTTP pip upgrades and auto-selected PIP_INDEX_URL applied."""
+    return _resolve_pip_env(env)[0]
 
 
-def ensure_pip_mirror_env() -> None:
-    """Populate process PIP_INDEX_URL on first actual pip install when unset."""
-    global _pip_mirror_checked
-    if _pip_mirror_checked or os.environ.get("PIP_INDEX_URL", "").strip():
+def ensure_pip_mirror_env(*, probe_mirror: bool = True) -> None:
+    """Upgrade HTTP pip mirrors and lazily populate PIP_INDEX_URL on first actual pip install."""
+    global _pip_config_checked, _pip_mirror_probed
+    if not _pip_config_checked or any("http://" in os.environ.get(k, "").lower() for k in _PIP_URL_ENV_KEYS):
+        _pip_config_checked = True
+        with suppress(Exception):
+            upgraded_env, _ = upgrade_http_pip_mirror_env()
+            for key in (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST"):
+                if (val := upgraded_env.get(key)) and val != os.environ.get(key):
+                    os.environ[key] = val
+    if not probe_mirror or _pip_mirror_probed or _has_pip_index_env(os.environ):
         return
-    _pip_mirror_checked = True
-    try:
+    _pip_mirror_probed = True
+    with suppress(Exception):
         if selected := select_pip_index():
             os.environ["PIP_INDEX_URL"] = selected
             os.environ["ANIMA_AUTO_PIP_INDEX_URL"] = selected
-    except Exception:
-        pass
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else "hf-endpoint"
+    if cmd == "pip-env":
+        target, upgraded_hosts = _resolve_pip_env()
+        for key in _PIP_OUT_ENV_KEYS:
+            if (value := target.get(key, "")) and value != os.environ.get(key, ""):
+                print(f"ENV\t{key}\t{value}")
+        if upgraded_hosts:
+            print("UPGRADED_HOSTS\t" + " ".join(upgraded_hosts))
+        return 0
     if cmd == "pip-index":
         if selected := select_pip_index():
             print(selected)

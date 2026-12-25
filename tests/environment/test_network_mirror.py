@@ -1,5 +1,6 @@
 """Tests for automatic network endpoint detection, speed probing, and mirror fallback."""
 from contextlib import nullcontext
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -57,15 +58,21 @@ class NetworkMirrorTests(unittest.TestCase):
     def setUp(self):
         self._env_backup = os.environ.copy()
         for key in (
-            "HF_ENDPOINT", "PIP_INDEX_URL", "ANIMA_DOWNLOAD_SOURCE", "ANIMA_AUTO_HF_ENDPOINT",
+            "HF_ENDPOINT", "PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL",
+            "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL",
+            "ANIMA_DOWNLOAD_SOURCE", "ANIMA_AUTO_HF_ENDPOINT",
             "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "MODELSCOPE_API_KEY", "MODELSCOPE_SDK_TOKEN",
             *_PROXY_ENV_KEYS,
         ):
             os.environ.pop(key, None)
+        nm._pip_config_checked = False
+        nm._pip_mirror_probed = False
         nm.set_download_source("auto")
         nm.invalidate_hf_cache()
 
     def tearDown(self):
+        nm._pip_config_checked = False
+        nm._pip_mirror_probed = False
         nm.set_download_source("auto")
         nm.invalidate_hf_cache()
         os.environ.clear()
@@ -233,13 +240,137 @@ class NetworkMirrorTests(unittest.TestCase):
                     attempts.append(env.get("PIP_INDEX_URL"))
                     return nullcontext(Mock(stdout=[], returncode=0 if len(attempts) == 3 else 1))
 
-                with patch.dict(os.environ, env, clear=True), \
+                with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull, **env}, clear=True), \
                      patch.object(route.time, "sleep"), patch.object(route.subprocess, "Popen", side_effect=fake_pip), \
                      patch.object(nm, "select_pip_index", return_value=selected) as select:
                     self.assertEqual(route._pip_install(Mock(), ["pip", "install", *flags, "example"]), 0)
                     self.assertEqual(attempts, expected)
                     if flags:
                         select.assert_not_called()
+
+    def test_upgrade_http_pip_mirror_env_handles_ini_multi_url_and_avoids_extra_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text(
+                "[global]\n"
+                "index-url = http://mirrors.aliyun.com/pypi/simple\n"
+                "extra-index-url =\n"
+                "    HTTP://pypi.douban.com:8080/simple\n"
+                "    https://download.pytorch.org/whl/cu130\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini), "PIP_TRUSTED_HOST": "existing.local"}, clear=False), \
+                 patch.object(nm.subprocess, "check_output", side_effect=AssertionError("unexpected subprocess")):
+                # Non-pip env additions (as in Web UI _pip_install) must stay in-process.
+                child_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+                upgraded, hosts = nm.upgrade_http_pip_mirror_env(child_env)
+                self.assertEqual(upgraded["PIP_INDEX_URL"], "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(
+                    upgraded["PIP_EXTRA_INDEX_URL"],
+                    "https://pypi.douban.com:8080/simple https://download.pytorch.org/whl/cu130",
+                )
+                self.assertEqual(hosts, ["mirrors.aliyun.com", "pypi.douban.com"])
+                self.assertEqual(upgraded["PIP_TRUSTED_HOST"], "existing.local mirrors.aliyun.com pypi.douban.com")
+
+                # Explicit index flag upgrades only extra-index-url, not index-url.
+                extra_only, extra_hosts = nm.upgrade_http_pip_mirror_env(child_env, include_index_url=False)
+                self.assertNotIn("PIP_INDEX_URL", extra_only)
+                self.assertEqual(extra_hosts, ["pypi.douban.com"])
+                self.assertEqual(extra_only["PIP_TRUSTED_HOST"], "existing.local pypi.douban.com")
+
+            # no-index skips upgrades completely.
+            offline = Path(tmp) / "offline.ini"
+            offline.write_text("[global]\nno-index = true\nindex-url = http://mirrors.aliyun.com/pypi/simple\n", encoding="utf-8")
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(offline)}, clear=False):
+                same, no_hosts = nm.upgrade_http_pip_mirror_env()
+                self.assertNotIn("PIP_INDEX_URL", same)
+                self.assertEqual(no_hosts, [])
+
+    def test_ensure_pip_mirror_env_upgrades_http_separates_probe_memo_and_cli_pip_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text("[global]\nindex-url = http://mirrors.aliyun.com/pypi/simple\n", encoding="utf-8")
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=False), \
+                 patch.object(nm, "_probe_many") as probe:
+                nm.ensure_pip_mirror_env()
+                self.assertEqual(os.environ.get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(os.environ.get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com")
+                self.assertNotIn("ANIMA_AUTO_PIP_INDEX_URL", os.environ)
+                probe.assert_not_called()
+
+            # probe_mirror=False must not block a subsequent probe_mirror=True when no index is configured.
+            nm._pip_config_checked = False
+            nm._pip_mirror_probed = False
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
+                 patch.object(nm, "select_pip_index", return_value=nm.PYPI_MIRRORS[0]) as select:
+                nm.ensure_pip_mirror_env(probe_mirror=False)
+                select.assert_not_called()
+                nm.ensure_pip_mirror_env(probe_mirror=True)
+                nm.ensure_pip_mirror_env(probe_mirror=True)
+                select.assert_called_once()
+                self.assertEqual(os.environ.get("PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
+                self.assertEqual(os.environ.get("ANIMA_AUTO_PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
+
+            # CLI pip-env emits ENV lines and UPGRADED_HOSTS for HTTP mirror, or ANIMA_AUTO_PIP_INDEX_URL for auto mirror.
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch("sys.stdout", buf), \
+                 patch.object(nm, "_probe_many") as probe:
+                self.assertEqual(nm.main(["pip-env"]), 0)
+                probe.assert_not_called()
+            lines = buf.getvalue().splitlines()
+            self.assertIn("ENV\tPIP_INDEX_URL\thttps://mirrors.aliyun.com/pypi/simple", lines)
+            self.assertIn("ENV\tPIP_TRUSTED_HOST\tmirrors.aliyun.com", lines)
+            self.assertIn("UPGRADED_HOSTS\tmirrors.aliyun.com", lines)
+
+            buf2 = io.StringIO()
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
+                 patch("sys.stdout", buf2), \
+                 patch.object(nm, "select_pip_index", return_value=nm.PYPI_MIRRORS[1]):
+                self.assertEqual(nm.main(["pip-env"]), 0)
+            lines2 = buf2.getvalue().splitlines()
+            self.assertIn(f"ENV\tPIP_INDEX_URL\t{nm.PYPI_MIRRORS[1]}", lines2)
+            self.assertIn(f"ENV\tANIMA_AUTO_PIP_INDEX_URL\t{nm.PYPI_MIRRORS[1]}", lines2)
+            self.assertFalse(any(line.startswith("UPGRADED_HOSTS\t") for line in lines2))
+
+    def test_pip_install_upgrades_http_mirror_without_popping_on_retry(self):
+        from backend.server.routes import environment as route
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text(
+                "[global]\nindex-url = http://mirrors.aliyun.com/pypi/simple\n"
+                "extra-index-url = http://pypi.douban.com/simple https://download.pytorch.org/whl/cu130\n",
+                encoding="utf-8",
+            )
+            seen_envs: list[dict[str, str]] = []
+
+            def fake_pip(cmd, *, env, **kwargs):
+                seen_envs.append(dict(env))
+                return nullcontext(Mock(stdout=[], returncode=0 if len(seen_envs) == 2 else 1))
+
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch.object(route.time, "sleep"), \
+                 patch.object(route.subprocess, "Popen", side_effect=fake_pip), \
+                 patch.object(nm, "_probe_many") as probe:
+                self.assertEqual(route._pip_install(Mock(), ["pip", "install", "example"], max_retries=1), 0)
+            probe.assert_not_called()
+            self.assertEqual(len(seen_envs), 2)
+            for env in seen_envs:
+                self.assertEqual(env.get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(env.get("PIP_EXTRA_INDEX_URL"), "https://pypi.douban.com/simple https://download.pytorch.org/whl/cu130")
+                self.assertEqual(env.get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com pypi.douban.com")
+
+            # Explicit --index-url only upgrades extra-index-url and skips select_pip_index.
+            explicit_envs: list[dict[str, str]] = []
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch.object(route.subprocess, "Popen", side_effect=lambda cmd, *, env, **kw: (explicit_envs.append(dict(env)), nullcontext(Mock(stdout=[], returncode=0)))[1]), \
+                 patch.object(nm, "select_pip_index") as select:
+                self.assertEqual(route._pip_install(Mock(), ["pip", "install", "--index-url", "https://download.pytorch.org/whl/cu130", "xformers"]), 0)
+            select.assert_not_called()
+            self.assertNotIn("PIP_INDEX_URL", explicit_envs[0])
+            self.assertEqual(explicit_envs[0].get("PIP_EXTRA_INDEX_URL"), "https://pypi.douban.com/simple https://download.pytorch.org/whl/cu130")
+            self.assertEqual(explicit_envs[0].get("PIP_TRUSTED_HOST"), "pypi.douban.com")
 
     def test_probe_url_rejects_html_and_wrong_prefix_accepts_json_byte(self):
         cases = [
@@ -582,6 +713,64 @@ class NetworkMirrorTests(unittest.TestCase):
             )
         self.assertEqual([s.provider for s in ranked], ["huggingface", "modelscope", "hf-mirror"])
         self.assertIsNone(nm._cached_provider_order())
+
+    def test_resolve_hf_endpoints_cache_hit_syncs_env_and_mode_switch_wins_race(self):
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as probe:
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+            os.environ.pop("HF_ENDPOINT", None)
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        probe.assert_called_once()
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+        # Switching to an explicit HF mode mid-probe must return the explicit endpoint without caching stale probe.
+        nm.invalidate_hf_cache()
+        def switch_mid_probe():
+            nm.set_download_source("hf-mirror")
+            return [nm.HF_OFFICIAL, nm.HF_MIRROR]
+
+        with patch.object(nm, "_probe_hf_endpoints", side_effect=switch_mid_probe):
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        self.assertIsNone(nm._hf_cache)
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+    def test_apply_hf_endpoint_env_recovers_after_source_switch_invalidation_and_respects_socks(self):
+        # Switching auto -> modelscope clears HF_ENDPOINT; apply_hf_endpoint_env re-probes once and caches.
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as probe:
+            nm.warm_up_hf_endpoint()
+            nm.set_download_source("modelscope")
+            self.assertNotIn("HF_ENDPOINT", os.environ)
+            env1 = nm.apply_hf_endpoint_env({"FOO": "1"})
+            env2 = nm.apply_hf_endpoint_env({"FOO": "2"})
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(env1, {"FOO": "1", "HF_ENDPOINT": nm.HF_MIRROR})
+        self.assertEqual(env2, {"FOO": "2", "HF_ENDPOINT": nm.HF_MIRROR})
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+        # After invalidate_hf_cache(), stale HF_ENDPOINT in env must be refreshed rather than skipped.
+        nm.invalidate_hf_cache()
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_OFFICIAL, nm.HF_MIRROR]) as probe:
+            refreshed = nm.apply_hf_endpoint_env({"HF_ENDPOINT": nm.HF_MIRROR})
+        probe.assert_called_once()
+        self.assertEqual(refreshed["HF_ENDPOINT"], nm.HF_OFFICIAL)
+
+        # Pure SOCKS in custom env or process env leaves target untouched in auto/modelscope,
+        # while explicit HF mode still applies the pinned endpoint.
+        nm.set_download_source("auto")
+        with patch.object(nm, "_probe_hf_endpoints") as probe:
+            socks_custom = nm.apply_hf_endpoint_env({"ALL_PROXY": "socks5h://127.0.0.1:7890"})
+            self.assertNotIn("HF_ENDPOINT", socks_custom)
+            with patch.dict(os.environ, {"ALL_PROXY": "socks5h://127.0.0.1:7890"}, clear=False):
+                socks_proc = nm.apply_hf_endpoint_env({"BAR": "1"})
+                self.assertNotIn("HF_ENDPOINT", socks_proc)
+                nm.set_download_source("hf-mirror")
+                explicit_socks = nm.apply_hf_endpoint_env({"BAR": "1"})
+                self.assertEqual(explicit_socks["HF_ENDPOINT"], nm.HF_MIRROR)
+        probe.assert_not_called()
+
+        # Unexpected probe failure falls back cleanly without breaking child launch.
+        nm.set_download_source("auto")
+        with patch.object(nm, "resolve_hf_endpoints", side_effect=RuntimeError("boom")):
+            self.assertEqual(nm.apply_hf_endpoint_env({"KEEP": "yes"}), {"KEEP": "yes"})
 
 
 if __name__ == "__main__":

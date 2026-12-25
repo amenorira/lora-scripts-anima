@@ -260,16 +260,17 @@ def run_pip(command: str, desc=None, live: bool = False):
     global _PKG_VERSION_CACHE
     tokens = shlex.split(command)
     if tokens and tokens[0] == "install":
-        explicit_index = any(
-            tok in ("-i", "--index-url", "--pypi-url", "--no-index")
-            or tok.startswith(("--index-url=", "--pypi-url="))
-            for tok in tokens[1:]
-        )
-        if not explicit_index:
+        has_no_index = "--no-index" in tokens[1:]
+        if not has_no_index:
+            explicit_index = any(
+                tok in ("-i", "--index-url", "--pypi-url")
+                or tok.startswith(("--index-url=", "--pypi-url="))
+                for tok in tokens[1:]
+            )
             try:
                 from tools.network_mirror import ensure_pip_mirror_env
 
-                ensure_pip_mirror_env()
+                ensure_pip_mirror_env(probe_mirror=not explicit_index)
             except Exception:
                 pass
     args = [python_bin, "-m", "pip"] + tokens

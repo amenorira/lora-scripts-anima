@@ -170,6 +170,13 @@ def _build_train_env(
     return env
 
 
+def _ensure_train_hf_endpoint(env: dict[str, str]) -> dict[str, str]:
+    """Resolve HF_ENDPOINT off the event loop before launching a training subprocess."""
+    from tools.network_mirror import apply_hf_endpoint_env
+
+    return apply_hf_endpoint_env(env)
+
+
 def _get_trainer_script(trainer_file: str) -> Path:
     """解析训练脚本路径"""
     base = REPO_ROOT  # repo root
@@ -344,6 +351,7 @@ def run_train(
             trainer_file=trainer_file,
         )
         env.update(env_extra)
+        explicit_hf_endpoint = bool(extra_env and "HF_ENDPOINT" in extra_env)
         if extra_env:
             env.update(extra_env)
         task.environ = env  # 更新 task 的环境变量
@@ -365,32 +373,42 @@ def run_train(
         validation_failed = False
 
         try:
-            # 打开日志文件用于捕获 stdout
-            with open(log_file, "w", encoding="utf-8", errors="backslashreplace", buffering=1) as lf:
-                task.execute(stdout_file=lf)
-                result = task.communicate()
-                exit_code = result.returncode
-                if task.stop_requested:
-                    status = "terminated"
-                    error_msg = "Training terminated / 训练已终止"
-                elif result.returncode != 0:
-                    status = "failed"
-                    error_msg = f"exit code {result.returncode}"
-                else:
-                    status = "completed"
-                    if task.control and task.control.stopped_at_exit():
-                        status = "stopped"
-                        task.stopped_at_step = True
+            if not explicit_hf_endpoint:
+                task.environ = _ensure_train_hf_endpoint(task.environ)
+            if task.stop_requested:
+                status = "terminated"
+                error_msg = "Training terminated / 训练已终止"
+            else:
+                # 打开日志文件用于捕获 stdout
+                with open(log_file, "w", encoding="utf-8", errors="backslashreplace", buffering=1) as lf:
+                    task.execute(stdout_file=lf)
+                    result = task.communicate()
+                    exit_code = result.returncode
+                    if task.stop_requested:
+                        status = "terminated"
+                        error_msg = "Training terminated / 训练已终止"
+                    elif result.returncode != 0:
+                        status = "failed"
+                        error_msg = f"exit code {result.returncode}"
+                    else:
+                        status = "completed"
+                        if task.control and task.control.stopped_at_exit():
+                            status = "stopped"
+                            task.stopped_at_step = True
         except subprocess.TimeoutExpired:
             status = "timeout"
             error_msg = "Training timed out / 训练超时"
         except Exception as e:
-            status = "error"
-            error_msg = str(e)[:500]
-            log.debug(
-                "Training exception / 训练异常 (task=%s): %s",
-                task_id_short, e, exc_info=True,
-            )
+            if task.stop_requested:
+                status = "terminated"
+                error_msg = "Training terminated / 训练已终止"
+            else:
+                status = "error"
+                error_msg = str(e)[:500]
+                log.debug(
+                    "Training exception / 训练异常 (task=%s): %s",
+                    task_id_short, e, exc_info=True,
+                )
         try:
             if finalize_result is not None:
                 try:

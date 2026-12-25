@@ -45,11 +45,15 @@ _triton_jobs = InstallJobs("triton", log_lines=20)
 
 def _pip_install(emit, cmd: list[str], max_retries: int = 2) -> int:
     """Stream pip output into the shared task log, retrying only automatic mirrors on the default index."""
-    from tools.network_mirror import select_pip_index
+    from tools.network_mirror import select_pip_index, upgrade_http_pip_mirror_env
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    no_index = any(arg.split("=", 1)[0] == "--no-index" for arg in cmd)
+    has_explicit_index = any(arg.split("=", 1)[0] in {"--index-url", "--pypi-url", "-i"} for arg in cmd)
+    if not no_index:
+        env, _ = upgrade_http_pip_mirror_env(env, include_index_url=not has_explicit_index)
     auto_index = None
-    if not any(arg.split("=", 1)[0] in {"--index-url", "--pypi-url", "-i", "--no-index"} for arg in cmd):
+    if not no_index and not has_explicit_index:
         inherited = env.get("ANIMA_AUTO_PIP_INDEX_URL")
         auto_index = inherited if inherited and inherited == env.get("PIP_INDEX_URL") else select_pip_index(env=env)
         if auto_index:
