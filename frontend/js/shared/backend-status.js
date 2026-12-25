@@ -38,6 +38,14 @@
     return Math.max(0, Math.min(100, Math.round(num)));
   }
 
+  function _floorDownloadPct(current, total, allowHundred = false) {
+    const cur = _toFiniteNumber(current);
+    const tot = _toFiniteNumber(total);
+    if (cur === null || tot === null || tot <= 0 || cur < 0) return null;
+    const raw = Math.max(0, Math.min(100, Math.floor(cur * 100 / tot)));
+    return (!allowHundred || cur < tot) ? Math.min(99, raw) : raw;
+  }
+
   function _formatSpeedMb(mbPerSec) {
     const num = _toFiniteNumber(mbPerSec);
     if (num === null || num <= 0) return '';
@@ -91,18 +99,19 @@
     const kind = entry.kind;
     if (kind === 'model-download') {
       const p = data.progress || {};
+      const phase = String(p.phase || '');
+      if (phase === 'retrying') return null;
       const rawTotal = _toFiniteNumber(p.file_total ?? p.file_count);
-      const batchLen = Array.isArray(p.batch) ? p.batch.length : 0;
-      const fileTotal = Math.max(1, (rawTotal !== null && rawTotal > 0 ? rawTotal : 0) || batchLen || 1);
-      const rawIndex = _toFiniteNumber(p.file_index);
-      const fileIndex = rawIndex !== null && rawIndex >= 0 ? rawIndex : 0;
+      const fileTotal = Math.max(1, (rawTotal > 0 ? rawTotal : 0) || (Array.isArray(p.batch) ? p.batch.length : 0) || 1);
+      const fileIndex = Math.max(0, _toFiniteNumber(p.file_index) || 0);
       const totalBytes = _toFiniteNumber(p.total);
-      const downloaded = _toFiniteNumber(p.downloaded);
-      if ((totalBytes === null || totalBytes <= 0) && fileIndex === 0) return null;
-      const curPct = (totalBytes !== null && totalBytes > 0 && downloaded !== null && downloaded >= 0)
-        ? Math.max(0, Math.min(100, downloaded * 100 / totalBytes))
-        : 0;
-      return _clampPct((fileIndex * 100 + curPct) / fileTotal);
+      const donePhase = phase === 'file_done' || phase === 'done';
+      const curBytes = phase === 'assembling' ? _toFiniteNumber(p.assembled) : _toFiniteNumber(p.downloaded);
+      if (phase === 'assembling' && !(curBytes > 0 && totalBytes > 0)) return null;
+      if (!(totalBytes > 0) && fileIndex === 0) return null;
+      const curPct = _floorDownloadPct(curBytes, totalBytes, donePhase) ?? 0;
+      const allDone = phase === 'done' || (donePhase && fileIndex + 1 >= fileTotal);
+      return Math.max(0, Math.min(allDone ? 100 : 99, Math.floor((fileIndex * 100 + curPct) / fileTotal)));
     }
     if (kind === 'regularization') {
       const total = _toFiniteNumber(data.total);
@@ -136,11 +145,8 @@
     if (Object.prototype.hasOwnProperty.call(INSTALL_KIND_LABELS, kind)) {
       const p = data.progress || {};
       if (p.stage === 'downloading') {
-        const total = _toFiniteNumber(p.total);
-        const downloaded = _toFiniteNumber(p.downloaded);
-        if (total !== null && total > 0 && downloaded !== null && downloaded >= 0) {
-          return _clampPct(downloaded * 100 / total);
-        }
+        const dlPct = _floorDownloadPct(p.downloaded, p.total, false);
+        if (dlPct !== null) return dlPct;
       }
       return _clampPct(p.percent);
     }
@@ -499,7 +505,11 @@
         const p = data.progress || {};
         detailLeft = _basename(p.filename || '');
         if (!done) {
-          detailRight = _formatSpeedMb(p.speed) || this.t('common.backendTaskDownloading');
+          const speed = _formatSpeedMb(p.speed);
+          detailRight = p.phase === 'assembling'
+            ? (speed ? `${this.t('environment.animaModel.assembling')} ${speed}` : this.t('environment.animaModel.assembling'))
+            : p.phase === 'retrying' ? this.t('environment.animaModel.retrying')
+            : (speed || this.t('common.backendTaskDownloading'));
         }
       } else if (kind === 'regularization') {
         const total = Math.max(0, _toFiniteNumber(data.total) || 0);

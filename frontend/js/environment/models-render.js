@@ -61,7 +61,7 @@ window.environmentModelsRenderMixin = {
       : !files.length
         ? `<span class="env-badge env-badge-loading">${T('loadingShort')}</span>`
         : groupBusy
-          ? `<span class="env-badge env-badge-loading">${T('animaModel.downloading')}</span>`
+          ? `<span class="env-badge env-badge-loading">${phase === 'assembling' ? T('animaModel.assembling') : phase === 'retrying' ? T('animaModel.retrying') : T('animaModel.downloading')}</span>`
           : componentsReady
             ? `<span class="env-badge env-badge-ok">${modelGroup === 'Train Use' ? T('animaModel.downloaded') : T('animaModel.componentsReady')}</span>`
             : '';
@@ -123,28 +123,33 @@ window.environmentModelsRenderMixin = {
       const isQueued = groupBusy && inBatch && !isCurrent;
       let statusHtml = '', actionHtml = '', rowCls = 'env-file', progressHtml = '';
 
-      if (isCurrent && p.total > 0) {
-        const pct = Math.max(0, Math.min(100, Math.round(p.downloaded * 100 / p.total)));
+      if (isCurrent) {
         rowCls += ' env-file-active';
+        let pct = null, meta = '';
+        if (phase === 'assembling') {
+          const assembled = Number.isFinite(p.assembled) ? Math.max(0, p.assembled) : 0;
+          const speed = p.speed > 0 ? `${p.speed.toFixed(1)} MB/s&nbsp;&nbsp;` : '';
+          pct = p.total > 0 && assembled > 0 ? this._downloadPct(assembled, p.total) : null;
+          const bytes = pct != null ? `${this._humanBytes(assembled)} / ${this._humanBytes(p.total)}` : (p.total > 0 ? this._humanBytes(p.total) : '');
+          meta = (pct != null ? `<span class="env-progress-pct">${pct}%</span>` : '')
+            + `<span class="env-progress-stage">${T('animaModel.assembling')}</span>`
+            + (bytes ? `<span class="env-progress-meta-r">${speed}${bytes}</span>` : '');
+        } else if (phase === 'retrying' || !(p.total > 0)) {
+          const idx = p.file_index != null ? p.file_index + 1 : '?';
+          const stage = phase === 'retrying' ? T('animaModel.retrying')
+            : `${T('animaModel.connecting')}${p.file_total > 1 ? ` ${idx}/${p.file_total}` : ''}`;
+          meta = `<span class="env-progress-stage">${stage}</span><span class="env-progress-source">${this.esc(p.source || '')}</span>`;
+        } else {
+          const downloaded = Math.max(0, p.downloaded || 0);
+          pct = this._downloadPct(downloaded, p.total, phase === 'file_done' || phase === 'done');
+          meta = `<span class="env-progress-pct">${pct}%</span>`
+            + `<span class="env-progress-source">${this.esc(p.source || '')}</span>`
+            + `<span class="env-progress-meta-r">${(p.speed || 0).toFixed(1)} MB/s&nbsp;&nbsp;${this._humanBytes(downloaded)} / ${this._humanBytes(p.total)}</span>`;
+        }
         progressHtml = `<div class="env-file-progress">
-            <div class="env-progress-bar"><div style="width:${pct}%"></div></div>
-            <div class="env-progress-meta">
-              <span class="env-progress-pct">${pct}%</span>
-              <span class="env-progress-source">${this.esc(p.source || '')}</span>
-              <span class="env-progress-meta-r">${(p.speed||0).toFixed(1)} MB/s&nbsp;&nbsp;${this._humanBytes(p.downloaded||0)} / ${this._humanBytes(p.total||0)}</span>
-            </div>
-          </div>`;
-      } else if (isCurrent) {
-        rowCls += ' env-file-active';
-        const idx = p.file_index != null ? (p.file_index + 1) : '?';
-        const tt = p.file_total || '?';
-        progressHtml = `<div class="env-file-progress">
-            <div class="env-progress-bar env-progress-indeterminate"><div></div></div>
-            <div class="env-progress-meta">
-              <span class="env-progress-stage">${T('animaModel.connecting')}${p.file_total > 1 ? ` ${idx}/${tt}` : ''}</span>
-              <span class="env-progress-source">${this.esc(p.source || '')}</span>
-            </div>
-          </div>`;
+          <div class="env-progress-bar${pct == null ? ' env-progress-indeterminate' : ''}"><div${pct == null ? '' : ` style="width:${pct}%"`}></div></div>
+          <div class="env-progress-meta">${meta}</div>
+        </div>`;
       } else if (isQueued) {
         rowCls += ' env-file-queued';
         statusHtml = `<span class="env-badge env-badge-loading">${T('animaModel.pending')}</span>`;

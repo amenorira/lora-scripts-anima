@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 STATE_FILENAME = "ui_state.json"
+UI_SETTINGS_KEY = "anima-ui-settings"
 MAX_PAYLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
 MAX_KEYS = 512
 
@@ -182,6 +183,22 @@ def _read_state_locked() -> tuple[bool, bool, str | None, dict[str, Any], dict[s
     return True, False, updated_at, stored, flat
 
 
+def sync_download_source(entries: dict[str, Any] | None = None) -> str:
+    """Sync persisted or provided UI settings downloadSource into network_mirror."""
+    from tools.network_mirror import set_download_source
+
+    if entries is None:
+        with _lock:
+            _, _, _, entries, _ = _read_state_locked()
+    raw = entries.get(UI_SETTINGS_KEY) if isinstance(entries, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = None
+    return set_download_source(raw.get("downloadSource") if isinstance(raw, dict) else None)
+
+
 def load_ui_state() -> dict[str, Any]:
     """Load persisted UI state entries for the frontend."""
     with _lock:
@@ -290,9 +307,13 @@ def patch_ui_state(
         except OSError:
             _read_cache = None
 
-        return {
+        result = {
             "exists": True,
             "corrupt": False,
             "updated_at": new_updated_at,
             "entries": next_flat,
         }
+
+    if replace or UI_SETTINGS_KEY in set_map or UI_SETTINGS_KEY in rem_list:
+        sync_download_source(next_stored)
+    return result

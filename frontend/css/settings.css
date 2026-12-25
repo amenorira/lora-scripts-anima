@@ -15,12 +15,14 @@
   position: relative; display: flex; align-items: flex-start; gap: 24px;
   min-height: 80px; padding: 18px 20px; border-radius: inherit; cursor: pointer;
 }
+.settings-row--control { cursor: default; }
+.settings-row--control .settings-row-label { cursor: pointer; }
 .settings-row + .settings-row::before {
   content: ''; position: absolute; inset: 0 20px auto; height: 1px;
   background: var(--border-subtle); pointer-events: none;
 }
 @media (hover: hover) {
-  .settings-row:hover { background: var(--hover-overlay); }
+  .settings-row:not(.settings-row--control):hover { background: var(--hover-overlay); }
 }
 .settings-row-main { flex: 1; min-width: 0; }
 .settings-row-label {
@@ -35,6 +37,7 @@
   display: block; margin-top: 7px; color: var(--text-tertiary);
 }
 .settings-row-action { flex-shrink: 0; }
+.settings-row-action--select { width: 168px; }
 
 @media (prefers-reduced-motion: reduce) {
   .env-load-spinner,

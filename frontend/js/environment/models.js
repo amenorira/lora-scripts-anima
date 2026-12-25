@@ -53,27 +53,30 @@ window.environmentModelsMixin = {
     }
   },
 
-  // 由后端 progress dict 计算批量整体进度（前端展示"第 i/n 个 · pct%"）。
-  // 策略：已完成文件按 100% 计，当前文件按其 pct 计，未到的按 0% 计，再除以总数。
+  _downloadPct(current, total, allowHundred = false) {
+    if (!(total > 0) || !(current >= 0)) return 0;
+    const raw = Math.max(0, Math.min(100, Math.floor(current * 100 / total)));
+    return (!allowHundred || current < total) ? Math.min(99, raw) : raw;
+  },
+
+  // 由后端 progress dict 计算批量整体进度（已完成文件按 100% 计，未完成不提前进位到 100%）。
   _computeAnimaAggregate(p) {
     if (!p) return null;
     const fileTotal = p.file_total || p.batch?.length || 1;
-    const fileIndex = (p.file_index != null) ? p.file_index : 0;
-    const batch = Array.isArray(p.batch) ? p.batch : null;
-    // 当前文件百分比
-    let curPct = 0;
-    if (p.total > 0 && p.downloaded != null) {
-      curPct = Math.max(0, Math.min(100, p.downloaded * 100 / p.total));
-    }
-    // 整体 = 已完成文件(100) + 当前文件部分(curPct)，再 / fileTotal
-    const completed = fileIndex; // 前 fileIndex 个已完成
-    const aggregatePct = Math.round((completed * 100 + curPct) / fileTotal);
+    const fileIndex = p.file_index != null ? p.file_index : 0;
+    const phase = p.phase || '';
+    const fileFinished = phase === 'file_done' || phase === 'done';
+    const curPct = fileFinished ? 100
+      : phase === 'assembling' ? 99
+      : phase === 'retrying' ? 0
+      : this._downloadPct(p.downloaded, p.total, false);
+    const allDone = phase === 'done' || (fileFinished && fileIndex + 1 >= fileTotal);
     return {
-      pct: Math.max(0, Math.min(100, aggregatePct)),
+      pct: Math.max(0, Math.min(allDone ? 100 : 99, Math.floor((fileIndex * 100 + curPct) / fileTotal))),
       fileIndex: fileIndex + 1,
       fileTotal,
-      label: batch ? (p.filename || '') : (p.filename || ''),
-      phase: p.phase || '',
+      label: p.filename || '',
+      phase,
     };
   },
 };

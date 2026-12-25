@@ -10,6 +10,8 @@ const LEGACY_TRAIN_ROUTE_ALIASES = {
   'train-anima': 'train-basic',
 };
 
+const normalizeDownloadSource = v => (['auto', 'huggingface', 'modelscope', 'hf-mirror'].includes(v) ? v : 'auto');
+
 function migrateLegacyTrainRoute(from, to) {
   const suffixes = ['', 'profiles-', 'profile-sources-v1-'];
   suffixes.forEach((suffix) => {
@@ -69,6 +71,7 @@ document.addEventListener('alpine:init', () => {
     autoLoadHistory: true,
     confirmPreviewBeforeTraining: true,
     desktopNotifications: false,
+    downloadSource: 'auto',
     selectedGpuIndex: null,
 
     // Backend connectivity
@@ -562,6 +565,7 @@ document.addEventListener('alpine:init', () => {
         if (s.autoLoadHistory!==undefined) this.autoLoadHistory = s.autoLoadHistory;
         if (typeof s.confirmPreviewBeforeTraining === 'boolean') this.confirmPreviewBeforeTraining = s.confirmPreviewBeforeTraining;
         if (typeof s.desktopNotifications === 'boolean') this.desktopNotifications = s.desktopNotifications;
+        this.downloadSource = normalizeDownloadSource(s.downloadSource);
         if (typeof s.weakNetworkMode === 'boolean') {
           this.weakNetworkMode = s.weakNetworkMode;
         } else {
@@ -592,9 +596,18 @@ document.addEventListener('alpine:init', () => {
         confirmPreviewBeforeTraining: this.confirmPreviewBeforeTraining,
         desktopNotifications: this.desktopNotifications,
         weakNetworkMode: this.weakNetworkMode,
+        downloadSource: this.downloadSource,
       }));
       this.resolveTheme();
       this.toast(this.t('common.saved'));
+    },
+
+    setDownloadSource(value) {
+      const next = normalizeDownloadSource(value);
+      if (next === this.downloadSource) return;
+      this.downloadSource = next;
+      this.saveUISettings();
+      void window.ANIMA_UI_STATE?.flush?.();
     },
 
     async setDesktopNotifications(enabled, input) {

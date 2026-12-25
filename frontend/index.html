@@ -317,7 +317,7 @@
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">UI Settings</span></span>
+            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">General Settings</span></span>
           </span>
         </a>
 
@@ -1923,7 +1923,7 @@
       <!-- Route: Settings -->
       <div class="route-settings" x-show="currentRoute === 'settings'" x-cloak>
         <div class="page-header page-heading-row">
-          <h1 class="page-title" x-text="t('settings.title')">UI Settings</h1>
+          <h1 class="page-title" x-text="t('settings.title')">General Settings</h1>
         </div>
         <div class="settings-sections">
           <section aria-labelledby="settingsTrainingTitle">
@@ -1959,6 +1959,34 @@
                   <span class="toggle-track"><span class="toggle-thumb"></span></span>
                 </span>
               </label>
+            </div>
+          </section>
+          <section aria-labelledby="settingsDownloadsTitle">
+            <h2 class="settings-section-title" id="settingsDownloadsTitle" x-text="t('settings.downloads')">Downloads</h2>
+            <div class="settings-panel">
+              <div class="settings-row settings-row--control">
+                <div class="settings-row-main">
+                  <label class="settings-row-label" for="downloadSourceSelect" @click.stop x-text="t('settings.downloadSource')">Model download source</label>
+                  <span class="settings-row-desc" id="downloadSourceSettingDesc">
+                    <span x-text="t('settings.downloadSourceDesc')">Applies to models, taggers, dictionaries, and prebuilt wheels.</span>
+                    <span class="settings-row-note" x-text="t('settings.downloadSourceNote')">Auto tests speed and latency to pick the fastest source. Choosing a specific source prioritizes it and still falls back to other sources if unavailable.</span>
+                  </span>
+                </div>
+                <div class="settings-row-action settings-row-action--select">
+                  <div class="anima-select"
+                       x-data="animaSelect(() => ({ options: [{ v: 'auto', l: t('settings.downloadSourceAuto') }, { v: 'huggingface', l: 'Hugging Face' }, { v: 'modelscope', l: 'ModelScope' }, { v: 'hf-mirror', l: 'HF Mirror' }] }), downloadSource, { align: 'right', minWidth: 168 })"
+                       x-effect="value = downloadSource"
+                       @anima-select-change="setDownloadSource($event.detail.value)">
+                    <button id="downloadSourceSelect" type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('settings.downloadSource') + '：' + selectedLabel" aria-describedby="downloadSourceSettingDesc" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+                      <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                      <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6"/>
+                      </svg>
+                    </button>
+                    <template x-if="open" x-workspace-part="select-menu"></template>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
           <section aria-labelledby="settingsConnectionTitle">

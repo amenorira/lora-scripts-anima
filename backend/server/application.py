@@ -174,6 +174,12 @@ async def lifespan(app: FastAPI):
 async def _application_lifespan(app: FastAPI):
     cache_task = None
     shape_cache_task = None
+    from backend.server.ui_state import sync_download_source
+    try:
+        await asyncio.to_thread(sync_download_source)
+    except Exception as exc:
+        from backend.log import log
+        log.warning("Failed to hydrate download source from UI state / 从界面配置同步下载源失败: %s", exc)
     from backend.regularization.service import recover
     await asyncio.to_thread(recover)
     tensorboard.start(

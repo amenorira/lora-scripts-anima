@@ -600,6 +600,7 @@ window.realtimeMixin = {
         applyMonitor,
         applyBackendStatus,
         backendStatusSnapshot: snapshot,
+        topics: topics?.length ? topics : null,
       });
       if (topics) {
         if (topics.length) topics.forEach(topic => { delete this._realtimeCursors?.[topic]; this._realtimeReplayTopics?.delete(topic); });
@@ -647,7 +648,7 @@ window.realtimeMixin = {
     this.applyRealtimeTaggerSnapshot(snapshot);
     this.applyRealtimeRegularizationSnapshot(snapshot);
     this.applyRealtimeLoraResizeSnapshot?.(snapshot);
-    this.applyRealtimeEnvironmentSnapshot(snapshot);
+    this.applyRealtimeEnvironmentSnapshot(snapshot, options);
     if (!options || options.applyBackendStatus !== false) {
       this.applyRealtimeBackendStatusSnapshot?.(options?.backendStatusSnapshot || snapshot);
     }
