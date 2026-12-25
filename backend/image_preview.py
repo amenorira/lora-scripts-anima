@@ -10,11 +10,13 @@ import urllib.parse
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-
-from PIL import Image, ImageOps
+from typing import TYPE_CHECKING
 
 from backend.constants import CACHE_DIR, with_root_path
 from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 IMAGE_EXTENSIONS = SOURCE_IMAGE_EXTENSIONS + (".jxl",)
 IMAGE_PREVIEW_CACHE_DIR = CACHE_DIR / "image-previews"
@@ -48,6 +50,8 @@ def _register_jpeg_xl_decoders() -> None:
 
 
 def open_preview_source(source: Path) -> Image.Image:
+    from PIL import Image
+
     if source.suffix.lower() == ".jxl":
         _register_jpeg_xl_decoders()
     return Image.open(source)
@@ -199,6 +203,8 @@ def _apply_preview_orientation(image: Image.Image, orient: bool) -> bool:
                 raise
             shareable = False
     if orient:
+        from PIL import ImageOps
+
         ImageOps.exif_transpose(image, in_place=True)
     else:
         image.info.pop("exif", None)
@@ -310,6 +316,8 @@ def get_cached_preview_path(
         cache_dir.mkdir(parents=True, exist_ok=True)
         temporary = cache_dir / f".{target.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
+            from PIL import Image
+
             with _decode_semaphore, open_preview_source(source) as opened:
                 jpeg = opened.format in {"JPEG", "MPO"}
                 if target_size is not None and jpeg:

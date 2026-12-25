@@ -11,22 +11,53 @@ import stat as stat_module
 import threading
 import urllib.parse
 from array import array
-import tomllib
 from collections import Counter, OrderedDict, defaultdict
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, Iterable
 
 from backend.constants import REPO_ROOT, with_root_path
 from backend.image_preview import IMAGE_EXTENSIONS
-from backend.monitor.dataset_diagnostic_index import (
-    PROFILE_BINS, Codes, DIMENSIONS, LossIndex, SampleRows, ZONES, deweight_losses, epoch_metrics,
-)
 from backend.monitor.run_control import read_object
 from backend.monitor.run_registry import read_run_config
-from backend.tageditor.core import caption_candidates, read_caption_snapshot
+
+if TYPE_CHECKING:
+    import numpy as np
+    from backend.monitor.dataset_diagnostic_index import (
+        Codes,
+        LossIndex,
+        SampleRows,
+    )
+
+_index_imports_loaded = False
+
+
+def _ensure_index_imports() -> None:
+    global _index_imports_loaded
+    if _index_imports_loaded:
+        return
+    from backend.monitor.dataset_diagnostic_index import (
+        PROFILE_BINS,
+        Codes,
+        DIMENSIONS,
+        LossIndex,
+        SampleRows,
+        ZONES,
+        deweight_losses,
+        epoch_metrics,
+    )
+
+    globals().update(
+        PROFILE_BINS=PROFILE_BINS,
+        Codes=Codes,
+        DIMENSIONS=DIMENSIONS,
+        LossIndex=LossIndex,
+        SampleRows=SampleRows,
+        ZONES=ZONES,
+        deweight_losses=deweight_losses,
+        epoch_metrics=epoch_metrics,
+    )
+    _index_imports_loaded = True
 
 LOSS_FILE = "loss.jsonl"
 MANIFEST_FILE = "manifest.json"
@@ -347,6 +378,7 @@ def _stat_local_images_batch(
 
 class _LossFileState:
     def __init__(self, path: Path) -> None:
+        _ensure_index_imports()
         self.path = path
         self.stat_key: tuple[int, int] | None = None
         self.mtime: int | None = None
@@ -678,6 +710,8 @@ def _dataset_config(
             with path.open("r", encoding="utf-8") as stream:
                 value = json.load(stream)
             return value if isinstance(value, dict) else None
+        import tomllib
+
         with path.open("rb") as stream:
             return tomllib.load(stream)
     except (OSError, UnicodeError, ValueError):
@@ -1417,6 +1451,8 @@ def _compute_reg_scope(
     mask_key = (len(state.structures), state.reg_mask_version, effective)
     allowed = state.reg_mask_cache.get(mask_key)
     if allowed is None:
+        import numpy as np
+
         if effective == "exclude":
             allowed = np.array([labels[s][1] is not True for s in range(len(state.structures))], dtype=bool)
         else:
@@ -2446,6 +2482,8 @@ def _read_caption_preview(
     cap_path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
     result = {**empty, "filename": cap_path.name, "path": str(cap_path), "source": "sidecar"}
     try:
+        from backend.tageditor.core import caption_candidates, read_caption_snapshot
+
         editor_candidates = caption_candidates(image_path)
         editor_path = editor_candidates[0] if editor_candidates else image_path.with_suffix(".txt")
         result["editor_safe"] = len(editor_candidates) <= 1 and editor_path == cap_path
@@ -2559,6 +2597,8 @@ def read_dataset_diagnostic_image(
                 else:
                     by_timestep = _timestep_table(index, means, distinct, eligible) if include_profile else None
                     profile_bins = index.profile_bins(state.epoch_numbers) if include_profile else None
+            import numpy as np
+
             finite_rows = [row for row in matching if row["loss"] is not None]
             non_finite = [row for row in matching if row["loss"] is None]
             finite_ts = np.asarray([row["timestep"] for row in finite_rows], dtype=np.float64)

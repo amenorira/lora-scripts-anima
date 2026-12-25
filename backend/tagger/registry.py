@@ -7,14 +7,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from backend.constants import HF_CACHE_DIR
+from backend.constants import DEFAULT_TAGGER_MODEL_ID, HF_CACHE_DIR
 from backend.log import log
 from backend.monitor.hardware import gpu_info
 from backend.tagger.interrogators.base import CAMIE_THRESHOLD_PRESETS
 from backend.tagger.interrogators.pixai import FILES, REPO_ID, REVISION
 from backend.utils.downloader import download_hub_file, download_progress
 
-DEFAULT_MODEL_ID = "pixai-tagger-v1.0"
+DEFAULT_MODEL_ID = DEFAULT_TAGGER_MODEL_ID
 
 # Verified 2026-12-21 against HF commit 9fe10addf9326e292da8a85a98ea74cd91b41771 and ModelScope master.
 _PIXAI_FILE_SHA256: dict[str, str] = {

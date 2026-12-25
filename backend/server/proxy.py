@@ -2,13 +2,13 @@
 from html import escape
 import os
 
-import httpx
 from fastapi import APIRouter, Request
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from backend.constants import normalize_root_path
+from backend.server.auth import get_route_path
 from backend.tensorboard.service import PREFIX, service
 
 router = APIRouter()
@@ -41,9 +41,9 @@ def _unavailable(request, state, detail=""):
     }
     message = messages[state]
     headers = {"Cache-Control": "no-store"}
-    req_path = request.scope.get("path") or request.url.path
+    req_path = get_route_path(request.scope) or request.url.path
     if req_path == PREFIX + "/":
-        refresh = '<meta http-equiv="refresh" content="2">' if state == "starting" else ""
+        refresh = '<meta http-equiv="refresh" content="1">' if state == "starting" else ""
         return HTMLResponse(
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' + refresh +
             '<title>TensorBoard</title><style>body{font:16px system-ui;padding:40px;'
@@ -57,8 +57,15 @@ def _unavailable(request, state, detail=""):
 
 async def _forward(request: Request):
     state = service.status()
+    if state == "starting":
+        state = await service.wait_ready(timeout=1.5)
     if state != "ready":
         return _unavailable(request, state, service.error)
+    client = service.client
+    if client is None:
+        return _unavailable(request, "failed", service.error)
+    import httpx
+
     root = _request_root_path(request)
     rel_path = request.scope.get("path") or request.url.path
     # TensorBoard is started with --path_prefix={root}{PREFIX}; forward the
@@ -69,7 +76,6 @@ async def _forward(request: Request):
         upstream_path = rel_path
     target = httpx.URL(path=upstream_path, query=request.url.query.encode("utf-8"))
     headers = [(k, v) for k, v in _headers(request.headers) if k.lower() != b"host"]
-    client = service.client
     upstream_request = client.build_request(
         request.method,
         target,

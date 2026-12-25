@@ -40,6 +40,10 @@ from tools.runtime_profiles import (
 )
 
 
+from tools.network_mirror import ensure_pip_mirror_env
+from tools.startup_fastpath import invalidate_fast_env_cache
+
+
 ROOT = Path(__file__).resolve().parents[1]
 ROCM_WHEEL_CACHE = ROOT / "cache" / "rocm_wheels"
 
@@ -339,23 +343,31 @@ def _maybe_cache_wheel_url(arg: str, *, cache_dir: Path | None = None) -> str:
 
 
 def pip(*arguments: str, check: bool = True) -> int:
+    if arguments and arguments[0] == "install":
+        try:
+            ensure_pip_mirror_env()
+        except Exception:
+            pass
     resolved_args = tuple(
         _maybe_cache_wheel_url(arg) if (arguments and arguments[0] == "install") else arg
         for arg in arguments
     )
-    uv_bin = _uv_executable()
-    if uv_bin:
-        uv_cmd = _build_uv_pip_command(uv_bin, resolved_args)
-        if uv_cmd is not None:
-            rc = run(uv_cmd, check=False)
-            if rc == 0:
-                return 0
-            print(
-                "[Runtime][Notice] uv pip failed; falling back to pip. / uv pip 执行失败，已回退到 pip。",
-                file=sys.stderr,
-                flush=True,
-            )
-    return run([sys.executable, "-m", "pip", *resolved_args], check=check)
+    try:
+        uv_bin = _uv_executable()
+        if uv_bin:
+            uv_cmd = _build_uv_pip_command(uv_bin, resolved_args)
+            if uv_cmd is not None:
+                rc = run(uv_cmd, check=False)
+                if rc == 0:
+                    return 0
+                print(
+                    "[Runtime][Notice] uv pip failed; falling back to pip. / uv pip 执行失败，已回退到 pip。",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        return run([sys.executable, "-m", "pip", *resolved_args], check=check)
+    finally:
+        invalidate_fast_env_cache(ROOT)
 
 
 def _probe_cuda_torch() -> tuple[str | None, str | None]:
@@ -447,6 +459,10 @@ def install_profile_core(profile: RuntimeProfile) -> None:
         return
 
     if profile.profile_id == ROCM_LINUX_PROFILE.profile_id:
+        try:
+            ensure_pip_mirror_env()
+        except Exception:
+            pass
         pypi_extra = os.environ.get("PIP_INDEX_URL", "").strip() or "https://pypi.org/simple"
         pip(
             "install",
@@ -620,6 +636,7 @@ def _run_bootstrap(
             )
 
     _record_profile_marker(venv_root, profile)
+    invalidate_fast_env_cache(ROOT)
     print(
         f"[Runtime] {profile.display_name} bootstrap complete. / {profile.display_name} 运行环境初始化完成。",
         flush=True,
@@ -743,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[Runtime][WARN] {warning}", file=sys.stderr)
 
     _record_profile_marker(venv_root, profile)
+    if warnings:
+        invalidate_fast_env_cache(ROOT)
     if core_changed:
         print(
             f"[Runtime] {profile.display_name} runtime upgrade complete. / "

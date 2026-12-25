@@ -1,4 +1,5 @@
 """Compact samples and incremental sufficient statistics for the diagnostics API."""
+from __future__ import annotations
 
 from array import array
 from collections import defaultdict
@@ -6,7 +7,15 @@ from hashlib import sha256
 import math
 from typing import Any
 
-import numpy as np
+np: Any = None
+
+
+def _ensure_np() -> None:
+    global np
+    if np is None:
+        import numpy as _np
+
+        np = _np
 
 
 class SampleRows:
@@ -64,6 +73,7 @@ def deweight_losses(
     """Invert sd-scripts per-sample loss weighting (sigma_sqrt / cosmap) for Anima/MOSS."""
     if scheme not in ("sigma_sqrt", "cosmap") or scale not in ("unit", "thousand"):
         return loss
+    _ensure_np()
     valid_t = np.isfinite(timestep)
     if not np.any(valid_t):
         return loss
@@ -210,6 +220,7 @@ class LossIndex:
     """Index the append-only rows for a selection, resplitting only when bin edges move."""
 
     def __init__(self, num_bins, edges, scale, deweight_scheme=None):
+        _ensure_np()
         self.num_bins = num_bins
         self.edges = edges
         self.scale = scale
@@ -251,6 +262,7 @@ class LossIndex:
 
     @staticmethod
     def edges_of(runs, allowed_structures=None, *, offsets=None, prev_edges=None):
+        _ensure_np()
         if allowed_structures is None or (len(allowed_structures) and bool(np.all(allowed_structures))):
             low = min((rows.t_min for rows in runs.values()), default=math.inf)
             high = max((rows.t_max for rows in runs.values()), default=-math.inf)
@@ -731,6 +743,7 @@ class LossIndex:
 
 
 def epoch_metrics(images, epoch_images, epoch_numbers, total, count, residual, slope_count=None, slope_residual=None):
+    _ensure_np()
     epoch_images, epoch_numbers = np.asarray(epoch_images), np.asarray(epoch_numbers)
     observed_count = np.bincount(epoch_images[(epoch_numbers >= 0) & (total > 0)], minlength=images)
     comparable = (count > 0) & (epoch_numbers >= 0)

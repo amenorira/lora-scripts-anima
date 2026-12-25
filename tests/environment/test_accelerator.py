@@ -375,6 +375,134 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
             after = accel.get_accelerator_capabilities()
             self.assertTrue(after["capabilities"]["triton"]["installed"])
 
+    def test_probe_all_runtime_info_returns_runtime_report_and_capabilities(self):
+        fake_torch = _make_fake_torch(
+            version="2.12.1+cu130",
+            cuda_ver="13.0",
+            gpus=[
+                _make_fake_props(name="NVIDIA GeForce RTX 4090", total_memory_gb=24, major=8, minor=9, multi_processor_count=128),
+            ],
+        )
+        pkgs = {"bitsandbytes": "0.50.2", "triton-windows": "3.7.1.post27", "xformers": "0.0.35"}
+        with patch.dict(sys.modules, {"torch": fake_torch}), \
+             patch.object(sys, "platform", "win32"), \
+             patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "_find_bnb_shared_libs", return_value=[Path("libbitsandbytes_cuda130.dll")]), \
+             patch("tools.flash_attention.current_status", return_value={"can_install": True}), \
+             patch("tools.moss_acceleration.current_status", return_value={"can_install": True, "reason": None}):
+            payload = accel.probe_all_runtime_info()
+
+        rr = payload["runtime_report"]
+        caps = payload["capabilities"]
+        self.assertEqual(rr["torch_version"], "2.12.1+cu130")
+        self.assertEqual(rr["backend"], "CUDA 13.0")
+        self.assertEqual(rr["backend_type"], "cuda")
+        self.assertEqual(rr["vendor"], "nvidia")
+        self.assertEqual(rr["cudnn_version"], 90700)
+        self.assertEqual(len(rr["gpus"]), 1)
+        gpu = rr["gpus"][0]
+        self.assertEqual(gpu["vram_mib"], 24 * 1024)
+        self.assertEqual(gpu["major"], 8)
+        self.assertEqual(gpu["minor"], 9)
+        self.assertEqual(gpu["cores"], 128)
+        self.assertEqual(caps["backend"], "cuda")
+        self.assertEqual(caps["backend_label"], "CUDA 13.0")
+
+    def test_pending_probe_coalescing_and_generation_guard(self):
+        import threading
+
+        snapshot = {
+            "vendor": "nvidia",
+            "backend": "cuda",
+            "backend_version": "13.0",
+            "backend_label": "CUDA 13.0",
+            "platform": "win32",
+            "torch_version": "2.12.1+cu130",
+            "torch_device_type": "cuda",
+            "visible_devices_env": "CUDA_VISIBLE_DEVICES",
+            "gpus": [],
+            "capabilities": {},
+        }
+        started = threading.Event()
+        release = threading.Event()
+
+        def waiter(timeout=None):
+            started.set()
+            return release.wait(timeout)
+
+        gen = accel.register_pending_probe(waiter, timeout=5.0)
+        results: list[dict] = []
+
+        def consumer():
+            results.append(accel.get_accelerator_capabilities(force_refresh=False))
+
+        with patch.object(accel, "_probe_capabilities", side_effect=AssertionError("must not locally probe")):
+            t = threading.Thread(target=consumer)
+            t.start()
+            self.assertTrue(started.wait(2.0))
+            self.assertTrue(accel.apply_capabilities_snapshot(snapshot, expected_generation=gen))
+            accel.unregister_pending_probe(waiter)
+            release.set()
+            t.join(timeout=5.0)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["backend_label"], "CUDA 13.0")
+
+        # Stale generation must be rejected after clear_accelerator_cache()
+        accel.clear_accelerator_cache()
+        self.assertFalse(accel.apply_capabilities_snapshot(snapshot, expected_generation=gen))
+
+    def test_pending_probe_failure_falls_back_to_local_probe(self):
+        fallback = {"backend": "cpu", "backend_label": "CPU", "gpus": [], "capabilities": {}}
+        accel.register_pending_probe(lambda _timeout=None: True, timeout=0.1)
+        with patch.object(accel, "_probe_capabilities", return_value=fallback) as local_probe:
+            snap = accel.get_accelerator_capabilities(force_refresh=False)
+        local_probe.assert_called_once()
+        self.assertEqual(snap["backend"], "cpu")
+
+    def test_cli_probe_json_isolates_stdout_noise(self):
+        import io
+        import json
+
+        fake_payload = {"runtime_report": {"backend": "CPU", "gpus": []}, "capabilities": {"backend": "cpu"}}
+
+        def noisy_probe():
+            print("noisy third-party banner")
+            return fake_payload
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with patch.object(accel, "probe_all_runtime_info", side_effect=noisy_probe), \
+             patch.object(sys, "stdout", out_buf), \
+             patch.object(sys, "stderr", err_buf):
+            rc = accel._main(["--probe-json"])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out_buf.getvalue()), fake_payload)
+        self.assertIn("noisy third-party banner", err_buf.getvalue())
+
+    def test_probe_runs_without_holding_cache_lock_and_guards_stale_writeback(self):
+        # Calling clear_accelerator_cache() during _probe_capabilities() must not deadlock
+        # and must prevent the invalidated probe snapshot from populating _cached_capabilities.
+        stale = {"backend": "stale", "gpus": [], "capabilities": {}}
+        fresh = {"backend": "fresh", "gpus": [], "capabilities": {}}
+        calls = [0]
+
+        def fake_probe():
+            calls[0] += 1
+            if calls[0] == 1:
+                accel.clear_accelerator_cache()
+                return stale
+            return fresh
+
+        with patch.object(accel, "_probe_capabilities", side_effect=fake_probe):
+            first = accel.get_accelerator_capabilities(force_refresh=True)
+            second = accel.get_accelerator_capabilities(force_refresh=False)
+
+        self.assertEqual(first["backend"], "stale")
+        self.assertEqual(second["backend"], "fresh")
+        self.assertEqual(calls[0], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

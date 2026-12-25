@@ -8,7 +8,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.constants import DEFAULT_ANIMA_DIT, resolve_project_path
@@ -222,6 +221,8 @@ def scan(settings: Settings, overrides=None):
             item["caption"] = caption
             if not caption:
                 raise CaptionSelectionError("regularization_empty_caption", "Empty caption after cleaning / 清理后标签为空")
+            from PIL import Image
+
             with Image.open(path) as image:
                 w, h = image.size
                 # Match the displayed orientation without decoding/resizing pixels.

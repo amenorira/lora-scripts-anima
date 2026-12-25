@@ -265,7 +265,9 @@ class UiStateBackendTests(unittest.TestCase):
 
     def test_startup_lifespan_hydrates_download_source_before_warmup(self):
         from fastapi import FastAPI
+        from backend.monitor import history
         from backend.training import shape_preview
+        from backend.utils import startup_warmup
 
         (self.config_dir / "ui_state.json").write_text(
             json.dumps({"version": 1, "entries": {"anima-ui-settings": {"downloadSource": "hf-mirror"}}}),
@@ -292,12 +294,15 @@ class UiStateBackendTests(unittest.TestCase):
                 patch("backend.regularization.service.runs", return_value=[]),
                 patch.object(application.tensorboard, "start"),
                 patch.object(application.tensorboard, "stop", side_effect=noop_async),
+                patch.object(application.tensorboard, "wait_ready", side_effect=noop_async),
                 patch.object(application.task_monitor, "start", side_effect=noop_async),
                 patch.object(application.task_monitor, "stop", side_effect=noop_async),
                 patch.object(application, "report_runtime_banner", side_effect=noop_async),
-                patch.object(application, "warm_shape_preview", side_effect=noop_async),
+                patch.object(startup_warmup.warmup_manager, "_run_torch_probe", side_effect=noop_async),
+                patch.object(startup_warmup, "_calibrate_git_version", return_value=None),
+                patch.object(shape_preview, "warm_up", side_effect=noop_async),
                 patch.object(shape_preview, "close_preview_pool"),
-                patch.object(application, "scan_history"),
+                patch.object(history, "scan_history"),
                 patch.object(ui_state, "sync_download_source", side_effect=lambda *a, **kw: (order.append("sync"), orig_sync(*a, **kw))[1]),
                 patch.object(nm, "warm_up_hf_endpoint", side_effect=tracked_warm),
                 patch.object(nm, "_probe_hf_endpoints") as probe_hf,

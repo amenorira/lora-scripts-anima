@@ -13,8 +13,6 @@ from glob import glob
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PIL import Image, UnidentifiedImageError
-
 from backend.constants import HF_CACHE_DIR
 from backend.log import log
 from backend.tasks import gpu_inference_lock  # noqa: F401  （对外再导出，保持兼容）
@@ -87,6 +85,8 @@ def _expand_input(pattern: str, recursive: bool) -> tuple[str | None, list[Path]
         return None, []
 
     # 注意要在打开图片后再取 registered_extensions：过早调用只能拿到 PNG
+    from PIL import Image
+
     openable = {ext for ext, fmt in Image.registered_extensions().items() if fmt in Image.OPEN}
     paths = [
         Path(p) for p in glob(pattern, recursive=recursive)
@@ -150,6 +150,8 @@ class LegacyBatch:
                 self.state["status"] = "cancelled" if self.state["status"] == "cancelling" else "done"
 
     def _process(self, req: TaggerInterrogateRequest, model: Interrogator):
+        from PIL import Image, UnidentifiedImageError
+
         base_dir, paths = _expand_input(req.path, req.batch_input_recursive)
         if base_dir is None:
             raise ValueError("input path is not a directory / 输入路径不是目录")

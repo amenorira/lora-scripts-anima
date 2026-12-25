@@ -11,7 +11,6 @@ import os
 import stat
 from pathlib import Path
 import time
-from PIL import Image
 
 from backend.tagger import api_engine
 from backend.tagger.errors import TaggerUserError
@@ -410,6 +409,8 @@ def preview(config: api_engine.ApiConfig, path: Path, options: dict, *, cancel_e
     runtime = prepare_runtime({**options, "mode": "generate", "dir_knowledge_name": "", "knowledge_suffix": ""}, path.parent)
     prompt, _ = build_prompt(runtime, path)
     info = {}
+    from PIL import Image
+
     with Image.open(path) as image:
         response, raw = api_engine.interrogate(replace(config, prompt=prompt), image, cancel_event=cancel_event, metadata=info)
     if cancel_event is not None and cancel_event.is_set():
@@ -463,6 +464,8 @@ def process(config: api_engine.ApiConfig, path: Path, runtime: dict, *, cancel_e
             return outcome(status="checked", event="checked", prompt=prompt, planned_action="request", reference=bool(reference), knowledge=len(knowledge))
         check_cancelled()
         info = {}
+        from PIL import Image
+
         with Image.open(path) as image:
             response, raw = api_engine.interrogate(replace(config, prompt=prompt), image, client=runtime.get("client"), cancel_event=cancel_event, metadata=info)
         info["raw_content"] = raw

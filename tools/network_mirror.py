@@ -489,12 +489,29 @@ def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1
     return min(working, key=lambda item: item[1])[0] if working else None
 
 
+_pip_mirror_checked = False
+
+
 def apply_pip_index_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """Return an env dict with auto-selected PIP_INDEX_URL applied if needed."""
     target = dict(os.environ if env is None else env)
     if selected := select_pip_index(env=target):
         target["PIP_INDEX_URL"] = selected
     return target
+
+
+def ensure_pip_mirror_env() -> None:
+    """Populate process PIP_INDEX_URL on first actual pip install when unset."""
+    global _pip_mirror_checked
+    if _pip_mirror_checked or os.environ.get("PIP_INDEX_URL", "").strip():
+        return
+    _pip_mirror_checked = True
+    try:
+        if selected := select_pip_index():
+            os.environ["PIP_INDEX_URL"] = selected
+            os.environ["ANIMA_AUTO_PIP_INDEX_URL"] = selected
+    except Exception:
+        pass
 
 
 def main(argv: list[str] | None = None) -> int:

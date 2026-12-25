@@ -9,14 +9,20 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
-import psutil
-from PIL import Image
-
 from backend.constants import REPO_ROOT
 from backend.tasks import tm, TaskStatus, kill_proc_tree
 from backend.utils.file_io import atomic_write_bytes, read_log_tail, read_text
 from . import storage
 from .planning import CANDIDATE_HEADER, Settings, CaptionSelectionError, scan, identity, choose_output, make_items, extend_items, random_seed, actual_prompt, clean_caption, numbered_filename
+
+
+def __getattr__(name: str):
+    if name == "Image":
+        from PIL import Image
+
+        globals()["Image"] = Image
+        return Image
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _lock = threading.RLock()
 _plans = {}
@@ -46,6 +52,8 @@ def _live_process(manifest, root):
     worker = manifest.get("worker") or {}
     if not worker.get("pid"):
         return None
+    import psutil
+
     try:
         process = psutil.Process(worker["pid"])
         if abs(process.create_time() - worker["created"]) > .1:
@@ -110,7 +118,10 @@ def recover():
 
 @lru_cache(maxsize=16384)
 def _verify_image_cached(path_str: str, _st_dev: int, _st_ino: int, _st_mtime_ns: int, _st_size: int) -> None:
-    with Image.open(Path(path_str)) as image:
+    image_mod = globals().get("Image")
+    if image_mod is None:
+        image_mod = __getattr__("Image")
+    with image_mod.open(Path(path_str)) as image:
         image.verify()
 
 
@@ -342,6 +353,8 @@ def _launch(task, root, manifest):
         # Persist PID identity before returning success. If that write fails,
         # settle the process before allowing any other GPU owner to start.
         with (root / "generation.log").open("ab") as log:
+            import psutil
+
             task.execute(stdout_file=log)
             manifest["worker"] = {"pid": task.process.pid, "created": psutil.Process(task.process.pid).create_time()}
             storage.save_manifest(root, manifest)
@@ -490,6 +503,8 @@ def cancel(task_id):
         else:
             process = _live_process(storage.read_manifest(root), root)
             if process:
+                import psutil
+
                 try:
                     process.wait(timeout=15)
                 except psutil.TimeoutExpired:

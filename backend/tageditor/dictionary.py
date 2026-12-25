@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import importlib
 import json
 import re
 import threading
@@ -25,10 +26,6 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-from huggingface_hub import HfApi
-
-from backend.utils.downloader import IntegrityError, download_hub_file
-from tools.network_mirror import invalidate_hf_cache, resolve_hf_endpoints
 from tools.dev.build_tag_dictionary import (
     CATEGORY_FILES,
     LEGACY_ASSET_DIR,
@@ -41,6 +38,27 @@ from tools.dev.build_tag_dictionary import (
     default_source_dir,
     reuse_legacy_sources,
 )
+
+_LAZY_IMPORTS = {
+    "HfApi": ("huggingface_hub", "HfApi"),
+    "invalidate_hf_cache": ("tools.network_mirror", "invalidate_hf_cache"),
+    "resolve_hf_endpoints": ("tools.network_mirror", "resolve_hf_endpoints"),
+}
+
+
+def __getattr__(name: str):
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr = spec
+    value = getattr(importlib.import_module(module_name), attr)
+    globals()[name] = value
+    return value
+
+
+def _lazy(name: str):
+    g = globals()
+    return g[name] if name in g else __getattr__(name)
 
 # 下载来的 CSV 与构建产物都放 HF_HOME（huggingface/）下，与其他 HF 数据一致
 SOURCE_DIR = default_source_dir()
@@ -159,11 +177,12 @@ class DictionarySourceError(RuntimeError):
 
 def _remote_info():
     """按自动选路候选端点获取提交和五份 CSV 的指纹，官方不可达时自动回退镜像。"""
-    endpoints = resolve_hf_endpoints()
+    endpoints = _lazy("resolve_hf_endpoints")()
+    hf_api = _lazy("HfApi")
     last_error: Exception | None = None
     for endpoint in endpoints:
         try:
-            info = HfApi(endpoint=endpoint).dataset_info(
+            info = hf_api(endpoint=endpoint).dataset_info(
                 SOURCE_REPO, files_metadata=True, timeout=8)
             if not info.sha:
                 raise ValueError("Dictionary source revision is missing / 词典数据源缺少版本号")
@@ -180,7 +199,7 @@ def _remote_info():
             return info.sha, hashes
         except Exception as error:
             last_error = error
-            invalidate_hf_cache()
+            _lazy("invalidate_hf_cache")()
             continue
     raise DictionarySourceError(f"Could not retrieve the official dictionary version / 无法获取官方词典版本：{last_error}") from last_error
 
@@ -317,6 +336,8 @@ def _install(force: bool) -> None:
             _update_check.clear()
         _set_state(_READY, "")
     except (Exception, SystemExit) as error:  # 构建器的 CSV 校验通过 SystemExit 报错
+        from backend.utils.downloader import IntegrityError
+
         with _lock:
             _state["error_kind"] = ("source" if isinstance(error, DictionarySourceError)
                                     else "integrity" if isinstance(error, IntegrityError)
@@ -363,6 +384,8 @@ def _download_sources(force: bool) -> None:
                 progress.update({"filename": local_name, "file_index": index,
                                   "file_total": total, "downloaded": 0, "total": 0,
                                   "speed": 0.0, "phase": "connecting"})
+            from backend.utils.downloader import IntegrityError, download_hub_file
+
             kind, expected = remote[hf_path]
             download_hub_file(
                 SOURCE_REPO, hf_path, target,

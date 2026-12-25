@@ -4,22 +4,31 @@ from __future__ import annotations
 
 import copy
 import importlib
-import importlib.metadata
+import json
 from pathlib import Path
 import re
 import sys
 import threading
-from typing import Any
+from typing import Any, Callable
 import warnings
 
-from tools.runtime_profiles import is_integrated_gpu_name
+from tools.runtime_profiles import (
+    is_integrated_gpu_name,
+    select_profile,
+    torch_version_matches_profile,
+)
 
 
 _cache_lock = threading.Lock()
 _cached_capabilities: dict[str, Any] | None = None
+_cache_generation = 0
+_pending_probe_waiter: Callable[[float | None], Any] | None = None
+_pending_probe_timeout: float = 15.0
 
 
 def _package_version(name: str) -> str | None:
+    import importlib.metadata
+
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
@@ -28,6 +37,8 @@ def _package_version(name: str) -> str | None:
 
 def _find_bnb_shared_libs(patterns: tuple[str, ...]) -> list[Path]:
     """Locate bitsandbytes native libraries matching any glob pattern."""
+    import importlib.metadata
+
     try:
         dist = importlib.metadata.distribution("bitsandbytes")
     except importlib.metadata.PackageNotFoundError:
@@ -331,10 +342,16 @@ def _onnx_providers(backend: str, platform_name: str) -> list[str]:
     return ["CPUExecutionProvider"]
 
 
-def _probe_capabilities() -> dict[str, Any]:
+def _json_scalar(value: Any) -> int | str | None:
+    return value if value is None or isinstance(value, (int, str)) else str(value)
+
+
+def _collect_runtime_and_capabilities() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Import torch once and collect both the devices runtime report and capabilities snapshot."""
     plat = sys.platform
     torch_mod: Any = None
     torch_version: str | None = None
+    torch_error: str | None = None
     gpu_available = False
     cuda_ver: str | None = None
     hip_ver: str | None = None
@@ -354,33 +371,41 @@ def _probe_capabilities() -> dict[str, Any]:
                 category=UserWarning,
             )
             gpu_available = bool(_torch.cuda.is_available())
-    except Exception:
-        torch_mod = None
-        gpu_available = False
+    except Exception as exc:
+        torch_error = str(exc)
 
     if gpu_available and (hip_ver or (torch_version and "+rocm" in torch_version.lower())):
-        vendor = "amd"
-        backend = "rocm"
+        vendor, backend, torch_device_type, visible_devices_env = "amd", "rocm", "cuda", "HIP_VISIBLE_DEVICES"
         backend_version = _clean_backend_version(hip_ver)
         backend_label = f"ROCm {backend_version}" if backend_version else "ROCm"
-        torch_device_type = "cuda"
-        visible_devices_env = "HIP_VISIBLE_DEVICES"
     elif gpu_available and (cuda_ver or (torch_version and "+cu" in torch_version.lower())):
-        vendor = "nvidia"
-        backend = "cuda"
+        vendor, backend, torch_device_type, visible_devices_env = "nvidia", "cuda", "cuda", "CUDA_VISIBLE_DEVICES"
         backend_version = _clean_backend_version(cuda_ver)
         backend_label = f"CUDA {backend_version}" if backend_version else "CUDA"
-        torch_device_type = "cuda"
-        visible_devices_env = "CUDA_VISIBLE_DEVICES"
     else:
-        vendor = "cpu"
-        backend = "cpu"
-        backend_version = None
-        backend_label = "CPU"
-        torch_device_type = "cpu"
-        visible_devices_env = "CUDA_VISIBLE_DEVICES"
+        vendor, backend, torch_device_type, visible_devices_env = "cpu", "cpu", "cpu", "CUDA_VISIBLE_DEVICES"
+        backend_version, backend_label = None, "CPU"
+
+    cudnn_version: int | str | None = None
+    if backend == "cuda" and torch_mod is not None:
+        try:
+            cudnn_ns = getattr(getattr(torch_mod, "backends", None), "cudnn", None)
+            if cudnn_ns is not None and cudnn_ns.is_available():
+                cudnn_version = _json_scalar(cudnn_ns.version())
+        except Exception:
+            pass
+
+    profile_mismatch: dict[str, str] | None = None
+    if backend in {"cuda", "rocm"} and torch_version:
+        try:
+            expected = select_profile(requested_backend=backend, platform_name=plat)
+            if expected and not torch_version_matches_profile(torch_version, expected.torchvision, expected):
+                profile_mismatch = {"installed": str(torch_version), "expected": str(expected.torch)}
+        except Exception:
+            pass
 
     gpus: list[dict[str, Any]] = []
+    runtime_gpus: list[dict[str, Any]] = []
     if gpu_available and torch_mod is not None:
         try:
             count = int(torch_mod.cuda.device_count())
@@ -394,19 +419,47 @@ def _probe_capabilities() -> dict[str, Any]:
             name = str(getattr(props, "name", f"GPU {pos}"))
             total_mem = getattr(props, "total_memory", 0) or 0
             memory_gb = round(total_mem / (1024**3))
+            major, minor = getattr(props, "major", None), getattr(props, "minor", None)
             if backend == "rocm":
                 arch = _clean_rocm_arch(getattr(props, "gcnArchName", None))
             else:
-                major = getattr(props, "major", None)
-                minor = getattr(props, "minor", None)
                 arch = f"sm_{major}{minor}" if isinstance(major, int) and isinstance(minor, int) else None
-            gpus.append({
+            base_gpu = {
                 "index": pos,
                 "name": name,
                 "memory_gb": memory_gb,
                 "arch": arch,
                 "is_integrated": is_integrated_gpu_name(name, vendor),
+            }
+            gpus.append(base_gpu)
+            runtime_gpus.append({
+                **base_gpu,
+                "pci_bus_id": _json_scalar(getattr(props, "pci_bus_id", None)),
+                "vram_mib": round(total_mem / 1024 / 1024),
+                "major": _json_scalar(major),
+                "minor": _json_scalar(minor),
+                "cores": _json_scalar(getattr(props, "multi_processor_count", None)),
             })
+
+    runtime_gpus.sort(key=lambda gpu: bool(gpu["is_integrated"]))
+    raw_backend = (
+        f"ROCm {hip_ver}" if backend == "rocm" and hip_ver
+        else f"CUDA {cuda_ver}" if backend == "cuda" and cuda_ver
+        else backend_label
+    )
+    runtime_report: dict[str, Any] = {
+        "torch_version": torch_version,
+        "torch_error": torch_error,
+        "cuda_available": gpu_available,
+        "backend": raw_backend,
+        "backend_type": backend,
+        "vendor": vendor,
+        "cuda_version": cuda_ver,
+        "hip_version": hip_ver,
+        "cudnn_version": cudnn_version,
+        "profile_mismatch": profile_mismatch,
+        "gpus": runtime_gpus,
+    }
 
     target_indices = set(preferred_discrete_gpu_indices(gpus))
     target_gpus = [g for g in gpus if g["index"] in target_indices] if target_indices else gpus
@@ -477,7 +530,7 @@ def _probe_capabilities() -> dict[str, Any]:
         "onnx_providers": _onnx_providers(backend, plat),
     }
 
-    return {
+    capabilities_snapshot: dict[str, Any] = {
         "vendor": vendor,
         "backend": backend,
         "backend_version": backend_version,
@@ -489,25 +542,115 @@ def _probe_capabilities() -> dict[str, Any]:
         "gpus": gpus,
         "capabilities": capabilities,
     }
+    return runtime_report, capabilities_snapshot
+
+
+def _probe_capabilities() -> dict[str, Any]:
+    return _collect_runtime_and_capabilities()[1]
+
+
+def probe_all_runtime_info() -> dict[str, Any]:
+    """Single-shot Torch/CUDA/ROCm probe returning both runtime_report and capabilities."""
+    runtime_report, capabilities_snapshot = _collect_runtime_and_capabilities()
+    return {
+        "runtime_report": runtime_report,
+        "capabilities": capabilities_snapshot,
+    }
+
+
+def current_cache_generation() -> int:
+    with _cache_lock:
+        return _cache_generation
+
+
+def register_pending_probe(
+    waiter: Callable[[float | None], Any] | None,
+    *,
+    timeout: float = 15.0,
+) -> int:
+    """Register a thread-safe waiter for an in-flight probe subprocess.
+
+    Returns the cache generation token so stale subprocess results can be ignored
+    if the cache is invalidated before the subprocess completes.
+    """
+    global _pending_probe_waiter, _pending_probe_timeout
+    with _cache_lock:
+        _pending_probe_waiter = waiter
+        _pending_probe_timeout = timeout
+        return _cache_generation
+
+
+def unregister_pending_probe(waiter: Callable[[float | None], Any]) -> None:
+    """Clear the pending probe waiter if it still matches the caller's handle."""
+    global _pending_probe_waiter
+    with _cache_lock:
+        if _pending_probe_waiter is waiter:
+            _pending_probe_waiter = None
+
+
+def wait_pending_probe(timeout: float | None = None) -> None:
+    """Wait for any in-flight background probe without holding _cache_lock."""
+    with _cache_lock:
+        waiter = _pending_probe_waiter
+        wait_timeout = _pending_probe_timeout if timeout is None else timeout
+    if waiter is not None:
+        try:
+            waiter(wait_timeout)
+        except Exception:
+            pass
+
+
+def apply_capabilities_snapshot(
+    snapshot: dict[str, Any],
+    *,
+    expected_generation: int | None = None,
+) -> bool:
+    """Populate the cached capabilities snapshot from an external probe."""
+    global _cached_capabilities
+    with _cache_lock:
+        if expected_generation is not None and expected_generation != _cache_generation:
+            return False
+        _cached_capabilities = copy.deepcopy(snapshot)
+        return True
 
 
 def clear_accelerator_cache() -> None:
     """Forget both the capability snapshot and module lookups made before installation."""
-    global _cached_capabilities
+    global _cached_capabilities, _cache_generation, _pending_probe_waiter
     with _cache_lock:
+        _cache_generation += 1
         _cached_capabilities = None
+        _pending_probe_waiter = None
         importlib.invalidate_caches()
 
 
 def get_accelerator_capabilities(*, force_refresh: bool = False) -> dict[str, Any]:
     """Return a cached snapshot of accelerator vendor, GPUs, and runtime capabilities."""
-    global _cached_capabilities
+    global _cached_capabilities, _cache_generation, _pending_probe_waiter
+    if not force_refresh:
+        with _cache_lock:
+            if _cached_capabilities is not None:
+                return copy.deepcopy(_cached_capabilities)
+        wait_pending_probe()
+        with _cache_lock:
+            if _cached_capabilities is not None:
+                return copy.deepcopy(_cached_capabilities)
+
     with _cache_lock:
         if force_refresh:
+            _cache_generation += 1
+            _cached_capabilities = None
+            _pending_probe_waiter = None
             importlib.invalidate_caches()
-        if _cached_capabilities is None or force_refresh:
-            _cached_capabilities = _probe_capabilities()
-        return copy.deepcopy(_cached_capabilities)
+        elif _cached_capabilities is not None:
+            return copy.deepcopy(_cached_capabilities)
+        gen = _cache_generation
+
+    snapshot = _probe_capabilities()
+    with _cache_lock:
+        if gen == _cache_generation and _cached_capabilities is None:
+            _cached_capabilities = copy.deepcopy(snapshot)
+    return copy.deepcopy(snapshot)
 
 
 def is_rocm_backend(*, force_refresh: bool = False) -> bool:
@@ -516,3 +659,24 @@ def is_rocm_backend(*, force_refresh: bool = False) -> bool:
 
 def is_cuda_backend(*, force_refresh: bool = False) -> bool:
     return get_accelerator_capabilities(force_refresh=force_refresh).get("backend") == "cuda"
+
+
+def _main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if "--probe-json" not in args:
+        sys.stderr.write("Usage: python -B -m backend.utils.accelerator --probe-json\n")
+        return 2
+    orig_stdout = sys.stdout
+    # Keep stray prints from torch or native extensions off stdout.
+    sys.stdout = sys.stderr
+    try:
+        payload = probe_all_runtime_info()
+    finally:
+        sys.stdout = orig_stdout
+    orig_stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    orig_stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

@@ -15,6 +15,7 @@ VENDOR_ROOT = REPO_ROOT / "vendor"
 SD_SCRIPTS_DIR = VENDOR_ROOT / "sd-scripts"
 DOCS_DIR = REPO_ROOT / "docs"
 DEFAULT_ANIMA_DIT = "./models/anima-base-v1.0.safetensors"
+DEFAULT_TAGGER_MODEL_ID = "pixai-tagger-v1.0"
 
 # 以下存储根目录由 refresh_storage_paths() 根据环境变量初始化。
 DATA_DIR: Path = REPO_ROOT

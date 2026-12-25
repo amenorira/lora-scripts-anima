@@ -4,7 +4,9 @@
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
-$env:ANIMA_STARTUP_STARTED_AT = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0).ToString([Globalization.CultureInfo]::InvariantCulture)
+if (-not $env:ANIMA_STARTUP_STARTED_AT -and -not $env:ANIMA_STARTUP_CMD_TIME) {
+    $env:ANIMA_STARTUP_STARTED_AT = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $script:Utf8NoBom
@@ -44,6 +46,7 @@ if ($env:ANIMA_SKIP_RUNTIME_SYNC) {
 $script:ForwardArgs = @()
 $script:BootstrapExitCode = 0
 $script:InitialSetupHeaderShown = $false
+$script:PipMirrorPrepared = $false
 $script:ProtectedUserRoots = @(
     ".venv",
     "bootstrap-backups",
@@ -1132,6 +1135,13 @@ function Repair-PipMirrorForProcess {
     }
 }
 
+function Ensure-PipMirrorPrepared {
+    param([string]$PythonExecutable)
+    if ($script:PipMirrorPrepared) { return }
+    $script:PipMirrorPrepared = $true
+    Repair-PipMirrorForProcess $PythonExecutable
+}
+
 function Invoke-PipInstall {
     param([string]$PythonExecutable, [string[]]$PipArguments, [string]$WorkingDirectory = $script:RepositoryRoot)
     $arguments = @("-m", "pip") + $PipArguments + @("--progress-bar", "on")
@@ -1140,6 +1150,7 @@ function Invoke-PipInstall {
 
 function Install-ProjectEnvironment {
     param([string]$BootstrapPython)
+    Ensure-PipMirrorPrepared $BootstrapPython
     $venvPython = Join-Path $script:RepositoryRoot "venv\Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Invoke-ProcessWithSpinner $BootstrapPython @("-m", "venv", (Join-Path $script:RepositoryRoot "venv")) (Get-Text "venv_creating")
@@ -1174,6 +1185,7 @@ function Ensure-MusubiSharedRuntime {
     Complete-InlineProgress
     $checkOutput | Out-Host
 
+    Ensure-PipMirrorPrepared $HostPython
     Write-Text "install_musubi" -Color Cyan
     Invoke-PipInstall $HostPython @("install", "--upgrade-strategy", "only-if-needed", "-r", "requirements.txt") $script:RepositoryRoot
     & $HostPython -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports
@@ -1203,7 +1215,6 @@ function Invoke-MainBootstrap {
         $installed = Install-Python312
         $python = [pscustomobject]@{ Path = $installed; Source = "automatic per-user install" }
     }
-    Repair-PipMirrorForProcess $python.Path
 
     $venvPython = Join-Path $script:RepositoryRoot "venv\Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $venvPython)) {
@@ -1246,6 +1257,7 @@ function Invoke-MainBootstrap {
     }
     Stop-StartupProgress
     Set-Location $script:RepositoryRoot
+    $env:ANIMA_FAST_LAUNCH = $null
     & $venvPython -m backend.gui @script:ForwardArgs
     if ($null -eq $LASTEXITCODE) {
         $script:BootstrapExitCode = 0

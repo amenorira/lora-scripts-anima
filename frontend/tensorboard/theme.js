@@ -2,6 +2,36 @@
 (function () {
   'use strict';
 
+  // If TensorBoard is still finishing Phase 2 background reload of older runs,
+  // trigger one native soft refresh once it settles (zero iframe reload/flicker).
+  (function watchInitialReload() {
+    if (typeof fetch !== 'function' || !window.location?.href) return;
+    const url = new URL('data/anima_reload_state', window.location.href).toString();
+    let sawIncomplete = false;
+    let timer = null;
+    const stop = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
+    const softReload = (attempts) => {
+      const btn = document.querySelector('app-header-reload button.reload-button');
+      if (btn && !btn.disabled) { btn.click(); return; }
+      if (attempts < 30) timer = setTimeout(() => softReload(attempts + 1), 400);
+    };
+    const poll = async () => {
+      try {
+        const resp = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data?.complete) {
+          if (sawIncomplete) softReload(0);
+          return;
+        }
+        sawIncomplete = true;
+        timer = setTimeout(poll, 2000);
+      } catch (_) {}
+    };
+    window.addEventListener('pagehide', stop, { once: true });
+    void poll();
+  })();
+
   let owner;
   try {
     if (window.parent === window) return;

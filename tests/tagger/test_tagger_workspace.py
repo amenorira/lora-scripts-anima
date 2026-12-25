@@ -351,7 +351,7 @@ class TaggerAcceleratorTests(unittest.TestCase):
         fake_ort.get_available_providers = lambda: ["DmlExecutionProvider", "CPUExecutionProvider"]
 
         dml_caps = {"capabilities": {"onnx_providers": ["DmlExecutionProvider", "CPUExecutionProvider"]}}
-        with patch.dict(sys.modules, {"onnxruntime": fake_ort}), \
+        with patch.dict(sys.modules, {"onnxruntime": fake_ort, "torch": types.ModuleType("torch")}), \
              patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=dml_caps):
             sess = tagger_base.create_onnx_session("model.onnx")
 

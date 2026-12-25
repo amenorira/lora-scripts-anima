@@ -7,10 +7,7 @@ be executed by the host Python interpreter before the project venv exists.
 
 from __future__ import annotations
 
-import argparse
 from dataclasses import dataclass
-from datetime import datetime, timezone
-import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -524,6 +521,26 @@ def _probe_windows_wmic() -> list[dict[str, Any]]:
     return results
 
 
+def _decode_registry_string(val: Any) -> str:
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, (bytes, bytearray)):
+        try:
+            return val.decode("utf-16-le", errors="ignore").rstrip("\x00").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _decode_registry_memory_bytes(val: Any) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
+    if isinstance(val, (bytes, bytearray)) and len(val) in (4, 8):
+        parsed = int.from_bytes(val, "little", signed=False)
+        return parsed if parsed > 0 else None
+    return None
+
+
 def _probe_windows_registry() -> list[dict[str, Any]]:
     try:
         import winreg  # type: ignore[import-not-found]
@@ -550,29 +567,35 @@ def _probe_windows_registry() -> list[dict[str, Any]]:
                         for val_name in ("DriverDesc", "HardwareInformation.AdapterString"):
                             try:
                                 val, _ = winreg.QueryValueEx(sub, val_name)
-                                if isinstance(val, str) and val.strip():
-                                    name = val.strip()
+                                parsed_name = _decode_registry_string(val)
+                                if parsed_name:
+                                    name = parsed_name
                                     break
                             except OSError:
                                 continue
                         try:
                             val, _ = winreg.QueryValueEx(sub, "MatchingDeviceId")
-                            if isinstance(val, str) and val.strip():
-                                pnp_id = val.strip()
+                            parsed_pnp = _decode_registry_string(val)
+                            if parsed_pnp:
+                                pnp_id = parsed_pnp
                         except OSError:
                             pass
                         for mem_key in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
                             try:
                                 val, _ = winreg.QueryValueEx(sub, mem_key)
-                                if isinstance(val, int) and val > 0:
-                                    vram_mb = val // (1024 * 1024)
+                                mem_bytes = _decode_registry_memory_bytes(val)
+                                if mem_bytes is not None:
+                                    vram_mb = mem_bytes // (1024 * 1024)
                                     break
                             except OSError:
                                 continue
                         if not name and not pnp_id:
                             continue
                         vendor = classify_gpu_vendor(name, pnp_id=pnp_id)
-                        if vendor == "other" and _VIRTUAL_ADAPTER_RE.search(name):
+                        if vendor == "other" and (
+                            _VIRTUAL_ADAPTER_RE.search(name)
+                            or (pnp_id and pnp_id.upper().startswith(("ROOT\\", "SWD\\")))
+                        ):
                             continue
                         results.append({
                             "name": name or "Unknown GPU",
@@ -588,33 +611,47 @@ def _probe_windows_registry() -> list[dict[str, Any]]:
     return results
 
 
+def _needs_nvidia_smi_enrichment(win_gpus: list[dict[str, Any]], *, from_registry: bool) -> bool:
+    if not from_registry:
+        # CIM/WMIC Win32_VideoController.AdapterRAM overflows at 4 GiB.
+        return True
+    for gpu in win_gpus:
+        if gpu.get("vendor") != "nvidia":
+            continue
+        name = str(gpu.get("name") or "").strip()
+        vram_mb = gpu.get("vram_mb")
+        if not name or name == "Unknown GPU" or vram_mb is None or vram_mb <= 0:
+            return True
+    return False
+
+
 def _detect_windows_gpus() -> list[dict[str, Any]]:
-    nv_gpus = _probe_nvidia_smi(include_bus_id=False)
-    win_gpus = _probe_windows_cim()
+    win_gpus = _probe_windows_registry()
+    from_registry = bool(win_gpus)
+    if not win_gpus:
+        win_gpus = _probe_windows_cim()
     if not win_gpus:
         win_gpus = _probe_windows_wmic()
-    if not win_gpus:
-        win_gpus = _probe_windows_registry()
 
     if not win_gpus:
-        return nv_gpus
+        return _probe_nvidia_smi(include_bus_id=False)
 
-    if nv_gpus:
-        # Enrich Windows-enumerated NVIDIA entries with accurate VRAM from nvidia-smi
-        # (Win32_VideoController.AdapterRAM overflows at 4 GiB).
-        nv_indices = [i for i, g in enumerate(win_gpus) if g["vendor"] == "nvidia"]
-        if nv_indices:
-            for pos, nv_gpu in enumerate(nv_gpus):
-                if pos < len(nv_indices):
-                    target = win_gpus[nv_indices[pos]]
-                    if nv_gpu["vram_mb"] is not None:
-                        target["vram_mb"] = nv_gpu["vram_mb"]
-                    if nv_gpu["name"]:
-                        target["name"] = nv_gpu["name"]
-                else:
-                    win_gpus.append(nv_gpu)
-        else:
-            win_gpus = nv_gpus + win_gpus
+    if _needs_nvidia_smi_enrichment(win_gpus, from_registry=from_registry):
+        nv_gpus = _probe_nvidia_smi(include_bus_id=False)
+        if nv_gpus:
+            nv_indices = [i for i, g in enumerate(win_gpus) if g["vendor"] == "nvidia"]
+            if nv_indices:
+                for pos, nv_gpu in enumerate(nv_gpus):
+                    if pos < len(nv_indices):
+                        target = win_gpus[nv_indices[pos]]
+                        if nv_gpu["vram_mb"] is not None:
+                            target["vram_mb"] = nv_gpu["vram_mb"]
+                        if nv_gpu["name"]:
+                            target["name"] = nv_gpu["name"]
+                    else:
+                        win_gpus.append(nv_gpu)
+            else:
+                win_gpus = nv_gpus + win_gpus
     return win_gpus
 
 
@@ -683,9 +720,128 @@ def _normalize_pci_slot(slot: str | None) -> str | None:
     return s
 
 
+def _read_linux_nvidia_proc_models() -> dict[str, str]:
+    models: dict[str, str] = {}
+    proc_root = Path("/proc/driver/nvidia/gpus")
+    if not proc_root.is_dir():
+        return models
+    try:
+        for entry in sorted(proc_root.iterdir()):
+            info_file = entry / "information"
+            slot = _normalize_pci_slot(entry.name)
+            if not slot or not info_file.is_file():
+                continue
+            try:
+                for line in info_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("Model:"):
+                        model = line.split(":", 1)[1].strip()
+                        if model:
+                            models[slot] = model
+                        break
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return models
+
+
+def _scan_linux_drm_gpus(
+    *,
+    lspci_map: dict[str, str] | None = None,
+    nv_by_slot: dict[str, dict[str, Any]] | None = None,
+    amd_names: list[str] | None = None,
+    nv_proc_models: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    drm_root = Path("/sys/class/drm")
+    gpus: list[dict[str, Any]] = []
+    seen_slots: set[str] = set()
+    if not drm_root.is_dir():
+        return gpus, seen_slots
+
+    amd_cursor = 0
+    try:
+        cards = sorted(
+            (p for p in drm_root.iterdir() if re.fullmatch(r"card\d+", p.name)),
+            key=lambda p: int(p.name[4:]),
+        )
+    except OSError:
+        return gpus, seen_slots
+
+    for card in cards:
+        device_dir = card / "device"
+        vendor_file = device_dir / "vendor"
+        if not vendor_file.is_file():
+            continue
+        try:
+            vendor_hex = vendor_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            continue
+        vendor = classify_gpu_vendor(pci_vendor_hex=vendor_hex)
+
+        slot: str | None = None
+        uevent = device_dir / "uevent"
+        if uevent.is_file():
+            try:
+                for line in uevent.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("PCI_SLOT_NAME="):
+                        slot = _normalize_pci_slot(line.split("=", 1)[1])
+                        break
+            except OSError:
+                pass
+        if slot:
+            seen_slots.add(slot)
+
+        vram_mb: int | None = None
+        vram_file = device_dir / "mem_info_vram_total"
+        if vram_file.is_file():
+            try:
+                vram_bytes = int(vram_file.read_text(encoding="utf-8", errors="ignore").strip())
+                if vram_bytes > 0:
+                    vram_mb = vram_bytes // (1024 * 1024)
+            except (OSError, ValueError):
+                pass
+
+        name = (lspci_map or {}).get(slot or "", "")
+        if vendor == "nvidia" and slot and nv_by_slot and slot in nv_by_slot:
+            nv = nv_by_slot[slot]
+            if nv["name"]:
+                name = nv["name"]
+            if nv["vram_mb"] is not None:
+                vram_mb = nv["vram_mb"]
+        elif vendor == "nvidia" and not name and slot and nv_proc_models and slot in nv_proc_models:
+            name = nv_proc_models[slot]
+        elif vendor == "amd" and amd_names and amd_cursor < len(amd_names):
+            if not name or (not _AMD_DISCRETE_RE.search(name) and not _AMD_INTEGRATED_RE.search(name)):
+                name = amd_names[amd_cursor]
+            amd_cursor += 1
+
+        if not name:
+            prod_file = device_dir / "product_name"
+            if prod_file.is_file():
+                try:
+                    name = prod_file.read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    pass
+        if not name:
+            dev_hex = ""
+            try:
+                dev_hex = (device_dir / "device").read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                pass
+            name = f"{vendor.upper()} GPU ({vendor_hex}:{dev_hex})" if dev_hex else f"{vendor.upper()} GPU"
+
+        gpus.append({
+            "name": name,
+            "vendor": vendor,
+            "is_integrated": is_integrated_gpu_name(name, vendor),
+            "vram_mb": vram_mb,
+            "pnp_id": slot,
+        })
+    return gpus, seen_slots
+
+
 def _detect_linux_gpus() -> tuple[list[dict[str, Any]], bool]:
     has_kfd = Path("/dev/kfd").exists()
-    drm_root = Path("/sys/class/drm")
     lspci_map = _probe_linux_lspci_map()
     nv_smi_gpus = _probe_nvidia_smi(include_bus_id=True)
     nv_by_slot = {
@@ -694,81 +850,9 @@ def _detect_linux_gpus() -> tuple[list[dict[str, Any]], bool]:
         if _normalize_pci_slot(g.get("pnp_id"))
     }
     amd_names = _probe_linux_amd_names()
-    amd_name_cursor = 0
-
-    gpus: list[dict[str, Any]] = []
-    seen_slots: set[str] = set()
-
-    if drm_root.is_dir():
-        cards = sorted(
-            (p for p in drm_root.iterdir() if re.fullmatch(r"card\d+", p.name)),
-            key=lambda p: int(p.name[4:]),
-        )
-        for card in cards:
-            device_dir = card / "device"
-            vendor_file = device_dir / "vendor"
-            if not vendor_file.is_file():
-                continue
-            try:
-                vendor_hex = vendor_file.read_text(encoding="utf-8", errors="ignore").strip()
-            except OSError:
-                continue
-            vendor = classify_gpu_vendor(pci_vendor_hex=vendor_hex)
-
-            slot: str | None = None
-            uevent = device_dir / "uevent"
-            if uevent.is_file():
-                try:
-                    for line in uevent.read_text(encoding="utf-8", errors="ignore").splitlines():
-                        if line.startswith("PCI_SLOT_NAME="):
-                            slot = _normalize_pci_slot(line.split("=", 1)[1])
-                            break
-                except OSError:
-                    pass
-            if slot:
-                seen_slots.add(slot)
-
-            vram_mb: int | None = None
-            vram_file = device_dir / "mem_info_vram_total"
-            if vram_file.is_file():
-                try:
-                    vram_bytes = int(vram_file.read_text(encoding="utf-8", errors="ignore").strip())
-                    if vram_bytes > 0:
-                        vram_mb = vram_bytes // (1024 * 1024)
-                except (OSError, ValueError):
-                    pass
-
-            name = lspci_map.get(slot or "", "")
-            if vendor == "nvidia" and slot and slot in nv_by_slot:
-                nv = nv_by_slot[slot]
-                if nv["name"]:
-                    name = nv["name"]
-                if nv["vram_mb"] is not None:
-                    vram_mb = nv["vram_mb"]
-            elif vendor == "amd" and not name and amd_name_cursor < len(amd_names):
-                name = amd_names[amd_name_cursor]
-                amd_name_cursor += 1
-            elif vendor == "amd" and amd_name_cursor < len(amd_names):
-                # Prefer friendly amd-smi/rocm-smi market name when lspci only gives raw codename
-                if not _AMD_DISCRETE_RE.search(name) and not _AMD_INTEGRATED_RE.search(name):
-                    name = amd_names[amd_name_cursor]
-                amd_name_cursor += 1
-
-            if not name:
-                dev_hex = ""
-                try:
-                    dev_hex = (device_dir / "device").read_text(encoding="utf-8", errors="ignore").strip()
-                except OSError:
-                    pass
-                name = f"{vendor.upper()} GPU ({vendor_hex}:{dev_hex})" if dev_hex else f"{vendor.upper()} GPU"
-
-            gpus.append({
-                "name": name,
-                "vendor": vendor,
-                "is_integrated": is_integrated_gpu_name(name, vendor),
-                "vram_mb": vram_mb,
-                "pnp_id": slot,
-            })
+    gpus, seen_slots = _scan_linux_drm_gpus(
+        lspci_map=lspci_map, nv_by_slot=nv_by_slot, amd_names=amd_names
+    )
 
     # Include any nvidia-smi GPU not exposed via /sys/class/drm (e.g. headless containers).
     for nv in nv_smi_gpus:
@@ -784,6 +868,17 @@ def _detect_linux_gpus() -> tuple[list[dict[str, Any]], bool]:
         })
 
     return gpus, has_kfd
+
+
+def probe_fast_host_gpus(platform_name: str | None = None) -> list[dict[str, Any]]:
+    """Zero-subprocess host GPU probe (Windows winreg ~0.3 ms; Linux /sys/class/drm)."""
+    plat = _normalize_platform(platform_name)
+    if plat == "win32":
+        return _probe_windows_registry()
+    if plat == "linux":
+        gpus, _ = _scan_linux_drm_gpus(nv_proc_models=_read_linux_nvidia_proc_models())
+        return gpus
+    return []
 
 
 def detect_host_gpus(platform_name: str | None = None) -> dict[str, Any]:
@@ -880,6 +975,8 @@ def write_venv_profile_marker(
     profile: RuntimeProfile | str,
     torch_version: str | None = None,
 ) -> Path:
+    from datetime import datetime, timezone
+
     resolved_profile = get_profile(profile) if isinstance(profile, str) else profile
     root = Path(venv_root)
     root.mkdir(parents=True, exist_ok=True)
@@ -914,40 +1011,62 @@ def _read_dist_info_version(site_packages: Path, dist_prefix: str) -> str | None
     return None
 
 
+def site_packages_for_venv(venv_root: str | Path | None = None) -> list[Path]:
+    """Return existing site-packages directories for a venv root or the active interpreter."""
+    root = Path(venv_root) if venv_root is not None else Path(sys.prefix)
+    candidates: list[Path] = [root / "Lib" / "site-packages"]
+    for lib_name in ("lib", "lib64"):
+        lib_dir = root / lib_name
+        if lib_dir.is_dir():
+            candidates.extend(sorted(lib_dir.glob("python*/site-packages")))
+    existing = [p for p in candidates if p.is_dir()]
+    if existing or venv_root is not None:
+        return existing
+    return [Path(p) for p in sys.path if p and p.lower().endswith("site-packages") and Path(p).is_dir()]
+
+
 def detect_installed_torch_version(venv_root: str | Path | None = None) -> str | None:
     if venv_root is None:
+        import importlib.metadata
+
         try:
             return importlib.metadata.version("torch")
         except importlib.metadata.PackageNotFoundError:
             return None
 
-    root = Path(venv_root)
-    candidates: list[Path] = [root / "Lib" / "site-packages"]
-    lib_dir = root / "lib"
-    if lib_dir.is_dir():
-        candidates.extend(sorted(lib_dir.glob("python*/site-packages")))
-    lib64_dir = root / "lib64"
-    if lib64_dir.is_dir():
-        candidates.extend(sorted(lib64_dir.glob("python*/site-packages")))
-
-    for sp in candidates:
+    for sp in site_packages_for_venv(venv_root):
         version = _read_dist_info_version(sp, "torch")
         if version:
             return version
     return None
 
 
-def _backend_from_torch_version(version: str | None) -> str | None:
+def parse_torch_wheel_tag(version: str | None) -> tuple[str | None, str | None]:
+    """Parse standard PyTorch wheel tags without importing torch.
+
+    Returns ("cuda", "13.0"), ("rocm", "7.2.1"), ("rocm", None), ("cpu", None), or (None, None).
+    """
     if not version:
-        return None
+        return None, None
     lower = version.strip().lower()
-    if "+cu" in lower:
-        return "cuda"
+    cu_match = re.search(r"\+cu(\d+)", lower)
+    if cu_match:
+        digits = cu_match.group(1)
+        formatted = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
+        return "cuda", formatted
+    rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", lower)
+    if rocm_match:
+        return "rocm", rocm_match.group(1)
     if "+rocm" in lower:
-        return "rocm"
+        return "rocm", None
     if "+cpu" in lower:
-        return "cpu"
-    return None
+        return "cpu", None
+    return None, None
+
+
+def _backend_from_torch_version(version: str | None) -> str | None:
+    backend, _ = parse_torch_wheel_tag(version)
+    return backend
 
 
 def detect_installed_backend(
@@ -1178,7 +1297,9 @@ def format_install_plan(
 
 # ── CLI entrypoint ────────────────────────────────────────────
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser():
+    import argparse
+
     parser = argparse.ArgumentParser(
         prog="python -m tools.runtime_profiles",
         description="Probe host GPUs, resolve runtime profiles, and detect venv mismatches.",

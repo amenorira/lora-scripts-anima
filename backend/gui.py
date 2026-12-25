@@ -3,20 +3,19 @@
 启动顺序：解释器版本门禁 → 启动兼容性补丁 → 环境检查/依赖修复 →
 端口探测 → uvicorn 托管 FastAPI（生命周期管理内部 TensorBoard）。
 """
-import argparse
-import hashlib
 import os
-import platform
 import sys
 
 # 项目启动兼容性补丁必须先于 ML 依赖导入
-if sys.platform == "win32":
+if sys.platform == "win32" and getattr(
+    sys.modules.get("sitecustomize"), "_PATCH_FLAG", None
+) != "_anima_bitsandbytes_windows_compat":
     from tools.python_startup import sitecustomize as _sitecustomize  # noqa: F401
 
 # 直接以模块启动时也要拦住不受支持的解释器，避免半路触发依赖修复。
 # start.bat/start.sh 会自动挑选 Python 3.12，无需用户卸载新版系统 Python。
 if not (sys.version_info[:2] == (3, 12) and sys.maxsize > 2**32):
-    current = platform.python_version()
+    current = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     launcher = "start.bat" if sys.platform == "win32" else "start.sh"
     print(
         f"[FAIL] Unsupported Python {current} or non-64-bit interpreter.\n"
@@ -73,7 +72,7 @@ if __name__ == "__main__":
 from backend.log import log
 from backend.startup_output import finish_step, show_step
 
-if __name__ == "__main__":
+if __name__ == "__main__" and os.environ.get("ANIMA_FAST_LAUNCH") != "1":
     show_step("Loading application / 正在加载应用")
 
 from backend.constants import normalize_root_path
@@ -84,6 +83,12 @@ from backend.launch_utils import (
     check_port_available,
     find_available_ports,
     prepare_environment,
+    prepare_runtime_env,
+)
+from tools.startup_fastpath import (
+    FAST_FALLBACK_EXIT_CODE,
+    is_fast_env_valid,
+    read_package_version,
 )
 
 
@@ -116,25 +121,21 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-class _ExplicitPortAction(argparse.Action):
-    """Record that --port was explicitly passed on the CLI."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        setattr(namespace, self.dest, values)
-        setattr(namespace, "_port_explicit", True)
-
-
 def _auth_digest(value: str) -> str:
     username, _, password = value.partition(":")
     if not username or not password:
+        import argparse
+
         raise argparse.ArgumentTypeError(
             "expected username:password with both fields non-empty / "
             "格式为 用户名:密码，用户名和密码均不能为空"
         )
+    import hashlib
+
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _resolve_auth_digest(args: argparse.Namespace) -> str | None:
+def _resolve_auth_digest(args) -> str | None:
     """Resolve auth digest from --auth, --auth-file, or ANIMA_AUTH; scrub plaintext env."""
     env_auth = os.environ.pop("ANIMA_AUTH", None)
     if args.auth_digest is not None:
@@ -151,21 +152,30 @@ def _resolve_auth_digest(args: argparse.Namespace) -> str | None:
         credential = next((line.strip() for line in raw if line.strip()), "")
         try:
             return _auth_digest(credential)
-        except argparse.ArgumentTypeError as exc:
+        except Exception as exc:
             log.error("Invalid credentials in --auth-file: %s", exc)
             raise SystemExit(2) from None
 
     if env_auth is not None and env_auth != "":
         try:
             return _auth_digest(env_auth)
-        except argparse.ArgumentTypeError as exc:
+        except Exception as exc:
             log.error("Invalid credentials in ANIMA_AUTH: %s", exc)
             raise SystemExit(2) from None
 
     return None
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser():
+    import argparse
+
+    class _ExplicitPortAction(argparse.Action):
+        """Record that --port was explicitly passed on the CLI."""
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            setattr(namespace, self.dest, values)
+            setattr(namespace, "_port_explicit", True)
+
     parser = argparse.ArgumentParser(description="LoRA training GUI (Anima suite)")
     parser.set_defaults(_port_explicit=False)
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Web UI listen host")
@@ -188,6 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Skip dependency check/repair at startup")
     parser.add_argument("--skip-prepare-onnxruntime", action="store_true",
                         help="Skip onnxruntime setup only")
+    parser.add_argument("--verify-env", action="store_true",
+                        help="Force full environment verification instead of using the startup fastpath")
     parser.add_argument("--disable-tensorboard", action="store_true",
                         help="Do not launch the bundled TensorBoard")
     parser.add_argument("--tensorboard-host", type=str, default=None, help=argparse.SUPPRESS)
@@ -199,23 +211,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _report_optional_accelerators() -> None:
-    """把 xformers 的安装状态写进日志（仅文件，不刷屏）。"""
-    try:
-        from importlib.metadata import version as pkg_version
-    except ImportError:
-        return
+    """把 xformers 的安装状态写进日志（仅文件，不刷屏；零 importlib.metadata 开销）。"""
     for dist_name in ("xformers",):
-        try:
-            installed = pkg_version(dist_name)
-        except Exception:
-            installed = None
+        installed = read_package_version(dist_name, allow_importlib_fallback=False)
         log.info(
             "%s: %s", dist_name, installed if installed else "not installed",
             extra={"console": False},
         )
 
 
-def launch(args: argparse.Namespace) -> None:
+def launch(args) -> None:
     # Resolve storage, proxy, and auth env vars BEFORE importing backend.constants
     # or backend.server.application, and scrub plaintext ANIMA_AUTH before any subprocess runs.
     raw_data_dir = getattr(args, "data_dir", None)
@@ -246,21 +251,31 @@ def launch(args: argparse.Namespace) -> None:
         # The reload worker needs the verifier, but child processes do not need the password.
         os.environ["ANIMA_AUTH_DIGEST"] = auth_digest
 
+    fast_launch = os.environ.get("ANIMA_FAST_LAUNCH") == "1" and not getattr(args, "verify_env", False)
+    if fast_launch and not args.skip_prepare_environment:
+        if not is_fast_env_valid(base_dir_path()):
+            sys.exit(FAST_FALLBACK_EXIT_CODE)
+
     from backend.user_defaults import ensure_user_defaults
 
     ensure_user_defaults()
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     log.info(
         "Launch context: base=%s cwd=%s platform=%s python=%s executable=%s",
-        base_dir_path(), os.getcwd(), platform.system(), platform.python_version(), sys.executable,
+        base_dir_path(), os.getcwd(), sys.platform, py_ver, sys.executable,
         extra={"console": False},
     )
-    show_step("Checking environment / 正在检查运行环境")
+    if not fast_launch:
+        show_step("Checking environment / 正在检查运行环境")
     free_disk_gb = check_environment()
 
     if not args.skip_prepare_environment:
-        # --skip-prepare-onnxruntime / ANIMA_SKIP_PREPARE_ONNXRUNTIME 单独跳过 onnxruntime 修复（其余依赖检查照常）
-        skip_ort = bool(args.skip_prepare_onnxruntime or _env_bool("ANIMA_SKIP_PREPARE_ONNXRUNTIME"))
-        prepare_environment(prepare_onnxruntime=not skip_ort)
+        if fast_launch:
+            prepare_runtime_env()
+        else:
+            # --skip-prepare-onnxruntime / ANIMA_SKIP_PREPARE_ONNXRUNTIME 单独跳过 onnxruntime 修复（其余依赖检查照常）
+            skip_ort = bool(args.skip_prepare_onnxruntime or _env_bool("ANIMA_SKIP_PREPARE_ONNXRUNTIME"))
+            prepare_environment(prepare_onnxruntime=not skip_ort)
 
     strict_port = bool(
         getattr(args, "strict_port", False)
@@ -286,7 +301,7 @@ def launch(args: argparse.Namespace) -> None:
             requested_port, args.port, requested_port, args.port,
         )
 
-    version = app_version(base_dir_path())
+    version = app_version(base_dir_path(), allow_subprocess=False)
     log.info("lora-scripts-anima version: %s", version, extra={"console": False})
     _report_optional_accelerators()
 
@@ -310,14 +325,17 @@ def launch(args: argparse.Namespace) -> None:
     if free_disk_gb is not None:
         os.environ["ANIMA_FREE_DISK_GB"] = str(free_disk_gb)
 
-    show_step("Starting services / 正在启动服务")
+    if not fast_launch:
+        show_step("Starting services / 正在启动服务")
 
     import uvicorn
-    if args.dev:
+    if args.dev and not fast_launch:
         # Reload mode owns a separate worker console lifecycle.
         finish_step()
+    use_two_stage = (not args.dev) and (os.environ.get("ANIMA_DISABLE_TWO_STAGE_ASGI") != "1")
+    asgi_app = "backend.server.bootstrap_asgi:app" if use_two_stage else "backend.server:app"
     uvicorn.run(
-        "backend.server:app",
+        asgi_app,
         host=args.host,
         port=args.port,
         root_path=root_path,

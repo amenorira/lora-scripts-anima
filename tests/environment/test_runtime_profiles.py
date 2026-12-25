@@ -122,15 +122,48 @@ class VersionMatchAndFormattingTests(unittest.TestCase):
 
 
 class HostDetectionAndCLITests(unittest.TestCase):
+    def test_windows_host_probe_prefers_registry_without_spawning_subprocesses(self):
+        reg_gpus = [
+            {"name": "NVIDIA GeForce RTX 5070 Ti Laptop GPU", "vendor": "nvidia", "is_integrated": False, "vram_mb": 12227, "pnp_id": "PCI\\VEN_10DE&DEV_2F18"},
+            {"name": "AMD Radeon(TM) 610M", "vendor": "amd", "is_integrated": True, "vram_mb": 512, "pnp_id": "PCI\\VEN_1002&DEV_13C0"},
+        ]
+        with patch.object(rp, "_probe_windows_registry", return_value=reg_gpus), \
+             patch.object(rp, "_probe_windows_cim") as cim_mock, \
+             patch.object(rp, "_probe_windows_wmic") as wmic_mock, \
+             patch.object(rp, "_probe_nvidia_smi") as nv_mock:
+            info = rp.detect_host_gpus(platform_name="win32")
+        self.assertTrue(info["has_nvidia"])
+        self.assertTrue(info["has_amd"])
+        self.assertFalse(info["has_amd_discrete"])
+        self.assertEqual(info["gpus"][0]["vram_mb"], 12227)
+        cim_mock.assert_not_called()
+        wmic_mock.assert_not_called()
+        nv_mock.assert_not_called()
+
+    def test_windows_host_probe_enriches_registry_nvidia_only_when_vram_missing(self):
+        reg_gpus = [
+            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": None, "pnp_id": "PCI\\VEN_10DE&DEV_2684"},
+        ]
+        with patch.object(rp, "_probe_windows_registry", return_value=reg_gpus), \
+             patch.object(rp, "_probe_windows_cim") as cim_mock, \
+             patch.object(rp, "_probe_nvidia_smi", return_value=[
+                 {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
+             ]) as nv_mock:
+            info = rp.detect_host_gpus(platform_name="win32")
+        cim_mock.assert_not_called()
+        nv_mock.assert_called_once()
+        self.assertEqual(info["gpus"][0]["vram_mb"], 24564)
+
     def test_windows_host_probe_merges_cim_and_nvidia_smi(self):
         cim_json = json.dumps([
             {"Name": "NVIDIA GeForce RTX 4090", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2684", "AdapterRAM": 4293918720},
             {"Name": "AMD Radeon(TM) Graphics", "PNPDeviceID": "PCI\\VEN_1002&DEV_164E", "AdapterRAM": 536870912},
             {"Name": "Microsoft Remote Display Adapter", "PNPDeviceID": "SWD\\REMOTEDISPLAY", "AdapterRAM": 0},
         ])
-        with patch.object(rp, "_probe_nvidia_smi", return_value=[
-            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
-        ]), patch.object(rp.shutil, "which", return_value="powershell"), \
+        with patch.object(rp, "_probe_windows_registry", return_value=[]), \
+             patch.object(rp, "_probe_nvidia_smi", return_value=[
+                 {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
+             ]), patch.object(rp.shutil, "which", return_value="powershell"), \
              patch.object(rp, "_run_probe", return_value=cim_json):
             info = rp.detect_host_gpus(platform_name="win32")
         self.assertTrue(info["has_nvidia"])

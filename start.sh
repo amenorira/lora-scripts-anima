@@ -10,11 +10,17 @@ VENV_DIR="${ANIMA_VENV_DIR:-$SCRIPT_DIR/venv}"
 GPU_BACKEND="${ANIMA_GPU_BACKEND:-auto}"
 USE_SYSTEM_PYTHON=0
 SKIP_RUNTIME_SYNC=0
+SKIP_FAST_STARTUP=0
+VERIFY_ENV=0
+PIP_MIRROR_FIXED=0
 case "${ANIMA_USE_SYSTEM_PYTHON:-0}" in
     1|true|TRUE|yes|YES|on|ON) USE_SYSTEM_PYTHON=1 ;;
 esac
 case "${ANIMA_SKIP_RUNTIME_SYNC:-0}" in
     1|true|TRUE|yes|YES|on|ON) SKIP_RUNTIME_SYNC=1 ;;
+esac
+case "${ANIMA_SKIP_FAST_STARTUP:-0}" in
+    1|true|TRUE|yes|YES|on|ON) SKIP_FAST_STARTUP=1 ;;
 esac
 
 # Match backend.log.COLORS without requiring Python during bootstrap.
@@ -82,8 +88,6 @@ _stop_startup_spinner() {
     fi
     trap - EXIT INT TERM
 }
-
-_start_startup_spinner
 
 _print_usage() {
     cat <<'EOF'
@@ -159,6 +163,11 @@ while [ $# -gt 0 ]; do
             GUI_ARGS+=("$1")
             shift
             ;;
+        --verify-env)
+            VERIFY_ENV=1
+            GUI_ARGS+=("$1")
+            shift
+            ;;
         --data-dir|--root-path)
             if [ $# -lt 2 ]; then
                 _stop_startup_spinner
@@ -179,17 +188,50 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-GPU_BACKEND="$(printf '%s' "$GPU_BACKEND" | tr '[:upper:]' '[:lower:]')"
 case "$GPU_BACKEND" in
-    auto|cuda|rocm) ;;
+    ''|auto|AUTO) GPU_BACKEND="auto" ;;
+    cuda|CUDA) GPU_BACKEND="cuda" ;;
+    rocm|ROCM) GPU_BACKEND="rocm" ;;
     *)
-        _stop_startup_spinner
-        _console_message "[FAIL] Invalid --backend value '$GPU_BACKEND' (expected: auto, cuda, or rocm). / 无效的 --backend 参数 '$GPU_BACKEND'（可选：auto、cuda、rocm）。"
-        exit 2
+        GPU_BACKEND="$(printf '%s' "$GPU_BACKEND" | tr '[:upper:]' '[:lower:]')"
+        case "$GPU_BACKEND" in
+            auto|cuda|rocm) ;;
+            *)
+                _stop_startup_spinner
+                _console_message "[FAIL] Invalid --backend value '$GPU_BACKEND' (expected: auto, cuda, or rocm). / 无效的 --backend 参数 '$GPU_BACKEND'（可选：auto、cuda、rocm）。"
+                exit 2
+                ;;
+        esac
         ;;
 esac
 
 VENV_PYTHON="$VENV_DIR/bin/python"
+
+export HF_HOME="${ANIMA_HF_CACHE_DIR:-${HF_HOME:-$SCRIPT_DIR/huggingface}}"
+export PYTHONUTF8=1
+STARTUP_HOOKS="$SCRIPT_DIR/tools/python_startup"
+case ":${PYTHONPATH:-}:" in
+    *":$STARTUP_HOOKS:"*) ;;
+    *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
+esac
+
+# -- Fast launch path (single Python process; falls back cleanly on exit 24) --
+FAST_CACHE_FILE="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/startup_env_ok.json"
+if [ "$USE_SYSTEM_PYTHON" != "1" ] \
+    && [ "$GPU_BACKEND" = "auto" ] \
+    && [ "$SKIP_RUNTIME_SYNC" != "1" ] \
+    && [ "$VERIFY_ENV" != "1" ] \
+    && [ "$SKIP_FAST_STARTUP" != "1" ] \
+    && [ -x "$VENV_PYTHON" ] \
+    && [ -f "$FAST_CACHE_FILE" ]; then
+    ANIMA_FAST_LAUNCH=1 "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+    FAST_RC=$?
+    if [ "$FAST_RC" -ne 24 ]; then
+        exit "$FAST_RC"
+    fi
+fi
+
+_start_startup_spinner
 
 # -- Bootstrap: select 64-bit Python 3.12 --
 # Prefer an existing compatible venv (unless --use-system-python is set), then a
@@ -311,6 +353,14 @@ _fix_pip_mirror() {
     fi
 }
 
+_ensure_pip_mirror() {
+    if [ "$PIP_MIRROR_FIXED" = "1" ]; then
+        return
+    fi
+    PIP_MIRROR_FIXED=1
+    _fix_pip_mirror
+}
+
 _pip_install() {
     local py="$1"
     shift
@@ -360,6 +410,7 @@ ensure_musubi_shared_runtime() {
     fi
 
     _console_message "[Sync] Synchronizing shared training dependencies... / 正在同步共享训练依赖……"
+    _ensure_pip_mirror
     _pip_install "$RUNTIME_PYTHON" --upgrade-strategy only-if-needed -r "$SCRIPT_DIR/requirements.txt" || { _console_message "[ERROR] shared training dependencies install failed. / 共享训练依赖安装失败。"; exit 1; }
     "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports || { _console_message "[ERROR] Shared musubi runtime verification failed. / musubi 共享运行时校验失败。"; exit 1; }
 }
@@ -369,6 +420,7 @@ do_install() {
     _console_message "[Install] Starting installation... / 开始安装……"
     _console_message ""
 
+    _ensure_pip_mirror
     export PIP_DISABLE_PIP_VERSION_CHECK=1
     export PIP_PREFER_BINARY=1
 
@@ -394,14 +446,6 @@ do_install() {
 }
 
 # -- Venv check --
-export HF_HOME="${ANIMA_HF_CACHE_DIR:-${HF_HOME:-$SCRIPT_DIR/huggingface}}"
-export PYTHONUTF8=1
-STARTUP_HOOKS="$SCRIPT_DIR/tools/python_startup"
-case ":${PYTHONPATH:-}:" in
-    *":$STARTUP_HOOKS:"*) ;;
-    *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
-esac
-_fix_pip_mirror
 if [ "$USE_SYSTEM_PYTHON" != "1" ] && [ ! -f "$VENV_PYTHON" ]; then
     _console_message "[Notice] Virtual environment (venv) not found at $VENV_DIR. / 未找到虚拟环境（$VENV_DIR）。"
     "$PYTHON_BIN" -X utf8 -m tools.runtime_profiles probe --backend "$GPU_BACKEND" --format text
@@ -442,4 +486,4 @@ fi
 ensure_musubi_shared_runtime
 
 # -- Launch --
-"$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+ANIMA_FAST_LAUNCH="" "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
