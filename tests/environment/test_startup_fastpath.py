@@ -38,11 +38,12 @@ class StartupFastpathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             (root / "tools").mkdir(parents=True)
-            (root / "backend").mkdir(parents=True)
+            (root / "backend" / "training" / "execution").mkdir(parents=True)
             (root / "requirements.txt").write_text("fastapi==0.115.0\n", encoding="utf-8")
             (root / "tools" / "runtime_profiles.py").write_text("# profiles\n", encoding="utf-8")
             (root / "tools" / "ensure_runtime.py").write_text("# ensure\n", encoding="utf-8")
             (root / "tools" / "ensure_musubi_runtime.py").write_text("# musubi\n", encoding="utf-8")
+            (root / "backend" / "training" / "execution" / "musubi_runtime.py").write_text("# musubi core\n", encoding="utf-8")
             (root / "backend" / "launch_utils.py").write_text("# launch\n", encoding="utf-8")
             venv_root = Path(tmp) / "venv"
             venv_root.mkdir()
@@ -51,7 +52,10 @@ class StartupFastpathTests(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=False), \
                  patch.object(sf, "_current_venv_root", return_value=venv_root), \
                  patch.object(rp, "probe_fast_host_gpus", return_value=nv_gpu):
-                for key in ("ANIMA_SKIP_FAST_STARTUP", "ANIMA_GPU_BACKEND", "ONNXRUNTIME_VERSION"):
+                for key in (
+                    "ANIMA_SKIP_FAST_STARTUP", "ANIMA_GPU_BACKEND", "ONNXRUNTIME_VERSION",
+                    "ANIMA_SKIP_RUNTIME_SYNC", "ANIMA_SKIP_PREPARE_ONNXRUNTIME", "ANIMA_USE_SYSTEM_PYTHON",
+                ):
                     os.environ.pop(key, None)
 
                 # Missing .anima_runtime_profile.json must refuse to record/validate.
@@ -63,19 +67,45 @@ class StartupFastpathTests(unittest.TestCase):
                 sf.record_fast_env_valid(root)
                 self.assertTrue(sf.is_fast_env_valid(root))
 
+                # Read-only bypass: ANIMA_SKIP_FAST_STARTUP blocks reads but still allows refreshing cache.
+                with patch.dict(os.environ, {"ANIMA_SKIP_FAST_STARTUP": "1"}):
+                    self.assertFalse(sf.is_fast_env_valid(root))
+                    self.assertTrue(sf.is_fast_env_eligible(for_write=True))
+                    sf.invalidate_fast_env_cache(root)
+                    sf.record_fast_env_valid(root)
+                self.assertTrue(sf.is_fast_env_valid(root))
+
+                # Write-only guard: ANIMA_SKIP_PREPARE_ONNXRUNTIME keeps valid cached reads, blocks new writes.
+                with patch.dict(os.environ, {"ANIMA_SKIP_PREPARE_ONNXRUNTIME": "1"}):
+                    self.assertTrue(sf.is_fast_env_valid(root))
+                    self.assertFalse(sf.is_fast_env_eligible(for_write=True))
+                    sf.invalidate_fast_env_cache(root)
+                    sf.record_fast_env_valid(root)
+                self.assertFalse(sf.is_fast_env_valid(root))
+                sf.record_fast_env_valid(root)
+                self.assertTrue(sf.is_fast_env_valid(root))
+
+                # Overrides that alter runtime semantics must block BOTH read and write.
                 for env_override in (
-                    {"ANIMA_SKIP_FAST_STARTUP": "1"},
                     {"ANIMA_GPU_BACKEND": "rocm"},
                     {"ONNXRUNTIME_VERSION": "1.20.1"},
+                    {"ANIMA_SKIP_RUNTIME_SYNC": "1"},
+                    {"ANIMA_USE_SYSTEM_PYTHON": "1"},
                 ):
-                    with patch.dict(os.environ, env_override):
+                    with self.subTest(env_override=env_override), patch.dict(os.environ, env_override):
                         self.assertFalse(sf.is_fast_env_valid(root))
+                        sf.invalidate_fast_env_cache(root)
+                        sf.record_fast_env_valid(root)
+                    self.assertFalse(sf.is_fast_env_valid(root))
+                    sf.record_fast_env_valid(root)
+                    self.assertTrue(sf.is_fast_env_valid(root))
 
                 for mutated_path, content in (
                     (root / "requirements.txt", "fastapi==0.116.0\nuvicorn\n"),
                     (root / "tools" / "runtime_profiles.py", "# profiles v2\n"),
                     (root / "tools" / "ensure_runtime.py", "# ensure v2\n"),
                     (root / "tools" / "ensure_musubi_runtime.py", "# musubi v2\n"),
+                    (root / "backend" / "training" / "execution" / "musubi_runtime.py", "# musubi core v2\n"),
                     (root / "backend" / "launch_utils.py", "# launch v2\n"),
                     (marker, '{"backend": "rocm"}\n'),
                 ):
@@ -233,6 +263,144 @@ class StartupFastpathTests(unittest.TestCase):
             rec.assert_not_called()
             inv.assert_called_once()
 
+        # Healthy baseline records cache (including under ANIMA_SKIP_FAST_STARTUP=1).
+        for extra_env in ({}, {"ANIMA_SKIP_FAST_STARTUP": "1"}):
+            with self.subTest(extra_env=extra_env), \
+                 patch.dict(os.environ, extra_env, clear=False), \
+                 patch.object(launch_utils, "prepare_runtime_env"), \
+                 patch.object(launch_utils, "check_requirements", return_value=True), \
+                 patch.object(launch_utils, "setup_windows_bitsandbytes"), \
+                 patch.object(launch_utils, "setup_onnxruntime"), \
+                 patch.object(launch_utils, "_is_fast_env_baseline_ready", return_value=True), \
+                 patch.object(launch_utils, "record_fast_env_valid") as rec, \
+                 patch.object(launch_utils, "invalidate_fast_env_cache") as inv:
+                for key in ("ANIMA_GPU_BACKEND", "ONNXRUNTIME_VERSION", "ANIMA_SKIP_RUNTIME_SYNC",
+                            "ANIMA_SKIP_PREPARE_ONNXRUNTIME", "ANIMA_USE_SYSTEM_PYTHON"):
+                    os.environ.pop(key, None)
+                launch_utils.prepare_environment(prepare_onnxruntime=True)
+                rec.assert_called_once()
+                inv.assert_not_called()
+
+        # Unhealthy Stage 1/2 baseline (e.g. ensure_runtime warnings or bare gui on stale venv) refuses to write and invalidates.
+        with patch.dict(os.environ, {}, clear=False), \
+             patch.object(launch_utils, "prepare_runtime_env"), \
+             patch.object(launch_utils, "check_requirements", return_value=True), \
+             patch.object(launch_utils, "setup_windows_bitsandbytes"), \
+             patch.object(launch_utils, "setup_onnxruntime"), \
+             patch.object(launch_utils, "_is_fast_env_baseline_ready", return_value=False), \
+             patch.object(launch_utils, "record_fast_env_valid") as rec, \
+             patch.object(launch_utils, "invalidate_fast_env_cache") as inv:
+            for key in ("ANIMA_GPU_BACKEND", "ONNXRUNTIME_VERSION", "ANIMA_SKIP_RUNTIME_SYNC",
+                        "ANIMA_SKIP_PREPARE_ONNXRUNTIME", "ANIMA_USE_SYSTEM_PYTHON"):
+                os.environ.pop(key, None)
+            launch_utils.prepare_environment(prepare_onnxruntime=True)
+            rec.assert_not_called()
+            inv.assert_called_once()
+
+        # One-off overrides / --skip-prepare-onnxruntime neither write nor delete an existing valid cache.
+        for prep_ort, extra_env in (
+            (False, {}),
+            (True, {"ONNXRUNTIME_VERSION": "1.20.1"}),
+            (True, {"ANIMA_SKIP_RUNTIME_SYNC": "1"}),
+            (True, {"ANIMA_SKIP_PREPARE_ONNXRUNTIME": "1"}),
+        ):
+            with self.subTest(prep_ort=prep_ort, extra_env=extra_env), \
+                 patch.dict(os.environ, extra_env, clear=False), \
+                 patch.object(launch_utils, "prepare_runtime_env"), \
+                 patch.object(launch_utils, "check_requirements", return_value=True), \
+                 patch.object(launch_utils, "setup_windows_bitsandbytes"), \
+                 patch.object(launch_utils, "setup_onnxruntime"), \
+                 patch.object(launch_utils, "_is_fast_env_baseline_ready") as baseline, \
+                 patch.object(launch_utils, "record_fast_env_valid") as rec, \
+                 patch.object(launch_utils, "invalidate_fast_env_cache") as inv:
+                launch_utils.prepare_environment(prepare_onnxruntime=prep_ort)
+                baseline.assert_not_called()
+                rec.assert_not_called()
+                inv.assert_not_called()
+
+    def test_is_runtime_baseline_healthy_enforces_profile_and_avoids_torch_import(self):
+        from tools import ensure_runtime as er
+
+        nv_host = {
+            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
+            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
+        }
+        amd_host = {
+            "gpus": [{"name": "AMD Radeon RX 7900 XTX", "vendor": "amd", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
+            "has_nvidia": False, "has_amd": True, "has_amd_discrete": True, "has_kfd": True,
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_root = Path(tmp) / "venv"
+            rp.write_venv_profile_marker(venv_root, rp.CUDA130_PROFILE)
+            pkgs = {
+                "torch": rp.CUDA130_PROFILE.torch,
+                "torchvision": rp.CUDA130_PROFILE.torchvision,
+                "nvidia-ml-py": "13.595.45",
+                "bitsandbytes": "0.50.2",
+                "onnxruntime-gpu": "1.27.0",
+                "xformers": None,
+            }
+            with patch.dict(os.environ, {}, clear=False), \
+                 patch.object(er, "is_venv_python", return_value=True), \
+                 patch.object(er, "venv_root_for_python", return_value=venv_root), \
+                 patch.object(er, "package_version", side_effect=lambda name: pkgs.get(name)), \
+                 patch.object(er, "package_file", return_value=venv_root / "bnb.dll"):
+                os.environ.pop("ANIMA_USE_SYSTEM_PYTHON", None)
+                os.environ.pop(rp.ENV_GPU_BACKEND, None)
+                self.assertTrue(er.is_runtime_baseline_healthy(host_info=nv_host))
+
+                # Hardware mismatch -> unhealthy.
+                self.assertFalse(er.is_runtime_baseline_healthy(host_info=amd_host))
+
+                # Missing backend package (e.g. nvidia-ml-py warning) -> unhealthy.
+                pkgs["nvidia-ml-py"] = None
+                self.assertFalse(er.is_runtime_baseline_healthy(host_info=nv_host))
+                pkgs["nvidia-ml-py"] = "13.595.45"
+
+                # Missing bitsandbytes CUDA 13 binary -> unhealthy.
+                with patch.object(er, "package_file", return_value=None):
+                    self.assertFalse(er.is_runtime_baseline_healthy(host_info=nv_host))
+
+                # Incompatible installed xformers -> unhealthy; uninstalled xformers -> healthy.
+                pkgs["xformers"] = rp.CUDA130_PROFILE.xformers
+                with patch.object(er, "xformers_cuda_build", return_value=1280):
+                    self.assertFalse(er.is_runtime_baseline_healthy(host_info=nv_host))
+                with patch.object(er, "xformers_cuda_build", return_value=1300):
+                    self.assertTrue(er.is_runtime_baseline_healthy(host_info=nv_host))
+
+            # ROCm Linux keeps MIGraphX onnxruntime acceptance semantics.
+            rocm_venv = Path(tmp) / "rocm_venv"
+            rp.write_venv_profile_marker(rocm_venv, rp.ROCM_LINUX_PROFILE)
+            rocm_pkgs = {
+                "torch": "2.12.1+rocm7.2",
+                "torchvision": "0.27.1+rocm7.2",
+                "bitsandbytes": "0.50.2",
+                "onnxruntime-ep-migraphx": "1.22.0",
+            }
+            with patch.dict(os.environ, {}, clear=False), \
+                 patch.object(er, "is_venv_python", return_value=True), \
+                 patch.object(er, "venv_root_for_python", return_value=rocm_venv), \
+                 patch.object(er, "package_version", side_effect=lambda name: rocm_pkgs.get(name)), \
+                 patch.object(rp, "sys", wraps=rp.sys) as rp_sys:
+                rp_sys.platform = "linux"
+                os.environ.pop("ANIMA_USE_SYSTEM_PYTHON", None)
+                os.environ.pop(rp.ENV_GPU_BACKEND, None)
+                self.assertTrue(er.is_runtime_baseline_healthy(host_info=amd_host))
+
+        # Must never import torch or xformers when checking baseline health.
+        repo_root = Path(__file__).resolve().parents[2]
+        proc = subprocess.run(
+            [
+                sys.executable, "-B", "-c",
+                "import sys; from tools import ensure_runtime as er; "
+                "er.is_runtime_baseline_healthy(host_info={'gpus': [], 'has_nvidia': False, 'has_amd': False, 'has_amd_discrete': False, 'has_kfd': None}); "
+                "assert 'torch' not in sys.modules and 'xformers' not in sys.modules",
+            ],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 @unittest.skipUnless(os.name == "nt", "Windows start.bat tests")
 class StartBatFastpathTests(unittest.TestCase):
@@ -259,8 +427,9 @@ class StartBatFastpathTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / "venv" / "Scripts").mkdir(parents=True)
-            shutil.copy2(repo_root / "venv" / "pyvenv.cfg", repo / "venv" / "pyvenv.cfg")
-            shutil.copy2(repo_root / "venv" / "Scripts" / "python.exe", repo / "venv" / "Scripts" / "python.exe")
+            venv_src = Path(sys.prefix) if (Path(sys.prefix) / "pyvenv.cfg").is_file() else (repo_root / "venv")
+            shutil.copy2(venv_src / "pyvenv.cfg", repo / "venv" / "pyvenv.cfg")
+            shutil.copy2(venv_src / "Scripts" / "python.exe", repo / "venv" / "Scripts" / "python.exe")
 
             def run_bat(args=(), extra_env=None):
                 env = {k: v for k, v in os.environ.items()

@@ -31,6 +31,7 @@ from tools.runtime_profiles import (
     detect_host_gpus,
     detect_installed_backend,
     is_venv_python,
+    read_venv_profile_marker,
     resolve_profile_backend_packages,
     resolve_requested_backend,
     select_profile,
@@ -494,6 +495,78 @@ def _uninstall_conflicting_onnxruntime(keep_package: str | None = None) -> None:
             pip("uninstall", "-y", package, check=False)
 
 
+def _resolve_effective_profile(
+    requested: str,
+    installed_backend: str | None,
+    host_info: dict,
+) -> RuntimeProfile:
+    effective_backend = (
+        requested
+        if requested != "auto"
+        else (installed_backend if installed_backend in {"cuda", "rocm"} else "auto")
+    )
+    return select_profile(requested_backend=effective_backend, host_gpus=host_info)
+
+
+def _is_backend_package_satisfied(profile: RuntimeProfile, spec: str) -> bool:
+    pkg_name = _spec_package_name(spec)
+    if pkg_name in _ONNX_PACKAGE_NAMES and profile.profile_id == ROCM_LINUX_PROFILE.profile_id and "==" not in spec:
+        return any(package_version(candidate) for candidate in _ROCM_LINUX_ONNX_PACKAGES)
+    return _package_satisfies(spec)
+
+
+def _bitsandbytes_cuda130_missing() -> bool:
+    bnb_suffix = ".dll" if sys.platform == "win32" else ".so"
+    return bool(package_version("bitsandbytes")) and not package_file(
+        "bitsandbytes", f"bitsandbytes/libbitsandbytes_cuda130{bnb_suffix}"
+    )
+
+
+def _xformers_needs_cuda130_sync(profile: RuntimeProfile, *, core_changed: bool = False) -> bool:
+    xformers_ver = profile.xformers or XFORMERS
+    installed = package_version("xformers")
+    return bool(installed) and (
+        core_changed or installed != xformers_ver or xformers_cuda_build() != 1300
+    )
+
+
+def is_runtime_baseline_healthy(*, host_info: dict | None = None) -> bool:
+    """Return True if the active venv matches the auto-managed GPU runtime baseline (zero torch import)."""
+    if _env_bool("ANIMA_USE_SYSTEM_PYTHON") or not is_venv_python():
+        return False
+    venv_root = venv_root_for_python(sys.executable)
+    installed_torch = package_version("torch")
+    installed_tv = package_version("torchvision")
+    installed_backend = detect_installed_backend(
+        venv_root=venv_root,
+        installed_torch_version=installed_torch,
+    )
+    host = host_info if host_info is not None else detect_host_gpus()
+    if check_venv_hardware_mismatch(
+        installed_backend=installed_backend,
+        host_info=host,
+        requested_backend="auto",
+        venv_path=venv_root,
+        python_executable=sys.executable,
+        platform_name=sys.platform,
+    )["mismatch"]:
+        return False
+
+    profile = _resolve_effective_profile("auto", installed_backend, host)
+    marker = read_venv_profile_marker(venv_root)
+    if not marker or marker.get("profile_id") != profile.profile_id or marker.get("backend") != profile.backend:
+        return False
+    if not torch_version_matches_profile(installed_torch, installed_tv, profile):
+        return False
+    for spec in resolve_profile_backend_packages(profile, skip_onnxruntime=False, env_version=""):
+        if not _is_backend_package_satisfied(profile, spec):
+            return False
+    if profile.backend == "cuda":
+        if _bitsandbytes_cuda130_missing() or _xformers_needs_cuda130_sync(profile):
+            return False
+    return True
+
+
 def sync_backend_packages(
     profile: RuntimeProfile,
     *,
@@ -503,16 +576,11 @@ def sync_backend_packages(
     """Ensure backend-specific packages defined by the target RuntimeProfile are installed."""
     warnings: list[str] = []
     for spec in resolve_profile_backend_packages(profile, skip_onnxruntime=skip_onnxruntime):
+        if _is_backend_package_satisfied(profile, spec):
+            continue
         pkg_name = _spec_package_name(spec)
         if pkg_name in _ONNX_PACKAGE_NAMES:
-            if profile.profile_id == ROCM_LINUX_PROFILE.profile_id and "==" not in spec:
-                if any(package_version(candidate) for candidate in _ROCM_LINUX_ONNX_PACKAGES):
-                    continue
-            elif _package_satisfies(spec):
-                continue
             _uninstall_conflicting_onnxruntime(keep_package=pkg_name)
-        elif _package_satisfies(spec):
-            continue
 
         print(f"[Runtime] Installing {spec} / 正在安装 {spec}", flush=True)
         if pkg_name in {"bitsandbytes", "nvidia-ml-py"}:
@@ -539,19 +607,14 @@ def sync_optional_packages(
         (spec for spec in active_profile.backend_packages if _spec_package_name(spec) == "bitsandbytes"),
         "bitsandbytes",
     )
-    bnb_suffix = ".dll" if sys.platform == "win32" else ".so"
-    if package_version("bitsandbytes") and not package_file(
-        "bitsandbytes", f"bitsandbytes/libbitsandbytes_cuda130{bnb_suffix}"
-    ):
+    if _bitsandbytes_cuda130_missing():
         if pip(
             "install", "--upgrade", "--force-reinstall", "--no-deps", bnb_spec, check=False
         ) != 0:
             warnings.append("bitsandbytes CUDA 13 upgrade failed / bitsandbytes CUDA 13 升级失败")
 
     xformers_ver = active_profile.xformers or XFORMERS
-    if package_version("xformers") and (
-        core_changed or package_version("xformers") != xformers_ver or xformers_cuda_build() != 1300
-    ):
+    if _xformers_needs_cuda130_sync(active_profile, core_changed=core_changed):
         if pip(
             "install",
             "--upgrade",
@@ -718,12 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-    effective_backend = (
-        requested
-        if requested != "auto"
-        else (installed_backend if installed_backend in {"cuda", "rocm"} else "auto")
-    )
-    profile = select_profile(requested_backend=effective_backend, host_gpus=host_info)
+    profile = _resolve_effective_profile(requested, installed_backend, host_info)
 
     torch_version = package_version("torch")
     torchvision_version = package_version("torchvision")

@@ -225,6 +225,18 @@ class BootstrapAsgiTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/health").status_code, 401)
                 err = client.get("/api/health", headers=headers)
                 self.assertEqual((err.status_code, err.headers["cache-control"]), (500, "no-store"))
+
+                hz = client.get("/healthz")
+                self.assertEqual((hz.status_code, hz.json(), hz.headers["cache-control"]), (503, {"status": "error"}, "no-store"))
+                hz_head = client.head("/healthz")
+                self.assertEqual((hz_head.status_code, hz_head.content, hz_head.headers["cache-control"]), (503, b"", "no-store"))
+
+                self.assertEqual((client.get("/").status_code, client.get("/").headers["cache-control"]), (401, "no-store"))
+                root_err = client.get("/", headers=headers)
+                self.assertEqual((root_err.status_code, root_err.headers["cache-control"]), (500, "no-store"))
+                asset_err = client.get("/anima-ui/js/app.js", headers=headers)
+                self.assertEqual((asset_err.status_code, asset_err.headers["cache-control"]), (500, "no-store"))
+
                 for req_headers, code in (({}, 1008), (headers, 1011)):
                     with self.assertRaises(WebSocketDisconnect) as closed:
                         with client.websocket_connect("/ws/realtime", headers=req_headers):

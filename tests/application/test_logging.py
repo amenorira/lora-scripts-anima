@@ -176,3 +176,80 @@ class ZeroRichAnsiLoggingTests(unittest.TestCase):
             os.environ.pop("ANIMA_FAST_LAUNCH", None)
             startup_output.emit_fast_startup_banner(auth_enabled=False, force=True)
         self.assertFalse(normal_buf.getvalue().startswith("lora-scripts-anima\n"))
+
+    def test_non_utf8_stdout_encoding_safety_and_ascii_spinner_degradation(self):
+        class _StrictEncodedStream(io.TextIOWrapper):
+            def __init__(self, encoding: str, *, tty: bool = False):
+                self._raw = io.BytesIO()
+                super().__init__(self._raw, encoding=encoding, errors="strict", newline="\n")
+                self._tty = tty
+
+            def isatty(self) -> bool:
+                return self._tty
+
+            def raw_bytes(self) -> bytes:
+                self.flush()
+                return self._raw.getvalue()
+
+        for enc in ("cp1252", "ascii"):
+            for tty in (False, True):
+                with self.subTest(encoding=enc, tty=tty):
+                    stream = _StrictEncodedStream(enc, tty=tty)
+                    handler = app_log._AnsiConsoleHandler(stream=stream, level=logging.INFO)
+                    record = logging.LogRecord("anima-trainer", logging.INFO, __file__, 1, "Loading / 正在加载", (), None)
+                    with (
+                        redirect_stdout(stream),
+                        patch.dict(os.environ, {}, clear=False),
+                        patch.object(app_log, "_enable_windows_vt", return_value=True),
+                    ):
+                        os.environ.pop("NO_COLOR", None)
+                        os.environ.pop("TERM", None)
+                        app_log.console_write("Hello / 你好\n")
+                        handler.emit(record)
+                        startup_output.show_step("Checking / 正在检查")
+                        startup_output.finish_step()
+                        startup_output.show_environment([("Software / 软件", "App v1.0")])
+                        startup_output.show_ready(
+                            "http://127.0.0.1:12333/",
+                            tensorboard_url=None,
+                            log_path=Path("logs/anima.log"),
+                        )
+                    text = stream.raw_bytes().decode(enc, errors="replace")
+                    self.assertIn("Hello /", text)
+                    self.assertIn("Loading /", text)
+                    self.assertIn("READY /", text)
+
+        gbk_tty = _StrictEncodedStream("gbk", tty=True)
+        self.assertEqual(startup_output._spinner_frames(gbk_tty), startup_output._ASCII_SPINNER_FRAMES)
+        with (
+            redirect_stdout(gbk_tty),
+            patch.dict(os.environ, {}, clear=False),
+            patch.object(app_log, "_enable_windows_vt", return_value=True),
+        ):
+            os.environ.pop("NO_COLOR", None)
+            os.environ.pop("TERM", None)
+            startup_output.show_step("Checking / 正在检查")
+            startup_output.finish_step()
+        gbk_text = gbk_tty.raw_bytes().decode("gbk")
+        self.assertIn("正在检查", gbk_text)
+        self.assertIn("|", gbk_text)
+
+        # Fallback for custom stream with missing or unknown encoding attribute.
+        class _UnknownEncodingStream:
+            encoding = "nonexistent-encoding-xyz"
+
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, text: str) -> int:
+                text.encode("ascii")
+                self.chunks.append(text)
+                return len(text)
+
+            def flush(self) -> None:
+                pass
+
+        weird = _UnknownEncodingStream()
+        self.assertEqual(startup_output._spinner_frames(weird), startup_output._ASCII_SPINNER_FRAMES)
+        app_log._write_stream_safe(weird, "ASCII + 中文\n")
+        self.assertEqual("".join(weird.chunks), "ASCII + ??\n")

@@ -19,6 +19,7 @@ from pathlib import Path
 from backend.log import log
 from tools.startup_fastpath import (
     invalidate_fast_env_cache,
+    is_fast_env_eligible,
     read_cached_git_version,
     read_fast_app_version,
     read_package_version,
@@ -476,6 +477,20 @@ def prepare_runtime_env() -> None:
     check_dirs([AUTOSAVE_DIR, LOGS_DIR])
 
 
+def _is_fast_env_baseline_ready() -> bool:
+    """Verify Stage 1 (GPU runtime) and Stage 2 (shared musubi metadata) are healthy."""
+    try:
+        from backend.training.execution.musubi_runtime import shared_runtime_status
+        from tools.ensure_runtime import is_runtime_baseline_healthy
+
+        return bool(
+            is_runtime_baseline_healthy()
+            and shared_runtime_status(verify_imports=False).get("ok")
+        )
+    except Exception:
+        return False
+
+
 def prepare_environment(prepare_onnxruntime: bool = True) -> None:
     prepare_runtime_env()
 
@@ -500,13 +515,16 @@ def prepare_environment(prepare_onnxruntime: bool = True) -> None:
             all_ok = False
             log.warning("onnxruntime setup skipped (GPU may be unavailable) / onnxruntime 初始化跳过 (可能无 GPU)")
 
-    if all_ok and prepare_onnxruntime:
-        try:
-            record_fast_env_valid(base_dir_path())
-        except Exception:
-            pass
-    elif not all_ok:
+    if not all_ok:
         invalidate_fast_env_cache(base_dir_path())
+    elif prepare_onnxruntime and is_fast_env_eligible(for_write=True):
+        if _is_fast_env_baseline_ready():
+            try:
+                record_fast_env_valid(base_dir_path())
+            except Exception:
+                pass
+        else:
+            invalidate_fast_env_cache(base_dir_path())
 
 
 # ── 端口与磁盘 ───────────────────────────────────────────

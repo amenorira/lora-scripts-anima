@@ -15,6 +15,7 @@ from tools.startup_fastpath import parse_startup_started_at, read_fast_banner_in
 
 _SPINNER_FRAMES = ("\u280b", "\u2819", "\u2839", "\u2838", "\u283c",
                    "\u2834", "\u2826", "\u2827", "\u2807", "\u280f")
+_ASCII_SPINNER_FRAMES = ("|", "/", "-", "\\")
 _SIZE_RE = re.compile(r"(\b\d+(?:\.\d+)?\s+(?:[KMGT]i?B)\b)")
 
 _STARTED_AT = monotonic() - max(0.0, time() - parse_startup_started_at())
@@ -57,11 +58,23 @@ def _spinner_frame(frame: str) -> str:
     )
 
 
-def _spinner_loop(stop: threading.Event) -> None:
+def _spinner_frames(stream=None) -> tuple[str, ...]:
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None)
+    if not encoding:
+        return _SPINNER_FRAMES
+    try:
+        "".join(_SPINNER_FRAMES).encode(encoding)
+        return _SPINNER_FRAMES
+    except (LookupError, UnicodeEncodeError):
+        return _ASCII_SPINNER_FRAMES
+
+
+def _spinner_loop(stop: threading.Event, frames: tuple[str, ...]) -> None:
     idx = 1
     while not stop.wait(0.08):
         try:
-            console_write(_spinner_frame(_SPINNER_FRAMES[idx % len(_SPINNER_FRAMES)]))
+            console_write(_spinner_frame(frames[idx % len(frames)]))
         except OSError:
             break
         idx += 1
@@ -77,10 +90,11 @@ def show_step(message: str) -> None:
     if not supports_color(sys.stdout):
         console_write(_step_line(_step_started, _step, color=False))
         return
+    frames = _spinner_frames(sys.stdout)
     _spinner_stop = threading.Event()
     set_before_console_write(lambda: console_write("\r\x1b[2K"))
-    console_write(_spinner_frame(_SPINNER_FRAMES[0]))
-    _spinner_thread = threading.Thread(target=_spinner_loop, args=(_spinner_stop,), daemon=True)
+    console_write(_spinner_frame(frames[0]))
+    _spinner_thread = threading.Thread(target=_spinner_loop, args=(_spinner_stop, frames), daemon=True)
     _spinner_thread.start()
 
 

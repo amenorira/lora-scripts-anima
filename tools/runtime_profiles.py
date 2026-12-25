@@ -541,29 +541,115 @@ def _decode_registry_memory_bytes(val: Any) -> int | None:
     return None
 
 
+_DISPLAY_CLASS_GUID = "{4d36e968-e325-11ce-bfc1-08002be10318}"
+_CM_GETIDLIST_FILTER_PRESENT = 0x00000100
+_CM_GETIDLIST_FILTER_CLASS = 0x00000200
+_CM_LOCATE_DEVNODE_NORMAL = 0x00000000
+_CM_DRP_DEVICEDESC = 0x00000001
+_CM_DRP_DRIVER = 0x0000000A
+_CR_SUCCESS = 0x00000000
+_CR_BUFFER_SMALL = 0x0000001A
+
+
+def _present_windows_display_devices() -> list[tuple[str, str | None, str]] | None:
+    """Enumerate currently present Windows Display PnP devices via cfgmgr32 (~1.5 ms, zero subprocess)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        cfg = ctypes.WinDLL("cfgmgr32")
+    except (ImportError, OSError, AttributeError):
+        return None
+
+    try:
+        cfg.CM_Get_Device_ID_List_SizeW.argtypes = [ctypes.POINTER(wintypes.ULONG), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Get_Device_ID_List_SizeW.restype = wintypes.ULONG
+        cfg.CM_Get_Device_ID_ListW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+        cfg.CM_Get_Device_ID_ListW.restype = wintypes.ULONG
+        cfg.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Locate_DevNodeW.restype = wintypes.ULONG
+        cfg.CM_Get_DevNode_Registry_PropertyW.argtypes = [
+            wintypes.DWORD, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+            ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG,
+        ]
+        cfg.CM_Get_DevNode_Registry_PropertyW.restype = wintypes.ULONG
+
+        flags = _CM_GETIDLIST_FILTER_CLASS | _CM_GETIDLIST_FILTER_PRESENT
+        device_ids: list[str] | None = None
+        for _ in range(2):
+            size = wintypes.ULONG(0)
+            if cfg.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), _DISPLAY_CLASS_GUID, flags) != _CR_SUCCESS:
+                return None
+            if size.value <= 1:
+                return []
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfg.CM_Get_Device_ID_ListW(_DISPLAY_CLASS_GUID, buf, size.value, flags)
+            if rc == _CR_SUCCESS:
+                # UTF-16 multi-string (NUL-separated, double-NUL terminated); slice instead of .value.
+                device_ids = [item for item in buf[:size.value].split("\x00") if item]
+                break
+            if rc != _CR_BUFFER_SMALL:
+                return None
+        if device_ids is None:
+            return None
+
+        def _read_prop(devinst: int, prop: int) -> str:
+            reg_type = wintypes.ULONG(0)
+            buf_bytes = wintypes.ULONG(512)
+            for _ in range(2):
+                prop_buf = ctypes.create_unicode_buffer(max(1, (buf_bytes.value + 1) // 2))
+                rc = cfg.CM_Get_DevNode_Registry_PropertyW(
+                    devinst, prop, ctypes.byref(reg_type), prop_buf, ctypes.byref(buf_bytes), 0
+                )
+                if rc == _CR_SUCCESS:
+                    return prop_buf.value.strip()
+                if rc != _CR_BUFFER_SMALL or buf_bytes.value <= 0:
+                    return ""
+            return ""
+
+        devices: list[tuple[str, str | None, str]] = []
+        for dev_id in device_ids:
+            devinst = wintypes.DWORD(0)
+            if cfg.CM_Locate_DevNodeW(ctypes.byref(devinst), dev_id, _CM_LOCATE_DEVNODE_NORMAL) != _CR_SUCCESS:
+                continue
+            driver_val = _read_prop(devinst.value, _CM_DRP_DRIVER)
+            sub_name: str | None = None
+            if "\\" in driver_val:
+                guid_part, candidate = driver_val.rsplit("\\", 1)
+                if guid_part.strip().lower() == _DISPLAY_CLASS_GUID and re.fullmatch(r"\d{4}", candidate.strip()):
+                    sub_name = candidate.strip()
+            fallback_desc = _read_prop(devinst.value, _CM_DRP_DEVICEDESC)
+            devices.append((dev_id, sub_name, fallback_desc))
+        return devices
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def _probe_windows_registry() -> list[dict[str, Any]]:
     try:
         import winreg  # type: ignore[import-not-found]
     except ImportError:
         return []
-    class_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    present = _present_windows_display_devices()
+    if not present:
+        return []
+
+    class_path = rf"SYSTEM\CurrentControlSet\Control\Class\{_DISPLAY_CLASS_GUID}"
     results: list[dict[str, Any]] = []
+    root = None
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, class_path) as root:
-            idx = 0
-            while True:
-                try:
-                    sub_name = winreg.EnumKey(root, idx)
-                except OSError:
-                    break
-                idx += 1
-                if not re.fullmatch(r"\d{4}", sub_name):
-                    continue
+        try:
+            root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, class_path)
+        except OSError:
+            root = None
+
+        for dev_id, sub_name, fallback_desc in present:
+            name = ""
+            pnp_id = dev_id.strip() or None
+            vram_mb = None
+            if root is not None and sub_name:
                 try:
                     with winreg.OpenKey(root, sub_name) as sub:
-                        name = ""
-                        pnp_id = None
-                        vram_mb = None
                         for val_name in ("DriverDesc", "HardwareInformation.AdapterString"):
                             try:
                                 val, _ = winreg.QueryValueEx(sub, val_name)
@@ -573,13 +659,14 @@ def _probe_windows_registry() -> list[dict[str, Any]]:
                                     break
                             except OSError:
                                 continue
-                        try:
-                            val, _ = winreg.QueryValueEx(sub, "MatchingDeviceId")
-                            parsed_pnp = _decode_registry_string(val)
-                            if parsed_pnp:
-                                pnp_id = parsed_pnp
-                        except OSError:
-                            pass
+                        if not pnp_id:
+                            try:
+                                val, _ = winreg.QueryValueEx(sub, "MatchingDeviceId")
+                                parsed_pnp = _decode_registry_string(val)
+                                if parsed_pnp:
+                                    pnp_id = parsed_pnp
+                            except OSError:
+                                pass
                         for mem_key in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
                             try:
                                 val, _ = winreg.QueryValueEx(sub, mem_key)
@@ -589,25 +676,28 @@ def _probe_windows_registry() -> list[dict[str, Any]]:
                                     break
                             except OSError:
                                 continue
-                        if not name and not pnp_id:
-                            continue
-                        vendor = classify_gpu_vendor(name, pnp_id=pnp_id)
-                        if vendor == "other" and (
-                            _VIRTUAL_ADAPTER_RE.search(name)
-                            or (pnp_id and pnp_id.upper().startswith(("ROOT\\", "SWD\\")))
-                        ):
-                            continue
-                        results.append({
-                            "name": name or "Unknown GPU",
-                            "vendor": vendor,
-                            "is_integrated": is_integrated_gpu_name(name, vendor),
-                            "vram_mb": vram_mb,
-                            "pnp_id": pnp_id,
-                        })
                 except OSError:
-                    continue
-    except OSError:
-        return []
+                    pass
+            if not name:
+                name = fallback_desc
+            if not name and not pnp_id:
+                continue
+            vendor = classify_gpu_vendor(name, pnp_id=pnp_id)
+            if vendor == "other" and (
+                _VIRTUAL_ADAPTER_RE.search(name)
+                or (pnp_id and pnp_id.upper().startswith(("ROOT\\", "SWD\\")))
+            ):
+                continue
+            results.append({
+                "name": name or "Unknown GPU",
+                "vendor": vendor,
+                "is_integrated": is_integrated_gpu_name(name, vendor),
+                "vram_mb": vram_mb,
+                "pnp_id": pnp_id,
+            })
+    finally:
+        if root is not None:
+            root.Close()
     return results
 
 

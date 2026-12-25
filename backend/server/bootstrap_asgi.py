@@ -169,7 +169,7 @@ class BootstrapASGI:
         self._ui_static = UIStaticFiles(directory=str(self._frontend_dir), html=False)
         self._full_app: ASGIApp | None = None
         self._full_lifespan = self._load_task = self._ready = None
-        self._lifespan_active = self._shutting_down = False
+        self._lifespan_active = self._shutting_down = self._load_failed = False
 
         shell: ASGIApp = CachePolicyMiddleware(
             GZipMiddleware(self._serve_shell, **GZIP_KWARGS), auth_enabled=self._auth_digest is not None
@@ -204,11 +204,25 @@ class BootstrapASGI:
             self._full_app = full_app
         except BaseException as exc:
             if not isinstance(exc, asyncio.CancelledError):
+                self._load_failed = True
                 log.exception("Failed to load full FastAPI application / 加载完整应用失败")
         finally:
             self._ready_event().set()
 
     async def _serve_shell(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = get_route_path(scope) if scope["type"] == "http" else ""
+        if self._load_failed:
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1011})
+            elif path == "/healthz" and scope.get("method", "GET").upper() in {"GET", "HEAD"}:
+                resp = (Response(status_code=503, media_type="application/json")
+                        if scope.get("method", "GET").upper() == "HEAD"
+                        else JSONResponse({"status": "error"}, status_code=503))
+                await resp(scope, receive, send)
+            else:
+                await PlainTextResponse("Application failed to initialize / 应用初始化失败", status_code=500)(scope, receive, send)
+            return
+
         if not _is_fast_path(scope):
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1011})
@@ -216,7 +230,6 @@ class BootstrapASGI:
                 await PlainTextResponse("Application failed to initialize / 应用初始化失败", status_code=500)(scope, receive, send)
             return
 
-        path = get_route_path(scope)
         if path == "/healthz":
             resp = (Response(status_code=200, media_type="application/json")
                     if scope.get("method", "GET").upper() == "HEAD" else JSONResponse({"status": "ok"}))
@@ -240,7 +253,10 @@ class BootstrapASGI:
             if msg_type == "lifespan.startup":
                 try:
                     stack.enter_context(windows_disconnect_handler())
-                    self._lifespan_active, self._shutting_down, self._ready = True, False, asyncio.Event()
+                    self._lifespan_active = True
+                    self._shutting_down = False
+                    self._load_failed = False
+                    self._ready = asyncio.Event()
                     emit_fast_startup_banner(auth_enabled=self._auth_digest is not None)
                     self._load_task = asyncio.create_task(self._load_full_app())
                 except BaseException as exc:
@@ -278,7 +294,7 @@ class BootstrapASGI:
         if (full_app := self._full_app) is not None:
             await full_app(scope, receive, send)
             return
-        if _is_fast_path(scope):
+        if _is_fast_path(scope) or self._load_failed:
             await self._shell_app(scope, receive, send)
             return
         if self._load_task is None and not self._shutting_down:

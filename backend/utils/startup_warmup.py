@@ -45,7 +45,7 @@ def _parse_probe_json(stdout_bytes: bytes) -> dict[str, Any]:
 def _terminate_process(proc: subprocess.Popen[bytes] | None) -> None:
     if proc is None or proc.poll() is not None:
         return
-    with suppress(OSError):
+    with suppress(OSError, subprocess.TimeoutExpired):
         proc.terminate()
         try:
             proc.wait(timeout=2.0)

@@ -16,7 +16,7 @@ import time
 FAST_FALLBACK_EXIT_CODE = 24
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _ENV_CACHE = "startup_env_ok.json"
 _GIT_CACHE = "git_version.json"
 _CMD_TIME_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})[:.](\d{2})(?:[.,](\d{1,3}))?\s*$")
@@ -27,6 +27,7 @@ _WATCHED_FILES = (
     ("runtime_profiles_py", ("tools", "runtime_profiles.py")),
     ("ensure_runtime_py", ("tools", "ensure_runtime.py")),
     ("ensure_musubi_runtime_py", ("tools", "ensure_musubi_runtime.py")),
+    ("musubi_runtime_py", ("backend", "training", "execution", "musubi_runtime.py")),
     ("launch_utils_py", ("backend", "launch_utils.py")),
 )
 
@@ -215,13 +216,36 @@ def _compute_env_fingerprint(root: Path) -> dict | None:
     return fp
 
 
-def is_fast_env_valid(root: Path | None = None) -> bool:
-    """Return True if current Python 3.12 64-bit environment matches the cached fingerprint."""
-    if os.environ.get("ANIMA_SKIP_FAST_STARTUP", "").strip().lower() in {"1", "true", "yes", "on"}:
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_fast_env_eligible(*, for_write: bool = False) -> bool:
+    """Return True if interpreter and env overrides allow reading/writing the fastpath cache."""
+    if not (sys.version_info[:2] == (3, 12) and sys.maxsize > 2**32):
+        return False
+    if _env_flag("ANIMA_USE_SYSTEM_PYTHON"):
+        return False
+    from tools.runtime_profiles import is_venv_python
+
+    if not is_venv_python():
         return False
     if (req := os.environ.get("ANIMA_GPU_BACKEND", "").strip().lower()) and req != "auto":
         return False
     if (os.environ.get("ONNXRUNTIME_VERSION") or "").strip():
+        return False
+    if _env_flag("ANIMA_SKIP_RUNTIME_SYNC"):
+        return False
+    if not for_write and _env_flag("ANIMA_SKIP_FAST_STARTUP"):
+        return False
+    if for_write and _env_flag("ANIMA_SKIP_PREPARE_ONNXRUNTIME"):
+        return False
+    return True
+
+
+def is_fast_env_valid(root: Path | None = None) -> bool:
+    """Return True if current Python 3.12 64-bit environment matches the cached fingerprint."""
+    if not is_fast_env_eligible(for_write=False):
         return False
     cached = _read_json(_cache_path(_ENV_CACHE, root))
     current = _compute_env_fingerprint(_resolve_root(root)) if cached else None
@@ -230,6 +254,8 @@ def is_fast_env_valid(root: Path | None = None) -> bool:
 
 def record_fast_env_valid(root: Path | None = None) -> None:
     """Write current environment fingerprint to cache/startup_env_ok.json."""
+    if not is_fast_env_eligible(for_write=True):
+        return
     if (fp := _compute_env_fingerprint(_resolve_root(root))) is None:
         return
     try:

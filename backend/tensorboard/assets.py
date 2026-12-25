@@ -57,7 +57,8 @@ def _write_cached_bundle(cache_path: Path, bundle: bytes) -> None:
                     stale.unlink(missing_ok=True)
     except OSError:
         if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 def build_assets_provider(prefix: str):

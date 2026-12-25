@@ -35,12 +35,25 @@ def set_before_console_write(callback) -> None:
     _before_console_write = callback
 
 
+def _write_stream_safe(stream, text: str) -> None:
+    """Write text to stream with lossless UTF-8 fast path and safe fallback for non-UTF-8 encodings."""
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            safe = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        except LookupError:
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        stream.write(safe)
+    stream.flush()
+
+
 def console_write(text: str) -> None:
     """Atomically write text to stdout under the shared console lock."""
     with _console_lock:
         if sys.stdout is not None:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            _write_stream_safe(sys.stdout, text)
 
 
 def style_text(text: str, color: str | None = None, *, enabled: bool = True) -> str:
@@ -126,8 +139,7 @@ class _AnsiConsoleHandler(logging.StreamHandler):
             with _console_lock:
                 if self._explicit_stream is None and _before_console_write is not None:
                     _before_console_write()
-                stream.write(line + self.terminator)
-                stream.flush()
+                _write_stream_safe(stream, line + self.terminator)
         except RecursionError:
             raise
         except Exception:

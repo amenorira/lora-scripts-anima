@@ -121,6 +121,13 @@ class TensorBoardAssetsCacheAndProxyTests(unittest.TestCase):
                 for member in ("index.html", "index.js", "anima-theme.css", "anima-theme.js"):
                     self.assertEqual(z1.read(member), z2.read(member))
 
+    def test_write_cached_bundle_absorbs_unlink_oserror_on_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "tensorboard" / "assets-test.zip"
+            with patch("backend.tensorboard.assets.os.replace", side_effect=PermissionError("locked")), \
+                 patch.object(Path, "unlink", side_effect=PermissionError("still locked")):
+                tb_assets._write_cached_bundle(cache_path, b"bundle-bytes")
+
     def test_proxy_coalesces_starting_tensorboard_and_falls_back_to_503(self) -> None:
         app = FastAPI()
         app.include_router(proxy.router)
@@ -383,6 +390,18 @@ class StartupWarmupManagerTests(unittest.TestCase):
              patch("tools.startup_fastpath.record_git_version_cache") as record_mock:
             self.assertEqual(_calibrate_git_version(), "v26.2.0")
             record_mock.assert_called_once_with(constants.REPO_ROOT, "v26.2.0")
+
+    def test_terminate_process_absorbs_second_timeout_after_kill(self) -> None:
+        import subprocess
+        from backend.utils.startup_warmup import _terminate_process
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired(cmd="probe", timeout=2.0)
+        _terminate_process(proc)
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.wait.call_count, 2)
 
 
 if __name__ == "__main__":
