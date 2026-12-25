@@ -148,6 +148,25 @@
       void this.locale;
       void this.localeRevision;
       if (!layers.length || !window.loraResizeCharts) return '';
+      const sim = this.loraResizeSimulation;
+      const s = this.loraResizeSettings;
+      const sig = [
+        this.loraResizeAnalysis?.analysis_id || this.loraResizeAnalysis?.path || '',
+        s?.dynamic_method || '',
+        s?.dynamic_param ?? '',
+        s?.new_rank ?? '',
+        s?.new_conv_rank ?? '',
+        sim?.estimatedSizeBytes ?? '',
+        sim?.avgFroRetained ?? '',
+        layers.length,
+        this.loraResizeDistView,
+        this.loraResizeDistSort,
+        this.locale || '',
+        this.localeRevision || 0,
+      ].join('|');
+      if (this._loraResizeDistCacheSig === sig && this._loraResizeDistHtmlCache) {
+        return this._loraResizeDistHtmlCache;
+      }
       const html = window.loraResizeCharts.renderDistributionChart(
         layers,
         this.loraResizeSelectedLayerName,
@@ -156,8 +175,17 @@
         k => this.t(k),
         (g, short) => this.loraResizeGroupLabel(g, short),
       );
+      this._loraResizeDistCacheSig = sig;
       this._loraResizeDistHtmlCache = html;
       return html;
+    },
+
+    loraResizeSyncDistSelection(el) {
+      if (!el?.querySelectorAll) return;
+      const selected = this.loraResizeSelectedLayerName || '';
+      el.querySelectorAll('[data-layer-name]').forEach(node => {
+        node.classList.toggle('is-selected', node.dataset?.layerName === selected);
+      });
     },
 
     loraResizeDistMouseMove(event) {

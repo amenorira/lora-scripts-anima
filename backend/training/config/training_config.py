@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import yaml
 
 from backend.training.config.attention_config import normalize_attention_config
+from backend.training.config.krea2_options import KREA2_PROFILE_ID, normalize_krea2_legacy_form
 
 from backend.training.fields.field_registry import get_all_fields, get_fields_json, field_applies_to_profile
 from backend.training.config.optimizer_contracts import (
@@ -330,8 +331,11 @@ def extract_training_form(document: dict[str, Any]) -> dict[str, Any]:
     """Return the flat form expected by the frontend from any supported schema."""
     if document.get("schema_version") == 1:
         flat = dict(document.get("form") or {})
+        profile_id = flat.get("model_train_type") or (document.get("profile") or {}).get("id")
         normalize_attention_config(flat)
         normalize_lora_muon_form_fields(flat)
+        if profile_id == KREA2_PROFILE_ID:
+            normalize_krea2_legacy_form(flat)
         _normalize_preview_form(flat)
         return flat
 
@@ -374,6 +378,8 @@ def extract_training_form(document: dict[str, Any]) -> dict[str, Any]:
     flat["model_train_type"] = document["profile"]["id"]
     normalize_lora_muon_form_fields(flat)
     normalize_attention_config(flat)
+    if flat.get("model_train_type") == KREA2_PROFILE_ID:
+        normalize_krea2_legacy_form(flat)
     _normalize_preview_form(flat)
     return flat
 

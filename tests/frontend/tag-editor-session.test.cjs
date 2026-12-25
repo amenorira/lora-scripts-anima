@@ -211,3 +211,51 @@ test('filtered bulk selection uses one caption snapshot and rejects edits betwee
   reply(1, { total_pages: 2, generation: 1, items: [] });
   await assert.rejects(request, { name: 'AbortError' });
 });
+
+test('tagEditorCleanup resets snapshot refresh feedback and aborted timeline loading state', async () => {
+  const clearedTimers = [];
+  const { app, context, pending } = fixture();
+  let timerSeq = 0;
+  context.setTimeout = () => ++timerSeq;
+  context.clearTimeout = id => clearedTimers.push(id);
+  Object.assign(app, context.window.utilsMixin, {
+    tagEditorDir: '/dataset',
+    tagEditorLoadedDir: '/dataset',
+    _teClearInlineLookupTimer() {},
+    _teStopExternalRefresh() {},
+    _teCancelPageFetch() {},
+    _teCloseSession() {},
+    tagEditorStopResize() {},
+    tagEditorStopPreviewResize() {},
+    tagEditorCloseLightbox() {},
+    _teStopAutoSave() {},
+    _teCloseSuggestions() {},
+    _teDiscardPendingTextEdits() {},
+    tagDictionaryCleanup() {},
+  });
+
+  app.tagEditorRefreshSnapshots();
+  assert.equal(app.tagEditorSnapshotRefreshFeedback, true);
+  assert.equal(app._tagEditorSnapshotRefreshFeedbackTimer, 1);
+  assert.equal(app.tagEditorSnapshotLoading, true);
+  assert.equal(pending.length, 1);
+
+  app.tagEditorCleanup();
+  assert.ok(clearedTimers.includes(1));
+  assert.equal(app._tagEditorSnapshotRefreshFeedbackTimer, null);
+  assert.equal(app.tagEditorSnapshotRefreshFeedback, false);
+  assert.equal(app.tagEditorSnapshotLoading, false);
+  assert.equal(app._teTimelineAbort, null);
+  assert.equal(pending[0].options.signal.aborted, true);
+
+  const abortErr = new Error('aborted');
+  abortErr.name = 'AbortError';
+  pending[0].reject(abortErr);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.tagEditorSnapshotLoading, false);
+
+  // Refresh must remain usable on subsequent re-entry instead of staying locked out.
+  app.tagEditorRefreshSnapshots();
+  assert.equal(pending.length, 2);
+  assert.equal(app.tagEditorSnapshotLoading, true);
+});

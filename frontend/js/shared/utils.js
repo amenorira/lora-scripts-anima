@@ -200,6 +200,16 @@ window.utilsMixin = {
     }, 800);
   },
 
+  _clearRefreshFeedback(kind) {
+    const flag = kind + 'RefreshFeedback';
+    const timer = '_' + kind + 'RefreshFeedbackTimer';
+    if (this[timer] != null && typeof clearTimeout === 'function') {
+      clearTimeout(this[timer]);
+    }
+    this[timer] = null;
+    this[flag] = false;
+  },
+
   animaUrl(path) {
     return window.animaUrl(path);
   },

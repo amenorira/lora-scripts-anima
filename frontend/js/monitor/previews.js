@@ -824,16 +824,22 @@ window.monitorPreviewsMixin = {
     if (this._previewMediaObserver) this._previewMediaObserver.disconnect();
     this._previewMediaObserver = null;
     this._previewMediaQueue = [];
+    this._previewMediaAttempts?.clear?.();
     if (this._previewMediaAbort) this._previewMediaAbort.abort();
     this._previewMediaAbort = null;
     this._previewMediaLoading = false;
   },
 
+  _previewMediaMaxRetries: 4,
+
   schedulePreviewMediaLoads(root) {
     if (!this.weakNetworkMode || this._previewMediaPaused || !root) return;
+    const maxRetries = this._previewMediaMaxRetries || 4;
+    const attempts = this._previewMediaAttempts || (this._previewMediaAttempts = new Map());
     const enqueue = image => {
       const url = image.dataset.previewUrl;
       if (!url || image.dataset.previewLoaded === '1' || image.dataset.previewQueued === '1') return;
+      if ((attempts.get(url) || 0) >= maxRetries) return;
       const source = this._previewMediaByUrl?.get(url);
       if (source) { this._setPreviewMediaSource(image, url, source); return; }
       image.dataset.previewQueued = '1';
@@ -848,6 +854,7 @@ window.monitorPreviewsMixin = {
     const images = Array.from(root.querySelectorAll('img[data-preview-url]'));
     for (const image of images) {
       if (image.dataset.previewLoaded === '1') continue;
+      if ((attempts.get(image.dataset.previewUrl) || 0) >= maxRetries) continue;
       if (this._previewMediaObserver) this._previewMediaObserver.observe(image);
       else enqueue(image);
     }
@@ -884,21 +891,29 @@ window.monitorPreviewsMixin = {
         // The overview and viewer timeline can display the same thumbnail.
         // Share only immutable, versioned URLs so bare URLs remain refreshable.
         if (/[?&]v=[^&]+/.test(next.url)) (this._previewMediaByUrl ||= new Map()).set(next.url, objectUrl);
+        this._previewMediaAttempts?.delete?.(next.url);
+        next.image.closest?.('.preview-thumb-frame')?.classList?.remove?.('is-error');
         this._setPreviewMediaSource(next.image, next.url, objectUrl);
       }
     } catch (error) {
-      // A failed thumbnail can recover even on a static historical dashboard.
+      // Bound retries with exponential backoff so permanently missing thumbnails never storm at 1Hz.
       if (next.image && next.image.isConnected) {
         delete next.image.dataset.previewQueued;
         if (error?.name !== 'AbortError' && generation === this._previewMediaGeneration) {
           this._previewMediaObserver?.unobserve(next.image);
-          this._previewMediaRetryNeeded = true;
           next.image.closest?.('.preview-thumb-frame')?.classList.add('is-error');
-          if (this.currentRoute === 'monitor-dashboard' && this.monitorTab === 'samples') {
-            this._previewMediaRetryTimer ??= setTimeout(() => {
-              this._previewMediaRetryTimer = null;
-              if (this._previewMediaRetryNeeded) this.scheduleRender();
-            }, 1000);
+          const attempts = this._previewMediaAttempts || (this._previewMediaAttempts = new Map());
+          const count = (attempts.get(next.url) || 0) + 1;
+          attempts.set(next.url, count);
+          if (count < (this._previewMediaMaxRetries || 4)) {
+            this._previewMediaRetryNeeded = true;
+            const delay = 1000 * Math.pow(2, count - 1);
+            if (this.currentRoute === 'monitor-dashboard' && this.monitorTab === 'samples') {
+              this._previewMediaRetryTimer ??= setTimeout(() => {
+                this._previewMediaRetryTimer = null;
+                if (this._previewMediaRetryNeeded) this.scheduleRender();
+              }, delay);
+            }
           }
         }
       }

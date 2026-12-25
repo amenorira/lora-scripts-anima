@@ -8,6 +8,8 @@
       this._loraResizeSweepCacheKey = '';
       this._loraResizeFilterCacheKey = '';
       this._loraResizeDistHtmlCache = '';
+      this._loraResizeDistCacheSig = '';
+      this._loraResizePresetCache = null;
       this.loraResizeSpectrumPicked = null;
       if (analysis?.layers?.length && !analysis.layers.some(l => l.name === this.loraResizeSelectedLayerName)) {
         this.loraResizeSelectedLayerName = analysis.layers[0].name;

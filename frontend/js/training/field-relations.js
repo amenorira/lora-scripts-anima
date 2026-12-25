@@ -1,296 +1,683 @@
-/* Training field edits, optimizer drafts and automatic value constraints.
+/* Training field edits, optimizer drafts and synchronous rule reconciliation.
  * Composed into trainingCoreMixin; form rendering and lifecycle stay in training-core.js.
  */
+(() => {
+const _ruleOrderCache = new WeakMap();
+
+function isValuedLock(lock) {
+  return Boolean(lock && Object.prototype.hasOwnProperty.call(lock, 'value') && lock.value !== undefined);
+}
+
+function collectCondKeys(cond, keys) {
+  if (!cond) return;
+  if (Array.isArray(cond)) {
+    cond.forEach(item => collectCondKeys(item, keys));
+  } else if (cond.key) {
+    keys.add(cond.key);
+  }
+}
+
+function cloneDefaultValue(value) {
+  if (Array.isArray(value)) return [...value];
+  if (value && typeof value === 'object') return { ...value };
+  return value;
+}
+
+function toFiniteNumeric(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
+}
+
+function computeRuleEvalOrder(sections) {
+  const ruleFields = [];
+  const fieldByKey = new Map();
+  const indexByKey = new Map();
+  (sections || []).forEach(section => {
+    (section.fields || []).forEach(field => {
+      const hasValuedLock = Array.isArray(field.locks) && field.locks.some(isValuedLock);
+      const hasDefaultRules = Array.isArray(field.defaultRules) && field.defaultRules.length > 0;
+      if (!hasValuedLock && !hasDefaultRules) return;
+      if (fieldByKey.has(field.key)) return;
+      indexByKey.set(field.key, ruleFields.length);
+      fieldByKey.set(field.key, field);
+      ruleFields.push(field);
+    });
+  });
+
+  const dependents = new Map();
+  const inDegree = new Map();
+  ruleFields.forEach(field => {
+    dependents.set(field.key, new Set());
+    inDegree.set(field.key, 0);
+  });
+
+  ruleFields.forEach(field => {
+    const depKeys = new Set();
+    if (Array.isArray(field.locks)) {
+      field.locks.filter(isValuedLock).forEach(lock => collectCondKeys(lock.when, depKeys));
+    }
+    if (Array.isArray(field.defaultRules)) {
+      field.defaultRules.forEach(rule => collectCondKeys(rule?.when, depKeys));
+    }
+    depKeys.forEach(depKey => {
+      if (depKey === field.key || !fieldByKey.has(depKey)) return;
+      const targets = dependents.get(depKey);
+      if (!targets.has(field.key)) {
+        targets.add(field.key);
+        inDegree.set(field.key, inDegree.get(field.key) + 1);
+      }
+    });
+  });
+
+  const ready = ruleFields
+    .filter(field => inDegree.get(field.key) === 0)
+    .map(field => field.key);
+  const ordered = [];
+  while (ready.length > 0) {
+    ready.sort((a, b) => indexByKey.get(a) - indexByKey.get(b));
+    const key = ready.shift();
+    ordered.push(fieldByKey.get(key));
+    dependents.get(key).forEach(targetKey => {
+      const nextDeg = inDegree.get(targetKey) - 1;
+      inDegree.set(targetKey, nextDeg);
+      if (nextDeg === 0) ready.push(targetKey);
+    });
+  }
+
+  if (ordered.length < ruleFields.length) {
+    const seen = new Set(ordered.map(field => field.key));
+    ruleFields.forEach(field => {
+      if (!seen.has(field.key)) ordered.push(field);
+    });
+  }
+  return ordered;
+}
+
 window.trainingFieldRelations = {
-  _autoValueRules: null,
   _optimizerDrafts: {},
-  _optimizerRestore: null,
-  _optimizerRestoreEpoch: 0,
 
-  _enforceCheckpointingUiConstraints(changedKey) {
-    const dependentKeys = this.form.model_train_type === 'krea2-lora'
-      ? ['block_swap_h2d_only', 'gradient_checkpointing_cpu_offload']
-      : ['cpu_offload_checkpointing', 'unsloth_offload_checkpointing', 'block_swap_h2d_only'];
-    if (changedKey === 'gradient_checkpointing' && this.form.gradient_checkpointing === false) {
-      dependentKeys.forEach(key => { this.form[key] = false; });
-    } else if (dependentKeys.some(key => this.form[key])) {
-      this.form.gradient_checkpointing = true;
+  _ruleEvalOrder(sections = this._allSections()) {
+    if (!Array.isArray(sections)) return [];
+    let cached = _ruleOrderCache.get(sections);
+    if (!cached) {
+      cached = computeRuleEvalOrder(sections);
+      _ruleOrderCache.set(sections, cached);
     }
+    return cached;
   },
 
-  _matchAutoValueRule(rule) {
-    if (rule.watch && typeof rule.watch === 'object' && !Array.isArray(rule.watch)) {
-      // Multi-condition: all watched fields must match their expected values
-      return Object.entries(rule.watch).every(([k, v]) => String(this.form[k]) === String(v));
+  _ruleValuesEqual(field, a, b) {
+    if (a === b) return true;
+    if (a === null || a === undefined || b === null || b === undefined) return false;
+    if (typeof a === 'boolean' || typeof b === 'boolean') return false;
+    if (field && (field.type === 'number' || field.type === 'stepper' || field.valueType === 'number')) {
+      const na = toFiniteNumeric(a);
+      const nb = toFiniteNumeric(b);
+      if (na !== null && nb !== null) return na === nb;
     }
-    // Single condition
-    return String(this.form[rule.watch]) === String(rule.when);
+    return false;
   },
 
-  _autoValueRuleCanSet(rule) {
-    if (this._isRestoringOptimizerField(rule.target)) return false;
-    if (!rule.setIfDefault) return true;
-    const source = this._fieldSources && this._fieldSources[rule.target];
-    return source === 'default' || source === 'auto';
+  _matchedDefaultRule(field, state = this.form) {
+    const defaultRules = Array.isArray(field?.defaultRules) ? field.defaultRules : [];
+    if (!defaultRules.length) return null;
+    return defaultRules.find(rule =>
+      rule && rule.value !== null && rule.value !== undefined
+      && rule.when !== undefined && this._evalShowIfCond?.(rule.when, state)
+    ) || null;
   },
 
-  _autoValueTargetCanReset(target, targetRules) {
-    if (this._isRestoringOptimizerField(target)) return false;
-    const guarded = targetRules.find(rule => rule.setIfDefault);
-    return !guarded || this._autoValueRuleCanSet(guarded);
+  _fieldBaselineValue(field, state = this.form, baseDefaults = null) {
+    const matched = this._matchedDefaultRule(field, state);
+    if (matched) return cloneDefaultValue(matched.value);
+    const defaults = baseDefaults
+      || this._baseDefaults?.(state?.model_train_type || this.form?.model_train_type || this._activeTrainType || 'anima-lora')
+      || {};
+    return Object.prototype.hasOwnProperty.call(defaults, field.key)
+      ? cloneDefaultValue(defaults[field.key])
+      : '';
   },
 
-  _applyAutoValueRule(rule) {
-    if (!rule || rule.set === null || rule.set === undefined || !this._autoValueRuleCanSet(rule)) return false;
-    this.form[rule.target] = rule.set;
-    this._setFieldSource(rule.target, 'auto');
-    this.formDefaults[rule.target] = rule.set;
-    return true;
+  _undoFieldScope(keys, defs, baseDefaults) {
+    const optimizerKeys = this._optimizerFieldKeySet();
+    const isOptimizerField = keys.some(fieldKey => optimizerKeys.has(fieldKey));
+    const activeOptimizer = this.form.optimizer_type;
+    const ruleFields = defs.filter(field => Array.isArray(field.defaultRules) && field.defaultRules.length > 0);
+    const currentBaselines = ruleFields.length
+      ? new Map(ruleFields.map(field => [field.key, this._fieldBaselineValue(field, this.form, baseDefaults)]))
+      : null;
+    return snapshot => {
+      if (!snapshot) return false;
+      if (isOptimizerField && snapshot.optimizer_type !== activeOptimizer) return false;
+      if (!defs.every(field => !this._activeValuedLock?.(field, snapshot))) return false;
+      if (currentBaselines) {
+        for (const field of ruleFields) {
+          if (!Object.prototype.hasOwnProperty.call(snapshot, field.key)) continue;
+          const snapBaseline = this._fieldBaselineValue(field, snapshot, baseDefaults);
+          const curBaseline = currentBaselines.get(field.key);
+          if (!this._ruleValuesEqual(field, snapBaseline, curBaseline)
+              && this._ruleValuesEqual(field, snapshot[field.key], snapBaseline)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+  },
+
+  _rewriteHistoryAfterFieldUndo(afterIndex, snapshot, keys, value, inScope, baseDefaults) {
+    const sections = this._allSections();
+    const optimizerKeys = this._optimizerFieldKeySet(sections);
+    const ordered = this._ruleEvalOrder(sections);
+    const keySet = new Set(keys);
+    const undoingOptimizer = keySet.has('optimizer_type');
+    const undoingTrainDir = keySet.has('train_data_dir');
+    const activeOptimizer = this.form.optimizer_type;
+
+    const lastUnlockedGlobal = new Map();
+    const lastUnlockedByOptimizer = new Map();
+    const optimizerTracker = opt => {
+      if (!lastUnlockedByOptimizer.has(opt)) lastUnlockedByOptimizer.set(opt, new Map());
+      return lastUnlockedByOptimizer.get(opt);
+    };
+
+    for (const field of ordered) {
+      const fieldKey = field.key;
+      if (keySet.has(fieldKey)) continue;
+      const isWorkspace = optimizerKeys.has(fieldKey);
+      if (undoingOptimizer && isWorkspace) continue;
+      const snapUnlocked = Boolean(snapshot)
+        && Object.prototype.hasOwnProperty.call(snapshot, fieldKey)
+        && !this._activeValuedLock?.(field, snapshot);
+      if (!isWorkspace) {
+        if (snapUnlocked) lastUnlockedGlobal.set(fieldKey, snapshot[fieldKey]);
+        else if (Object.prototype.hasOwnProperty.call(this.form, fieldKey)) lastUnlockedGlobal.set(fieldKey, this.form[fieldKey]);
+      } else {
+        if (snapUnlocked && snapshot.optimizer_type !== undefined) {
+          optimizerTracker(snapshot.optimizer_type).set(fieldKey, snapshot[fieldKey]);
+        }
+        if (activeOptimizer !== undefined && Object.prototype.hasOwnProperty.call(this.form, fieldKey)
+            && !optimizerTracker(activeOptimizer).has(fieldKey)) {
+          optimizerTracker(activeOptimizer).set(fieldKey, this.form[fieldKey]);
+        }
+      }
+    }
+
+    this.formHistory = this.formHistory.map((oldEntry, index) => {
+      if (index <= afterIndex || !inScope(oldEntry)) return oldEntry;
+      const nextEntry = {
+        ...oldEntry,
+        ...value,
+        ...(undoingTrainDir && 'subset_timestep_offsets' in oldEntry
+          ? { subset_timestep_offsets: { ...snapshot.subset_timestep_offsets } }
+          : {}),
+      };
+      if (undoingOptimizer) {
+        for (const wKey of optimizerKeys) {
+          if (Object.prototype.hasOwnProperty.call(nextEntry, wKey)
+              && Object.prototype.hasOwnProperty.call(this.form, wKey)) {
+            nextEntry[wKey] = cloneDefaultValue(this.form[wKey]);
+          }
+        }
+      }
+      for (const field of ordered) {
+        const fieldKey = field.key;
+        if (keySet.has(fieldKey) || !Object.prototype.hasOwnProperty.call(nextEntry, fieldKey)) continue;
+        const isWorkspace = optimizerKeys.has(fieldKey);
+        if (undoingOptimizer && isWorkspace) continue;
+
+        const tracker = isWorkspace ? optimizerTracker(oldEntry.optimizer_type) : lastUnlockedGlobal;
+        const wasLocked = Boolean(this._activeValuedLock?.(field, oldEntry));
+        const newLock = this._activeValuedLock?.(field, nextEntry);
+        if (newLock) {
+          nextEntry[fieldKey] = cloneDefaultValue(newLock.value);
+          continue;
+        }
+        if (wasLocked) {
+          if (tracker.has(fieldKey)) {
+            nextEntry[fieldKey] = cloneDefaultValue(tracker.get(fieldKey));
+          }
+          continue;
+        }
+        const hasDefaultRules = Array.isArray(field.defaultRules) && field.defaultRules.length > 0;
+        if (hasDefaultRules) {
+          const oldBaseline = this._fieldBaselineValue(field, oldEntry, baseDefaults);
+          const newBaseline = this._fieldBaselineValue(field, nextEntry, baseDefaults);
+          if (!this._ruleValuesEqual(field, oldBaseline, newBaseline)
+              && this._ruleValuesEqual(field, oldEntry[fieldKey], oldBaseline)) {
+            if (tracker.has(fieldKey)) {
+              nextEntry[fieldKey] = cloneDefaultValue(tracker.get(fieldKey));
+            }
+            continue;
+          }
+        }
+        tracker.set(fieldKey, oldEntry[fieldKey]);
+      }
+      return nextEntry;
+    });
   },
 
   _optimizerFields(sections = this._allSections()) {
     const rateKeys = new Set(['learning_rate', 'unet_lr', 'text_encoder_lr', 'optimizer_args_custom']);
-    return sections.flatMap(section => section.fields || [])
+    return (sections || []).flatMap(section => section.fields || [])
       .filter(field => field.argKey || rateKeys.has(field.key));
   },
 
-  _isRestoringOptimizerField(key) {
-    const restore = this._optimizerRestore;
-    return restore && restore.trainType === this.form.model_train_type
-      && restore.optimizer === this.form.optimizer_type && restore.keys.includes(key);
+  _optimizerFieldKeySet(sections = this._allSections()) {
+    return new Set(this._optimizerFields(sections).map(field => field.key));
   },
 
-  _switchOptimizer(optimizer, source = 'user') {
-    const trainType = this.form.model_train_type || 'anima-lora';
+  _resetOptimizerFields() {
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const sections = this._allSections();
+    const defaults = this._baseDefaults(trainType);
+    const fields = this._optimizerFields(sections);
+    fields.forEach(field => {
+      const value = Object.prototype.hasOwnProperty.call(defaults, field.key)
+        ? cloneDefaultValue(defaults[field.key])
+        : '';
+      this.form[field.key] = value;
+      if (this.formDefaults) this.formDefaults[field.key] = cloneDefaultValue(value);
+      this._setFieldSource(field.key, 'default');
+    });
+  },
+
+  _switchOptimizerWorkspace(optimizer, source = 'user') {
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
     const previous = this.form.optimizer_type;
-    if (previous === optimizer) return;
+    if (previous === optimizer) return null;
     const fields = this._optimizerFields();
     const saved = {};
     fields.forEach(({ key }) => {
+      const currentSource = this._fieldSources?.[key]
+        || (this.form[key] === this.formDefaults?.[key] ? 'default' : 'user');
       saved[key] = {
-        value: this.form[key], defaultValue: this.formDefaults[key],
-        source: this._fieldSources?.[key] || 'user',
+        value: this.form[key],
+        defaultValue: this.formDefaults?.[key],
+        source: currentSource,
       };
     });
     const drafts = { ...this._optimizerDrafts[trainType], [previous]: saved };
     this._optimizerDrafts = { ...this._optimizerDrafts, [trainType]: drafts };
     const restored = drafts[optimizer];
-    const epoch = ++this._optimizerRestoreEpoch;
-    this._optimizerRestore = null;
     this.form.optimizer_type = optimizer;
     this._setFieldSource('optimizer_type', source);
     this._resetOptimizerFields();
     if (restored) {
-      const keys = fields.map(field => field.key).filter(key => Object.prototype.hasOwnProperty.call(restored, key));
-      this._optimizerRestore = { trainType, optimizer, keys };
-      keys.forEach(key => {
+      fields.forEach(({ key }) => {
+        if (!Object.prototype.hasOwnProperty.call(restored, key)) return;
         this.form[key] = restored[key].value;
-        this.formDefaults[key] = restored[key].defaultValue;
+        if (this.formDefaults) this.formDefaults[key] = restored[key].defaultValue;
         this._setFieldSource(key, restored[key].source);
       });
-      // Keep restored values through the queued optimizer/dependency watchers.
-      // Other targets (scheduler, clipping, etc.) still enforce their constraints.
-      this.$nextTick(() => {
-        if (this._optimizerRestoreEpoch === epoch) this._optimizerRestore = null;
-      });
-      this._enforceMossTextEncoderFreeze();
-      this._persistProfileFieldSources();
     }
-    this.toast(this.t(restored ? 'field.optimizerSwitchRestored' : 'field.optimizerSwitchReset'), 'info');
-    this._enforceAutomagicFusedUiConstraints();
+    return { restored: Boolean(restored) };
   },
 
-  _resetOptimizerFields() {
-    const sections = this._allSections();
-    const defaults = this._buildFormDefaults(this.form.model_train_type || 'anima-lora');
-    const rules = this._collectAutoValueRules(sections);
-    const fields = this._optimizerFields(sections);
-
-    // Start a new optimizer draft from defaults, including hidden fields.
-    // Resolve dependent rules only after their inputs have also been restored.
-    fields.forEach(field => {
-      const value = Object.prototype.hasOwnProperty.call(defaults, field.key) ? defaults[field.key] : '';
-      this.form[field.key] = value;
-      this.formDefaults[field.key] = value;
-      this._setFieldSource(field.key, 'default');
-    });
-    fields.forEach(field => {
-      const { value, source } = this._resolveFieldDefault(field.key, defaults, rules);
-      this.form[field.key] = value;
-      this.formDefaults[field.key] = value;
-      this._setFieldSource(field.key, source);
-    });
-    this._enforceMossTextEncoderFreeze();
+  _switchOptimizer(optimizer, source = 'user', { silent = false } = {}) {
+    const result = this._switchOptimizerWorkspace(optimizer, source);
+    if (!result) return null;
+    if (!silent) {
+      this.toast(this.t(result.restored ? 'field.optimizerSwitchRestored' : 'field.optimizerSwitchReset'), 'info');
+    }
+    const reconciled = this._reconcileTrainingForm({ mode: 'edit', changedKey: 'optimizer_type' });
     this._persistProfileFieldSources();
+    return reconciled;
   },
 
-  _enforceDataLoaderUiConstraints() {
-    const workers = this.form.max_data_loader_n_workers;
-    if (workers !== '' && workers !== null && workers !== undefined && Number(workers) === 0
-        && this.form.persistent_data_loader_workers === true) {
-      this.form.persistent_data_loader_workers = false;
-      this._setFieldSource('persistent_data_loader_workers', 'auto');
-    }
-  },
+  _reconcilePreMutualExclusions(changedKey, mode, skipUi, changedKeys) {
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const preAdjustments = [];
+    const setAuto = (key, nextValue) => {
+      if (!Object.prototype.hasOwnProperty.call(this.form, key)) return false;
+      if (this.form[key] === nextValue) return false;
+      this.form[key] = nextValue;
+      this._setFieldSource(key, 'auto');
+      changedKeys.add(key);
+      return true;
+    };
+    const setAutoLR = (key, nextValue) => {
+      const field = this._fieldDefinition?.(key);
+      if (field && this._activeValuedLock?.(field)) return;
+      if (setAuto(key, nextValue) && this.formDefaults) {
+        this.formDefaults[key] = nextValue;
+      }
+    };
 
-  _enforceImageAugmentationUiConstraints() {
-    if (this.form.model_train_type === 'krea2-lora' || this.form.random_crop !== true) return;
-    // Also normalize imported presets, restored drafts and field resets.
-    // Leaving disk caching on would make the backend re-enable cache_latents.
-    for (const key of ['cache_latents', 'cache_latents_to_disk']) {
-      if (this.form[key] === true) {
-        this.form[key] = false;
-        this._setFieldSource(key, 'auto');
+    // AdaFactor warmup_init requires relative_step=true; force off when relative_step is false
+    // so hidden warmup_init cannot keep enable_loraplus locked or fail backend validation.
+    const adafactorRelKey = trainType === 'krea2-lora' ? 'krea_adafactor_relative_step' : 'adafactor_relative_step';
+    const adafactorWarmupKey = trainType === 'krea2-lora' ? 'krea_adafactor_warmup_init' : 'adafactor_warmup_init';
+    if (this.form[adafactorRelKey] === false && this.form[adafactorWarmupKey] === true) {
+      if (setAuto(adafactorWarmupKey, false)) {
+        preAdjustments.push({ key: adafactorWarmupKey, from: true, to: false });
       }
     }
-  },
 
-  _enforceKrea2UiConstraints() {
-    if (this.form.model_train_type !== 'krea2-lora') return;
-    if (this.form.convrot_int8 && this.form.fp8_base) {
-      this.form.fp8_base = false;
-      this._setFieldSource('fp8_base', 'auto');
+    // Checkpointing <-> offload / H2D
+    const dependentKeys = trainType === 'krea2-lora'
+      ? ['block_swap_h2d_only', 'gradient_checkpointing_cpu_offload']
+      : ['cpu_offload_checkpointing', 'unsloth_offload_checkpointing', 'block_swap_h2d_only'];
+    if (changedKey === 'gradient_checkpointing' && this.form.gradient_checkpointing === false) {
+      dependentKeys.forEach(key => setAuto(key, false));
+    } else if (dependentKeys.some(key => this.form[key])) {
+      setAuto('gradient_checkpointing', true);
     }
-    if (!String(this.form.turbo_dit || '').trim() && this.form.turbo_dit_cache) {
-      this.form.turbo_dit_cache = false;
-      this._setFieldSource('turbo_dit_cache', 'auto');
-    }
-  },
 
-  _enforceSharedTrainingUiConstraints() {
-    this._enforceCheckpointingUiConstraints();
-    if (this.form.model_train_type === 'krea2-lora') {
-      this._enforceKrea2UiConstraints();
-      if (this.form.network_module === 'lycoris.kohya' && (this.form.fp8_base || this.form.convrot_int8)) this.form.bypass_mode = true;
-      else if (this.form.network_module === 'lycoris.kohya' && this.form.dora_wd) this.form.bypass_mode = false;
-      else if (this.form.network_module === 'lycoris.kohya' && this.form.lycoris_algo === 'lora'
-        && Number(this.form.dropout || 0) > 0) this.form.bypass_mode = true;
-      return;
+    if (changedKey === 'blocks_to_swap' && Number(this.form.blocks_to_swap || 0) === 0
+        && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType)) {
+      setAuto('block_swap_h2d_only', false);
     }
-    if (!['anima-lora', 'moss-image-lora', 'sdxl-lora'].includes(this.form.model_train_type)) return;
-    if (this.form.model_train_type === 'sdxl-lora' && this.form.xformers && this.form.sdpa) {
-      this.form.sdpa = false;
-    }
-    if (this.form.attn_mode === 'xformers') this.form.split_attn = true;
-    if (this.form.network_train_unet_only === false || this.form.network_train_text_encoder_only === true
-        || Number(this.form.caption_dropout_every_n_epochs || 0) > 0) {
-      this.form.cache_text_encoder_outputs = false;
-      this.form.cache_text_encoder_outputs_to_disk = false;
-    }
-  },
 
-  _enforceMossTextEncoderFreeze() {
-    if (this.form.model_train_type !== 'moss-image-lora') return;
-    const fixed = { network_train_unet_only: true, network_train_text_encoder_only: false,
-      text_encoder_lr: '', loraplus_text_encoder_lr_ratio: '' };
-    for (const [key, value] of Object.entries(fixed)) {
-      if (this.form[key] !== value) {
-        this.form[key] = value;
-        this._setFieldSource(key, 'auto');
-      }
-    }
-  },
-
-  _applyInitialAutoValues() {
-    this._syncLrTimescaleDefault();
-    this._enforceDataLoaderUiConstraints();
-    this._enforceImageAugmentationUiConstraints();
-    this._enforceMossTextEncoderFreeze();
-    this._enforceSharedTrainingUiConstraints();
-    const rules = Array.isArray(this._autoValueRules) ? this._autoValueRules : [];
-    const targets = new Set(rules.map(rule => rule.target));
-    let anyApplied = false;
-    targets.forEach(target => {
-      const matched = rules.find(
-        rule => rule.target === target && this._matchAutoValueRule(rule)
-      );
-      if (this._applyAutoValueRule(matched)) {
-        anyApplied = true;
-        if (this._allShowIfKeys().includes(matched.target)) {
-          this.showConditionalFields(matched.target, { skipToml: true });
+    if (trainType === 'krea2-lora') {
+      if (this.form.convrot_int8 && this.form.fp8_base) {
+        if (setAuto('fp8_base', false)) {
+          preAdjustments.push({ key: 'fp8_base', from: true, to: false });
+          if (mode === 'edit' && !skipUi && changedKey === 'convrot_int8') {
+            this.toast(this.t('field.krea_fp8ConvrotLocked'), 'warning');
+          }
         }
       }
-    });
-    if (anyApplied) this.updateToml?.();
-    this._enforceAutomagicFusedUiConstraints();
-    this._refreshTrainingOptionErrors();
-  },
-
-  _collectAutoValueRules(sections = this._allSections()) {
-    const rules = [];
-    sections.forEach(s => s.fields.forEach(f => {
-      if (f.autoValue && Array.isArray(f.autoValue)) {
-        f.autoValue.forEach(r => rules.push({
-          target: r.setTarget || f.key,
-          defaultVal: f.default,
-          watch: r.watch,
-          when: r.when,
-          set: r.set,
-          setIfDefault: r.setIfDefault === true,
-        }));
+      if (!String(this.form.turbo_dit || '').trim() && this.form.turbo_dit_cache) {
+        if (setAuto('turbo_dit_cache', false)) {
+          preAdjustments.push({ key: 'turbo_dit_cache', from: true, to: false });
+        }
       }
-    }));
-    return rules;
+    }
+
+    if (trainType === 'moss-image-lora') {
+      const prevUnet = this.form.network_train_unet_only;
+      if (setAuto('network_train_unet_only', true)) {
+        preAdjustments.push({ key: 'network_train_unet_only', from: prevUnet, to: true });
+      }
+      const prevTeOnly = this.form.network_train_text_encoder_only;
+      if (setAuto('network_train_text_encoder_only', false)) {
+        preAdjustments.push({ key: 'network_train_text_encoder_only', from: prevTeOnly, to: false });
+      }
+      const prevTeLrRatio = this.form.loraplus_text_encoder_lr_ratio;
+      if (setAuto('loraplus_text_encoder_lr_ratio', '')) {
+        if (this.formDefaults) this.formDefaults.loraplus_text_encoder_lr_ratio = '';
+        preAdjustments.push({ key: 'loraplus_text_encoder_lr_ratio', from: prevTeLrRatio, to: '' });
+      }
+    }
+
+    if (['anima-lora', 'moss-image-lora', 'sdxl-lora'].includes(trainType)) {
+      if (trainType === 'sdxl-lora' && this.form.xformers && this.form.sdpa) {
+        if (changedKey === 'sdpa') setAuto('xformers', false);
+        else setAuto('sdpa', false);
+      }
+
+      if (this.form.random_crop === true) {
+        const hadCache = this.form.cache_latents === true || this.form.cache_latents_to_disk === true;
+        if (setAuto('cache_latents', false)) preAdjustments.push({ key: 'cache_latents', from: true, to: false });
+        if (setAuto('cache_latents_to_disk', false)) preAdjustments.push({ key: 'cache_latents_to_disk', from: true, to: false });
+        if (mode === 'edit' && !skipUi && changedKey === 'random_crop' && hadCache) {
+          this.toast(this.t('field.random_cropCacheDisabled'), 'warning');
+        }
+      }
+
+      if (changedKey === 'cache_latents_to_disk' && this.form.cache_latents_to_disk === true && this.form.random_crop !== true) {
+        setAuto('cache_latents', true);
+      } else if (changedKey === 'cache_latents' && this.form.cache_latents === false) {
+        setAuto('cache_latents_to_disk', false);
+      }
+
+      if (changedKey === 'network_train_unet_only' && this.form.network_train_unet_only === true) {
+        setAuto('network_train_text_encoder_only', false);
+        setAutoLR('text_encoder_lr', '');
+      }
+      if (changedKey === 'network_train_text_encoder_only' && this.form.network_train_text_encoder_only === true) {
+        setAuto('network_train_unet_only', false);
+        setAutoLR('unet_lr', '');
+      }
+      if (changedKey === 'cache_text_encoder_outputs' && this.form.cache_text_encoder_outputs === true) {
+        setAuto('network_train_unet_only', true);
+        setAuto('network_train_text_encoder_only', false);
+        setAutoLR('text_encoder_lr', '');
+      } else if (changedKey === 'cache_text_encoder_outputs' && this.form.cache_text_encoder_outputs === false) {
+        setAuto('cache_text_encoder_outputs_to_disk', false);
+      }
+      if (changedKey === 'cache_text_encoder_outputs_to_disk' && this.form.cache_text_encoder_outputs_to_disk === true) {
+        setAuto('cache_text_encoder_outputs', true);
+        setAuto('network_train_unet_only', true);
+        setAuto('network_train_text_encoder_only', false);
+        setAutoLR('text_encoder_lr', '');
+      }
+
+      const teCacheBlocked = this.form.network_train_unet_only === false
+        || this.form.network_train_text_encoder_only === true
+        || this.form.shuffle_caption === true
+        || Number(this.form.caption_tag_dropout_rate || 0) > 0
+        || (trainType === 'sdxl-lora' && Number(this.form.caption_dropout_rate || 0) > 0)
+        || Number(this.form.caption_dropout_every_n_epochs || 0) > 0;
+      if (teCacheBlocked) {
+        if (setAuto('cache_text_encoder_outputs', false)) {
+          preAdjustments.push({ key: 'cache_text_encoder_outputs', from: true, to: false });
+        }
+        if (setAuto('cache_text_encoder_outputs_to_disk', false)) {
+          preAdjustments.push({ key: 'cache_text_encoder_outputs_to_disk', from: true, to: false });
+        }
+      }
+    }
+
+    if ((changedKey === 'compile' || changedKey === 'torch_compile') && this.form[changedKey] === true) {
+      const st = this._envComponentState?.('triton');
+      if (st?.blocked && this._compileUsesInductor?.(changedKey)) {
+        const backendKey = changedKey === 'torch_compile' ? 'dynamo_backend' : 'compile_backend';
+        setAuto(backendKey, 'eager');
+      }
+    }
+
+    if (trainType !== 'krea2-lora') {
+      const loraMuonType = 'vendor.lora_muon.LoRA_Muon';
+      const loraMuonNetwork = 'networks.lora_anima';
+      if (changedKey === 'optimizer_type' && this.form.optimizer_type === loraMuonType
+          && this.form.network_module !== loraMuonNetwork) {
+        const prevModule = this.form.network_module;
+        if (setAuto('network_module', loraMuonNetwork)) {
+          preAdjustments.push({ key: 'network_module', from: prevModule, to: loraMuonNetwork });
+        }
+        if (mode === 'edit' && !skipUi) {
+          this.toast(this.t('field.lora_muonNetworkAutoSelected'), 'warning');
+        }
+      }
+      if (changedKey === 'network_module' && this.form.network_module !== loraMuonNetwork
+          && this.form.optimizer_type === loraMuonType) {
+        const fallback = this._defaultFallbackOptimizer?.() || 'AdamW8bit';
+        this._switchOptimizerWorkspace(fallback, 'auto');
+        changedKeys.add('optimizer_type');
+        preAdjustments.push({ key: 'optimizer_type', from: loraMuonType, to: fallback });
+        if (mode === 'edit' && !skipUi) {
+          this.toast(this.t('field.lora_muonOptimizerAutoDisabled'), 'warning');
+        }
+      }
+    }
+
+    if (this.form.optimizer_type === 'vendor.emo_optimizer.emosens.EmoSens'
+        && String(this.form.mixed_precision ?? 'bf16').toLowerCase() === 'fp16') {
+      const prevMp = this.form.mixed_precision;
+      if (setAuto('mixed_precision', 'bf16')) {
+        preAdjustments.push({ key: 'mixed_precision', from: prevMp, to: 'bf16' });
+      }
+    }
+
+    return preAdjustments;
   },
 
-  setupAutoValueWatchers() {
-    // Clean up previous watchers（防御：过滤非函数元素，避免 w is not a function 崩溃）
-    if (this._autoValueWatchers) { this._autoValueWatchers.forEach(function(w) { if (typeof w === 'function') w(); }); }
-    this._autoValueWatchers = [];
-    const rules = this._collectAutoValueRules();
-    this._autoValueRules = rules;
-    if (rules.length === 0) return;
+  _reconcileFieldRules(mode = 'edit', changedKeys = new Set()) {
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const sections = this._allSections();
+    const baseDefaults = this._baseDefaults(trainType);
+    const optimizerKeys = this._optimizerFieldKeySet(sections);
+    const ordered = this._ruleEvalOrder(sections);
+    const lockStash = this._ensureActiveLockStash(trainType);
+    const activeLocks = this._ensureActiveLockedKeys(trainType);
+    const lockChanges = [];
+    const sectionByKey = new Map();
+    sections.forEach(section => (section.fields || []).forEach(f => sectionByKey.set(f.key, section.key)));
 
-    const self = this;
-    // Rules and visibility dependencies stay fixed until listeners are reinstalled.
-    const targetsByWatchKey = new Map();
-    const rulesByTarget = new Map();
-    const showIfKeys = new Set(this._allShowIfKeys());
-    rules.forEach(r => {
-      if (!rulesByTarget.has(r.target)) rulesByTarget.set(r.target, []);
-      rulesByTarget.get(r.target).push(r);
-      const watchKeys = r.watch && typeof r.watch === 'object' && !Array.isArray(r.watch)
-        ? Object.keys(r.watch) : [r.watch];
-      watchKeys.forEach(key => {
-        if (!targetsByWatchKey.has(key)) targetsByWatchKey.set(key, new Set());
-        targetsByWatchKey.get(key).add(r.target);
-      });
-    });
+    for (const field of ordered) {
+      const key = field.key;
+      if (!Object.prototype.hasOwnProperty.call(this.form, key)) continue;
+      const isWorkspace = optimizerKeys.has(key);
+      const activeLock = this._activeValuedLock(field);
 
-    // Register a watcher for each unique watched key
-    targetsByWatchKey.forEach((affectedTargets, watchKey) => {
-      self._autoValueWatchers.push(self._watchTrainingState(() => self.form[watchKey], function() {
-        affectedTargets.forEach(target => {
-          // Check every rule for this target in its original priority order.
-          const targetRules = rulesByTarget.get(target);
-          const matched = targetRules.find(rule => self._matchAutoValueRule(rule));
-          if (matched) {
-            self._applyAutoValueRule(matched);
-          } else if (self._autoValueTargetCanReset(target, targetRules)) {
-            // No rule matches → restore default (also update formDefaults)
-            const field = self.findFieldDef(target);
-            const defVal = field ? field.default : (self.formDefaults[target]);
-            if (field) self.form[target] = defVal;
-            self.formDefaults[target] = defVal;
-            self._setFieldSource(target, 'default');
-          }
-        });
+      if (activeLock) {
+        const prevValue = this.form[key];
+        const prevSource = this._fieldSources?.[key] || 'default';
+        const wasLocked = Boolean(activeLocks[key]);
+        if (mode === 'edit' && !isWorkspace && !wasLocked && !Object.prototype.hasOwnProperty.call(lockStash, key)) {
+          lockStash[key] = { value: prevValue, source: prevSource };
+        }
+        activeLocks[key] = true;
+        const nextValue = activeLock.value;
+        const actuallyChanged = !this._ruleValuesEqual(field, prevValue, nextValue);
+        if (actuallyChanged) {
+          lockChanges.push({
+            key,
+            from: prevValue,
+            to: nextValue,
+            reasonKey: activeLock.reasonKey || '',
+            section: sectionByKey.get(key) || field.section || '',
+            field,
+          });
+        }
+        if (this.form[key] !== nextValue) {
+          this.form[key] = nextValue;
+          if (actuallyChanged) changedKeys.add(key);
+        }
+        this._setFieldSource(key, 'auto');
+        if (this.formDefaults) this.formDefaults[key] = nextValue;
+        continue;
+      }
 
-        // Re-evaluate conditional visibility for all affected targets
-        affectedTargets.forEach(target => {
-          if (showIfKeys.has(target)) {
-            self.showConditionalFields(target, { skipToml: true });
-          }
-        });
-        if (affectedTargets.size) self.updateToml?.();
+      delete activeLocks[key];
 
-        // Update readonly states after auto_value changes
-        self.updateReadonlyStates(true);
-      }));
-    });
+      if (!isWorkspace && Object.prototype.hasOwnProperty.call(lockStash, key)) {
+        const stashed = lockStash[key];
+        delete lockStash[key];
+        const prevValue = this.form[key];
+        if (this.form[key] !== stashed.value) {
+          this.form[key] = stashed.value;
+          if (!this._ruleValuesEqual(field, prevValue, stashed.value)) changedKeys.add(key);
+        }
+        this._setFieldSource(key, stashed.source || 'default');
+      }
 
-    // Apply initial auto_value state
-    this._applyInitialAutoValues();
+      const hasDefaultRules = Array.isArray(field.defaultRules) && field.defaultRules.length > 0;
+      const matched = hasDefaultRules ? this._matchedDefaultRule(field) : null;
+      const baseline = matched
+        ? matched.value
+        : (Object.prototype.hasOwnProperty.call(baseDefaults, key) ? cloneDefaultValue(baseDefaults[key]) : '');
+      if (this.formDefaults) this.formDefaults[key] = cloneDefaultValue(baseline);
+
+      const source = this._fieldSources?.[key] || 'default';
+      if (hasDefaultRules ? (source === 'default' || source === 'auto') : (source === 'auto')) {
+        const prevValue = this.form[key];
+        if (this.form[key] !== baseline) {
+          this.form[key] = cloneDefaultValue(baseline);
+          if (!this._ruleValuesEqual(field, prevValue, baseline)) changedKeys.add(key);
+        }
+        this._setFieldSource(key, matched ? 'auto' : 'default');
+      }
+    }
+
+    return lockChanges;
+  },
+
+  _reconcileTrainingForm({ mode = 'edit', changedKey = null, skipUi = false, deferReadonly = (mode === 'edit') } = {}) {
+    const trainType = this.form?.model_train_type || this._activeTrainType || 'anima-lora';
+    const changedKeys = new Set();
+
+    // Stage 1: pre-rule mutual exclusions (feed into Stage 2 lock conditions)
+    const preAdjustments = this._reconcilePreMutualExclusions(changedKey, mode, skipUi, changedKeys);
+
+    // Stage 2: declarative valued locks + lockStash + soft defaultRules in topological DAG order
+    const lockChanges = this._reconcileFieldRules(mode, changedKeys);
+
+    // Stage 3: post-rule constraints, derived sync, toasts & pure DOM projections
+    const postAdjustments = [];
+    if (this._enforceAutomagicFusedUiConstraints({ silent: mode !== 'edit' || skipUi })) {
+      changedKeys.add('automagic_fused');
+      postAdjustments.push({ key: 'automagic_fused', from: true, to: false });
+    }
+
+    if (trainType === 'krea2-lora' && this._syncKrea2CacheDir?.()) {
+      changedKeys.add('dataset_cache_dir');
+    }
+    this._syncLrTimescaleDefault?.();
+
+    if (mode === 'edit' && !skipUi) {
+      const emosensType = 'vendor.emo_optimizer.emosens.EmoSens';
+      const emosensHandled = new Set();
+      if (this.form.optimizer_type === emosensType) {
+        const emosensItems = [];
+        const gradChange = lockChanges.find(item => item.key === 'gradient_accumulation_steps');
+        if (gradChange) {
+          emosensHandled.add('gradient_accumulation_steps');
+          emosensItems.push({ parameter: 'gradient_accumulation_steps', value: gradChange.from, required: gradChange.to });
+        }
+        const mpChange = preAdjustments.find(item => item.key === 'mixed_precision');
+        if (mpChange) {
+          emosensItems.push({ parameter: 'mixed_precision', value: mpChange.from, required: mpChange.to });
+        }
+        if (emosensItems.length > 0) {
+          const details = emosensItems.map(item => this.t('field.emosensAdjustedValue')
+            .replace('{parameter}', item.parameter)
+            .replace('{value}', String(item.value))
+            .replace('{required}', String(item.required)))
+            .join(this.t('field.emosensConstraintSeparator'));
+          this.toast(this.t('field.emosensAutoAdjusted').replace('{details}', details), 'warning');
+        }
+        const gpuIds = this.form.gpu_ids;
+        if ((changedKey === 'optimizer_type' || changedKey === 'gpu_ids')
+            && Array.isArray(gpuIds) && gpuIds.length > 1) {
+          this.toast(
+            this.t('field.emosensMultiGpuConflict').replace('{value}', gpuIds.join(',')),
+            'warning'
+          );
+        }
+      }
+
+      if (changedKey) {
+        const sections = this._allSections();
+        const changedSection = sections.find(s => (s.fields || []).some(f => f.key === changedKey))?.key || '';
+        const crossSectionNotices = lockChanges
+          .filter(item => item.section && changedSection && item.section !== changedSection
+            && !emosensHandled.has(item.key) && item.reasonKey
+            && this._fieldShowIfMet?.(item.field) !== false)
+          .map(item => {
+            const label = window.trainingFieldDisplay
+              ? window.trainingFieldDisplay.label(item.field, trainType, (k, fb) => this.t(k, fb)).text
+              : item.key;
+            return `${label}: ${this.t(item.reasonKey)}`;
+          });
+        if (crossSectionNotices.length > 0) {
+          this.toast(crossSectionNotices.join('\n'), 'warning');
+        }
+      }
+    }
+
+    if (!skipUi) {
+      const showIfKeys = new Set(this._allShowIfKeys?.() || []);
+      const visibilityKeys = new Set();
+      if (changedKey && showIfKeys.has(changedKey)) visibilityKeys.add(changedKey);
+      changedKeys.forEach(k => { if (showIfKeys.has(k)) visibilityKeys.add(k); });
+      visibilityKeys.forEach(k => this.showConditionalFields?.(k, { skipToml: true }));
+      if (changedKeys.size > 0 && mode !== 'edit') {
+        this.updateToml?.();
+      } else if (visibilityKeys.size > 0 && mode === 'edit') {
+        this.updateToml?.();
+      }
+      this.updateReadonlyStates?.(deferReadonly);
+      this._refreshTrainingOptionErrors?.();
+    }
+
+    return { changedKeys, lockChanges, preAdjustments, postAdjustments };
   },
 
   _coerceNum(v) {
@@ -331,13 +718,17 @@ window.trainingFieldRelations = {
     return (conflicts || this._automagicFusedConflicts()).length > 0;
   },
 
-  _enforceAutomagicFusedUiConstraints() {
-    if (!this.form.automagic_fused) return;
+  _enforceAutomagicFusedUiConstraints({ silent = false } = {}) {
+    if (!this.form.automagic_fused) return false;
     const conflicts = this._automagicFusedConflicts();
-    if (!this._automagicFusedHasConflict(conflicts)) return;
+    if (!this._automagicFusedHasConflict(conflicts)) return false;
     this.form.automagic_fused = false;
-    const details = this._automagicFusedConflictText(conflicts);
-    this.toast(this.t('field.automagic_fusedAutoDisabled').replace('{details}', details), 'warning');
+    this._setFieldSource('automagic_fused', 'auto');
+    if (!silent) {
+      const details = this._automagicFusedConflictText(conflicts);
+      this.toast(this.t('field.automagic_fusedAutoDisabled').replace('{details}', details), 'warning');
+    }
+    return true;
   },
 
   _automagicFusedConflictText(conflicts) {
@@ -352,75 +743,38 @@ window.trainingFieldRelations = {
     }).join(this.t('field.automagic_fusedConflictSeparator'));
   },
 
-  _enforceEmosensUiConstraints(changedKey, previousConstraints = null) {
-    const optimizerType = 'vendor.emo_optimizer.emosens.EmoSens';
-    if (this.form.optimizer_type !== optimizerType) return;
-
-    const adjustments = [];
-    // Alpine auto-value watchers can run as soon as optimizer_type changes. Keep
-    // the pre-change values so the user still sees why a value was corrected.
-    const accumulation = previousConstraints?.gradient_accumulation_steps
-      ?? this.form.gradient_accumulation_steps ?? 1;
-    if (Number(accumulation) !== 1) {
-      adjustments.push({ parameter: 'gradient_accumulation_steps', value: accumulation, required: 1 });
-      this.form.gradient_accumulation_steps = 1;
+  _runPostEditFieldHooks(key, oldVal, value) {
+    if (['timestep_sampling', 'weighting_scheme'].includes(key)) {
+      this._refreshSubsetTimestepEditor?.();
     }
-
-    const mixedPrecision = String(
-      previousConstraints?.mixed_precision ?? this.form.mixed_precision ?? 'bf16'
-    ).toLowerCase();
-    if (mixedPrecision === 'fp16') {
-      adjustments.push({ parameter: 'mixed_precision', value: mixedPrecision, required: 'bf16' });
-      this.form.mixed_precision = 'bf16';
+    if (key === 'train_data_dir') {
+      this._syncKrea2CacheDir?.();
+      if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
+      if (String(oldVal || '').trim() !== String(value || '').trim()) this._changeSubsetTimestepDataset?.();
     }
-
-    if (adjustments.length > 0) {
-      const details = adjustments.map(item => this.t('field.emosensAdjustedValue')
-        .replace('{parameter}', item.parameter)
-        .replace('{value}', String(item.value))
-        .replace('{required}', String(item.required)))
-        .join(this.t('field.emosensConstraintSeparator'));
-      this.toast(this.t('field.emosensAutoAdjusted').replace('{details}', details), 'warning');
-    }
-
-    const gpuIds = this.form.gpu_ids;
-    if ((changedKey === 'optimizer_type' || changedKey === 'gpu_ids') &&
-        Array.isArray(gpuIds) && gpuIds.length > 1) {
-      this.toast(
-        this.t('field.emosensMultiGpuConflict').replace('{value}', gpuIds.join(',')),
-        'warning'
-      );
-    }
+    if (key === 'dit') this.scheduleKreaDitFormatCheck?.();
+    if (key === 'output_dir') this.scheduleOutputPathInfo?.();
   },
 
-  setField(key, value) {
-    if (key.startsWith('reg__')) { this.regSetField(key.slice(5), value); return; }
-    if (key === 'split_attn' && this.form.attn_mode === 'xformers') value = true;
-    if (this.form.model_train_type === 'moss-image-lora'
-        && ['network_train_unet_only', 'network_train_text_encoder_only', 'text_encoder_lr', 'loraplus_text_encoder_lr_ratio'].includes(key)) {
-      this._enforceMossTextEncoderFreeze();
-      return;
-    }
+  setField(key, value, options = {}) {
+    if (key.startsWith('reg__')) { this.regSetField(key.slice(5), value, options); return; }
     if (key === 'dataset_cache_dir' && this.form.model_train_type === 'krea2-lora') {
       value = this._deriveKrea2CacheDir(this.form.train_data_dir);
     }
-    const loraMuonType = 'vendor.lora_muon.LoRA_Muon';
-    const loraMuonNetwork = 'networks.lora_anima';
-    if (this.form.model_train_type !== 'krea2-lora' && key === 'optimizer_type' && value === loraMuonType &&
-        this.form.network_module !== loraMuonNetwork) {
-      this.form.network_module = loraMuonNetwork;
-      this._setFieldSource('network_module', 'auto');
-      this.toast(this.t('field.lora_muonNetworkAutoSelected'), 'warning');
-    }
-    if (this.form.model_train_type !== 'krea2-lora' && key === 'network_module' && value !== loraMuonNetwork &&
-        this.form.optimizer_type === loraMuonType) {
-      this._switchOptimizer(this._defaultFallbackOptimizer?.() || 'AdamW8bit', 'auto');
-      this.toast(this.t('field.lora_muonOptimizerAutoDisabled'), 'warning');
-    }
     const oldVal = this.form[key];
-    if (oldVal === value) {
-      this._setFieldSource(key, 'user');
-      this._persistProfileFieldSources();
+    if (options.onlyIfChanged) {
+      const edit = this._normalizeTrainingFieldEdit(key, value, oldVal, options);
+      if (!edit) return;
+      const sameValue = Object.is(edit.value, oldVal)
+        || (typeof edit.value === 'number' && typeof oldVal === 'string' && oldVal.trim() !== '' && Number(oldVal) === edit.value);
+      if (sameValue) return;
+      value = edit.value;
+    } else if (oldVal === value) {
+      const field = this.findFieldDef(key);
+      if (!this._fieldReadonlyState?.(field)?.locked) {
+        this._setFieldSource(key, 'user');
+        this._persistProfileFieldSources();
+      }
       if (key === 'dit') this.scheduleKreaDitFormatCheck();
       return;
     }
@@ -429,37 +783,34 @@ window.trainingFieldRelations = {
       this._scheduleTrainTypeSwitch(value);
       return;
     }
-    const edit = this._normalizeTrainingFieldEdit(key, value, oldVal);
-    if (!edit) return;
-    value = edit.value;
-
-    const emosensPreviousConstraints = key === 'optimizer_type' &&
-      value === 'vendor.emo_optimizer.emosens.EmoSens'
-      ? {
-        gradient_accumulation_steps: this.form.gradient_accumulation_steps,
-        mixed_precision: this.form.mixed_precision,
-      }
-      : null;
+    if (!options.onlyIfChanged) {
+      const edit = this._normalizeTrainingFieldEdit(key, value, oldVal, options);
+      if (!edit) return;
+      value = edit.value;
+    }
 
     if (key === 'optimizer_type') {
       this._switchOptimizer(value);
     } else {
       this.form[key] = value;
       this._setFieldSource(key, 'user');
+      this._reconcileTrainingForm({ mode: 'edit', changedKey: key });
     }
-    this._applyTrainingFieldConstraints(key, value, oldVal, emosensPreviousConstraints);
-    this._applyTrainingScopeAndCache(key, value);
+    if (typeof this.queueTomlPreviewChange === 'function') this.queueTomlPreviewChange(key);
+    this._runPostEditFieldHooks(key, oldVal, value);
     this._refreshTrainingFieldUi(key);
   },
 
-  _normalizeTrainingFieldEdit(key, value, oldVal) {
-    if (typeof this.formDefaults[key] === 'number' && value !== '' && value !== null) {
+  _normalizeTrainingFieldEdit(key, value, oldVal, { commit = true } = {}) {
+    const field = this.findFieldDef(key);
+    if (field && (field.type === 'number' || field.type === 'stepper')
+        && value !== '' && value !== null && value !== undefined) {
       const numVal = Number(value);
       if (!isNaN(numVal)) value = numVal;
     }
 
-    // Enforce min/max bounds on number fields (skip empty/unset — means "disabled")
-    const field = this.findFieldDef(key);
+    // Enforce min/max bounds on number fields (skip empty/unset — means "disabled").
+    // Defer min clamping while typing (commit: false) so multi-digit or decimal input isn't hijacked.
     if (field && field.type === 'number') {
       const constraints = this._numberConstraints(field);
       if (value === '' || value === null || value === undefined) {
@@ -469,7 +820,7 @@ window.trainingFieldRelations = {
         if (!isNaN(numVal)) {
           const step = Number(constraints.step) || 0;
           const decimals = (String(step).split('.')[1] || '').length;
-          if (constraints.min !== undefined && numVal < constraints.min) {
+          if (commit && constraints.min !== undefined && numVal < constraints.min) {
             value = constraints.minExclusive && step > 0
               && (constraints.max === undefined || constraints.min + step < constraints.max)
               ? Number((constraints.min + step).toFixed(decimals))
@@ -485,11 +836,12 @@ window.trainingFieldRelations = {
         }
       }
     }
-    const lockedReason = this.form.model_train_type === 'krea2-lora'
-      ? this._readonlyReason(field)
-      : (value === true ? (this._capabilityReadonlyReasonKey?.(key) || '') : '');
-    if (lockedReason && value !== oldVal) {
-      this.toast(this.t(lockedReason), 'warning');
+
+    const readonlyState = field && typeof this._fieldReadonlyState === 'function'
+      ? this._fieldReadonlyState(field)
+      : { locked: false, reasonKey: '' };
+    if (readonlyState.locked && value !== oldVal) {
+      if (readonlyState.reasonKey) this.toast(this.t(readonlyState.reasonKey), 'warning');
       return null;
     }
 
@@ -499,154 +851,7 @@ window.trainingFieldRelations = {
       if (factor === 0) value = -1;
     }
 
-    if ((key === 'cache_latents' || key === 'cache_latents_to_disk') && value === true &&
-        this.form.model_train_type !== 'krea2-lora' && this.form.random_crop === true) {
-      this.toast(this.t('field.cache_latentsLocked'), 'warning');
-      return null;
-    }
-
-    if ((key === 'cache_text_encoder_outputs' || key === 'cache_text_encoder_outputs_to_disk') && value === true) {
-      const hasShuffleConflict = this.form.shuffle_caption === true;
-      const hasTagDropoutConflict = Number(this.form.caption_tag_dropout_rate || 0) > 0;
-      const hasSdxlDropoutConflict = this.form.model_train_type === 'sdxl-lora' && Number(this.form.caption_dropout_rate || 0) > 0;
-      const hasEpochDropoutConflict = Number(this.form.caption_dropout_every_n_epochs || 0) > 0;
-      if (hasShuffleConflict || hasTagDropoutConflict || hasSdxlDropoutConflict || hasEpochDropoutConflict) {
-        this.toast(this.t('field.cache_text_encoder_outputsLocked'), 'warning');
-        this.form[key] = false;
-        return null;
-      }
-    }
     return { value };
-  },
-
-  _applyTrainingFieldConstraints(key, value, oldVal, emosensPreviousConstraints) {
-    const kreaFp8WasEnabled = this.form.fp8_base;
-    this._enforceKrea2UiConstraints();
-    if (key === 'convrot_int8' && value === true && kreaFp8WasEnabled && !this.form.fp8_base) {
-      this.toast(this.t('field.krea_fp8ConvrotLocked'), 'warning');
-    }
-    if (['gradient_checkpointing', 'cpu_offload_checkpointing', 'unsloth_offload_checkpointing',
-      'gradient_checkpointing_cpu_offload', 'block_swap_h2d_only'].includes(key)) {
-      this._enforceCheckpointingUiConstraints(key);
-    }
-    if (key === 'max_data_loader_n_workers' || key === 'persistent_data_loader_workers') {
-      this._enforceDataLoaderUiConstraints();
-    }
-    if (['timestep_sampling', 'weighting_scheme'].includes(key)) {
-      this._refreshSubsetTimestepEditor();
-    }
-    if ((key === 'compile' || key === 'torch_compile') && value === true) {
-      const st = this._envComponentState?.('triton');
-      if (st?.blocked && this._compileUsesInductor(key)) {
-        const backendKey = key === 'torch_compile' ? 'dynamo_backend' : 'compile_backend';
-        if (Object.hasOwn(this.form, backendKey)) {
-          this.form[backendKey] = 'eager';
-          this._setFieldSource?.(backendKey, 'auto');
-        }
-      }
-    }
-    if (key === 'cache_latents_to_disk' && oldVal !== true && value === true) {
-      this.form.cache_latents = true;
-      this._setFieldSource('cache_latents', 'auto');
-    }
-    if (key === 'cache_latents' && value === false && this.form.cache_latents_to_disk === true) {
-      this.form.cache_latents_to_disk = false;
-      this._setFieldSource('cache_latents_to_disk', 'auto');
-    }
-    if (key === 'random_crop' && value === true) {
-      const hadCache = this.form.cache_latents === true || this.form.cache_latents_to_disk === true;
-      this._enforceImageAugmentationUiConstraints();
-      if (hadCache) this.toast(this.t('field.random_cropCacheDisabled'), 'warning');
-    }
-    if (typeof this.queueTomlPreviewChange === 'function') this.queueTomlPreviewChange(key);
-    if (key === 'train_data_dir') {
-      this._syncKrea2CacheDir();
-      if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
-      if (String(oldVal || '').trim() !== String(value || '').trim()) this._changeSubsetTimestepDataset();
-    }
-    if (key === 'dit') this.scheduleKreaDitFormatCheck();
-    if (key === 'optimizer_type' || key === 'gradient_accumulation_steps' ||
-        key === 'mixed_precision' || key === 'gpu_ids') {
-      this._enforceEmosensUiConstraints(key, emosensPreviousConstraints);
-    }
-    const fusedInputs = ['automagic_fused', 'gradient_accumulation_steps', 'max_grad_norm', 'mixed_precision', 'gpu_ids'];
-    if (fusedInputs.includes(key)) this._enforceAutomagicFusedUiConstraints();
-    if (key === 'output_dir') {
-      this.scheduleOutputPathInfo();
-    }
-    if (this._allShowIfKeys().indexOf(key) !== -1) this.showConditionalFields(key);
-  },
-
-  _applyTrainingScopeAndCache(key, value) {
-    // 学习率 ↔ 训练开关联动（与 adapter.py 同步）：
-    // sd-scripts 取值链：unet_lr/text_encoder_lr 非空 → 覆盖 learning_rate；为空 → 回退 learning_rate。
-    // 故把"被开关排除的部分"对应的分量学习率清空，让 learning_rate 成为唯一生效的总学习率，
-    // 也避免把不参与训练的分量的残留值写进 TOML（误导用户以为生效）。
-    //   unet_only=true     → 清空 text_encoder_lr（不训练文本编码器）
-    //   text_encoder_only=true → 清空 unet_lr（不训练 U-Net）
-    //   两者都 false（训练两者）→ 分量各保留，learning_rate 仅作未填分量的回退值
-    const _setLRField = (k, v) => {
-      // 仅在值变化时改，避免触发无意义的响应式更新与递归 watcher
-      if (this.form[k] !== v) {
-        this.form[k] = v;
-        this._setFieldSource(k, 'auto');
-        // 同步 formDefaults，使复位/对比逻辑一致（与 autoValue 处理同款）
-        this.formDefaults[k] = v;
-      }
-    };
-    if (key === 'network_train_unet_only' && value === true) {
-      this.form['network_train_text_encoder_only'] = false;
-      _setLRField('text_encoder_lr', '');
-    }
-    if (key === 'network_train_text_encoder_only' && value === true) {
-      this.form['network_train_unet_only'] = false;
-      _setLRField('unet_lr', '');
-    }
-    // The latest training-scope choice must not be silently reversed by cache normalization at launch.
-    if ((key === 'network_train_unet_only' && value === false)
-        || (key === 'network_train_text_encoder_only' && value === true)
-        || (key === 'caption_dropout_every_n_epochs' && Number(value) > 0)) {
-      this.form.cache_text_encoder_outputs = false;
-      this.form.cache_text_encoder_outputs_to_disk = false;
-    }
-    if (key === 'attn_mode' && value === 'xformers') this.form.split_attn = true;
-    if (key === 'blocks_to_swap' && Number(value || 0) === 0
-        && ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form.model_train_type)) {
-      this.form.block_swap_h2d_only = false;
-    }
-    if (this.form.model_train_type === 'sdxl-lora' && value === true && ['xformers', 'sdpa'].includes(key)) {
-      this.form[key === 'xformers' ? 'sdpa' : 'xformers'] = false;
-    }
-    // When enabling cache_text_encoder_outputs, force network_train_unet_only = true
-    if (key === 'cache_text_encoder_outputs' && value === true) {
-      this.form['network_train_unet_only'] = true;
-      this.form['network_train_text_encoder_only'] = false;
-      _setLRField('text_encoder_lr', '');
-    }
-    if (key === 'cache_text_encoder_outputs' && value === false) {
-      this.form['cache_text_encoder_outputs_to_disk'] = false;
-    }
-    if (key === 'cache_text_encoder_outputs_to_disk' && value === true) {
-      this.form['cache_text_encoder_outputs'] = true;
-      this.form['network_train_unet_only'] = true;
-      this.form['network_train_text_encoder_only'] = false;
-      _setLRField('text_encoder_lr', '');
-    }
-    // Caption 互斥项开启 → 自动关掉 cache_text_encoder_outputs（连 to_disk 一起关，
-    // 否则后端兜底会因 to_disk=true 强制 cache=true 与 shuffle 冲突）。
-    // sd-scripts is_text_encoder_output_cacheable() 在 shuffle_caption 或 caption_tag_dropout_rate>0 时返回 false。
-    if (key === 'shuffle_caption' && value === true && this.form['cache_text_encoder_outputs']) {
-      this.form['cache_text_encoder_outputs'] = false;
-      this.form['cache_text_encoder_outputs_to_disk'] = false;
-    }
-    if (key === 'caption_tag_dropout_rate' && Number(value) > 0 && this.form['cache_text_encoder_outputs']) {
-      this.form['cache_text_encoder_outputs'] = false;
-      this.form['cache_text_encoder_outputs_to_disk'] = false;
-    }
-    if (key === 'caption_dropout_rate' && this.form.model_train_type === 'sdxl-lora' && Number(value) > 0 && this.form['cache_text_encoder_outputs']) {
-      this.form['cache_text_encoder_outputs'] = false;
-      this.form['cache_text_encoder_outputs_to_disk'] = false;
-    }
   },
 
   _refreshTrainingFieldPreviews(key) {
@@ -855,8 +1060,7 @@ window.trainingFieldRelations = {
     const field = this._fieldDefinition(key);
     const action = field?.quickActions?.[index];
     if (!action || !['number', 'stepper'].includes(field.type) || field.readonly
-        || (field.readonlyIf && this._evalShowIfCond(field.readonlyIf))
-        || this._readonlyIfAnyMet(field.readonlyIfAny)) return null;
+        || this._fieldReadonlyState?.(field)?.locked) return null;
     const source = action.source ? this._fieldDefinition(action.source) : null;
     if (action.source && !source) return null;
     const raw = action.source ? this.form[action.source] : action.value;
@@ -910,16 +1114,22 @@ window.trainingFieldRelations = {
 
   _resolveFieldDefault(
     key,
-    defaults = this._buildFormDefaults(this.form.model_train_type || this._activeTrainType || 'anima-lora'),
-    rules = this._collectAutoValueRules(),
+    defaults = this._baseDefaults(this.form.model_train_type || this._activeTrainType || 'anima-lora'),
   ) {
     if (key === 'lr_scheduler_timescale') return { value: this._defaultLrTimescale(), source: 'default' };
-    const matched = rules.find(rule =>
-      rule.target === key && this._matchAutoValueRule(rule)
-    );
-    if (matched && matched.set !== null && matched.set !== undefined) {
-      return { value: matched.set, source: 'auto' };
+    const field = this._fieldDefinition?.(key);
+    const activeLock = field ? this._activeValuedLock?.(field) : null;
+    if (activeLock) {
+      return { value: activeLock.value, source: 'auto' };
     }
-    return { value: Object.prototype.hasOwnProperty.call(defaults, key) ? defaults[key] : '', source: 'default' };
+    const matched = this._matchedDefaultRule(field);
+    if (matched) {
+      return { value: matched.value, source: 'auto' };
+    }
+    const value = Object.prototype.hasOwnProperty.call(defaults, key)
+      ? cloneDefaultValue(defaults[key])
+      : '';
+    return { value, source: 'default' };
   },
 };
+})();

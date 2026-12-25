@@ -55,9 +55,13 @@ window.trainingConditions = {
     return list;
   },
 
-  // Evaluate a single show_if condition dict (used by both single and multi-condition)
-  _evalShowIfCond(c) {
-    const pv = this.form[c.key];
+  // Evaluate a condition dict or AND-array (shared by showIf / defaultRules / locks)
+  _evalShowIfCond(c, state = this.form) {
+    if (!c) return true;
+    if (Array.isArray(c)) {
+      return c.every(item => this._evalShowIfCond(item, state));
+    }
+    const pv = state ? state[c.key] : undefined;
     if (c.eq !== undefined) {
       if (showIfValuesEqual(pv, c.eq)) return true;
       if (c.or && Array.isArray(c.or)) return c.or.some(v => showIfValuesEqual(pv, v));
@@ -68,6 +72,26 @@ window.trainingConditions = {
       const effective = isBlank && c.key === 'max_grad_norm' ? 1 : pv;
       if (effective === null || effective === undefined || effective === '') return false;
       return !showIfValuesEqual(effective, c.neq);
+    }
+    if (c.gt !== undefined) {
+      if (pv === null || pv === undefined || pv === '' || typeof pv === 'boolean') return false;
+      const num = parseNumericLiteral(pv);
+      const target = parseNumericLiteral(c.gt);
+      return num !== null && target !== null && num > target;
+    }
+    return true;
+  },
+
+  _fieldShowIfMet(f, state = this.form) {
+    if (!f) return true;
+    const sf = f.showIf;
+    if (sf) {
+      return Array.isArray(sf)
+        ? sf.every(c => this._evalShowIfCond(c, state))
+        : this._evalShowIfCond(sf, state);
+    }
+    if (f.showIfAny) {
+      return f.showIfAny.some(group => group.every(c => this._evalShowIfCond(c, state)));
     }
     return true;
   },
@@ -89,11 +113,14 @@ window.trainingConditions = {
           const condition = { key: row.getAttribute('data-show-if-key') };
           const eqVal = row.getAttribute('data-show-if-eq');
           const neqVal = row.getAttribute('data-show-if-neq');
+          const gtVal = row.getAttribute('data-show-if-gt');
           if (eqVal !== null) {
             condition.eq = eqVal;
             condition.or = (row.getAttribute('data-show-if-or') || '').split(',').filter(Boolean);
           } else if (neqVal !== null) {
             condition.neq = neqVal;
+          } else if (gtVal !== null) {
+            condition.gt = gtVal;
           }
           groups = [[condition]];
         }
@@ -528,13 +555,47 @@ window.trainingConditions = {
     });
   },
 
-  _readonlyReason(field) {
-    if (!field) return '';
-    if (field.readonlyIf && this._evalShowIfCond(field.readonlyIf)) return field.readonlyIf.reasonKey || '';
-    if (this._readonlyIfAnyMet(field.readonlyIfAny)) return field.readonlyReasonKey || '';
-    const capReason = this._capabilityReadonlyReasonKey?.(field.key);
-    if (capReason) return capReason;
-    return '';
+  _condKeys(cond, keys) {
+    if (!cond) return;
+    if (Array.isArray(cond)) {
+      cond.forEach(item => this._condKeys(item, keys));
+    } else if (cond.key) {
+      keys.add(cond.key);
+    }
+  },
+
+  _activeFieldLock(field, state = this.form) {
+    if (!field || !Array.isArray(field.locks)) return null;
+    for (const lock of field.locks) {
+      if (lock && lock.when !== undefined && this._evalShowIfCond(lock.when, state)) {
+        return lock;
+      }
+    }
+    return null;
+  },
+
+  _activeValuedLock(field, state = this.form) {
+    if (!field || !Array.isArray(field.locks)) return null;
+    for (const lock of field.locks) {
+      if (!lock || !Object.prototype.hasOwnProperty.call(lock, 'value') || lock.value === undefined) continue;
+      if (lock.when !== undefined && this._evalShowIfCond(lock.when, state)) {
+        return lock;
+      }
+    }
+    return null;
+  },
+
+  _fieldReadonlyState(field, state = this.form) {
+    if (!field) return { locked: false, reasonKey: '', lock: null };
+    const lock = this._activeFieldLock(field, state);
+    if (lock) return { locked: true, reasonKey: lock.reasonKey || '', lock };
+    const capReason = this._capabilityReadonlyReasonKey?.(field.key, state) || '';
+    if (capReason) return { locked: true, reasonKey: capReason, lock: null };
+    return { locked: false, reasonKey: '', lock: null };
+  },
+
+  _readonlyReason(field, state = this.form) {
+    return this._fieldReadonlyState(field, state).reasonKey;
   },
 
   // ── Show If Watchers: listen for parent field changes to show/hide children ──
@@ -548,20 +609,12 @@ window.trainingConditions = {
     });
   },
 
-  // ── Readonly If: disable fields based on conditions ──
+  // ── Readonly Locks: pure DOM projection driven by field.locks + capability ──
   _allReadonlyIfKeys() {
     const keys = new Set();
-    const collect = clause => {
-      if (Array.isArray(clause)) {
-        clause.forEach(collect);
-      } else if (clause && clause.key) {
-        keys.add(clause.key);
-      }
-    };
-    this._allSections().forEach(s => s.fields.forEach(f => {
-      if (f.readonlyIf) keys.add(f.readonlyIf.key);
-      if (f.readonlyIfAny && Array.isArray(f.readonlyIfAny)) {
-        f.readonlyIfAny.forEach(collect);
+    this._allSections().forEach(s => (s.fields || []).forEach(f => {
+      if (Array.isArray(f.locks)) {
+        f.locks.forEach(lock => this._condKeys(lock?.when, keys));
       }
     }));
     return [...keys];
@@ -581,12 +634,8 @@ window.trainingConditions = {
   },
 
   updateReadonlyStates(deferDom = false) {
-    this._enforceDataLoaderUiConstraints();
-    this._enforceImageAugmentationUiConstraints();
-    this._enforceMossTextEncoderFreeze();
-    this._enforceSharedTrainingUiConstraints();
-    // Keep constraints immediate; watcher cascades share one DOM pass before paint.
-    if (!deferDom) {
+    // Pure DOM projection — form mutations live in _reconcileTrainingForm.
+    if (!deferDom || typeof requestAnimationFrame !== 'function') {
       this._cancelReadonlyDomUpdate();
       this._syncReadonlyDom();
     } else if (this._readonlyDomFrame === null) {
@@ -598,24 +647,25 @@ window.trainingConditions = {
   },
 
   _cancelReadonlyDomUpdate() {
-    if (this._readonlyDomFrame !== null) cancelAnimationFrame(this._readonlyDomFrame);
+    if (this._readonlyDomFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._readonlyDomFrame);
+    }
     this._readonlyDomFrame = null;
   },
 
   _syncReadonlyDom() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
     const self = this;
-    // 公用 apply 函数：根据 met 决定启用/解除 readonly 态（含告警文本注入）。
-    // 由 [data-readonly-if-key]（单 key eq/neq）与 [data-readonly-if-any]（多 key，任一成立即锁定）复用。
     const readonlyControlSel = 'input, textarea, select, .btn-menu, .anima-select-trigger, .stepper button';
     const apply = (row, met, reasonKey) => {
-      // Always apply full state (idempotent) to handle re-renders correctly
       if (met) {
         row.setAttribute('data-readonly-if-active', '1');
+        if (reasonKey) row.setAttribute('data-readonly-if-reason', reasonKey);
+        else row.removeAttribute('data-readonly-if-reason');
         row.classList.add('field-readonly');
         row.querySelectorAll(readonlyControlSel).forEach(el => { el.disabled = true; });
         row.querySelectorAll('.field-actions .btn-icon').forEach(el => { el.disabled = true; el.style.pointerEvents = 'none'; });
         row.querySelectorAll('.anima-select').forEach(sel => { sel.style.pointerEvents = 'none'; sel.style.opacity = '0.55'; });
-        // Ensure warning text exists (reuse existing node, remove any duplicates)
         const text = reasonKey ? self.t(reasonKey) : '';
         const warns = row.querySelectorAll('.field-readonly-warn');
         if (text) {
@@ -627,15 +677,16 @@ window.trainingConditions = {
             warnEl = document.createElement('div');
             warnEl.className = 'field-readonly-warn';
             warnEl.textContent = text;
-            // Insert after .field-row, or at end of row
             const anchor = row.querySelector('.field-row') || row;
-            anchor.parentNode === row ? row.appendChild(warnEl) : anchor.parentNode.insertBefore(warnEl, anchor.nextSibling);
+            if (anchor === row || !anchor.parentNode) row.appendChild(warnEl);
+            else anchor.parentNode.insertBefore(warnEl, anchor.nextSibling);
           }
         } else {
           warns.forEach(el => el.remove());
         }
       } else {
         row.removeAttribute('data-readonly-if-active');
+        row.removeAttribute('data-readonly-if-reason');
         row.classList.remove('field-readonly');
         row.querySelectorAll(readonlyControlSel).forEach(el => { el.disabled = false; });
         row.querySelectorAll('.field-actions .btn-icon').forEach(el => { el.disabled = false; el.style.pointerEvents = ''; });
@@ -644,44 +695,16 @@ window.trainingConditions = {
       }
     };
 
-    // 单 key readonly_if：eq/neq/or
-    document.querySelectorAll('[data-readonly-if-key]').forEach(row => {
-      const condition = { key: row.getAttribute('data-readonly-if-key') };
-      const eqVal = row.getAttribute('data-readonly-if-eq');
-      const neqVal = row.getAttribute('data-readonly-if-neq');
-      if (eqVal !== null) {
-        condition.eq = eqVal;
-        condition.or = (row.getAttribute('data-readonly-if-or') || '').split(',').filter(Boolean);
-      } else if (neqVal !== null) {
-        condition.neq = neqVal;
-      }
-      apply(row, self._evalShowIfCond(condition), row.getAttribute('data-readonly-if-reason'));
-    });
-
-    // readonlyIfAny is OR across clauses; nested arrays are AND groups.
-    document.querySelectorAll('[data-readonly-if-any]').forEach(row => {
-      let conds = [];
-      try { conds = JSON.parse(row.getAttribute('data-readonly-if-any') || '[]'); } catch (e) { /* 防御损坏 */ }
-      const met = self._readonlyIfAnyMet(conds);
-      apply(row, met, row.getAttribute('data-readonly-if-reason'));
-    });
-
-    // Capability-gated one-way toggle locks (locked when OFF; imported ON remains editable so users can turn it off).
-    document.querySelectorAll('[data-capability-readonly="1"]').forEach(row => {
+    const capabilityKeys = new Set(['xformers', 'automagic_use_triton']);
+    document.querySelectorAll('[data-field-row]').forEach(row => {
       const fieldKey = row.getAttribute('data-field-row');
-      const reasonKey = fieldKey ? (self._capabilityReadonlyReasonKey?.(fieldKey) || '') : '';
-      if (reasonKey) row.setAttribute('data-readonly-if-reason', reasonKey);
-      else row.removeAttribute('data-readonly-if-reason');
-      apply(row, Boolean(reasonKey), reasonKey);
+      const field = fieldKey ? (self._fieldDefinition?.(fieldKey) ?? self.findFieldDef?.(fieldKey)) : null;
+      if (!field || field.readonly === true) return;
+      const hasDynamicLock = (Array.isArray(field.locks) && field.locks.length > 0) || capabilityKeys.has(fieldKey);
+      if (!hasDynamicLock && !row.hasAttribute('data-readonly-if-active')) return;
+      const { locked, reasonKey } = self._fieldReadonlyState(field);
+      apply(row, locked, reasonKey);
     });
-  },
-
-  _readonlyIfAnyMet(clauses) {
-    return Array.isArray(clauses) && clauses.some(clause => (
-      Array.isArray(clause)
-        ? clause.every(condition => this._evalShowIfCond(condition))
-        : this._evalShowIfCond(clause)
-    ));
   },
 };
 })();

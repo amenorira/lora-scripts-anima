@@ -132,3 +132,28 @@ OPTIONAL_OPTIMIZER_PACKAGES = {
     "prodigyplus.": "prodigy-plus-schedule-free",
     "schedulefree.": "schedulefree",
 }
+
+
+def canonicalize_krea2_optimizer(value) -> str:
+    """Resolve known Krea 2 legacy optimizer aliases into canonical selectors."""
+    if not isinstance(value, str):
+        return ""
+    requested = value.strip()
+    if not requested:
+        return ""
+    return LEGACY_OPTIMIZER_ALIASES.get(requested.lower(), requested)
+
+
+def normalize_krea2_legacy_form(form: dict) -> dict:
+    """Normalize legacy Krea 2 optimizer aliases and internal AdaFactor scheduler."""
+    raw_optimizer = form.get("optimizer_type")
+    if isinstance(raw_optimizer, str) and raw_optimizer.strip():
+        form["optimizer_type"] = canonicalize_krea2_optimizer(raw_optimizer)
+    if (
+        form.get("optimizer_type") == "AdaFactor"
+        and form.get("krea_adafactor_relative_step") is True
+        and isinstance(form.get("lr_scheduler"), str)
+        and form["lr_scheduler"].strip().lower() == "adafactor"
+    ):
+        form["lr_scheduler"] = "constant"
+    return form

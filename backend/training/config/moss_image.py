@@ -57,10 +57,17 @@ def extend_fields(fields: list[dict[str, Any]]) -> None:
     # Product UI follows OpenMOSS's recommendation to keep Qwen frozen.
     # DiT text-embedder adapters are separate from the frozen text encoder.
     for key in ("network_train_unet_only", "network_train_text_encoder_only"):
-        by_key[key]["readonly_if"] = {
-            "key": "model_train_type", "eq": PROFILE_ID,
-            "reason_key": "field.mossTextEncoderFrozen",
-        }
+        by_key[key]["locks"] = [
+            {
+                "when": {"key": "model_train_type", "eq": PROFILE_ID},
+                "reason_key": "field.mossTextEncoderFrozen",
+            }
+        ]
+    by_key["text_encoder_lr"]["locks"].insert(0, {
+        "when": {"key": "model_train_type", "eq": PROFILE_ID},
+        "value": "",
+        "reason_key": "field.mossTextEncoderFrozen",
+    })
     by_key["network_train_unet_only"]["hint_key_by"] = {
         "key": "model_train_type", "values": {PROFILE_ID: "field.mossTextEncoderFrozen"},
     }

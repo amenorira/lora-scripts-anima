@@ -612,6 +612,7 @@
         if (focused && !root.contains(focused)) focused = null;
         schedule();
       };
+      let dialog = null;
       return {
         init() {
           root = this.$el;
@@ -623,7 +624,8 @@
           root.addEventListener('focusin', focus); root.addEventListener('focusout', focus);
           root.addEventListener('keydown', schedule);
           root.addEventListener('scroll', schedule, true);
-          root.closest('dialog')?.addEventListener('dialog-after-open', schedule);
+          dialog = root.closest('dialog');
+          dialog?.addEventListener('dialog-after-open', schedule);
           resize = new ResizeObserver(schedule); resize.observe(root);
           mutations = new MutationObserver(schedule);
           mutations.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-preview-link']});
@@ -634,7 +636,8 @@
           root.removeEventListener('focusin', focus); root.removeEventListener('focusout', focus);
           root.removeEventListener('keydown', schedule);
           root.removeEventListener('scroll', schedule, true); layer.remove();
-          root.closest('dialog')?.removeEventListener('dialog-after-open', schedule);
+          dialog?.removeEventListener('dialog-after-open', schedule);
+          dialog = null;
         },
       };
     });

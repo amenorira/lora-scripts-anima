@@ -9,9 +9,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from queue import Full, Queue
-from typing import Any
-
-from PIL import Image, UnidentifiedImageError
+from typing import TYPE_CHECKING, Any
 
 from backend.log import log
 from backend.tagger import captioning, api_engine
@@ -21,6 +19,9 @@ from backend.tagger.interrogators.base import Interrogator
 from backend.tagger.registry import MODEL_SPEC_BY_ID, invalidate_install_cache
 from backend.utils.file_io import atomic_write_text, read_text
 from backend.tasks import gpu_inference_lock, tm
+
+if TYPE_CHECKING:
+    from PIL import Image
 from backend.tagger.workspace_tasks import (
     _touch_task,
     _task_log,
@@ -323,6 +324,8 @@ def _start_image_prefetch(paths: list[Path], skip_existing: bool, stop_event: th
                 existing = _existing_caption(caption) if skip_existing else None
                 image = None
                 if not existing:
+                    from PIL import Image
+
                     with Image.open(path) as opened:
                         image = opened.copy()
                 if not _put((index, path, image, None, existing)):
@@ -356,6 +359,8 @@ def _run_task(task: dict, paths: list[Path], options: dict, conflict: str, write
     first_inference_done = False
     final_status = "done"
     final_error = ""
+    from PIL import UnidentifiedImageError
+
     try:
         spec = MODEL_SPEC_BY_ID[task["model_id"]]
         _task_log(task, "start", "phase", total=len(paths), model=spec.name)

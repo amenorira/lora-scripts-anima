@@ -2,19 +2,55 @@
    Loaded before monitor core/render. */
 window.monitorLogCoreMixin = {
   // ── Log helpers ────────────────────────────────────────
-  copyLogs() {
+  async copyLogs() {
     const lines = this.logFullLines || [];
     if (!lines.length) return;
-    return this.copyWithToast(lines.join('\n'));
+    try {
+      await window.copyToClipboard(lines.join('\n'));
+    } catch {
+      return this.toast(this.t('common.failed'), 'error');
+    }
+    const n = lines.length;
+    if (!Array.isArray(this.logLineNumbers)) {
+      const from = (this.logFullOffset || 0) + 1;
+      const to = from + n - 1;
+      this.toast(this.t('monitor.logCopiedRange').replace('{from}', String(from)).replace('{to}', String(to)).replace('{n}', String(n)));
+    } else {
+      this.toast(this.t('monitor.logCopiedCount').replace('{n}', String(n)));
+    }
   },
-  copyLogErrorSummary() {
+  async copyLogErrorSummary() {
     const lines = this.logFullLines || [];
     const target = Number(this.logErrorLine);
-    if (target > 0 && lines.length) {
-      const idx = this._findIndexForOriginalLine(target);
-      if (idx >= 0) {
-        const snippet = lines.slice(Math.max(0, idx - 2), Math.min(lines.length, idx + 25)).join('\n');
-        return this.copyWithToast(snippet);
+    const isSparse = this.logLevel !== 'all' || this.logOnlyMatches || Array.isArray(this.logLineNumbers);
+    if (target > 0) {
+      if (!isSparse && lines.length) {
+        const idx = this._findIndexForOriginalLine(target);
+        if (idx >= 0) {
+          const snippet = lines.slice(Math.max(0, idx - 2), Math.min(lines.length, idx + 25)).join('\n');
+          return this.copyWithToast(snippet);
+        }
+      }
+      if (this._hasLogSource()) {
+        const sourceKey = this._currentLogSourceKey();
+        try {
+          const j = await this._requestLogSlice({
+            runDir: this._logSliceRunDir(),
+            taskId: this._logSliceTaskId(),
+            offset: Math.max(0, target - 3),
+            limit: 30,
+            q: '',
+            level: 'all',
+            onlyMatches: false,
+          });
+          if (sourceKey !== this._currentLogSourceKey()) return;
+          if (j && j.status === 'success' && j.data && Array.isArray(j.data.lines) && j.data.lines.length) {
+            return this.copyWithToast(j.data.lines.join('\n'));
+          }
+        } catch (_) {
+          if (sourceKey !== this._currentLogSourceKey()) return;
+          /* Fall back to headline or current tail. */
+        }
       }
     }
     const fallback = this.logErrorHeadline || (this.monitorData && this.monitorData.error_msg) || lines.slice(-30).join('\n');
@@ -27,28 +63,37 @@ window.monitorLogCoreMixin = {
   },
 
   _resetLogPage() {
-    if (this._logRefreshFeedbackTimer) clearTimeout(this._logRefreshFeedbackTimer);
     if (this._logSearchTimer) clearTimeout(this._logSearchTimer);
     if (this._logJumpFlashTimer) clearTimeout(this._logJumpFlashTimer);
     if (this._logEdgeHintTimer) clearTimeout(this._logEdgeHintTimer);
     if (this._logFloatIdleTimer) clearTimeout(this._logFloatIdleTimer);
-    this._logRefreshFeedbackTimer = null;
     this._logSearchTimer = null;
     this._logJumpFlashTimer = null;
     this._logEdgeHintTimer = null;
     this._logFloatIdleTimer = null;
-    this.logRefreshFeedback = false;
     this.logFullLines = [];
     this.logLineNumbers = null;
     this.logFullOffset = 0;
     this.logTotal = 0;
     this.logFilteredTotal = 0;
     this._liveLogEnd = 0;
+    this.logFullQuery = '';
+    this.logFullMatchIdx = -1;
     this.logFullMatches = [];
     this.logFullMatchesTruncated = false;
     this._logFullResultQuery = '';
+    this._logFullResultLevel = 'all';
     this.logLevel = 'all';
     this.logOnlyMatches = false;
+    this.logAutoScroll = true;
+    this._logAtBottom = true;
+    this._logFullLoaded = false;
+    this._logFullNeedsResync = false;
+    this._logFullSlide = false;
+    this._logManualPause = false;
+    this._logSlideDeferred = false;
+    this._logRestoreScroll = null;
+    this._logSavedScroll = null;
     this.logWarnCount = 0;
     this.logWarnLines = 0;
     this.logErrorCount = 0;
@@ -77,6 +122,38 @@ window.monitorLogCoreMixin = {
     this._logHoverPill = null;
     this._logExpandedBursts = {};
     this._logExpandedRepeats = {};
+  },
+
+  _updateLogUnreadCount(total, prevTotal = 0) {
+    const isSparse = this.logLevel !== 'all' || this.logOnlyMatches;
+    if (isSparse) {
+      const base = this._logPausedAtTotal || prevTotal || 0;
+      this.logUnreadCount = Math.max(0, total - base);
+    } else {
+      const loadedEnd = (this.logFullOffset || 0) + (this.logFullLines ? this.logFullLines.length : 0);
+      this.logUnreadCount = Math.max(0, total - loadedEnd);
+    }
+  },
+
+  _saveLogTabScroll(panel) {
+    const container = panel?.querySelector?.('#monitorDashboardLogs')
+      || (typeof document !== 'undefined' ? document.getElementById('monitorDashboardLogs') : null);
+    if (!container) return;
+    this._logSavedScroll = {
+      top: container.scrollTop || 0,
+      left: container.scrollLeft || 0,
+    };
+  },
+
+  _restoreLogTabScroll(contentEl) {
+    const saved = this._logSavedScroll;
+    this._logSavedScroll = null;
+    if (!saved) return;
+    const container = contentEl?.querySelector?.('#monitorDashboardLogs');
+    if (!container) return;
+    this._setLogScrollTop(container, saved.top);
+    container.scrollLeft = saved.left || 0;
+    this._refreshLogFloatVisibility?.();
   },
 
   _applyLogMetadata(meta) {
@@ -112,7 +189,7 @@ window.monitorLogCoreMixin = {
         && (isSparse || !((this.logAutoScroll || this._logAtBottom) && onTail)));
     this._applyLogMetadata(meta);
     if (preserveFull && this.isLogLiveMode() && !this.logAutoScroll && total > prevTotal) {
-      this.logUnreadCount = Math.max(0, total - (this._logPausedAtTotal || prevTotal));
+      this._updateLogUnreadCount(total, prevTotal);
     }
     this.logTotal = total;
     if (!isSparse) this.logFilteredTotal = total;
@@ -213,6 +290,13 @@ window.monitorLogCoreMixin = {
     const st = (this.monitorData && this.monitorData.state) || '';
     return st === 'FAILED' || !!this.monitorData?.has_error || (this.logErrorCount > 0 && !this.isLogLiveMode());
   },
+  _logErrorStripIsResolved() {
+    if (this.selectedRunDir) {
+      const status = String(this.runDetailData?.train_result?.status || '').toLowerCase();
+      return status === 'completed' || status === 'finished';
+    }
+    return String((this.monitorData && this.monitorData.state) || '').toUpperCase() === 'FINISHED';
+  },
   logDownloadTitle() {
     const base = this.t('monitor.downloadFullLog');
     if (this.logFileName && this.logFileSize > 0 && typeof this._formatFileSize === 'function') {
@@ -229,7 +313,8 @@ window.monitorLogCoreMixin = {
   },
 
   // ── 跟随与定位状态机（方案 B）────────────────────────────
-  _pauseLogFollow() {
+  _pauseLogFollow(manual = false) {
+    if (manual) this._logManualPause = true;
     if (!this.isLogLiveMode()) {
       this.logAutoScroll = false;
       this._logAtBottom = false;
@@ -249,7 +334,7 @@ window.monitorLogCoreMixin = {
       return;
     }
     if (this.logAutoScroll) {
-      this._pauseLogFollow();
+      this._pauseLogFollow(true);
       this._refreshLogFloatVisibility?.();
       return;
     }
@@ -258,6 +343,7 @@ window.monitorLogCoreMixin = {
 
   logJumpToBottom() {
     if (!this._hasLogSource()) return;
+    this._logManualPause = false;
     if (this.isLogLiveMode()) {
       this.followFullTail({ fetchNow: !this.isOnLogTailWindow() || this._logFullNeedsResync || this.logUnreadCount > 0 });
       return;
@@ -280,6 +366,7 @@ window.monitorLogCoreMixin = {
     }
     this.logAutoScroll = true;
     this._logAtBottom = true;
+    this._logManualPause = false;
     this.logUnreadCount = 0;
     this._logPausedAtTotal = this.logTotal || 0;
     this._logScrollTarget = null;
@@ -305,7 +392,7 @@ window.monitorLogCoreMixin = {
   },
 
   // ── 后端分页 / 筛选 / 搜索请求 ─────────────────────────
-  async _requestLogSlice({ runDir, taskId, offset = 0, limit, q = '', level = 'all', onlyMatches = false, matchIdx = null, tail = false }) {
+  async _requestLogSlice({ runDir, taskId, offset = 0, limit, q = '', level = 'all', onlyMatches = false, matchIdx = null, anchorLine = null, tail = false }) {
     const params = new URLSearchParams();
     if (runDir) params.set('run_dir', runDir);
     else params.set('task_id', taskId);
@@ -315,6 +402,7 @@ window.monitorLogCoreMixin = {
     if (level !== 'all') params.set('level', level);
     if (onlyMatches && q) params.set('only_matches', 'true');
     if (matchIdx !== null && q) params.set('match_idx', String(matchIdx));
+    if (anchorLine != null) params.set('anchor_line', String(anchorLine));
     if (tail) params.set('tail', 'true');
 
     const controller = new AbortController();
@@ -347,6 +435,8 @@ window.monitorLogCoreMixin = {
 
     let offset = this.logFullOffset;
     let sendMatchIdx = null;
+    const rawAnchorLine = opts.anchorLine != null ? Number(opts.anchorLine) : NaN;
+    const sendAnchorLine = Number.isFinite(rawAnchorLine) ? Math.max(1, Math.floor(rawAnchorLine)) : null;
     if (opts.offset !== undefined) {
       offset = opts.offset;
     } else if (opts.matchIdx !== undefined) {
@@ -357,6 +447,10 @@ window.monitorLogCoreMixin = {
       } else {
         sendMatchIdx = opts.matchIdx;
       }
+    } else if (sendAnchorLine != null) {
+      offset = (level === 'all' && !onlyMatches)
+        ? Math.max(0, sendAnchorLine - 1 - Math.floor(limit / 3))
+        : 0;
     } else if (opts.tail) {
       offset = 0;
     }
@@ -365,7 +459,7 @@ window.monitorLogCoreMixin = {
     this.renderDashboard();
     try {
       const j = await this._requestLogSlice({
-        runDir, taskId, offset, limit, q, level, onlyMatches, matchIdx: sendMatchIdx, tail: !!opts.tail,
+        runDir, taskId, offset, limit, q, level, onlyMatches, matchIdx: sendMatchIdx, anchorLine: sendAnchorLine, tail: !!opts.tail,
       });
       if (requestSeq !== this._logSliceRequestSeq || sourceKey !== this._currentLogSourceKey()) return;
       if (j.status === 'success' && j.data) {
@@ -383,7 +477,7 @@ window.monitorLogCoreMixin = {
             : (target >= d.offset && target < d.offset + nextLines.length);
           if (!inWindow) {
             await this.fetchLogSlice({
-              offset: Math.floor(target / limit) * limit,
+              anchorLine: target + 1,
               q,
               level,
               onlyMatches,
@@ -424,11 +518,14 @@ window.monitorLogCoreMixin = {
         }
 
         if (opts.targetLineNo != null) {
+          this._clearCollapsedBurstOverridesForLine(opts.targetLineNo);
           this._logScrollTarget = opts.targetLineNo - 1;
           this._logScrollToBottomOnce = false;
           this._triggerLogJumpFlash?.(opts.targetLineNo);
         } else if ((opts.matchIdx !== undefined || opts._matchIdx !== undefined) && this.logFullMatchIdx >= 0) {
-          this._logScrollTarget = this.logFullMatches[this.logFullMatchIdx];
+          const matchLineNo = this.logFullMatches[this.logFullMatchIdx] + 1;
+          this._clearCollapsedBurstOverridesForLine(matchLineNo);
+          this._logScrollTarget = matchLineNo - 1;
           this._logScrollToBottomOnce = false;
         } else {
           this._logScrollTarget = null;
@@ -436,7 +533,7 @@ window.monitorLogCoreMixin = {
           else if (opts.offset !== undefined) this._logScrollToBottomOnce = false;
         }
 
-        this._logPendingScrollAnchor = null;
+        this._logPendingScrollAnchor = opts._preserveAnchor || null;
         this._forceLogRebuild = true;
         this._logFullSlide = false;
         if (opts.tail) {
@@ -459,6 +556,27 @@ window.monitorLogCoreMixin = {
     }
   },
 
+  _clearCollapsedBurstOverridesForLine(lineNo) {
+    const map = this._logExpandedBursts;
+    if (!map) return;
+    const container = typeof document !== 'undefined' ? document.getElementById('monitorDashboardLogs') : null;
+    const folds = container?.querySelectorAll?.('.log-fold-row[data-burst-start]') || [];
+    let matchedDomBurst = false;
+    for (let i = 0; i < folds.length; i++) {
+      const s = Number(folds[i].dataset?.burstStart) || 0;
+      const e = Number(folds[i].dataset?.burstEnd) || 0;
+      if (lineNo >= s && lineNo <= e) {
+        matchedDomBurst = true;
+        if (map[s] === false) delete map[s];
+      }
+    }
+    if (!matchedDomBurst) {
+      for (const k of Object.keys(map)) {
+        if (map[k] === false) delete map[k];
+      }
+    }
+  },
+
   // ── 筛选、搜索、视图开关与跳行 ─────────────────────────
   setLogLevel(level) {
     const next = ['all', 'warn', 'error'].includes(level) ? level : 'all';
@@ -471,7 +589,19 @@ window.monitorLogCoreMixin = {
       this.renderDashboard();
       return;
     }
-    this.fetchLogSlice({ level: next, tail: true, silent: true });
+    const q = this.logFullQuery.trim();
+    if (q) {
+      this.fetchLogSlice({ level: next, matchIdx: 0, silent: true });
+      return;
+    }
+    if (this.isLogLiveMode() && this.logAutoScroll) {
+      this.fetchLogSlice({ level: next, tail: true, silent: true });
+    } else if (next === 'all') {
+      this.fetchLogSlice({ level: next, tail: true, scrollToBottom: true, silent: true });
+    } else {
+      this._logAtBottom = false;
+      this.fetchLogSlice({ level: next, offset: 0, silent: true });
+    }
   },
 
   _preserveLogScroll() {
@@ -503,7 +633,10 @@ window.monitorLogCoreMixin = {
     if (this.logLevel !== 'all' || this.logOnlyMatches) return;
     const next = !!enabled;
     if (next === this.logFoldProgress) return;
-    if (!this.logAutoScroll) this._preserveLogScroll();
+    if (!(this.isLogLiveMode() && this.logAutoScroll)) {
+      this._logPendingScrollAnchor = this._captureLogScrollAnchor?.('up') || null;
+      if (!this._logPendingScrollAnchor) this._preserveLogScroll();
+    }
     this.logFoldProgress = next;
     this._saveLogViewPreferences();
     this._forceLogRebuild = true;
@@ -513,21 +646,30 @@ window.monitorLogCoreMixin = {
   setLogWordWrap(enabled) {
     const next = !!enabled;
     if (next === this.logWordWrap) return;
+    const followLive = this.isLogLiveMode() && this.logAutoScroll;
+    const container = typeof document !== 'undefined' ? document.getElementById('monitorDashboardLogs') : null;
+    const anchor = (!followLive && container) ? (this._captureLogScrollAnchor?.('up') || null) : null;
     this.logWordWrap = next;
     this._saveLogViewPreferences();
-    if (typeof document !== 'undefined') {
-      const container = document.getElementById('monitorDashboardLogs');
-      if (container) container.classList.toggle('is-wrap', this.logWordWrap);
+    if (container) {
+      container.classList.toggle('is-wrap', this.logWordWrap);
+      if (anchor) this._setLogScrollTop(container, c => this._restoreLogScrollAnchor(c, anchor));
+      else if (followLive) this._setLogScrollTop(container, container.scrollHeight);
+      else this._updateLogScrollFlags(container);
     }
     this._refreshLogFloatVisibility?.();
+    if (container && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => this._maybeAutoFillLogViewport(container));
+    }
   },
 
   toggleLogOnlyMatches() {
     if (!this.logFullQuery.trim()) return;
     const next = !this.logOnlyMatches;
     this.logOnlyMatches = next;
+    const idx = this.logFullMatchIdx >= 0 ? this.logFullMatchIdx : 0;
     this._pauseLogFollow();
-    this.fetchLogSlice({ q: this.logFullQuery.trim(), onlyMatches: next, offset: 0, matchIdx: 0 });
+    this.fetchLogSlice({ q: this.logFullQuery.trim(), onlyMatches: next, matchIdx: idx });
   },
 
   onLogSearchInput(val) {
@@ -559,8 +701,23 @@ window.monitorLogCoreMixin = {
 
   clearLogSearch(prevQuery = '') {
     if (this._logSearchTimer) { clearTimeout(this._logSearchTimer); this._logSearchTimer = null; }
+    const prevOnlyMatches = !!this.logOnlyMatches;
     const hadInFlight = !!this.logFullLoading;
-    const hadSearch = !!(prevQuery || this.logFullQuery || this._logFullResultQuery || this.logOnlyMatches || hadInFlight);
+    const prevResultQuery = this._logFullResultQuery || '';
+    const hadSearch = !!(prevQuery || this.logFullQuery || prevResultQuery || prevOnlyMatches || (this.logFullMatches && this.logFullMatches.length));
+    if (!hadSearch) return;
+
+    const anchor = this._captureLogScrollAnchor?.('up') || null;
+    const activeMatchLineNo = (this.logFullMatchIdx >= 0 && this.logFullMatches[this.logFullMatchIdx] != null)
+      ? (this.logFullMatches[this.logFullMatchIdx] + 1)
+      : null;
+    const fallbackLine = (Array.isArray(this.logLineNumbers) && this.logLineNumbers.length > 0)
+      ? this.logLineNumbers[0]
+      : ((this.logFullOffset || 0) + 1);
+    const anchorLine = (anchor && anchor.lineNo != null)
+      ? anchor.lineNo
+      : (activeMatchLineNo != null ? activeMatchLineNo : fallbackLine);
+
     // Invalidate any in-flight search request immediately so late responses cannot re-apply highlights.
     this._logSliceRequestSeq = (this._logSliceRequestSeq || 0) + 1;
     this.logFullLoading = false;
@@ -571,12 +728,45 @@ window.monitorLogCoreMixin = {
     this._logFullResultQuery = '';
     this.logFullMatchIdx = -1;
     this._logScrollTarget = null;
-    if (hadSearch && this._hasLogSource()) {
-      this.fetchLogSlice({ q: '', onlyMatches: false, tail: this.isLogLiveMode() && this.logAutoScroll, silent: true });
-    } else {
-      this._forceLogRebuild = true;
-      this.renderDashboard();
+
+    if ((prevOnlyMatches || hadInFlight) && this._hasLogSource()) {
+      if (this.isLogLiveMode() && this.logAutoScroll) {
+        this.fetchLogSlice({ q: '', onlyMatches: false, tail: true, silent: true });
+      } else {
+        this.fetchLogSlice({
+          q: '',
+          onlyMatches: false,
+          anchorLine,
+          targetLineNo: null,
+          _preserveAnchor: anchor ? { ...anchor, lineNo: anchorLine } : null,
+          silent: true,
+        });
+      }
+      return;
     }
+
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById('monitorDashboardLogs');
+      if (container && container.querySelectorAll && !Array.isArray(this.logLineNumbers)) {
+        const prevTop = container.scrollTop;
+        container.querySelectorAll('.log-line-match, .log-line-current-match').forEach(el => {
+          el.classList?.remove?.('log-line-match', 'log-line-current-match');
+        });
+        container.querySelectorAll('mark').forEach(mark => {
+          const parent = mark.parentNode;
+          if (!parent) return;
+          while (mark.firstChild) parent.insertBefore?.(mark.firstChild, mark);
+          parent.removeChild?.(mark);
+        });
+        this._setLogScrollTop(container, prevTop);
+        this._refreshLogFloatVisibility?.();
+        return;
+      }
+    }
+
+    this._preserveLogScroll();
+    this._forceLogRebuild = true;
+    this.renderDashboard();
   },
 
   searchFullLog(q) {
@@ -617,17 +807,16 @@ window.monitorLogCoreMixin = {
   },
 
   async gotoLogLine(rawLineNo) {
-    const lineNo = Math.max(1, Math.min(this.logTotal || 1, Math.floor(Number(rawLineNo) || 0)));
-    if (!lineNo || this.logTotal <= 0) return;
+    const s = String(rawLineNo ?? '').trim();
+    if (!s || this.logTotal <= 0) return;
+    const n = Number(s);
+    if (!Number.isFinite(n) || Math.floor(n) < 1) return;
+    const lineNo = Math.min(this.logTotal || 1, Math.floor(n));
     this.logGotoOpen = false;
     this.logGotoValue = '';
     this._pauseLogFollow();
     // Clear any manual collapse overrides so jumping into a folded burst always reveals the target line.
-    if (this._logExpandedBursts) {
-      for (const k of Object.keys(this._logExpandedBursts)) {
-        if (this._logExpandedBursts[k] === false) delete this._logExpandedBursts[k];
-      }
-    }
+    this._clearCollapsedBurstOverridesForLine(lineNo);
     const needResetFilter = this.logLevel !== 'all' || this.logOnlyMatches;
     if (!needResetFilter) {
       const idx = this._findIndexForOriginalLine(lineNo);
@@ -676,7 +865,11 @@ window.monitorLogCoreMixin = {
       if (typeof el.remove === 'function') el.remove();
       else el.parentNode?.removeChild?.(el);
     });
-    if (direction === 'up' && (this.logFullOffset || 0) > 0) {
+    const hideEdgeMore = direction === 'up' && (this.logFullOffset || 0) > 0;
+    inner.querySelectorAll?.('.log-edge-more')?.forEach(el => {
+      el.hidden = hideEdgeMore;
+    });
+    if (hideEdgeMore) {
       const hint = document.createElement('div');
       hint.className = 'log-edge-loading';
       hint.textContent = this.t('monitor.logLoadingEarlier');
@@ -799,8 +992,12 @@ window.monitorLogCoreMixin = {
       }
 
       this._applyLogMetadata(d);
-      this.logTotal = Math.max(this.logTotal || 0, d.total || 0);
+      const prevTotal = this.logTotal || 0;
+      this.logTotal = Math.max(prevTotal, d.total || 0);
       this.logFilteredTotal = (d.filtered_total !== undefined) ? d.filtered_total : this.logTotal;
+      if (!isUp && this.isLogLiveMode() && !this.logAutoScroll) {
+        this._updateLogUnreadCount(this.logTotal, prevTotal);
+      }
       this._logPendingScrollAnchor = anchor;
       this.logEdgeLoadingDir = '';
       this._forceLogRebuild = true;
@@ -819,6 +1016,36 @@ window.monitorLogCoreMixin = {
       }
     }
   },
+  _jumpToMatchIdx(targetIdx) {
+    const matchRow = this.logFullMatches[targetIdx];
+    const targetLineNo = matchRow != null ? matchRow + 1 : null;
+    if (targetLineNo != null && this._findIndexForOriginalLine(targetLineNo) >= 0) {
+      this.logFullMatchIdx = targetIdx;
+      this._clearCollapsedBurstOverridesForLine(targetLineNo);
+      const container = typeof document !== 'undefined' ? document.getElementById('monitorDashboardLogs') : null;
+      const targetNode = container?.querySelector?.(`.log-line[data-line-no="${targetLineNo}"]`);
+      if (targetNode) {
+        container.querySelectorAll?.('.log-line-current-match')?.forEach(el => {
+          el.classList?.remove?.('log-line-current-match');
+        });
+        targetNode.classList?.add?.('log-line-current-match');
+        if (typeof targetNode.getBoundingClientRect === 'function' && typeof container.getBoundingClientRect === 'function') {
+          this._setLogScrollTop(container, c => {
+            c.scrollTop += targetNode.getBoundingClientRect().top - c.getBoundingClientRect().top
+              - (c.clientHeight - (targetNode.offsetHeight || 0)) / 2;
+          });
+        }
+        this._refreshLogFloatVisibility?.();
+        return;
+      }
+      this._logScrollTarget = matchRow;
+      this._logScrollToBottomOnce = false;
+      this._forceLogRebuild = true;
+      this.renderDashboard();
+      return;
+    }
+    this.fetchLogSlice({ matchIdx: targetIdx });
+  },
   logFullPrevMatch() {
     if (this.logFullLoading || this.logFullQuery.trim() !== this._logFullResultQuery || !this.logFullMatches.length) return;
     let idx = this.logFullMatchIdx;
@@ -826,20 +1053,14 @@ window.monitorLogCoreMixin = {
     idx = idx - 1;
     if (idx < 0) idx = this.logFullMatches.length - 1;
     this._pauseLogFollow();
-    this.fetchLogSlice({ matchIdx: idx });
+    this._jumpToMatchIdx(idx);
   },
   logFullNextMatch() {
     if (this.logFullLoading || this.logFullQuery.trim() !== this._logFullResultQuery || !this.logFullMatches.length) return;
     let idx = this.logFullMatchIdx + 1;
     if (idx >= this.logFullMatches.length) idx = 0;
     this._pauseLogFollow();
-    this.fetchLogSlice({ matchIdx: idx });
-  },
-  refreshFullLog() {
-    if (this.logFullLoading) return;
-    if (this._hasLogSource()) this._showRefreshFeedback('log');
-    this._preserveLogScroll();
-    return this.fetchLogSlice({});
+    this._jumpToMatchIdx(idx);
   },
 };
 
@@ -863,15 +1084,15 @@ window.monitorLogRenderMixin = {
     html += '</div>';
 
     // Middle: native search box with inline match nav
-    html += '<div class="m-log-search" :class="{ \'has-query\': logFullQuery.trim() }">';
+    html += '<div class="m-log-search">';
     html += '<svg class="m-log-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>';
     html += '<input id="monitorLogSearchInput" type="text" class="m-log-search-input" :value="logFullQuery" placeholder="' + this.esc(t('searchFullLog'))
       + '" @input="onLogSearchInput($event.target.value)" @keydown.enter.prevent="onLogSearchEnter($event.shiftKey)" @keydown.escape.prevent="clearLogSearch()">';
-    html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="clearLogSearch()" title="' + this.esc(t('logClearSearch')) + '" aria-label="' + this.esc(t('logClearSearch')) + '">&times;</button>';
-    html += '<span class="m-log-match-badge" x-show="logFullQuery.trim()" :class="{ \'is-stale\': logFullLoading || logFullQuery.trim() !== _logFullResultQuery }" x-text="logFullMatches.length ? logFullMatchText() : t(\'monitor.noResults\')"></span>';
+    html += '<span class="m-log-match-badge" x-show="logFullQuery.trim()" :class="{ \'is-stale\': logFullLoading || logFullQuery.trim() !== _logFullResultQuery }" x-text="(logFullLoading || logFullQuery.trim() !== _logFullResultQuery) ? \'…\' : (logFullMatches.length ? logFullMatchText() : t(\'monitor.noResults\'))"></span>';
     html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="logFullPrevMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length" title="' + this.esc(t('logPrevMatch')) + '">&#8249;</button>';
     html += '<button type="button" class="m-log-search-mini" x-show="logFullQuery.trim()" @click="logFullNextMatch()" :disabled="logFullLoading || logFullQuery.trim() !== _logFullResultQuery || !logFullMatches.length" title="' + this.esc(t('logNextMatch')) + '">&#8250;</button>';
     html += '<button type="button" class="m-log-search-mini m-log-only-match" x-show="logFullQuery.trim()" :class="{ active: logOnlyMatches }" @click="toggleLogOnlyMatches()" title="' + this.esc(t('logOnlyMatchesHint')) + '">' + this.esc(t('logOnlyMatches')) + '</button>';
+    html += '<button type="button" class="m-log-search-mini m-log-search-clear" x-show="logFullQuery.trim()" @click="clearLogSearch()" title="' + this.esc(t('logClearSearch')) + '" aria-label="' + this.esc(t('logClearSearch')) + '">&times;</button>';
     html += '</div>';
 
     // Right: 3 clearly separated control groups (native compact switches | Go to & Follow | Copy & Download)
@@ -915,11 +1136,11 @@ window.monitorLogRenderMixin = {
     html += '</div></div>'; // end right-tools & header
 
     // 2. Standalone Log Panel (error strip + viewport with right-side R2 pills + Option B docked bottom notice)
-    html += '<div class="m-log-panel">';
-    html += '<div class="m-log-error-strip" x-show="_logShowErrorStrip()" x-cloak>';
+    html += '<div class="m-log-panel" :class="{ \'has-dock\': isLogLiveMode() && !logAutoScroll && logTotal > 0 }">';
+    html += '<div class="m-log-error-strip" :class="{ \'is-resolved\': _logErrorStripIsResolved() }" x-show="_logShowErrorStrip()" x-cloak>';
     html += '<div class="m-log-error-summary">';
     html += '<strong class="m-log-error-label">' + this.esc(t('logErrorDetected')) + '</strong>';
-    html += '<span class="m-log-error-msg" x-text="logErrorHeadline"></span>';
+    html += '<span class="m-log-error-msg" :title="logErrorHeadline" x-text="logErrorHeadline"></span>';
     html += '<span class="m-log-error-line" x-show="logErrorLine" x-text="t(\'monitor.logLineAt\').replace(\'{n}\', logErrorLine)"></span>';
     html += '</div>';
     html += '<div class="m-log-error-actions">';
@@ -956,13 +1177,24 @@ window.monitorLogRenderMixin = {
     return html;
   },
 
-  _renderLogs(contentEl, d, t, tabChanged) {
+  _hasLogTextSelection(container) {
+    if (!container || typeof window === 'undefined' || !window.getSelection) return false;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !String(sel).trim()) return false;
+    try {
+      return !!(container.contains?.(sel.anchorNode) || container.contains?.(sel.focusNode));
+    } catch (_) {
+      return false;
+    }
+  },
+
+  _renderLogs(contentEl, d, t, shouldRebuildShell, restoreTabScroll = false) {
     if (!this._logPrefsLoaded) {
       this._logPrefsLoaded = true;
       this._loadLogViewPreferences();
     }
     const shellInDom = !!contentEl.querySelector('#monitorDashboardLogs');
-    if (tabChanged || !shellInDom || this._builtLogLocale !== this._shellLocale) {
+    if (shouldRebuildShell || !shellInDom || this._builtLogLocale !== this._shellLocale) {
       this._builtLogLocale = this._shellLocale;
       contentEl.innerHTML = this._logsTabShellHtml(t);
       this._forceLogRebuild = true;
@@ -977,9 +1209,18 @@ window.monitorLogRenderMixin = {
       }
     }
     if (this._forceLogRebuild || this._logFullSlide) {
-      this._populateFullLogs(contentEl, !this._forceLogRebuild);
-      this._forceLogRebuild = false;
-      this._logFullSlide = false;
+      const container = contentEl.querySelector('#monitorDashboardLogs');
+      if (!this._forceLogRebuild && this._logFullSlide && this._hasLogTextSelection(container)) {
+        this._logSlideDeferred = true;
+        this._logFullSlide = false;
+      } else {
+        this._logSlideDeferred = false;
+        this._populateFullLogs(contentEl, !this._forceLogRebuild);
+        this._forceLogRebuild = false;
+        this._logFullSlide = false;
+      }
+    } else if (restoreTabScroll && this._logSavedScroll) {
+      this._restoreLogTabScroll(contentEl);
     }
   },
 
@@ -1020,9 +1261,9 @@ window.monitorLogRenderMixin = {
     const xFromRight = rect.right - ev.clientX;
     const y = ev.clientY - rect.top;
     let next = null;
-    if (xFromRight <= 165) {
-      if (y <= 92) next = 'top';
-      else if (rect.height - y <= 84) next = 'bottom';
+    if (xFromRight >= 12 && xFromRight <= 148) {
+      if (y >= 26 && y <= 92) next = 'top';
+      else if (rect.height - y >= 6 && rect.height - y <= 76) next = 'bottom';
     }
     if (next !== this._logHoverCorner) {
       this._logHoverCorner = next;
@@ -1063,6 +1304,27 @@ window.monitorLogRenderMixin = {
     ));
   },
 
+  _setPinnedLine(lineNo) {
+    const prev = this.logPinnedLine;
+    const next = (lineNo == null || prev === lineNo) ? null : lineNo;
+    this.logPinnedLine = next;
+    if (typeof document === 'undefined') return;
+    const container = document.getElementById('monitorDashboardLogs');
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    if (prev != null) {
+      container.querySelectorAll(`.log-line[data-line-no="${prev}"]`).forEach(el => {
+        el.classList?.remove?.('log-line-pinned');
+      });
+    }
+    if (next != null) {
+      container.querySelectorAll(`.log-line[data-line-no="${next}"]`).forEach(el => {
+        if (!el.classList?.contains?.('log-line-current-match') && !el.classList?.contains?.('log-line-jump-flash')) {
+          el.classList?.add?.('log-line-pinned');
+        }
+      });
+    }
+  },
+
   _ensureLogShortcuts() {
     if (this._logKeyHandler || typeof window === 'undefined' || !window.addEventListener) return;
     this._logKeyHandler = (e) => {
@@ -1088,34 +1350,46 @@ window.monitorLogRenderMixin = {
         if (tag === 'input' || tag === 'textarea') return;
         this._clearLogJumpFlash();
         if (this.logPinnedLine != null) {
-          this.logPinnedLine = null;
-          this._preserveLogScroll();
-          this._forceLogRebuild = true;
-          this.renderDashboard();
+          this._setPinnedLine(null);
         }
       }
     };
     window.addEventListener('keydown', this._logKeyHandler);
+    if (!this._logSelectionHandler && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._logSelectionHandler = () => {
+        if (!this._logSlideDeferred) return;
+        const container = document.getElementById('monitorDashboardLogs');
+        if (!this._hasLogTextSelection(container)) {
+          this._logSlideDeferred = false;
+          this._logFullSlide = true;
+          this.scheduleRender?.();
+        }
+      };
+      document.addEventListener('selectionchange', this._logSelectionHandler);
+    }
   },
 
   // ── 日志行结构解析 & 进度折叠 ──────────────────────────
   _PROGRESS_BAR_RE: /^\s*(steps|Sampling):\s+\d{1,3}%\|[^|]*\|\s*(\d+)\s*\/\s*(\d+)(.*)$/i,
   _TRACEBACK_RE: /^\s*Traceback \(most recent call last\):/i,
-  _STANDALONE_ERR_RE: /(?:CUDA out of memory|OutOfMemoryError|exited with code [1-9]|^[A-Za-z_][\w.]*(?:Error|Exception):)/i,
+  _STANDALONE_ERR_RE: /(?:CUDA out of memory|OutOfMemoryError|exited with code [1-9])/i,
+  _EXC_PREFIX_RE: /^[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit):/,
+  _WARNING_LINE_RE: /(?:(?:^[ \t]*\[[^\s\]]+\]|\|[^|\r\n]*)-WARNING:|^[ \t]*W\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|(?:^|:\s*)(?:Syntax|User|Future|Deprecation|PendingDeprecation|Runtime|Resource|Import|Bytes|Unicode)Warning:)/,
 
   _parseLogRecord(line) {
     const text = String(line || '').trimEnd();
-    const match = text.match(/^(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\])\s+|\s*)(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s+(.*)$/);
+    const match = text.match(/^(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\])\s+|([ \t]*))(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s+(.*)$/);
     if (!match) return null;
-    const source = match[3].match(/^(.*\S)[ \t]+([\w.-]+\.py:\d+)$/);
-    const message = source ? source[1].trimEnd() : match[3];
+    const source = match[4].match(/^(.*\S)[ \t]+([\w.-]+\.py:\d+)$/);
+    const message = source ? source[1].trimEnd() : match[4];
     const location = source ? source[2] : '';
     return {
       timestamp: match[1] || '',
-      level: match[2],
+      indent: match[2] || '',
+      level: match[3],
       message,
       source: location,
-      key: [match[2], message, location].join('\u0000'),
+      key: [match[3], message, location].join('\u0000'),
     };
   },
 
@@ -1154,7 +1428,8 @@ window.monitorLogRenderMixin = {
     if (prevSeverity === 'error' && (/^[ \t]/.test(line) || /^[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)(?::|$)/.test(line.trim()))) {
       return 'error';
     }
-    if (this._STANDALONE_ERR_RE.test(line)) return 'error';
+    if (this._STANDALONE_ERR_RE.test(line) || this._EXC_PREFIX_RE.test(line.trim())) return 'error';
+    if (this._WARNING_LINE_RE.test(line)) return 'warn';
     return 'normal';
   },
 
@@ -1176,10 +1451,11 @@ window.monitorLogRenderMixin = {
         if (lineNo - 1 === activeLine || (activeLine == null && needle && text.toLowerCase().includes(needle))) {
           last.text = text;
           last.record = record;
+          last.displayLineNo = lineNo;
         }
       } else {
         entries.push({
-          text, record, key, count: 1, lineNo, endLineNo: lineNo,
+          text, record, key, count: 1, lineNo, endLineNo: lineNo, displayLineNo: lineNo,
           firstTime: record?.timestamp || '', lastTime: record?.timestamp || '',
           items: [{ lineNo, text, record }],
         });
@@ -1248,6 +1524,16 @@ window.monitorLogRenderMixin = {
 
       const startLineNo = burstItems[0].entry.lineNo;
       const endLineNo = burstItems[burstItems.length - 1].entry.endLineNo;
+      if (expandedBursts[startLineNo] === undefined) {
+        for (const k of Object.keys(expandedBursts)) {
+          const kn = Number(k);
+          if (kn > startLineNo && kn <= endLineNo) {
+            expandedBursts[startLineNo] = expandedBursts[k];
+            delete expandedBursts[k];
+            break;
+          }
+        }
+      }
       const containsTarget = activeLine != null && (activeLine + 1) >= startLineNo && (activeLine + 1) <= endLineNo;
       const explicitState = expandedBursts[startLineNo];
       if (containsTarget && this._logScrollTarget != null && explicitState === undefined) {
@@ -1347,17 +1633,31 @@ window.monitorLogRenderMixin = {
     }
   },
 
+  _currentLogRenderContext(scrollTargetLine = null) {
+    const search = this._logFullResultQuery || '';
+    const matches = this.logFullMatches || [];
+    const activeMatchLine = (search && this.logFullMatchIdx >= 0 && matches.length)
+      ? matches[this.logFullMatchIdx]
+      : null;
+    const matchSet = search ? new Set(matches) : null;
+    return {
+      search,
+      activeMatchLine,
+      matchSet,
+      scrollTargetLine: scrollTargetLine != null ? scrollTargetLine : activeMatchLine,
+      activeNode: null,
+    };
+  },
+
   // ── 完整日志渲染（留白行号、语法着色、F3 吸顶折叠、无感边缘续载）──
-  _populateFullLogs(contentEl, reuse = false) {
+  _populateFullLogs(contentEl, keepScrollTop = false) {
     const container = contentEl.querySelector('#monitorDashboardLogs');
     if (!container) return;
 
     const offset = this.logFullOffset || 0;
     const lines = this.logFullLines || [];
-    const search = this._logFullResultQuery || '';
-    const activeMatchLine = (search && this.logFullMatchIdx >= 0 && this.logFullMatches.length)
-      ? this.logFullMatches[this.logFullMatchIdx] : null;
-    const scrollTargetLine = this._logScrollTarget != null ? this._logScrollTarget : activeMatchLine;
+    const burstRenderCtx = this._currentLogRenderContext(this._logScrollTarget);
+    const { search, activeMatchLine, matchSet, scrollTargetLine } = burstRenderCtx;
 
     // Dynamic gutter width so 6-digit line numbers never misalign
     const maxDigits = String(Math.max(this.logTotal || 0, offset + lines.length, 999)).length;
@@ -1378,7 +1678,6 @@ window.monitorLogRenderMixin = {
     }
 
     const displayItems = this._buildDisplayItems(lines, offset, search, scrollTargetLine);
-    const matchSet = search ? new Set(this.logFullMatches) : null;
     const expandedRepeats = this._logExpandedRepeats || (this._logExpandedRepeats = {});
     const prevTop = container.scrollTop;
 
@@ -1396,7 +1695,7 @@ window.monitorLogRenderMixin = {
     let activeNode = null;
     let prevSeverity = 'normal';
 
-    const appendEntryNodes = (targetParent, entry, burstStartNo = null) => {
+    const appendEntryNodes = (targetParent, entry) => {
       if (entry.count > 1 && expandedRepeats[entry.lineNo]) {
         entry.items.forEach((sub, idx) => {
           const sev = this._classifyDisplaySeverity(sub.text, prevSeverity, sub.record);
@@ -1405,8 +1704,8 @@ window.monitorLogRenderMixin = {
           const isCurrentMatch = activeMatchLine != null && activeMatchLine === (sub.lineNo - 1);
           const isTarget = scrollTargetLine != null && scrollTargetLine === (sub.lineNo - 1);
           const node = this._buildLogLineDom(
-            sub.text, search, this._lineClass(sev, matched, isCurrentMatch, sub.lineNo),
-            sub.lineNo, idx === 0 ? -entry.count : 1, null, burstStartNo, sub.record,
+            sub.text, search, this._lineClass(sev, matched, isCurrentMatch, sub.lineNo, sub.lineNo),
+            sub.lineNo, idx === 0 ? -entry.count : 1, null, sub.record,
           );
           if (isTarget) activeNode = node;
           targetParent.appendChild(node);
@@ -1424,15 +1723,14 @@ window.monitorLogRenderMixin = {
       }
       const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
       const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
+      const shownLineNo = entry.displayLineNo || entry.lineNo;
       const node = this._buildLogLineDom(
-        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo),
-        entry.lineNo, entry.count, entry, burstStartNo, entry.record,
+        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo, entry.endLineNo),
+        shownLineNo, entry.count, entry, entry.record,
       );
       if (isTarget) activeNode = node;
       targetParent.appendChild(node);
     };
-
-    const burstRenderCtx = { search, activeMatchLine, matchSet, scrollTargetLine, activeNode: null };
 
     for (let idx = 0; idx < displayItems.length; idx++) {
       const item = displayItems[idx];
@@ -1441,7 +1739,7 @@ window.monitorLogRenderMixin = {
         const group = document.createElement('div');
         group.className = 'log-burst-group' + (item.expanded ? ' is-expanded' : '');
         group.dataset.burstStart = String(item.startLineNo);
-        group.appendChild(this._buildFoldRowDom(item, group, burstRenderCtx));
+        group.appendChild(this._buildFoldRowDom(item, group));
         if (item.expanded) {
           group.appendChild(this._buildBurstLinesBox(item, burstRenderCtx));
           if (!activeNode && burstRenderCtx.activeNode) activeNode = burstRenderCtx.activeNode;
@@ -1449,7 +1747,7 @@ window.monitorLogRenderMixin = {
         inner.appendChild(group);
         continue;
       }
-      appendEntryNodes(inner, item.entry, null);
+      appendEntryNodes(inner, item.entry);
     }
 
     const effTotal = this.logEffectiveTotal();
@@ -1463,6 +1761,18 @@ window.monitorLogRenderMixin = {
 
     container.replaceChildren(inner);
 
+    // Escape hatch when window hits max capacity or content doesn't overflow enough to scroll up
+    if (offset > 0 && this.logEdgeLoadingDir !== 'up'
+      && (lines.length >= this._logMaxWindowSize() || (container.clientHeight > 0 && container.scrollHeight <= container.clientHeight + 40))) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'log-edge-more';
+      moreBtn.textContent = this.t('monitor.logLoadEarlier');
+      moreBtn.addEventListener('click', () => { void this._loadAdjacentLogChunk('up'); });
+      if (typeof inner.prepend === 'function') inner.prepend(moreBtn);
+      else if (typeof inner.insertBefore === 'function') inner.insertBefore(moreBtn, inner.firstChild);
+    }
+
     const anchor = this._logPendingScrollAnchor;
     this._logPendingScrollAnchor = null;
 
@@ -1475,28 +1785,30 @@ window.monitorLogRenderMixin = {
       });
     } else if (this._logRestoreScroll != null) {
       this._setLogScrollTop(container, this._logRestoreScroll);
-    } else if (this._logScrollToBottomOnce || (this.isLogLiveMode() && this.logAutoScroll) || (this._logAtBottom && !this.isLogLiveMode() && !reuse)) {
+    } else if (this._logScrollToBottomOnce || (this.isLogLiveMode() && this.logAutoScroll) || (this._logAtBottom && !this.isLogLiveMode() && !keepScrollTop)) {
       this._scrollLogsToBottomSafe();
     } else {
-      this._setLogScrollTop(container, reuse ? prevTop : 0);
+      this._setLogScrollTop(container, keepScrollTop ? prevTop : 0);
     }
     this._logScrollTarget = null;
     this._logScrollToBottomOnce = false;
     this._logRestoreScroll = null;
+    this._logSavedScroll = null;
     this._refreshLogFloatVisibility();
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => this._maybeAutoFillLogViewport(container));
     }
   },
 
-  _lineClass(severity, matched, isCurrentMatch, lineNo) {
+  _lineClass(severity, matched, isCurrentMatch, lineNo, endLineNo = lineNo) {
     const cls = [];
     if (severity === 'error') cls.push('log-line-error');
     else if (severity === 'warn') cls.push('log-line-warn');
     if (matched) cls.push('log-line-match');
     if (isCurrentMatch) cls.push('log-line-current-match');
-    if (this._logJumpFlashLine === lineNo) cls.push('log-line-jump-flash');
-    if (this.logPinnedLine === lineNo && !isCurrentMatch && this._logJumpFlashLine !== lineNo) cls.push('log-line-pinned');
+    const inFlash = this._logJumpFlashLine != null && this._logJumpFlashLine >= lineNo && this._logJumpFlashLine <= endLineNo;
+    if (inFlash) cls.push('log-line-jump-flash');
+    if (this.logPinnedLine != null && this.logPinnedLine >= lineNo && this.logPinnedLine <= endLineNo && !isCurrentMatch && !inFlash) cls.push('log-line-pinned');
     return cls.join(' ');
   },
 
@@ -1519,9 +1831,10 @@ window.monitorLogRenderMixin = {
       const matched = !!(matchSet && matchSet.has(entry.lineNo - 1));
       const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
       const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
+      const shownLineNo = entry.displayLineNo || entry.lineNo;
       const node = this._buildLogLineDom(
-        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo),
-        entry.lineNo, entry.count, entry, burst.startLineNo, entry.record,
+        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo, entry.endLineNo),
+        shownLineNo, entry.count, entry, entry.record,
       );
       if (isTarget && ctx) ctx.activeNode = node;
       target.appendChild(node);
@@ -1552,7 +1865,7 @@ window.monitorLogRenderMixin = {
     linesBox._lastSeverity = 'normal';
   },
 
-  _toggleBurstGroup(group, burst, expand, ctx) {
+  _toggleBurstGroup(group, burst, expand) {
     const map = this._logExpandedBursts || (this._logExpandedBursts = {});
     map[burst.startLineNo] = expand;
     burst.expanded = expand;
@@ -1598,6 +1911,7 @@ window.monitorLogRenderMixin = {
       if (this.isLogLiveMode() && this.logAutoScroll && !burst.activeTail) {
         this._pauseLogFollow();
       }
+      const ctx = this._currentLogRenderContext(null);
       // Build only the visible viewport slice before animating so 150-1000 row bursts stay 60fps;
       // remaining off-screen rows append silently below the fold once the curtain opens.
       const linesBox = existingBox || this._buildBurstLinesBox(burst, ctx, canAnimate && container ? visibleCap : Infinity);
@@ -1629,7 +1943,7 @@ window.monitorLogRenderMixin = {
           linesBox.style.height = '';
           linesBox.style.contain = '';
           if ((linesBox._renderedCount ?? entries.length) < entries.length) {
-            this._appendBurstEntries(linesBox, burst, ctx, linesBox._renderedCount || 0, entries.length);
+            this._appendBurstEntries(linesBox, burst, this._currentLogRenderContext(null), linesBox._renderedCount || 0, entries.length);
           }
           this._updateLogScrollFlags(container);
           this._refreshLogFloatVisibility();
@@ -1712,23 +2026,6 @@ window.monitorLogRenderMixin = {
     }
   },
 
-  _collapseBurstInPlace(burstStartNo) {
-    if (typeof document !== 'undefined') {
-      const container = document.getElementById('monitorDashboardLogs');
-      const group = container?.querySelector(`.log-burst-group[data-burst-start="${burstStartNo}"]`);
-      const btn = group?.querySelector('.log-fold-row');
-      if (group && btn && btn._burstRef) {
-        this._toggleBurstGroup(group, btn._burstRef, false, btn._burstCtx);
-        return;
-      }
-    }
-    const map = this._logExpandedBursts || (this._logExpandedBursts = {});
-    map[burstStartNo] = false;
-    this._preserveLogScroll();
-    this._forceLogRebuild = true;
-    this.renderDashboard();
-  },
-
   _createFoldChevronEl() {
     if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
       const ns = 'http://www.w3.org/2000/svg';
@@ -1751,7 +2048,7 @@ window.monitorLogRenderMixin = {
     return span;
   },
 
-  _buildFoldRowDom(burst, group = null, ctx = null) {
+  _buildFoldRowDom(burst, group = null) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'log-fold-row' + (burst.expanded ? ' is-expanded' : '');
@@ -1759,7 +2056,6 @@ window.monitorLogRenderMixin = {
     btn.dataset.burstStart = String(burst.startLineNo);
     btn.dataset.burstEnd = String(burst.endLineNo);
     btn._burstRef = burst;
-    btn._burstCtx = ctx;
     const rangeHint = this.t('monitor.logFoldRangeHint')
       .replace('{from}', String(burst.startLineNo))
       .replace('{to}', String(burst.endLineNo));
@@ -1818,12 +2114,12 @@ window.monitorLogRenderMixin = {
     btn.append(gutter, body);
     btn.addEventListener('click', () => {
       const hostGroup = group || btn.closest?.('.log-burst-group') || null;
-      this._toggleBurstGroup(hostGroup, burst, !burst.expanded, ctx);
+      this._toggleBurstGroup(hostGroup, burst, !burst.expanded);
     });
     return btn;
   },
 
-  _buildLogLineDom(line, search, extraClass, lineNo, count = 1, entry = null, burstStartNo = null, parsedRecord = undefined) {
+  _buildLogLineDom(line, search, extraClass, lineNo, count = 1, entry = null, parsedRecord = undefined) {
     const div = document.createElement('div');
     div.className = 'log-line' + (extraClass ? ' ' + extraClass : '');
     if (lineNo != null) div.dataset.lineNo = String(lineNo);
@@ -1831,21 +2127,8 @@ window.monitorLogRenderMixin = {
     const gutter = document.createElement('span');
     gutter.className = 'log-gutter';
     gutter.textContent = lineNo != null ? String(lineNo) : '';
-    if (burstStartNo != null) {
-      gutter.title = this.t('monitor.logFoldGuideHint');
-      gutter.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        this._collapseBurstInPlace(burstStartNo);
-      });
-    } else if (lineNo != null) {
+    if (lineNo != null) {
       gutter.title = this.t('monitor.logPinLineHint').replace('{n}', String(lineNo));
-      gutter.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        this.logPinnedLine = this.logPinnedLine === lineNo ? null : lineNo;
-        this._preserveLogScroll();
-        this._forceLogRebuild = true;
-        this.renderDashboard();
-      });
     }
     div.appendChild(gutter);
 
@@ -1883,8 +2166,9 @@ window.monitorLogRenderMixin = {
         repBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const map = this._logExpandedRepeats || (this._logExpandedRepeats = {});
-          if (map[lineNo]) delete map[lineNo];
-          else map[lineNo] = true;
+          const repeatKey = entry ? entry.lineNo : lineNo;
+          if (map[repeatKey]) delete map[repeatKey];
+          else map[repeatKey] = true;
           this._preserveLogScroll();
           this._forceLogRebuild = true;
           this.renderDashboard();
@@ -1907,6 +2191,8 @@ window.monitorLogRenderMixin = {
       ts.textContent = record.timestamp;
       frag.appendChild(ts);
       frag.appendChild(document.createTextNode(' '));
+    } else if (record.indent) {
+      frag.appendChild(document.createTextNode(record.indent));
     }
     const lv = record.level.toUpperCase();
     const lvlSpan = document.createElement('span');
@@ -1977,7 +2263,17 @@ window.monitorLogRenderMixin = {
   _bindLogScroll(contentEl) {
     const container = contentEl.querySelector('#monitorDashboardLogs');
     if (!container) return;
-    container.onclick = () => {
+    container.onclick = (ev) => {
+      const gutter = ev?.target?.closest?.('.log-gutter');
+      if (gutter) {
+        const lineEl = gutter.closest?.('.log-line');
+        const lineNo = Number(lineEl?.dataset?.lineNo);
+        if (lineEl?.dataset?.lineNo != null && Number.isFinite(lineNo)) {
+          ev.stopPropagation();
+          this._setPinnedLine(lineNo);
+          return;
+        }
+      }
       if (this._logJumpFlashLine != null) this._clearLogJumpFlash();
     };
     container.onscroll = () => {
@@ -1999,14 +2295,17 @@ window.monitorLogRenderMixin = {
 
       if (this.isLogLiveMode()) {
         if (this.logAutoScroll && (!atBottom || !onTail)) {
-          this._pauseLogFollow();
-        } else if (!this.logAutoScroll && atBottom && onTail && !hasSearchLock) {
-          this.logAutoScroll = true;
-          this.logUnreadCount = 0;
-          this._logPausedAtTotal = this.logTotal || 0;
-          if (this._logFullNeedsResync) {
-            this._logFullNeedsResync = false;
-            this.fetchLogSlice({ tail: true, silent: true });
+          this._pauseLogFollow(false);
+        } else if (!this.logAutoScroll) {
+          if (!atBottom || !onTail) this._logManualPause = false;
+          else if (!hasSearchLock && !this._logManualPause) {
+            this.logAutoScroll = true;
+            this.logUnreadCount = 0;
+            this._logPausedAtTotal = this.logTotal || 0;
+            if (this._logFullNeedsResync) {
+              this._logFullNeedsResync = false;
+              this.fetchLogSlice({ tail: true, silent: true });
+            }
           }
         }
       }
@@ -2022,6 +2321,22 @@ window.monitorLogRenderMixin = {
         }
       }
     };
+    if (!container._logWheelBound && typeof container.addEventListener === 'function') {
+      container._logWheelBound = true;
+      container.addEventListener('wheel', (ev) => {
+        if (ev.deltaY < 0 && this.isLogLiveMode() && this.logAutoScroll
+            && (container.scrollHeight > container.clientHeight || this.logFullOffset > 0)) {
+          this._pauseLogFollow(false);
+        }
+        if (this._logEdgeLoading || this.logFullLoading) return;
+        const bottomDist = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (ev.deltaY < 0 && container.scrollTop <= 0 && this.logFullOffset > 0) {
+          void this._loadAdjacentLogChunk('up');
+        } else if (ev.deltaY > 0 && bottomDist <= 1 && !this.isOnLogTailWindow()) {
+          void this._loadAdjacentLogChunk('down');
+        }
+      }, { passive: true });
+    }
   },
 
   // ═══════════════════════════════════════════════════════════
@@ -2031,18 +2346,20 @@ window.monitorLogRenderMixin = {
   // ═══════════════════════════════════════════════════════════
   _LOG_BODY_TOKEN_RE: (() => {
     const ts   = '(?:\\d{4}[-/]\\d{2}[-/]\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?|\\b\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?\\b)';
-    const path = '(?:[A-Za-z]:\\\\|\\/)?(?:[\\w.\\u4e00-\\u9fff@()-]+[\\/\\\\]){0,12}(?:[\\w@()-]+\\.){1,8}(?:py|toml|json|yaml|yml|txt|log|safetensors|pt|pth|ckpt|bin|png|jpg|webp|csv|tsv|pb|h5|onnx|js|ts|exe)(?::\\d+)?';
+    const winPath = '[A-Za-z]:\\\\(?:[\\w.\\u4e00-\\u9fff@()-]+(?: [\\w.\\u4e00-\\u9fff@()-]+){0,3}\\\\){0,12}[\\w.\\u4e00-\\u9fff@()-]+(?: [\\w.\\u4e00-\\u9fff@()-]+)?\\.(?:py|toml|json|yaml|yml|txt|log|safetensors|pt|pth|ckpt|bin|png|jpg|webp|csv|tsv|pb|h5|onnx|js|ts|exe)(?::\\d+)?';
+    const posixPath = '(?:[A-Za-z]:\\\\|\\/)?(?:[\\w.\\u4e00-\\u9fff@()-]+[\\/\\\\]){0,12}(?:[\\w@()-]+\\.){1,8}(?:py|toml|json|yaml|yml|txt|log|safetensors|pt|pth|ckpt|bin|png|jpg|webp|csv|tsv|pb|h5|onnx|js|ts|exe)(?::\\d+)?';
+    const path = '(?:' + winPath + '|' + posixPath + ')';
     const mod  = '\\b[a-zA-Z_]\\w*(?:\\.[a-zA-Z_]\\w+){1,10}\\b';
     const exc  = '\\b[A-Z]\\w*(?:Error|Exception|Warning|Fault)\\b';
     const cnst = '\\b(?:True|False|None|true|false|null|undefined|NaN|Inf(?:inity)?|N\\/A)\\b';
-    const num  = '(?<![\\w.])(?:[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)';
+    const num  = '(?:(?<![\\w.])(?:[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)|(?<=\\b\\d+x)\\d+)';
     const unit = '(?<=\\d)(?:it\\/s|s\\/it|[sm]s|us|ns|GiB|MiB|KiB|GB|MB|KB|TB|B|%)';
     // Narrow real failure keywords — never match plain "memory" inside "memory_efficient_attention".
     const kw   = '\\b(?:Traceback|CUDA out of memory|OOM)\\b';
     return new RegExp(
-      '(`[^`]*`|"[^"]*"|\'(?:\\\\.|[^\'\\\\])*\')' +
+      '(`[^`]*`|"[^"]*"|(?<!\\w)\'(?:\\\\.|[^\'\\\\\\r\\n])*\'(?!\\w))' +
       '|(https?:\\/\\/[^\\s,;)\\]}>]+)' +
-      '|(\\b(?:[\\w-]+\\.){1,8}(?:com|org|net|io|dev|co|ai|app)(?![\\w])(?:\\/[^\\s,;)\\]}>]*)?)' +
+      '|((?:\\bwww\\.(?:[\\w-]+\\.)+[a-z]{2,}(?:\\/[^\\s,;)\\]}>]*)?|\\b(?:[\\w-]+\\.){1,8}(?:com|org|net|io|dev|co|ai|app)(?![\\w])\\/[^\\s,;)\\]}>]*))' +
       '|(\\b[0-9a-f]{40}\\b|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\b0x[0-9a-fA-F]+\\b)' +
       '|(' + ts + ')' +
       '|(' + path + ')' +

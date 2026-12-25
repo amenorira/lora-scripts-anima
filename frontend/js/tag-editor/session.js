@@ -449,6 +449,7 @@ window.tagEditorSession = {
   },
 
   async tagEditorLoad(dir) {
+    if (!this._teGridResizeObserver) this.tagEditorInitLayout?.();
     if (this.tagEditorLightboxOpen) this.tagEditorCloseLightbox();
     this.tagEditorShortcutsOpen = false;
     this._teLastSelected = null;

@@ -1,10 +1,17 @@
 /* Profile defaults, draft persistence and field provenance.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
+(() => {
+let _baseDefaultsCache = null;
+
 window.trainingProfiles = {
   _profileFormDrafts: {},
   _profileFieldSources: {},
   _fieldSources: {},
+  _profileLockStashes: {},
+  _lockStash: {},
+  _profileActiveLockedKeys: {},
+  _activeLockedKeys: {},
   // 构建指定训练类型的字段默认值字典（与 buildTrainForm 共用逻辑）。
   _defaultNetworkModule(trainType) {
     return ({
@@ -12,6 +19,35 @@ window.trainingProfiles = {
       'moss-image-lora': 'networks.lora_generic',
       'krea2-lora': 'networks.lora_krea2',
     })[trainType] || 'networks.lora';
+  },
+
+  _baseDefaults(trainType = this.form?.model_train_type || this._activeTrainType || 'anima-lora') {
+    const sectionsRef = window.TRAIN_SECTIONS;
+    const capsRef = this.systemCapabilities ?? null;
+    const xfRef = this.xfStatus ?? null;
+    const tritonRef = this.tritonStatus ?? null;
+    const useCache = Boolean(sectionsRef)
+      && this._buildFormDefaults === window.trainingProfiles._buildFormDefaults;
+    if (useCache && _baseDefaultsCache
+        && _baseDefaultsCache.sectionsRef === sectionsRef
+        && _baseDefaultsCache.capsRef === capsRef
+        && _baseDefaultsCache.xfRef === xfRef
+        && _baseDefaultsCache.tritonRef === tritonRef
+        && _baseDefaultsCache.map.has(trainType)) {
+      return _baseDefaultsCache.map.get(trainType);
+    }
+    const defaults = this._buildFormDefaults(trainType);
+    if (useCache) {
+      if (!_baseDefaultsCache
+          || _baseDefaultsCache.sectionsRef !== sectionsRef
+          || _baseDefaultsCache.capsRef !== capsRef
+          || _baseDefaultsCache.xfRef !== xfRef
+          || _baseDefaultsCache.tritonRef !== tritonRef) {
+        _baseDefaultsCache = { sectionsRef, capsRef, xfRef, tritonRef, map: new Map() };
+      }
+      _baseDefaultsCache.map.set(trainType, defaults);
+    }
+    return defaults;
   },
 
   _buildFormDefaults(trainType) {
@@ -73,7 +109,7 @@ window.trainingProfiles = {
   _applyLateCapabilityDefaults() {
     const trainType = this.form?.model_train_type || this._activeTrainType;
     if (!trainType || !this.form || !this.formDefaults || !this.systemCapabilities) return false;
-    const nextDefaults = this._buildFormDefaults(trainType);
+    const nextDefaults = this._baseDefaults(trainType);
     const managedKeys = [
       'sdpa', 'xformers', 'cuda_allow_tf32', 'cuda_cudnn_benchmark',
       'optimizer_type', 'compile_backend', 'dynamo_backend',
@@ -100,6 +136,9 @@ window.trainingProfiles = {
     });
     if (!valueChanged && !defaultChanged) return false;
     if (valueChanged) {
+      if (optimizerChanged && typeof this._reconcileTrainingForm === 'function') {
+        this._reconcileTrainingForm({ mode: 'init', skipUi: true });
+      }
       if (Array.isArray(this.formHistory) && this.formHistory.length === 1 && this.formHistoryIdx === 0) {
         this.formHistory = [{ ...this.form }];
       }
@@ -202,13 +241,133 @@ window.trainingProfiles = {
     }
   },
 
+  _loadProfileLockStashes(route = this.currentRoute) {
+    const storageKey = this._profileFieldSourceStorageKey(route);
+    if (!storageKey || typeof localStorage === 'undefined') return {};
+    try {
+      const parsed = JSON.parse(localStorage.getItem(storageKey) || '{}');
+      if (!parsed || parsed.version !== 1 || !parsed.lockStashes ||
+          typeof parsed.lockStashes !== 'object' || Array.isArray(parsed.lockStashes)) {
+        return {};
+      }
+      const validTypes = new Set(this.trainTypes.map(item => item.v));
+      const validSources = new Set(['default', 'auto', 'user', 'import', 'saved']);
+      return Object.fromEntries(
+        Object.entries(parsed.lockStashes).filter(([trainType, stash]) =>
+          validTypes.has(trainType) && stash && typeof stash === 'object' && !Array.isArray(stash)
+        ).map(([trainType, stash]) => [
+          trainType,
+          Object.fromEntries(
+            Object.entries(stash)
+              .filter(([, entry]) => entry && typeof entry === 'object' && !Array.isArray(entry)
+                && Object.prototype.hasOwnProperty.call(entry, 'value'))
+              .map(([key, entry]) => [key, {
+                value: entry.value,
+                source: validSources.has(entry.source) ? entry.source : 'saved',
+              }])
+          ),
+        ]).filter(([, stash]) => Object.keys(stash).length > 0)
+      );
+    } catch (e) {
+      return {};
+    }
+  },
+
+  _activateProfileLockStash(trainType) {
+    if (!this._profileLockStashes || typeof this._profileLockStashes !== 'object') {
+      this._profileLockStashes = {};
+    }
+    const existing = this._profileLockStashes[trainType];
+    const stash = existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...existing }
+      : {};
+    this._lockStash = stash;
+    this._profileLockStashes[trainType] = stash;
+
+    if (!this._profileActiveLockedKeys || typeof this._profileActiveLockedKeys !== 'object') {
+      this._profileActiveLockedKeys = {};
+    }
+    const existingActive = this._profileActiveLockedKeys[trainType];
+    const active = existingActive && typeof existingActive === 'object' && !Array.isArray(existingActive)
+      ? { ...existingActive }
+      : {};
+    this._activeLockedKeys = active;
+    this._profileActiveLockedKeys[trainType] = active;
+    return stash;
+  },
+
+  _resetProfileLockStash(trainType) {
+    if (!this._profileLockStashes || typeof this._profileLockStashes !== 'object') {
+      this._profileLockStashes = {};
+    }
+    const stash = {};
+    this._lockStash = stash;
+    this._profileLockStashes[trainType] = stash;
+
+    if (!this._profileActiveLockedKeys || typeof this._profileActiveLockedKeys !== 'object') {
+      this._profileActiveLockedKeys = {};
+    }
+    const active = {};
+    this._activeLockedKeys = active;
+    this._profileActiveLockedKeys[trainType] = active;
+    return stash;
+  },
+
+  _captureProfileLockStash(trainType) {
+    if (!trainType || !this._lockStash || typeof this._lockStash !== 'object') return null;
+    if (!this._profileLockStashes || typeof this._profileLockStashes !== 'object') {
+      this._profileLockStashes = {};
+    }
+    const stash = { ...this._lockStash };
+    this._profileLockStashes[trainType] = stash;
+    if (!this._profileActiveLockedKeys || typeof this._profileActiveLockedKeys !== 'object') {
+      this._profileActiveLockedKeys = {};
+    }
+    this._profileActiveLockedKeys[trainType] = this._activeLockedKeys && typeof this._activeLockedKeys === 'object'
+      ? { ...this._activeLockedKeys }
+      : {};
+    return stash;
+  },
+
+  _ensureActiveLockStash(trainType = this.form?.model_train_type || this._activeTrainType || 'anima-lora') {
+    if (!this._profileLockStashes || typeof this._profileLockStashes !== 'object') {
+      this._profileLockStashes = {};
+    }
+    if (!this._lockStash || typeof this._lockStash !== 'object'
+        || this._profileLockStashes[trainType] !== this._lockStash) {
+      const existing = this._profileLockStashes[trainType];
+      const stash = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing
+        : {};
+      this._lockStash = stash;
+      this._profileLockStashes[trainType] = stash;
+    }
+    return this._lockStash;
+  },
+
+  _ensureActiveLockedKeys(trainType = this.form?.model_train_type || this._activeTrainType || 'anima-lora') {
+    if (!this._profileActiveLockedKeys || typeof this._profileActiveLockedKeys !== 'object') {
+      this._profileActiveLockedKeys = {};
+    }
+    if (!this._activeLockedKeys || typeof this._activeLockedKeys !== 'object'
+        || this._profileActiveLockedKeys[trainType] !== this._activeLockedKeys) {
+      const existing = this._profileActiveLockedKeys[trainType];
+      const active = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing
+        : {};
+      this._activeLockedKeys = active;
+      this._profileActiveLockedKeys[trainType] = active;
+    }
+    return this._activeLockedKeys;
+  },
+
   _setIfDefaultTargets(trainType) {
     const targets = new Set();
     window.getVisibleSections(trainType).forEach(section => {
       (section.fields || []).forEach(field => {
-        (field.autoValue || []).forEach(rule => {
-          if (rule.setIfDefault === true) targets.add(rule.setTarget || field.key);
-        });
+        if (Array.isArray(field.defaultRules) && field.defaultRules.length > 0) {
+          targets.add(field.key);
+        }
       });
     });
     return targets;
@@ -361,6 +520,7 @@ window.trainingProfiles = {
     this._profileFormDrafts[trainType] = draft;
     if (trainType === (this._activeTrainType || this.form.model_train_type)) {
       this._captureProfileFieldSources(trainType);
+      this._captureProfileLockStash(trainType);
     }
     return draft;
   },
@@ -404,6 +564,7 @@ window.trainingProfiles = {
     if (!storageKey || typeof localStorage === 'undefined') return;
     try {
       let sources = this._profileFieldSources;
+      let lockStashes = this._profileLockStashes || {};
       if (this._preserveUnloadedTrainingDrafts) {
         if (!this._sessionEditedProfiles?.size) return;
         const raw = localStorage.getItem(storageKey);
@@ -411,16 +572,28 @@ window.trainingProfiles = {
         if (!stored || stored.version !== 1 || !stored.profiles
             || typeof stored.profiles !== 'object' || Array.isArray(stored.profiles)) return;
         sources = { ...stored.profiles };
+        lockStashes = stored.lockStashes && typeof stored.lockStashes === 'object' && !Array.isArray(stored.lockStashes)
+          ? { ...stored.lockStashes }
+          : {};
         this._sessionEditedProfiles.forEach(trainType => {
           if (Object.hasOwn(this._profileFieldSources, trainType)) {
             sources[trainType] = this._profileFieldSources[trainType];
           }
+          if (this._profileLockStashes && Object.hasOwn(this._profileLockStashes, trainType)) {
+            lockStashes[trainType] = this._profileLockStashes[trainType];
+          }
         });
       }
-      localStorage.setItem(storageKey, JSON.stringify({
-        version: 1,
-        profiles: sources,
-      }));
+      const nonEmptyStashes = Object.fromEntries(
+        Object.entries(lockStashes).filter(([, stash]) =>
+          stash && typeof stash === 'object' && !Array.isArray(stash) && Object.keys(stash).length > 0
+        )
+      );
+      const payload = { version: 1, profiles: sources };
+      if (Object.keys(nonEmptyStashes).length > 0) {
+        payload.lockStashes = nonEmptyStashes;
+      }
+      localStorage.setItem(storageKey, JSON.stringify(payload));
     } catch (e) {}
   },
 
@@ -432,17 +605,41 @@ window.trainingProfiles = {
     });
   },
 
+  _selectFieldOptions(field) {
+    if (Array.isArray(field?.options) && field.options.length) return field.options;
+    if (Array.isArray(field?.groups) && field.groups.length) {
+      return field.groups.flatMap(group => Array.isArray(group?.options) ? group.options : []);
+    }
+    return [];
+  },
+
+  _canonicalizeSelectValue(field, value) {
+    const aliases = field?.valueAliases;
+    if (!aliases || typeof value !== 'string') return value;
+    if (Object.prototype.hasOwnProperty.call(aliases, value)) return aliases[value];
+    const normalized = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(aliases, normalized) ? aliases[normalized] : value;
+  },
+
   _profileSelectValues(field, trainType) {
     const group = window.TRAIN_GROUP_MAP?.[trainType];
-    return field.options.filter(option => !group || !option.group || option.group === 'all'
+    const visible = this._selectFieldOptions(field).filter(option => !group || !option.group || option.group === 'all'
       || (Array.isArray(option.group) ? option.group.includes(group) : option.group === group)).map(option => option.v);
+    if (Array.isArray(field?.legacyValues) && field.legacyValues.length) {
+      return [...visible, ...field.legacyValues];
+    }
+    return visible;
   },
 
   _normalizeProfileSelectValues(trainType, defaults = this._buildFormDefaults(trainType), target = this.form) {
     window.getVisibleSections(trainType).forEach(section => {
       section.fields.forEach(field => {
-        if (field.type !== 'select' || !Array.isArray(field.options) || !field.options.length) return;
+        if (field.type !== 'select') return;
         const validValues = this._profileSelectValues(field, trainType);
+        if (!validValues.length) return;
+        if (Object.prototype.hasOwnProperty.call(target, field.key)) {
+          target[field.key] = this._canonicalizeSelectValue(field, target[field.key]);
+        }
         if (!validValues.includes(target[field.key])) {
           target[field.key] = defaults[field.key] ?? validValues[0];
         }
@@ -472,3 +669,4 @@ window.trainingProfiles = {
     return changed;
   },
 };
+})();

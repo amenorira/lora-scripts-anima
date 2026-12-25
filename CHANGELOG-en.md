@@ -4,6 +4,34 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1226.7ee51 - 2026-12-26
+
+This release shortens **routine startup wait time**, adds a **global sidebar status popover** for background tasks and GPU status, introduces a **Model Download Source** setting, and improves large-file download handling, alongside fixes for optimizer parameter resets, training log jumps, and leftover Windows background processes.
+
+### Faster Startup & Background Preparation
+
+- **Shorter routine startup wait:** Skips redundant dependency checks when the environment is unchanged and defers loading heavy components, shortening the wait before the UI opens; falls back automatically to full verification and repair on changes or errors.
+- **Background preparation and priority TensorBoard loading:** GPU detection, TensorBoard, run history, and shape previews prepare in parallel in the background without blocking page load, and GPU detection does not retain VRAM after finishing. TensorBoard displays currently selected or latest curves first and updates automatically once remaining history loads.
+
+### Global Sidebar Status Popover
+
+- **Cross-page task and connection status:** Clicking the sidebar footer expands a popover showing live progress for training, model downloads (including file assembly), regularization, batch tagging, LoRA Resize, and environment installs without switching pages, while the collapsed sidebar displays a progress ring and active task count. The header shows local or remote connection type, signal quality, latency, and disconnect notices.
+- **On-demand GPU status:** Displays current GPU temperature, power draw, VRAM usage, and load inside the popover; data is collected only while expanded to avoid background overhead when closed.
+
+### Model Download Source & Download Improvements
+
+- **Download source selection in General Settings:** Renamed **UI Settings** to **General Settings** and added a persistent **Model Download Source** option (Auto, Hugging Face, ModelScope, HF Mirror) that takes effect immediately, replacing the previous environment-variable configuration. Auto mode selects the fastest source by measured speed and latency, and mirror selection is unified across startup and UI installs.
+- **Large-file assembly and cancellation handling:** Optimized large-file assembly with live **Assembling** and **Switching source** status indicators to avoid displaying 100% before completion. Slow connections cancel promptly, and full-disk or permission errors stop immediately with an error message rather than retrying across mirrors or deleting downloaded files.
+
+### Form, Log & Stability Fixes
+
+- **Preserve settings across optimizer switches:** Retains gradient accumulation, full BF16, LoRA+, warmup steps, and Krea 2 / MOSS settings across standard optimizer switches, restores prior values when switching back from restricted optimizers (such as EmoSens, ScheduleFree, Automagic, AdaFactor, and ProdigyPlus), and improves single-field undo and Krea 2 legacy config compatibility.
+- **Training log position and alert detection:** Fixed blank views and scroll jumps when searching, leaving match-only mode, filtering log levels, or starting a new run; preserves reading position across tab, fold, and wrap toggles, avoids interrupting text selection during live output, clears stale highlights in expanded blocks, and improves warning and error detection.
+- **Windows background process exit and GPU detection:** Exits TensorBoard and other background processes together with the main app to avoid leftover processes; Windows GPU detection lists only currently connected devices so removed or swapped GPUs are no longer shown.
+- **Form input and page interaction fixes:** Numeric fields no longer overwrite values mid-input, and the file picker supports filtering by subfolder path; fixed Tag Editor badge overlap and leave-page refresh locks, light-theme button hover and narrow-window Docs overflow, AI Captioning errors over LAN access, and memory growth during long browser sessions.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1223.53bed...v26.1226.7ee51)
+
 ## v26.1223.53bed - 2026-12-23
 
 This release introduces the **Automagic5 adaptive optimizer (experimental)** from [AI Toolkit](https://github.com/ostris/ai-toolkit) across all four training types, updates optimizer badges and trilingual guides, and adds **ModelScope model downloads with automatic multi-source routing**.

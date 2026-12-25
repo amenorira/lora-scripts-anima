@@ -33,7 +33,6 @@ function application(profile = 'anima-lora', run = async () => response({ task_i
     refreshStepEstimate: async () => ({ total_steps: 10 }),
     _reconcileSubsetTimestepOffsets() {}, _refreshSubsetTimestepEditor() {},
     _cancelTrainingPreflight() {}, scheduleStepEstimate() {},
-    _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {},
     _applyTaskView(state) { if (state === 'IDLE') { this.isTraining = false; this.isIdle = true; } },
     _acceptTrainingStart(data) { this.acceptedTask = data.task_id; },
     toast: (...args) => errors.push(args), focusTrainingField: key => focused.push(key),
@@ -177,7 +176,6 @@ test('step estimation reconciles subset offsets before capturing the submitted f
   const app = composeMixins(window.trainingTimestepPreview, window.trainingPreflight, window.trainingTomlMixin, {
     form: { model_train_type: 'anima-lora', train_data_dir: 'C:/train', subset_timestep_offsets: { kept: '0.5', removed: 0.2 } },
     t: key => key, toast: message => notices.push(message), validateForm: () => true,
-    _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {},
     _collectTrainingPayload() { return { model_train_type: this.form.model_train_type, subset_timestep_offsets: this.form.subset_timestep_offsets }; },
     refreshOutputPathInfo: async () => ({ available: true, writable: true }),
     _refreshSubsetTimestepEditor() {}, _submitTraining: payload => submitted.push(payload),

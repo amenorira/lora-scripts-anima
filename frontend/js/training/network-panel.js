@@ -99,28 +99,37 @@ window.trainingNetworkPanel = {
   resetLycorisFields() {
     const keys = this._lycorisPanelFields().map(field => field.key);
     if (!keys.length) return;
-    const history = Array.isArray(this.formHistory) ? this.formHistory : null;
-    const historyIdx = this.formHistoryIdx;
-    let unchanged = true;
+    const trainType = this.form.model_train_type || this._activeTrainType || 'anima-lora';
+    const baseDefaults = typeof this._baseDefaults === 'function'
+      ? this._baseDefaults(trainType)
+      : (this.formDefaults || {});
+    const lockStash = typeof this._ensureActiveLockStash === 'function'
+      ? this._ensureActiveLockStash(trainType)
+      : this._lockStash;
+    const activeLocks = typeof this._ensureActiveLockedKeys === 'function'
+      ? this._ensureActiveLockedKeys(trainType)
+      : this._activeLockedKeys;
+    const beforeSnapshot = JSON.stringify(keys.map(k => this.form[k]));
     keys.forEach(fieldKey => {
-      const resolved = typeof this._resolveFieldDefault === 'function'
-        ? this._resolveFieldDefault(fieldKey)
-        : { value: this.formDefaults?.[fieldKey], source: 'default' };
-      if (this.form[fieldKey] !== resolved.value) {
-        unchanged = false;
-        this.setField(fieldKey, resolved.value);
-      }
-      if (this.formDefaults) this.formDefaults[fieldKey] = resolved.value;
-      if (typeof this._setFieldSource === 'function') this._setFieldSource(fieldKey, resolved.source);
+      if (lockStash) delete lockStash[fieldKey];
+      if (activeLocks) delete activeLocks[fieldKey];
+      const raw = Object.prototype.hasOwnProperty.call(baseDefaults, fieldKey)
+        ? baseDefaults[fieldKey]
+        : this.formDefaults?.[fieldKey];
+      const value = Array.isArray(raw) ? [...raw] : (raw && typeof raw === 'object' ? { ...raw } : raw);
+      this.form[fieldKey] = value;
+      if (this.formDefaults) this.formDefaults[fieldKey] = value;
+      if (typeof this._setFieldSource === 'function') this._setFieldSource(fieldKey, 'default');
     });
-    if (history && !unchanged && typeof this.pushHistory === 'function') {
-      this.formHistory = history;
-      this.formHistoryIdx = historyIdx;
-      this.pushHistory({ ...this.form });
+    this._reconcileTrainingForm?.({ mode: 'reset' });
+    const afterSnapshot = JSON.stringify(keys.map(k => this.form[k]));
+    if (afterSnapshot !== beforeSnapshot && typeof this.pushHistory === 'function') {
+      const rawForm = window.Alpine?.raw ? window.Alpine.raw(this.form) : this.form;
+      this.pushHistory({ ...rawForm });
     }
     if (typeof this._persistProfileFieldSources === 'function') this._persistProfileFieldSources();
     if (typeof this._syncAllConditionalFields === 'function') this._syncAllConditionalFields();
-    if (unchanged && typeof this.updateToml === 'function') this.updateToml();
+    if (typeof this.updateToml === 'function') this.updateToml();
   },
 
   lycorisSummaryEntries({ includeRankAlpha = false } = {}) {

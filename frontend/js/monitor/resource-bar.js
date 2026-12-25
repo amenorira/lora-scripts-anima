@@ -30,6 +30,12 @@ window.resourceBar = {
     return 'ok';
   },
 
+  _formatRamText(sys) {
+    const used = Number(sys?.ram_used_gb);
+    const total = Number(sys?.ram_total_gb);
+    return Number.isFinite(used) && Number.isFinite(total) ? used.toFixed(1) + '/' + total.toFixed(1) + 'G' : '—';
+  },
+
   // 系统资源组：型号 + CPU/内存 文字数值
   _sysChip(sys, t) {
     const fullName = sys.cpu_name || t('cpu');
@@ -37,7 +43,7 @@ window.resourceBar = {
     html += '<span class="m-res-chip-name" title="' + this.esc(fullName) + '">' + this.esc(fullName) + '</span>';
     html += '<div class="m-res-stats">';
     html += this._resMeterHtml('cpu', t('cpu'), sys.cpu_pct, 'cpu-pct');
-    html += this._resMeterHtml('ram', t('ram'), sys.ram_pct, 'ram-pct', sys.ram_used_gb.toFixed(1) + '/' + sys.ram_total_gb.toFixed(1) + 'G', 'ram-text');
+    html += this._resMeterHtml('ram', t('ram'), sys.ram_pct, 'ram-pct', this._formatRamText(sys), 'ram-text');
     html += '</div>';
     html += '</div>';
     return html;
@@ -166,11 +172,15 @@ window.resourceBar = {
       if (gpu.power_w != null) _set('power-text', gpu.power_w + 'W');
     }
     if (sys) {
-      _set('cpu-pct', Math.round(sys.cpu_pct) + '%', 'ok');
-      _set('ram-pct', Math.round(sys.ram_pct) + '%', this._resGrade(sys.ram_pct));
-      _meter('cpu', sys.cpu_pct);
-      _meter('ram', sys.ram_pct);
-      _set('ram-text', sys.ram_used_gb.toFixed(1) + '/' + sys.ram_total_gb.toFixed(1) + 'G');
+      if (Number.isFinite(Number(sys.cpu_pct))) {
+        _set('cpu-pct', Math.round(Number(sys.cpu_pct)) + '%', 'ok');
+        _meter('cpu', Number(sys.cpu_pct));
+      }
+      if (Number.isFinite(Number(sys.ram_pct))) {
+        _set('ram-pct', Math.round(Number(sys.ram_pct)) + '%', this._resGrade(Number(sys.ram_pct)));
+        _meter('ram', Number(sys.ram_pct));
+      }
+      _set('ram-text', this._formatRamText(sys));
     }
   },
 };

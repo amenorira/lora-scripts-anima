@@ -23,6 +23,7 @@
   --bg-input-hover: #2d2d31;
   --bg-input-action: #252527;
   --bg-overlay: rgba(0, 0, 0, 0.38);
+  --timestep-range-dim: rgba(0, 0, 0, 0.32);
 
   --text-primary: #eaecf0;
   --text-secondary: #c0c4ca;

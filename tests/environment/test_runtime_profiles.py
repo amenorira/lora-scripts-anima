@@ -122,15 +122,48 @@ class VersionMatchAndFormattingTests(unittest.TestCase):
 
 
 class HostDetectionAndCLITests(unittest.TestCase):
+    def test_windows_host_probe_prefers_registry_without_spawning_subprocesses(self):
+        reg_gpus = [
+            {"name": "NVIDIA GeForce RTX 5070 Ti Laptop GPU", "vendor": "nvidia", "is_integrated": False, "vram_mb": 12227, "pnp_id": "PCI\\VEN_10DE&DEV_2F18"},
+            {"name": "AMD Radeon(TM) 610M", "vendor": "amd", "is_integrated": True, "vram_mb": 512, "pnp_id": "PCI\\VEN_1002&DEV_13C0"},
+        ]
+        with patch.object(rp, "_probe_windows_registry", return_value=reg_gpus), \
+             patch.object(rp, "_probe_windows_cim") as cim_mock, \
+             patch.object(rp, "_probe_windows_wmic") as wmic_mock, \
+             patch.object(rp, "_probe_nvidia_smi") as nv_mock:
+            info = rp.detect_host_gpus(platform_name="win32")
+        self.assertTrue(info["has_nvidia"])
+        self.assertTrue(info["has_amd"])
+        self.assertFalse(info["has_amd_discrete"])
+        self.assertEqual(info["gpus"][0]["vram_mb"], 12227)
+        cim_mock.assert_not_called()
+        wmic_mock.assert_not_called()
+        nv_mock.assert_not_called()
+
+    def test_windows_host_probe_enriches_registry_nvidia_only_when_vram_missing(self):
+        reg_gpus = [
+            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": None, "pnp_id": "PCI\\VEN_10DE&DEV_2684"},
+        ]
+        with patch.object(rp, "_probe_windows_registry", return_value=reg_gpus), \
+             patch.object(rp, "_probe_windows_cim") as cim_mock, \
+             patch.object(rp, "_probe_nvidia_smi", return_value=[
+                 {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
+             ]) as nv_mock:
+            info = rp.detect_host_gpus(platform_name="win32")
+        cim_mock.assert_not_called()
+        nv_mock.assert_called_once()
+        self.assertEqual(info["gpus"][0]["vram_mb"], 24564)
+
     def test_windows_host_probe_merges_cim_and_nvidia_smi(self):
         cim_json = json.dumps([
             {"Name": "NVIDIA GeForce RTX 4090", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2684", "AdapterRAM": 4293918720},
             {"Name": "AMD Radeon(TM) Graphics", "PNPDeviceID": "PCI\\VEN_1002&DEV_164E", "AdapterRAM": 536870912},
             {"Name": "Microsoft Remote Display Adapter", "PNPDeviceID": "SWD\\REMOTEDISPLAY", "AdapterRAM": 0},
         ])
-        with patch.object(rp, "_probe_nvidia_smi", return_value=[
-            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
-        ]), patch.object(rp.shutil, "which", return_value="powershell"), \
+        with patch.object(rp, "_probe_windows_registry", return_value=[]), \
+             patch.object(rp, "_probe_nvidia_smi", return_value=[
+                 {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24564, "pnp_id": None}
+             ]), patch.object(rp.shutil, "which", return_value="powershell"), \
              patch.object(rp, "_run_probe", return_value=cim_json):
             info = rp.detect_host_gpus(platform_name="win32")
         self.assertTrue(info["has_nvidia"])
@@ -140,6 +173,160 @@ class HostDetectionAndCLITests(unittest.TestCase):
         self.assertEqual(len(info["gpus"]), 2)
         self.assertEqual(info["gpus"][0]["vram_mb"], 24564)
         self.assertTrue(info["gpus"][1]["is_integrated"])
+
+    def test_windows_registry_probe_filters_phantom_gpus_supports_multi_gpu_and_driverless_devices(self):
+        fake_keys = {
+            "0000": {"DriverDesc": "GameViewer Virtual Display Adapter", "MatchingDeviceId": "Root\\GameViewerIddDriver"},
+            "0001": {
+                "DriverDesc": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+                "MatchingDeviceId": "PCI\\VEN_10DE&DEV_2F18",
+                "HardwareInformation.qwMemorySize": 12227 * 1024 * 1024,
+            },
+            "0002": {
+                "DriverDesc": "AMD Radeon(TM) 610M",
+                "MatchingDeviceId": "PCI\\VEN_1002&DEV_13C0",
+                "HardwareInformation.qwMemorySize": 512 * 1024 * 1024,
+            },
+            # Stale phantom card left after swapping GPU without DDU.
+            "0003": {
+                "DriverDesc": "NVIDIA GeForce RTX 3090",
+                "MatchingDeviceId": "PCI\\VEN_10DE&DEV_2204",
+                "HardwareInformation.qwMemorySize": 24576 * 1024 * 1024,
+            },
+            # Brand-new GPU running on generic Microsoft Basic Display Adapter.
+            "0004": {
+                "DriverDesc": "Microsoft Basic Display Adapter",
+                "MatchingDeviceId": "PCI\\CC_0300",
+            },
+        }
+
+        class _FakeKey:
+            def __init__(self, data):
+                self.data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def Close(self):
+                pass
+
+        class _FakeWinreg:
+            HKEY_LOCAL_MACHINE = object()
+
+            @staticmethod
+            def OpenKey(parent, path):
+                if parent is _FakeWinreg.HKEY_LOCAL_MACHINE:
+                    return _FakeKey(fake_keys)
+                if path in parent.data:
+                    return _FakeKey(parent.data[path])
+                raise OSError("missing subkey")
+
+            @staticmethod
+            def QueryValueEx(key, name):
+                if name in key.data:
+                    return key.data[name], 1
+                raise OSError("missing value")
+
+        present_multi = [
+            ("ROOT\\DISPLAY\\0000", "0000", "GameViewer Virtual Display Adapter"),
+            ("PCI\\VEN_10DE&DEV_2F18&SUBSYS_60541D05\\1", "0001", "NVIDIA GeForce RTX 5070 Ti Laptop GPU"),
+            ("PCI\\VEN_1002&DEV_13C0&SUBSYS_50041D05\\2", "0002", "AMD Radeon(TM) 610M"),
+        ]
+        with patch.dict(sys.modules, {"winreg": _FakeWinreg}), \
+             patch.object(rp, "_present_windows_display_devices", return_value=present_multi):
+            gpus = rp._probe_windows_registry()
+        self.assertEqual([g["name"] for g in gpus], ["NVIDIA GeForce RTX 5070 Ti Laptop GPU", "AMD Radeon(TM) 610M"])
+        self.assertEqual([g["vendor"] for g in gpus], ["nvidia", "amd"])
+        self.assertEqual([g["vram_mb"] for g in gpus], [12227, 512])
+
+        # Phantom NVIDIA key 0003 is ignored when only driverless AMD GPU 0004 is present.
+        present_driverless_amd = [
+            ("PCI\\VEN_1002&DEV_744C&SUBSYS_00000000\\1", "0004", "Microsoft Basic Display Adapter"),
+        ]
+        with patch.dict(sys.modules, {"winreg": _FakeWinreg}), \
+             patch.object(rp, "_present_windows_display_devices", return_value=present_driverless_amd):
+            amd_only = rp._probe_windows_registry()
+        self.assertEqual(len(amd_only), 1)
+        self.assertEqual(amd_only[0]["vendor"], "amd")
+        self.assertEqual(amd_only[0]["pnp_id"], "PCI\\VEN_1002&DEV_744C&SUBSYS_00000000\\1")
+
+        # When cfgmgr32 is unavailable (None), registry probe returns [] so CIM fallback runs.
+        with patch.dict(sys.modules, {"winreg": _FakeWinreg}), \
+             patch.object(rp, "_present_windows_display_devices", return_value=None), \
+             patch.object(rp, "_probe_windows_cim", return_value=[
+                 {"name": "AMD Radeon RX 7900 XTX", "vendor": "amd", "is_integrated": False, "vram_mb": 4095, "pnp_id": "PCI\\VEN_1002"}
+             ]) as cim_mock, \
+             patch.object(rp, "_probe_nvidia_smi", return_value=[]):
+            info = rp.detect_host_gpus(platform_name="win32")
+        cim_mock.assert_called_once()
+        self.assertTrue(info["has_amd"])
+        self.assertFalse(info["has_nvidia"])
+
+    @unittest.skipUnless(sys.platform == "win32", "cfgmgr32 multi-string ctypes parsing test")
+    def test_present_windows_display_devices_splits_utf16_multi_string_for_multiple_gpus(self):
+        import ctypes
+
+        multi = "ROOT\\DISPLAY\\0000\x00PCI\\VEN_10DE&DEV_2F18\\1\x00PCI\\VEN_1002&DEV_13C0\\2\x00\x00"
+        dev_props = {
+            1: (f"{rp._DISPLAY_CLASS_GUID.upper()}\\0000", "Virtual Display"),
+            2: (f"{rp._DISPLAY_CLASS_GUID}\\0001", "NVIDIA RTX"),
+            3: (f"{rp._DISPLAY_CLASS_GUID}\\0002", "AMD iGPU"),
+        }
+        id_to_inst = {
+            "ROOT\\DISPLAY\\0000": 1,
+            "PCI\\VEN_10DE&DEV_2F18\\1": 2,
+            "PCI\\VEN_1002&DEV_13C0\\2": 3,
+        }
+
+        class _FakeFn:
+            def __init__(self, impl):
+                self._impl = impl
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self._impl(*args)
+
+        class _FakeCfgmgr32:
+            def __init__(self):
+                self.CM_Get_Device_ID_List_SizeW = _FakeFn(self._get_size)
+                self.CM_Get_Device_ID_ListW = _FakeFn(self._get_list)
+                self.CM_Locate_DevNodeW = _FakeFn(self._locate)
+                self.CM_Get_DevNode_Registry_PropertyW = _FakeFn(self._get_prop)
+
+            @staticmethod
+            def _get_size(size_ptr, _guid, _flags):
+                size_ptr._obj.value = len(multi)
+                return rp._CR_SUCCESS
+
+            @staticmethod
+            def _get_list(_guid, buf, buf_len, _flags):
+                for idx, ch in enumerate(multi[:buf_len]):
+                    buf[idx] = ch
+                return rp._CR_SUCCESS
+
+            @staticmethod
+            def _locate(inst_ptr, dev_id, flags):
+                assert flags == rp._CM_LOCATE_DEVNODE_NORMAL
+                inst_ptr._obj.value = id_to_inst[dev_id]
+                return rp._CR_SUCCESS
+
+            @staticmethod
+            def _get_prop(devinst, prop, _reg_type, buf, _len_ptr, _flags):
+                val = dev_props[devinst][0 if prop == rp._CM_DRP_DRIVER else 1]
+                buf.value = val
+                return rp._CR_SUCCESS
+
+        with patch.object(ctypes, "WinDLL", return_value=_FakeCfgmgr32()):
+            devices = rp._present_windows_display_devices()
+        self.assertEqual(devices, [
+            ("ROOT\\DISPLAY\\0000", "0000", "Virtual Display"),
+            ("PCI\\VEN_10DE&DEV_2F18\\1", "0001", "NVIDIA RTX"),
+            ("PCI\\VEN_1002&DEV_13C0\\2", "0002", "AMD iGPU"),
+        ])
 
     def test_cli_probe_and_check_mismatch_exit_codes(self):
         amd_host = _host([

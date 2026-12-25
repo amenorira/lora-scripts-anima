@@ -9,7 +9,7 @@ window.monitorCoreMixin = {
   monitorData: null, monitorDetailError: false,
   previewsVersion: 0, trainParamsVersion: 0,
   runDetailLoading: false, runDetailError: '',
-  gpuInfo: null, sysInfo: null, _hardwareBarDirty: false, lossSeries: [], lossDataVersion: 0, trainParams: [],
+  gpuInfo: null, sysInfo: null, _hardwareSampledAt: 0, _hardwareReceived: false, _hardwareBarDirty: false, lossSeries: [], lossDataVersion: 0, trainParams: [],
   previews: [], previewStep: 0, previewsLoading: false, historyItems: [], runningTask: null,
   // Refresh ownership and cacheable snapshot freshness advance independently.
   _previewRequestSeq: 0, _previewSnapshotSeq: 0, _previewRefreshPending: false,
@@ -48,7 +48,7 @@ window.monitorCoreMixin = {
   _logFullResultQuery: '',     // 已返回的匹配所属的搜索词
   _logFullResultLevel: 'all',  // 已返回的匹配所属的级别筛选
   logFullMatchIdx: -1,         // 当前定位的匹配在 logFullMatches 中的下标
-  logFullLoading: false, logRefreshFeedback: false, _logRefreshFeedbackTimer: null,
+  logFullLoading: false,
   logTotal: 0,                 // 当前日志源的规范化总行数
   logFilteredTotal: 0,         // 当前筛选/仅匹配下的总行数
   logLevel: 'all',             // 'all' | 'warn' | 'error'
@@ -77,6 +77,10 @@ window.monitorCoreMixin = {
   _logJumpFlashLine: null,     // 跳转后 2s 瞬时柔光高亮的 1-based 行号
   _logJumpFlashTimer: null,
   _logScrollToBottomOnce: false,
+  _logRestoreScroll: null,
+  _logSavedScroll: null,
+  _logManualPause: false,
+  _logSlideDeferred: false,
   _logEdgeLoading: false,
   _logEdgeHintTimer: null,
   _logPendingScrollAnchor: null,
@@ -211,6 +215,7 @@ window.monitorCoreMixin = {
     this.taskId = id;
     this.activeTaskId = id;
     this.liveTaskBoundaryAt = Date.now();
+    this.clearRecentTrainingCompletion?.();
     this._setMonitorRealtimeTask(id);
   },
 
@@ -226,6 +231,7 @@ window.monitorCoreMixin = {
   _applyTaskView(status, label) {
     const code = String(status || 'IDLE').toUpperCase();
     const active = code === 'CREATED' || code === 'RUNNING';
+    if (active) this.clearRecentTrainingCompletion?.();
     this.trainingActive = active;
     this.trainingBlocked = active;
     this.isTraining = active;
@@ -295,6 +301,7 @@ window.monitorCoreMixin = {
       this._saveRealtimeInstanceId();
       if (restarted) this._handleRealtimeServerRestart();
     }
+    if (snapshot && snapshot.server) this._applyRealtimeServerMeta?.(snapshot.server);
     // WS 掉线时资源圆环仍有数据（状态轮询顺带带回硬件采样）。
     if (!this.realtimeReady && snapshot.hardware) this.handleRealtimeHardware(snapshot.hardware);
     this.applyRegularizationActivity(snapshot, requestedAt);
@@ -342,7 +349,11 @@ window.monitorCoreMixin = {
       this.releaseLiveTask();
       this._setMonitorRealtimeTask(null);
       this._applyTaskView(status);
-      if (finished) this.handleTaskCompletion(prevStatus, finished.status);
+      if (finished) {
+        if (finished.status === 'FINISHED') this.recordRecentTrainingCompletion?.();
+        else this.clearRecentTrainingCompletion?.();
+        this.handleTaskCompletion(prevStatus, finished.status);
+      }
       if (!this.selectedRunDir && this.currentRoute === 'monitor-dashboard') void this.refreshMonitorRealtimeDetail();
       return;
     }
@@ -422,10 +433,6 @@ window.monitorCoreMixin = {
       this._resetLogPage();
       this._logSliceRequestSeq++;
       this.logFullLoading = false;
-      this.logFullMatchIdx = -1;
-      this._logFullLoaded = false;
-      this._logFullNeedsResync = false;
-      this._logFullSlide = false;
     }
     if (nextLogSourceKey) this._logFullSourceKey = nextLogSourceKey;
 
@@ -516,6 +523,8 @@ window.monitorCoreMixin = {
     this._monitorClockSample = null;
     this.gpuInfo = null;
     this.sysInfo = null;
+    this._hardwareSampledAt = 0;
+    this._hardwareReceived = false;
     this.runningTask = null;
     this.taskId = null;
     this.monitorPerfSamples = [];
@@ -582,13 +591,29 @@ window.monitorCoreMixin = {
     if (this.desktopNotifications && 'Notification' in window && Notification.permission === 'granted') {
       new Notification('lora-scripts-anima', { body: msg });
     }
-    const origTitle = document.title;
+    if (this._titleFlashTimer) { clearInterval(this._titleFlashTimer); this._titleFlashTimer = null; }
+    const origTitle = this._titleFlashOrig || document.title;
+    this._titleFlashOrig = origTitle;
     let flashCount = 0;
-    const flashTimer = setInterval(() => {
+    this._titleFlashTimer = setInterval(() => {
       document.title = flashCount % 2 === 0 ? msg : origTitle;
       flashCount++;
-      if (flashCount >= 6) { clearInterval(flashTimer); document.title = origTitle; }
+      if (flashCount >= 6) {
+        clearInterval(this._titleFlashTimer);
+        this._titleFlashTimer = null;
+        this._titleFlashOrig = '';
+        document.title = origTitle;
+      }
     }, 800);
+  },
+
+  _clearTitleFlash() {
+    if (this._titleFlashTimer) {
+      clearInterval(this._titleFlashTimer);
+      this._titleFlashTimer = null;
+      if (this._titleFlashOrig) document.title = this._titleFlashOrig;
+    }
+    this._titleFlashOrig = '';
   },
 
   _sameSamplingProgress(a, b) {
@@ -643,8 +668,6 @@ window.monitorCoreMixin = {
       this._resetLogPage();
       this._logSliceRequestSeq++;
       this.logFullLoading = false;
-      this.logFullMatchIdx = -1;
-      this._logFullLoaded = false;
       this._logFullNeedsResync = true;
     }
     if (eventSourceKey) this._logFullSourceKey = eventSourceKey;
@@ -679,8 +702,7 @@ window.monitorCoreMixin = {
     if (logData.truncated || gap) this._logFullNeedsResync = true;
 
     if (!following && !logData.reset && logData.log_total > prevTotal) {
-      const base = this._logPausedAtTotal || prevTotal;
-      this.logUnreadCount = Math.max(0, logData.log_total - base);
+      this._updateLogUnreadCount(logData.log_total, prevTotal);
     }
 
     // 总数始终更新；只有当前末页正在跟随且非稀疏筛选态时才增量合并分页内容。
@@ -719,6 +741,8 @@ window.monitorCoreMixin = {
 
     this.gpuInfo = hw.gpu || null;
     this.sysInfo = hw.system || null;
+    this._hardwareSampledAt = Date.now();
+    this._hardwareReceived = true;
 
     if (typeof document !== 'undefined' && document.hidden) {
       this._hardwareBarDirty = true;
@@ -825,6 +849,7 @@ window.monitorCoreMixin = {
     return request.promise;
   },
   stopMonitorRealtime() {
+    this._clearTitleFlash?.();
     this.monitorDetailError = false;
     this._invalidatePreviewRequest();
     this._sampleLayoutAction++;

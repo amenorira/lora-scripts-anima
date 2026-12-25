@@ -48,6 +48,7 @@ def import_native_training_form(params: dict, *, profile_id: str | None = None) 
                            "logit_mean": 0.0, "logit_std": 1.0}.items():
             form.setdefault(key, value)
     if imported_type == "krea2-lora":
+        from backend.training.config.krea2_options import normalize_krea2_legacy_form
         from backend.training.config.musubi_krea2 import extract_krea2_optimizer_form
         form = extract_krea2_optimizer_form(form)
         if form.get("optimizer_type") == "AdaFactor":
@@ -55,6 +56,7 @@ def import_native_training_form(params: dict, *, profile_id: str | None = None) 
             form.setdefault("krea_adafactor_scale_parameter", True)
         elif form.get("optimizer_type") == "schedulefree.AdamWScheduleFree":
             form.setdefault("krea_schedulefree_warmup_steps", 0)
+        normalize_krea2_legacy_form(form)
         if "split_attn" in form:
             form.setdefault("krea_split_attn", "true" if form.pop("split_attn") else "false")
     else:

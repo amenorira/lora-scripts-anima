@@ -1,9 +1,7 @@
 """Project-wide Python startup compatibility hooks."""
 from __future__ import annotations
 
-import importlib.metadata
 import os
-import subprocess
 import sys
 
 # Load the optional CUDA extension only in explicitly selected training/probe
@@ -17,7 +15,12 @@ _PATCH_FLAG = "_anima_bitsandbytes_windows_compat"
 
 
 def _install_bitsandbytes_windows_compat() -> None:
-    if sys.platform != "win32" or getattr(subprocess, _PATCH_FLAG, False):
+    if sys.platform != "win32":
+        return
+
+    import subprocess
+
+    if getattr(subprocess, _PATCH_FLAG, False):
         return
 
     original_run = subprocess.run
@@ -25,6 +28,8 @@ def _install_bitsandbytes_windows_compat() -> None:
     def run_with_bitsandbytes_compat(*popenargs, **kwargs):
         command = popenargs[0] if popenargs else kwargs.get("args")
         if command == _BNB_GAUDI_PROBE and kwargs.get("shell"):
+            import importlib.metadata
+
             try:
                 plugin_version = importlib.metadata.version("habana-torch-plugin")
             except importlib.metadata.PackageNotFoundError:

@@ -45,6 +45,7 @@
    出现/消失引起内容宽度跳动（与 .main-content 的处理一致） */
 .m-tab-panel { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; scrollbar-gutter: stable; }
 .m-tab-panel[hidden] { display: none; }
+.m-tab-panel[data-tab="logs"] { overflow: hidden; scrollbar-gutter: auto; }
 .m-tab-panel::-webkit-scrollbar { width: 4px; }
 .m-tab-panel::-webkit-scrollbar-track { background: transparent; }
 .m-tab-panel::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--radius-pill); }
@@ -696,7 +697,6 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   flex-shrink: 0; height: 32px; min-height: 32px; padding: 0 10px;
   border-radius: var(--radius-control); font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap;
 }
-.m-log-toolgroup { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; min-width: 0; }
 .m-segmented { display: inline-flex; align-items: center; flex-shrink: 0; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); overflow: hidden; }
 .m-segmented-btn {
   display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 10px;
@@ -721,18 +721,17 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 }
 .m-logs-header .m-segmented-btn { min-height: 30px; height: 30px; padding: 0 10px; }
 .m-log-search {
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 4px;
   height: 30px; padding: 0 5px 0 9px;
   border: 1px solid var(--border-input); border-radius: var(--radius-control);
   background: var(--bg-input);
-  flex: 1 1 170px; max-width: 360px; min-width: 150px; overflow: hidden;
+  flex: 1 1 300px; max-width: 480px; min-width: 260px; overflow: hidden;
 }
-.m-log-search.has-query { min-width: 268px; }
 .m-log-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .m-log-search-icon { width: 14px; height: 14px; fill: none; stroke: var(--text-tertiary); stroke-width: 1.8; flex: none; pointer-events: none; }
 .m-log-search-input {
   border: 0 !important; background: transparent !important; box-shadow: none !important;
-  min-height: 0 !important; height: 100%; padding: 0 !important; width: 100%; min-width: 56px;
+  min-height: 0 !important; height: 100%; padding: 0 !important; flex: 1 1 60px; min-width: 44px;
   color: var(--text-primary); font: 400 12px var(--font-sans); outline: none;
 }
 .m-log-search-mini {
@@ -833,19 +832,25 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   overflow: hidden;
 }
 .m-log-error-strip {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;
   padding: 7px 12px; flex-shrink: 0;
   background: var(--danger-soft);
   border-bottom: 1px solid color-mix(in srgb, var(--danger) 24%, var(--border-default));
   font-size: 12px;
 }
-.m-log-error-summary { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 260px; flex-wrap: wrap; }
-.m-log-error-label { color: var(--danger); font-weight: 600; white-space: nowrap; }
-.m-log-error-msg {
-  color: var(--text-primary); font-family: var(--font-mono); font-size: 12px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+.m-log-error-strip.is-resolved {
+  background: color-mix(in srgb, var(--bg-surface-raised) 55%, var(--log-bg, var(--surface-default)));
+  border-bottom-color: var(--border-default);
 }
-.m-log-error-line { color: var(--text-tertiary); font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.m-log-error-summary { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; flex-wrap: nowrap; }
+.m-log-error-label { color: var(--danger); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.m-log-error-strip.is-resolved .m-log-error-label { color: var(--text-secondary); }
+.m-log-error-msg {
+  flex: 1 1 auto; min-width: 0;
+  color: var(--text-primary); font-family: var(--font-mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-log-error-line { color: var(--text-tertiary); font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 .m-log-error-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .m-log-error-actions .btn { height: 26px; min-height: 26px; padding: 0 9px; font-size: 12px; }
 
@@ -1190,6 +1195,7 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   min-width: 100%; width: max-content;
   padding: 6px 0 46px;
 }
+.m-log-panel.has-dock .log-lines { padding-bottom: 12px; }
 .monitor-logs-container.is-wrap .log-lines { width: 100%; }
 
 .log-line {
@@ -1254,13 +1260,13 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 }
 .monitor-logs-container.is-wrap .log-line-text-split {
   flex: 1 1 auto; width: auto; min-width: 0; max-width: 100%;
-  flex-wrap: wrap; gap: 2px 14px;
+  flex-wrap: nowrap; align-items: flex-start; gap: 14px;
 }
 .log-line-main { flex: 1 1 auto; min-width: 0; }
 .monitor-logs-container.is-wrap .log-line-main { overflow-wrap: anywhere; word-break: break-word; }
 /* Right-aligned source location: crisp muted gray (never steals focus from log body paths) */
 .log-line-source {
-  flex: 0 0 auto; margin-left: auto;
+  flex: 0 0 auto; margin-left: auto; white-space: nowrap;
   color: var(--log-ts, #8b949e); font-size: 12px;
   transition: color 110ms ease;
 }
@@ -1336,6 +1342,15 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   padding: 5px 14px 5px var(--log-gutter-w, 56px);
   color: var(--text-tertiary); font: 400 12px var(--font-sans);
 }
+.log-edge-more {
+  position: sticky; left: 0; display: block;
+  width: 100cqi; max-width: 100%;
+  padding: 5px 14px 5px var(--log-gutter-w, 56px);
+  border: 0; background: transparent;
+  color: var(--text-tertiary); font: 400 12px var(--font-sans);
+  text-align: left; cursor: pointer;
+}
+.log-edge-more:hover { color: var(--accent); background: var(--log-line-hover, transparent); }
 
 .log-repeat-count {
   display: inline-flex; align-items: center; vertical-align: baseline;
@@ -1976,6 +1991,7 @@ dialog.preview-lightbox::backdrop { background: transparent; }
 /* ── 开始训练按钮内联提示（替代旧黄色提示条）── */
 .start-blocked-inline {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  width: 100%; background: none; border: none; font: inherit; text-align: left;
   margin-top: 8px; padding: 6px 4px; font-size: 11.5px;
   color: var(--text-tertiary); cursor: pointer; transition: color 0.15s;
 }

@@ -24,8 +24,9 @@ window.environmentTasksMixin = {
     this._applyEnvironmentRealtimeUpdate(slot, envelope.data || {}, envelope.status || '');
   },
 
-  applyRealtimeEnvironmentSnapshot(snapshot) {
-    const tracked = snapshot && snapshot.tasks && snapshot.tasks.tracked || [];
+  applyRealtimeEnvironmentSnapshot(snapshot, options) {
+    const tracked = Array.isArray(snapshot?.tasks?.tracked) ? snapshot.tasks.tracked : null;
+    if (!tracked) return;
     const slots = {
       'xformers-install': 'xf',
       'flash-attn-install': 'fa',
@@ -33,7 +34,9 @@ window.environmentTasksMixin = {
       'moss-acceleration-install': 'mossAccel',
       'model-download': 'animaModel',
     };
+    const seenIds = new Set();
     for (const task of tracked) {
+      if (task?.task_id) seenIds.add(task.task_id);
       const slot = slots[task.kind];
       if (!slot) continue;
       const idKey = slot === 'animaModel' ? 'animaModelJobId' : slot + 'InstallJobId';
@@ -45,6 +48,20 @@ window.environmentTasksMixin = {
         this._setEnvironmentRealtimeTask(slot, task.task_id);
       } else if (!this[idKey]) continue;
       this._applyEnvironmentRealtimeUpdate(slot, task.data || {}, task.status || '');
+    }
+    const partialTopics = options?.topics?.length ? options.topics : null;
+    for (const slot of Object.values(slots)) {
+      const idKey = slot === 'animaModel' ? 'animaModelJobId' : slot + 'InstallJobId';
+      const jobId = this[idKey];
+      if (!jobId || seenIds.has(jobId) || (partialTopics && !partialTopics.includes('task:' + jobId))) continue;
+      this[slot === 'animaModel' ? 'animaModelBusy' : slot + 'Busy'] = false;
+      this[idKey] = null;
+      this._setEnvironmentRealtimeTask(slot, null);
+      if (slot === 'animaModel') this.animaModelProgress = this.animaModelAggregate = null;
+      this.finishProgress?.();
+      const refresh = this[slot + 'Refresh'];
+      if (typeof refresh === 'function') void Promise.resolve(refresh.call(this, true)).catch(() => {});
+      else this.scheduleEnvironmentRender?.();
     }
   },
 

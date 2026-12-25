@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from backend.core.realtime import realtime_tasks
 from backend.tasks import tm
-from backend.utils.accelerator import clear_accelerator_cache
 
 
 class InstallJobs:
@@ -58,6 +57,8 @@ class InstallJobs:
                 emit(stage="error", message=error)
             finally:
                 try:
+                    from backend.utils.accelerator import clear_accelerator_cache
+
                     clear_accelerator_cache()
                 except Exception:
                     pass

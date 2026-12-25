@@ -287,6 +287,7 @@ window.tagEditorMixin = {
     this._teClearInlineLookupTimer();
     this._teLoadEpoch++;
     this.tagEditorSaving = this._teIsSaving = false;
+    this.tagEditorSnapshotLoading = false;
     this.tagEditorSnapshotBusy = false;
     this._teStopExternalRefresh();
     if (this._teLoadAbort) { this._teLoadAbort.abort(); this._teLoadAbort = null; }
@@ -304,6 +305,11 @@ window.tagEditorMixin = {
     if (this._teSearchDebounce) { clearTimeout(this._teSearchDebounce); this._teSearchDebounce = null; }
     if (this._teTagSearchDebounce) { clearTimeout(this._teTagSearchDebounce); this._teTagSearchDebounce = null; }
     this._teDiscardPendingTextEdits();
+    if (this._teGridResizeObserver) {
+      this._teGridResizeObserver.disconnect();
+      this._teGridResizeObserver = null;
+    }
+    (this._clearRefreshFeedback || window.utilsMixin?._clearRefreshFeedback)?.call(this, 'tagEditorSnapshot');
     // Worker 留着复用（换回本页不用再下词典），只清掉悬停卡与待发请求
     this.tagDictionaryCleanup();
   },

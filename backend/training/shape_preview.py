@@ -7,32 +7,35 @@ import inspect
 import json
 import logging
 import math
-import multiprocessing
 import re
 import sys
-from concurrent.futures import ProcessPoolExecutor
-from contextlib import ExitStack
+import threading
+from contextlib import ExitStack, suppress
 from functools import lru_cache
 from pathlib import Path
-from unittest.mock import patch
-
-from backend.constants import DEFAULT_ANIMA_DIT
-from backend.training.config.anima_blocks import AnimaCheckpointError, anima_block_count
-from backend.training.config.storage_paths import resolve_training_path
-from backend.training.config.moss_image import NETWORK_MODULES as MOSS_NETWORK_MODULES
-from backend.training.config.krea2_network import (
-    KREA2_NETWORK_MODULES, build_krea2_network_args, build_krea2_network_preset,
-    validate_krea2_network,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
-SUPPORTED = {
-    "anima-lora": {"networks.lora_anima", "networks.loha", "networks.lokr", "lycoris.kohya"},
-    "moss-image-lora": set(MOSS_NETWORK_MODULES),
-    "krea2-lora": set(KREA2_NETWORK_MODULES),
-}
 _pool = None
+_pool_lock = threading.Lock()
 _BLOCK_GROUP_RE = re.compile(r"((?:blocks|layers)\.)\d+")
+
+
+@lru_cache(maxsize=1)
+def _supported_networks():
+    from backend.training.config.moss_image import NETWORK_MODULES as MOSS_NETWORK_MODULES
+    from backend.training.config.krea2_network import KREA2_NETWORK_MODULES
+
+    return {
+        "anima-lora": {"networks.lora_anima", "networks.loha", "networks.lokr", "lycoris.kohya"},
+        "moss-image-lora": set(MOSS_NETWORK_MODULES),
+        "krea2-lora": set(KREA2_NETWORK_MODULES),
+    }
+
+
+def __getattr__(name: str):
+    if name == "SUPPORTED":
+        return _supported_networks()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _rebuild_shape_preview_error(code: str, message: str, params: dict):
@@ -53,32 +56,59 @@ class ShapePreviewError(ValueError):
 
 def preview_pool():
     global _pool
-    if _pool is None:
-        # The server has already imported torch and started background threads.
-        # Linux's default fork can inherit their locked state and hang forever.
-        _pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-    return _pool
+    with _pool_lock:
+        if _pool is not None and getattr(_pool, "_broken", False):
+            try:
+                _pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            _pool = None
+        if _pool is None:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+
+            # The server may have started background threads; Linux's default fork
+            # can inherit their locked state and hang forever.
+            _pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+        return _pool
 
 
 def close_preview_pool():
     global _pool
-    if _pool is not None:
-        _pool.shutdown(wait=False, cancel_futures=True)
-        _pool = None
+    with _pool_lock:
+        pool, _pool = _pool, None
+    if pool is None:
+        return
+    procs = list((getattr(pool, "_processes", None) or {}).values())
+    with suppress(Exception):
+        pool.shutdown(wait=False, cancel_futures=True)
+    for proc in procs:
+        with suppress(Exception):
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=1.0)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=1.0)
 
 
 async def warm_up():
-    """Prepare the CPU preview worker while the server checks its GPU runtime."""
+    """Prepare the CPU preview worker asynchronously after primary services start."""
     from backend.log import log
 
     try:
-        await asyncio.get_running_loop().run_in_executor(preview_pool(), inspect_network, {
+        pool = preview_pool()
+        await asyncio.get_running_loop().run_in_executor(pool, inspect_network, {
             "model_train_type": "anima-lora", "network_module": "networks.lora_anima",
             "network_dim": 32, "network_alpha": 16, "network_train_unet_only": True,
             "save_precision": "bf16",
         })
+    except asyncio.CancelledError:
+        raise
     except Exception:
         # Optional warm-up must not prevent startup; a later request can retry.
+        if _pool is None:
+            return
         log.warning("Shape preview warm-up failed / 结构预览预热失败", exc_info=True)
 
 
@@ -99,6 +129,10 @@ def _anima_config(checkpoint=None):
     # Preserve the stock architecture preview before the default model is downloaded.
     blocks = 28
     if checkpoint:
+        from backend.constants import DEFAULT_ANIMA_DIT
+        from backend.training.config.anima_blocks import AnimaCheckpointError, anima_block_count
+        from backend.training.config.storage_paths import resolve_training_path
+
         path = resolve_training_path(checkpoint)
         if path.exists() or path != resolve_training_path(DEFAULT_ANIMA_DIT):
             try:
@@ -162,10 +196,19 @@ def inspect_network(form):
 
 def _inspect_network(form):
     """Runs in a dedicated CPU worker; FakeTensorMode also handles DoRA initialization."""
-    from backend.training.config.adapter import adapt_config
+    from unittest.mock import patch
 
+    from backend.training.config.adapter import adapt_config
+    from backend.training.config.krea2_network import (
+        build_krea2_network_args,
+        build_krea2_network_preset,
+        validate_krea2_network,
+    )
+    from backend.training.config.storage_paths import resolve_training_path
+
+    supported = _supported_networks()
     train_type = form.get("model_train_type")
-    if train_type not in SUPPORTED:
+    if train_type not in supported:
         raise ShapePreviewError(
             "shapePreviewUnsupportedProfile",
             "Unsupported training profile / 不支持此训练类型的结构预览",
@@ -191,7 +234,7 @@ def _inspect_network(form):
     else:
         config, _ = adapt_config(form)
     module_name = config.get("network_module")
-    if module_name not in SUPPORTED[train_type]:
+    if module_name not in supported[train_type]:
         raise ShapePreviewError(
             "shapePreviewUnsupportedNetwork",
             "Unsupported custom network / 暂不支持此自定义网络",

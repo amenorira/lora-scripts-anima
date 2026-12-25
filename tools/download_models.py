@@ -12,7 +12,6 @@ CLI 调试:
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 import shutil
 import sys
 import threading
@@ -272,9 +271,10 @@ def download_model_files(
             results.append(Path("."))
             cleanup_temp(dest)
 
+    all_failed = bool(results) and all(p == Path(".") for p in results)
     with lock:
         progress.update({
-            "phase": "done",
+            "phase": "error" if all_failed else "done",
             "file_index": file_total,
             "file_total": file_total,
             "speed": 0.0,
@@ -311,6 +311,8 @@ def list_local_model_files(dest_dir: Path) -> list[dict]:
 def main():
     """CLI 调试入口：python tools/download_models.py [--dest PATH] [--group GROUP] [--file NAME]"""
     import argparse
+    from backend.server.ui_state import sync_download_source
+
     parser = argparse.ArgumentParser(description="Download training models to ./models/")
     parser.add_argument("--dest", default="./models", help="目标目录（默认 ./models）")
     parser.add_argument("--group", default=None, help="模型分组（如 Anima / Krea 2 / MOSS-Image / Train Use）")
@@ -328,10 +330,10 @@ def main():
         print(f"Unknown model / 未知模型: group={args.group}, file={args.file}")
         return
 
+    active_source = sync_download_source()
     print(f"Target dir / 目标目录: {dest}")
     print(f"Files / 文件: {[s.local_name for s in specs]}")
-    print(f"ANIMA_DOWNLOAD_SOURCE = {os.environ.get('ANIMA_DOWNLOAD_SOURCE', 'auto')}")
-    print(f"HF_ENDPOINT = {os.environ.get('HF_ENDPOINT', '(auto)')}")
+    print(f"Download source / 下载源: {active_source}")
 
     is_tty = sys.stdout.isatty()
 

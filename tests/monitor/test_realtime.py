@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.core.realtime import RealtimeHub, offer_realtime
+from backend.core.realtime import RealtimeHub, RealtimeTaskRegistry, offer_realtime
 from backend.monitor import monitor
 from backend.server.routes import realtime
 
@@ -80,6 +80,185 @@ class RealtimeReplayTests(unittest.TestCase):
         marker = queue.get_nowait()
         self.assertEqual(marker["topics"], ["artifacts", "task:a", "task:b"])
         self.assertEqual(queue.get_nowait()["topic"], "hardware")
+
+    def test_subscribe_resume_zero_after_prune_replays_new_topic_without_resync(self):
+        async def scenario():
+            hub = RealtimeHub()
+            with patch("backend.core.realtime.time.time", return_value=100):
+                for tick in range(5):
+                    await hub.publish("task:old", "task.progress", {"tick": tick})
+                await hub.publish("task:old", "task.status", {"status": "FINISHED"})
+            with patch("backend.core.realtime.time.time", return_value=701):
+                await hub.prune()
+            await hub.publish("task:new", "task.status", {"status": "CREATED"})
+            await hub.publish("task:new", "task.progress", {"tick": 1})
+
+            _, replay, resync = await hub.subscribe("task:new", resume_seq=0)
+            self.assertFalse(resync)
+            self.assertEqual([e["seq"] for e in replay], [7, 8])
+
+            # Non-zero cursor predating the topic's start still forces resync.
+            _, stale_replay, stale_resync = await hub.subscribe("task:new", resume_seq=3)
+            self.assertTrue(stale_resync)
+            self.assertEqual(stale_replay, [])
+
+            # Once history actually evicts the first event, resume_seq=0 must resync.
+            for tick in range(260):
+                await hub.publish("task:new", "task.progress", {"tick": tick})
+            _, evicted_replay, evicted_resync = await hub.subscribe("task:new", resume_seq=0)
+            self.assertTrue(evicted_resync)
+            self.assertEqual(evicted_replay, [])
+
+        asyncio.run(scenario())
+
+    def test_snapshot_to_server_subscribe_replays_tracked_task_with_zero_subscribers(self):
+        async def scenario():
+            hub = RealtimeHub()
+            registry = RealtimeTaskRegistry(hub)
+            cursors = await hub.cursors()
+            with patch("backend.core.realtime.time.time", return_value=500.0):
+                await registry.register("job-1", "tagger", lambda: {"status": "done", "total": 10, "current": 10})
+                await registry.poll()
+            _, replay, resync = await hub.subscribe("server", resume_seq=cursors.get("server", 0))
+            self.assertFalse(resync)
+            self.assertEqual([e["type"] for e in replay], ["server.tracked_task", "server.tracked_task"])
+            self.assertEqual([e["payload"]["status"] for e in replay], ["CREATED", "FINISHED"])
+            self.assertEqual(replay[-1]["payload"]["terminal_at"], 500.0)
+
+        asyncio.run(scenario())
+
+    def test_ws_ready_metadata_ping_id_echo_and_invalid_topics_guard(self):
+        hub = RealtimeHub()
+        app = FastAPI()
+        app.include_router(realtime.router)
+        with (
+            patch.object(realtime, "realtime_hub", hub),
+            patch.object(realtime, "_server_remote_env", return_value=True),
+            patch.object(realtime, "_server_headless", return_value=True),
+            patch.object(realtime, "_server_wsl", return_value=False),
+            TestClient(app) as client,
+        ):
+            with client.websocket_connect("/ws/realtime") as socket:
+                socket.send_json({"op": "hello"})
+                ready = socket.receive_json()
+                self.assertEqual(ready["op"], "ready")
+                self.assertEqual(ready["server_platform"], realtime.sys.platform)
+                self.assertIs(ready["server_remote_env"], True)
+                self.assertIs(ready["server_headless"], True)
+                self.assertIs(ready["server_wsl"], False)
+
+                socket.send_json({"op": "ping", "ping_id": 7})
+                pong_int = socket.receive_json()
+                self.assertEqual(pong_int["op"], "pong")
+                self.assertEqual(pong_int["ping_id"], 7)
+
+                socket.send_json({"op": "ping", "ping_id": "abc"})
+                self.assertEqual(socket.receive_json()["ping_id"], "abc")
+
+                socket.send_json({"op": "ping", "ping_id": True})
+                self.assertNotIn("ping_id", socket.receive_json())
+
+                socket.send_json({"op": "ping"})
+                self.assertNotIn("ping_id", socket.receive_json())
+
+                # Malformed topics (non-list and unhashable items) must not crash the socket.
+                socket.send_json({"op": "subscribe", "topics": "server"})
+                err1 = socket.receive_json()
+                self.assertEqual((err1["op"], err1["code"]), ("error", "invalid_topic"))
+
+                socket.send_json({"op": "subscribe", "topics": [{"bad": 1}]})
+                err2 = socket.receive_json()
+                self.assertEqual((err2["op"], err2["code"]), ("error", "invalid_topic"))
+
+                socket.send_json({"op": "unsubscribe", "topics": [{"bad": 1}]})
+                socket.send_json({"op": "ping", "ping_id": 99})
+                self.assertEqual(socket.receive_json()["ping_id"], 99)
+
+
+class RealtimeServerEnvTests(unittest.TestCase):
+    def test_server_env_detection_matrix(self):
+        with patch.dict(realtime.os.environ, {}, clear=True), patch.object(realtime.os.path, "exists", return_value=False):
+            with patch.object(realtime.sys, "platform", "win32"):
+                self.assertFalse(realtime._server_wsl())
+                self.assertFalse(realtime._server_headless())
+                self.assertFalse(realtime._server_remote_env())
+
+            with patch.object(realtime.sys, "platform", "linux"):
+                # Headless Linux without markers.
+                self.assertFalse(realtime._server_wsl())
+                self.assertTrue(realtime._server_headless())
+                self.assertFalse(realtime._server_remote_env())
+
+            with patch.object(realtime.sys, "platform", "linux"), \
+                 patch.dict(realtime.os.environ, {"DISPLAY": ":0"}, clear=True), \
+                 patch.object(realtime.os.path, "exists", return_value=True):
+                # Desktop Linux with DISPLAY is not headless, so fs markers do not force remote_env.
+                self.assertFalse(realtime._server_headless())
+                self.assertFalse(realtime._server_remote_env())
+
+            with patch.object(realtime.sys, "platform", "linux"), \
+                 patch.dict(realtime.os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}, clear=True), \
+                 patch.object(realtime.os.path, "exists", return_value=True):
+                # WSL is not headless and fs markers do not force remote_env.
+                self.assertTrue(realtime._server_wsl())
+                self.assertFalse(realtime._server_headless())
+                self.assertFalse(realtime._server_remote_env())
+
+            with patch.object(realtime.sys, "platform", "linux"), \
+                 patch.object(realtime.os.path, "exists", side_effect=lambda p: p == "/root/autodl-tmp"):
+                self.assertTrue(realtime._server_headless())
+                self.assertTrue(realtime._server_remote_env())
+
+            with patch.object(realtime.sys, "platform", "linux"), \
+                 patch.object(realtime.os.path, "exists", side_effect=lambda p: p == "/.dockerenv"):
+                self.assertTrue(realtime._server_headless())
+                self.assertTrue(realtime._server_remote_env())
+
+            # Whitespace-only env vars must be ignored.
+            with patch.object(realtime.sys, "platform", "win32"), \
+                 patch.dict(realtime.os.environ, {"SSH_CONNECTION": "   ", "COLAB_GPU": "\t"}, clear=True):
+                self.assertFalse(realtime._server_remote_env())
+
+            # Cloud/SSH env vars including COLAB_GPU="0" trigger remote_env.
+            for key, value in (
+                ("SSH_CONNECTION", "1.2.3.4 1234 5.6.7.8 22"),
+                ("SSH_TTY", "/dev/pts/0"),
+                ("COLAB_RELEASE_TAG", "release-colab-2026"),
+                ("COLAB_GPU", "0"),
+                ("RUNPOD_POD_ID", "pod-1"),
+                ("JUPYTER_SERVER_ROOT", "/workspace"),
+            ):
+                with self.subTest(key=key), \
+                     patch.object(realtime.sys, "platform", "win32"), \
+                     patch.dict(realtime.os.environ, {key: value}, clear=True):
+                    self.assertTrue(realtime._server_remote_env())
+
+    def test_http_state_and_snapshot_expose_server_metadata_and_server_now(self):
+        async def scenario():
+            with (
+                patch.object(realtime.tm, "training_dump", return_value=[]),
+                patch.object(realtime.tm, "regularization_active", return_value=False),
+                patch.object(realtime, "_server_remote_env", return_value=True),
+                patch.object(realtime, "_server_headless", return_value=False),
+                patch.object(realtime, "_server_wsl", return_value=True),
+                patch.object(realtime, "gpu_info", return_value={}),
+                patch.object(realtime, "system_info", return_value={}),
+                patch.object(realtime, "build_live_monitor_snapshot", new_callable=AsyncMock, return_value={}),
+                patch.object(realtime.realtime_tasks, "snapshot", new_callable=AsyncMock, return_value=[]),
+            ):
+                state_resp = await realtime.realtime_state()
+                snap_resp = await realtime.realtime_snapshot()
+
+            for payload in (state_resp["data"], snap_resp["data"]):
+                server = payload["server"]
+                self.assertEqual(server["platform"], realtime.sys.platform)
+                self.assertIs(server["remote_env"], True)
+                self.assertIs(server["headless"], False)
+                self.assertIs(server["wsl"], True)
+            self.assertIsInstance(snap_resp["data"]["server_now"], float)
+            self.assertGreaterEqual(snap_resp["data"]["server_now"], snap_resp["data"]["started_at"])
+
+        asyncio.run(scenario())
 
 
 class MonitorSamplingTests(unittest.IsolatedAsyncioTestCase):

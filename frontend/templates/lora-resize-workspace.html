@@ -444,7 +444,7 @@
                    @mousemove="loraResizeDistMouseMove($event)"
                    @mouseleave="loraResizeDistHover = null"
                    @click="loraResizeDistClick($event)"
-                   x-effect="loraResizeMountHtml($el, loraResizeDistributionHtml())"></div>
+                   x-effect="loraResizeMountHtml($el, loraResizeDistributionHtml()); loraResizeSyncDistSelection($el)"></div>
             </div>
           </div>
         </div>

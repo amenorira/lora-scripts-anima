@@ -4,7 +4,9 @@
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
-$env:ANIMA_STARTUP_STARTED_AT = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0).ToString([Globalization.CultureInfo]::InvariantCulture)
+if (-not $env:ANIMA_STARTUP_STARTED_AT -and -not $env:ANIMA_STARTUP_CMD_TIME) {
+    $env:ANIMA_STARTUP_STARTED_AT = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $script:Utf8NoBom
@@ -44,6 +46,7 @@ if ($env:ANIMA_SKIP_RUNTIME_SYNC) {
 $script:ForwardArgs = @()
 $script:BootstrapExitCode = 0
 $script:InitialSetupHeaderShown = $false
+$script:PipMirrorPrepared = $false
 $script:ProtectedUserRoots = @(
     ".venv",
     "bootstrap-backups",
@@ -1090,46 +1093,29 @@ function Install-Python312 {
 
 function Repair-PipMirrorForProcess {
     param([string]$PythonExecutable)
-    $hosts = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $skipProbe = $false
-    $indexes = @(Invoke-NativeCapture -FilePath $PythonExecutable -Arguments @("-m", "tools.pip_index_config") -WorkingDirectory $script:RepositoryRoot -AllowFailure)
-    foreach ($entry in $indexes) {
-        $parts = ([string]$entry) -split "`t", 2
-        if ($parts.Count -ne 2) { continue }
-        $key, $url = $parts
-        if ($key -eq "global.no-index") { $skipProbe = $true; continue }
-        if ($key -eq "global.index-url" -and $url) { $skipProbe = $true }
-        if ($url.StartsWith("http://", [StringComparison]::OrdinalIgnoreCase)) {
-            $secure = "https://" + $url.Substring(7)
-            if ($key -eq "global.extra-index-url") { $env:PIP_EXTRA_INDEX_URL = $secure } else { $env:PIP_INDEX_URL = $secure }
-            try { [void]$hosts.Add(([Uri]$secure).Host) } catch { }
-        }
-    }
-    foreach ($name in @("PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL")) {
-        $value = [Environment]::GetEnvironmentVariable($name, "Process")
-        if ($value -and $value.StartsWith("http://", [StringComparison]::OrdinalIgnoreCase)) {
-            $secure = "https://" + $value.Substring(7)
-            [Environment]::SetEnvironmentVariable($name, $secure, "Process")
-            try { [void]$hosts.Add(([Uri]$secure).Host) } catch { }
-        }
-    }
-    if ($hosts.Count -gt 0) {
-        $existing = @($env:PIP_TRUSTED_HOST -split '\s+' | Where-Object { $_ })
-        foreach ($hostName in $hosts) { if ($existing -notcontains $hostName) { $existing += $hostName } }
-        $env:PIP_TRUSTED_HOST = $existing -join " "
-        Write-Text "pip_mirror_fixed" @($env:PIP_TRUSTED_HOST) -Color Yellow
-    }
-    if (-not $env:PIP_INDEX_URL -and -not $skipProbe) {
-        $autoSelected = @(Invoke-NativeCapture -FilePath $PythonExecutable -Arguments @("-B", "-m", "tools.network_mirror", "pip-index") -WorkingDirectory $script:RepositoryRoot -AllowFailure)
-        foreach ($line in $autoSelected) {
-            $autoUrl = ([string]$line).Trim()
-            if ($autoUrl) {
-                $env:PIP_INDEX_URL = $autoUrl
-                $env:ANIMA_AUTO_PIP_INDEX_URL = $autoUrl
-                break
+    $upgradedHosts = ""
+    $lines = @(Invoke-NativeCapture -FilePath $PythonExecutable -Arguments @("-B", "-m", "tools.network_mirror", "pip-env") -WorkingDirectory $script:RepositoryRoot -AllowFailure)
+    foreach ($entry in $lines) {
+        $parts = ([string]$entry) -split "`t", 3
+        if ($parts.Count -eq 3 -and $parts[0] -eq "ENV") {
+            $key, $value = $parts[1], $parts[2]
+            if ($key -in @("PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL") -and $value) {
+                [Environment]::SetEnvironmentVariable($key, $value, "Process")
             }
+        } elseif ($parts.Count -ge 2 -and $parts[0] -eq "UPGRADED_HOSTS") {
+            $upgradedHosts = $parts[1].Trim()
         }
     }
+    if ($upgradedHosts) {
+        Write-Text "pip_mirror_fixed" @($upgradedHosts) -Color Yellow
+    }
+}
+
+function Ensure-PipMirrorPrepared {
+    param([string]$PythonExecutable)
+    if ($script:PipMirrorPrepared) { return }
+    $script:PipMirrorPrepared = $true
+    Repair-PipMirrorForProcess $PythonExecutable
 }
 
 function Invoke-PipInstall {
@@ -1144,9 +1130,11 @@ function Install-ProjectEnvironment {
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Invoke-ProcessWithSpinner $BootstrapPython @("-m", "venv", (Join-Path $script:RepositoryRoot "venv")) (Get-Text "venv_creating")
         if (-not (Test-Path -LiteralPath $venvPython)) { throw "venv python.exe was not created" }
+        Ensure-PipMirrorPrepared $venvPython
         Write-Text "pip_upgrade" -Color Cyan
         Invoke-PipInstall $venvPython @("install", "--upgrade", "pip")
     }
+    Ensure-PipMirrorPrepared $venvPython
 
     Write-Text "install_start" -Color Cyan
     $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
@@ -1174,6 +1162,7 @@ function Ensure-MusubiSharedRuntime {
     Complete-InlineProgress
     $checkOutput | Out-Host
 
+    Ensure-PipMirrorPrepared $HostPython
     Write-Text "install_musubi" -Color Cyan
     Invoke-PipInstall $HostPython @("install", "--upgrade-strategy", "only-if-needed", "-r", "requirements.txt") $script:RepositoryRoot
     & $HostPython -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports
@@ -1203,7 +1192,6 @@ function Invoke-MainBootstrap {
         $installed = Install-Python312
         $python = [pscustomobject]@{ Path = $installed; Source = "automatic per-user install" }
     }
-    Repair-PipMirrorForProcess $python.Path
 
     $venvPython = Join-Path $script:RepositoryRoot "venv\Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $venvPython)) {
@@ -1246,6 +1234,7 @@ function Invoke-MainBootstrap {
     }
     Stop-StartupProgress
     Set-Location $script:RepositoryRoot
+    $env:ANIMA_FAST_LAUNCH = $null
     & $venvPython -m backend.gui @script:ForwardArgs
     if ($null -eq $LASTEXITCODE) {
         $script:BootstrapExitCode = 0

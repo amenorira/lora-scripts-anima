@@ -27,11 +27,6 @@ window.trainingTomlMixin = {
       this._updateKrea2Toml();
       return;
     }
-    // Export the effective settings after imports, undo and field resets as well.
-    this._enforceImageAugmentationUiConstraints();
-    this._enforceCheckpointingUiConstraints?.();
-    this._enforceMossTextEncoderFreeze();
-    if (this.form.lr_scheduler === 'piecewise_constant') this.form.lr_warmup_steps = 0;
     const allSections = window.getVisibleSections(trainType);
     const fieldByKey = new Map(
       allSections.flatMap(section => (section.fields || []).map(field => [field.key, field]))
@@ -80,16 +75,20 @@ window.trainingTomlMixin = {
 
         if (typeof v === 'boolean') { pushLine(section.key, `${k} = ${v}`); }
         else if (typeof v === 'number') {
+          if (!Number.isFinite(v)) continue;
           const formatted = k === 'vram_limit_fraction' && Number.isInteger(v) ? v.toFixed(1) : v;
           pushLine(section.key, `${k} = ${formatted}`);
         }
         else {
           const coerced = (f.valueType || f.type) === 'number' ? this._coerceNum(v) : v;
+          if (typeof coerced === 'number' && !Number.isFinite(coerced)) continue;
           if (coerced !== v) {
             const formatted = k === 'vram_limit_fraction' && Number.isInteger(coerced) ? coerced.toFixed(1) : coerced;
             pushLine(section.key, `${k} = ${formatted}`);
+          } else {
+            const escaped = String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+            pushLine(section.key, `${k} = "${escaped}"`);
           }
-          else { pushLine(section.key, `${k} = "${String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"')}"`); }
         }
       }
     }
@@ -479,8 +478,6 @@ window.trainingTomlMixin = {
   },
 
   _collectTrainingPayload() {
-    this._enforceCheckpointingUiConstraints?.();
-    this._enforceMossTextEncoderFreeze();
     const profile = this.form.model_train_type || 'anima-lora';
     const payload = { model_train_type: profile };
     window.getVisibleSections(profile).forEach(section => {
@@ -502,24 +499,6 @@ window.trainingTomlMixin = {
 
   _collectTrainingFormSnapshot() {
     return JSON.parse(JSON.stringify(this.form));
-  },
-
-  // Helper: check if a field's showIf condition is met
-  _fieldShowIfMet(f) {
-    const sf = f.showIf;
-    if (sf) {
-      if (Array.isArray(sf)) {
-        // Multi-condition AND: all conditions must match
-        return sf.every(c => this._evalShowIfCond(c));
-      }
-      // Single condition
-      return this._evalShowIfCond(sf);
-    }
-    if (f.showIfAny) {
-      // OR-of-ANDs: 任一内层 AND 组全成立
-      return f.showIfAny.some(group => group.every(c => this._evalShowIfCond(c)));
-    }
-    return true;
   },
 
   copyToml() {
@@ -672,8 +651,6 @@ window.trainingTomlMixin = {
       }
       if (this.form.model_train_type === 'krea2-lora' && !await this.ensureKreaDitFormat()) return;
       if (!onStartPage()) return;
-      this._enforceCheckpointingUiConstraints();
-      this._enforceMossTextEncoderFreeze();
       if (!this.validateForm()) {
         this.toast(this.t('common.formErrors'), 'error');
         return;

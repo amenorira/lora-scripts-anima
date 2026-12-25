@@ -948,7 +948,7 @@ dialog.modal-overlay::backdrop { background: transparent; }
   position: absolute; top: 0; bottom: 0;
   transition: opacity 220ms var(--ease-out, ease-out);
 }
-.timestep-range-dim { background: rgba(0, 0, 0, 0.32); }
+.timestep-range-dim { background: var(--timestep-range-dim, rgba(0, 0, 0, 0.32)); }
 .timestep-range-guides {
   position: absolute; inset: 0; width: 100%; height: 100%;
   transition: opacity 180ms var(--ease-out, ease-out) var(--timestep-range-detail-delay);

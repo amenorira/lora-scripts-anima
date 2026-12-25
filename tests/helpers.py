@@ -61,6 +61,7 @@ def stub_supervisor():
             ("get_engine", {"return_value": Mock(python_executable=None)}),
             ("save_config_snapshot", {}),
             ("_build_train_env", {"return_value": {}}),
+            ("_ensure_train_hf_endpoint", {"side_effect": lambda env: env}),
             ("_read_run_meta", {"return_value": {}}),
             ("_log_run_start", {}),
             ("_log_run_end", {}),

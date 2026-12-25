@@ -13,15 +13,16 @@ from backend.training.config.optimizer_contracts import (
 from backend.training.config.krea2_network import KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE, KREA2_NETWORK_FIELDS
 from backend.training.config.krea2_optimizers import extend_fields as _extend_optimizer_fields
 from backend.training.fields.optimizer_metadata import (
-    KREA2_OPTIMIZER_AUTO_VALUES,
+    KREA2_OPTIMIZER_DEFAULT_RULES,
     KREA2_PROFILE,
-    KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
     optimizer_groups,
 )
 from backend.training.config.krea2_options import (
     KREA2_PROFILE_ID,
     BETA_HINTS as _KREA2_BETA_HINTS,
     EPS_OPTIMIZER_ORDER as _KREA2_EPS_OPTIMIZER_ORDER,
+    HIDDEN_LEGACY_OPTIMIZERS as _KREA2_HIDDEN_LEGACY_OPTIMIZERS,
+    LEGACY_OPTIMIZER_ALIASES as _KREA2_LEGACY_OPTIMIZER_ALIASES,
     MIXED_PRECISIONS as _KREA2_MIXED_PRECISIONS,
     PRODIGYPLUS_OPTIMIZER as _KREA2_PRODIGYPLUS_OPTIMIZER,
 )
@@ -208,12 +209,8 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "section": "optimizer",
         "desc_key": "field.krea_learning_rate",
         "hint_key": "field.krea_learning_rateHint",
-        "hint_key_by": {"key": "optimizer_type", "values": {
-            "prodigyopt.Prodigy": "field.learning_rateHint_prodigy",
-            _KREA2_PRODIGYPLUS_OPTIMIZER: "field.learning_rateHint_prodigy",
-        }},
         "required": True,
-        "auto_value": KREA2_OPTIMIZER_AUTO_VALUES["learning_rate"],
+        "default_rules": KREA2_OPTIMIZER_DEFAULT_RULES["learning_rate"],
         "profiles": [KREA2_PROFILE_ID],
     },
     shared_training_field('seed', default=42, step=1, profiles=[KREA2_PROFILE_ID]),
@@ -349,19 +346,6 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "hint_key": "field.max_grad_normHint",
         "min": 0,
         "step": 0.1,
-        "auto_value": [
-            {
-                "watch": {"optimizer_type": _KREA2_PRODIGYPLUS_OPTIMIZER, "krea_prodigyplus_use_stableadamw": True},
-                "set": 0,
-            }
-        ],
-        "readonly_if_any": [
-            [
-                {"key": "optimizer_type", "eq": _KREA2_PRODIGYPLUS_OPTIMIZER},
-                {"key": "krea_prodigyplus_use_stableadamw", "eq": True},
-            ]
-        ],
-        "readonly_reason_key": "field.max_grad_norm_optimizerLocked",
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -383,25 +367,6 @@ KREA2_FIELDS: list[dict[str, Any]] = [
             {"v": "piecewise_constant", "l": "piecewise_constant", "dk": "opt.lr_scheduler_piecewise_constant"},
             {"v": "rex", "l": "rex", "dk": "opt.krea_lr_scheduler_rex"},
         ],
-        "auto_value": [
-            {"watch": "optimizer_type", "when": "schedulefree.AdamWScheduleFree", "set": "constant"},
-            {"watch": "optimizer_type", "when": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": "constant"},
-            {"watch": "optimizer_type", "when": _KREA2_PRODIGYPLUS_OPTIMIZER, "set": "constant"},
-            {
-                "watch": {"optimizer_type": "AdaFactor", "krea_adafactor_relative_step": True},
-                "set": "constant",
-            },
-        ],
-        "readonly_if_any": [
-            {"key": "optimizer_type", "eq": "schedulefree.AdamWScheduleFree"},
-            {"key": "optimizer_type", "eq": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE},
-            {"key": "optimizer_type", "eq": _KREA2_PRODIGYPLUS_OPTIMIZER},
-            [
-                {"key": "optimizer_type", "eq": "AdaFactor"},
-                {"key": "krea_adafactor_relative_step", "eq": True},
-            ],
-        ],
-        "readonly_reason_key": "field.krea_lr_scheduler_internalLocked",
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -413,17 +378,6 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "desc_key": "field.lr_warmup_steps",
         "hint_key": "field.krea_ratio_or_stepsHint",
         "show_if": [{"key": "lr_scheduler", "neq": "constant"}, {"key": "lr_scheduler", "neq": "piecewise_constant"}],
-        "auto_value": [
-            {"watch": "lr_scheduler", "when": "constant", "set": 0},
-            {"watch": "lr_scheduler", "when": "piecewise_constant", "set": 0},
-            {"watch": "optimizer_type", "when": "schedulefree.AdamWScheduleFree", "set": 0},
-            {"watch": "optimizer_type", "when": KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": 0},
-            {"watch": "optimizer_type", "when": _KREA2_PRODIGYPLUS_OPTIMIZER, "set": 0},
-            {
-                "watch": {"optimizer_type": "AdaFactor", "krea_adafactor_relative_step": True},
-                "set": 0,
-            },
-        ],
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -504,8 +458,8 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         # transformers requires an explicit floor for cosine_with_min_lr.
         # Keep the normal cosine behavior (0) as the first-use default while
         # preserving a user-entered floor across scheduler changes.
-        "auto_value": [
-            {"watch": "lr_scheduler", "when": "cosine_with_min_lr", "set": 0.0, "set_if_default": True}
+        "default_rules": [
+            {"when": {"key": "lr_scheduler", "eq": "cosine_with_min_lr"}, "value": 0.0}
         ],
         "profiles": [KREA2_PROFILE_ID],
     },
@@ -517,6 +471,8 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "desc_key": "field.optimizer_type",
         # Group supported optimizers by update mechanism.
         "groups": optimizer_groups(KREA2_PROFILE),
+        "legacy_values": sorted(_KREA2_HIDDEN_LEGACY_OPTIMIZERS),
+        "value_aliases": dict(_KREA2_LEGACY_OPTIMIZER_ALIASES),
         "doc_slug": "optimizers",
         "doc_anchor": "optimizer-type",
         "profiles": [KREA2_PROFILE_ID],
@@ -701,12 +657,17 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "min": 0,
         "max": 26,
         "step": 1,
-        "readonly_if_any": [[
-            {"key": "enable_krea_samples", "eq": True},
-            {"key": "turbo_dit", "neq": ""},
-            {"key": "blocks_to_swap", "eq": value},
-        ] for value in (0, "")],
-        "readonly_reason_key": "field.krea_blocksTurboLocked",
+        "locks": [
+            {
+                "when": [
+                    {"key": "enable_krea_samples", "eq": True},
+                    {"key": "turbo_dit", "neq": ""},
+                    {"key": "blocks_to_swap", "eq": value},
+                ],
+                "reason_key": "field.krea_blocksTurboLocked",
+            }
+            for value in (0, "")
+        ],
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -737,7 +698,9 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "section": "performance",
         "desc_key": "field.krea_fp8_base",
         "hint_key": "field.krea_fp8_baseHint",
-        "readonly_if": {"key": "convrot_int8", "eq": True, "reason_key": "field.krea_fp8ConvrotLocked"},
+        "locks": [
+            {"when": {"key": "convrot_int8", "eq": True}, "reason_key": "field.krea_fp8ConvrotLocked"}
+        ],
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -851,12 +814,20 @@ KREA2_FIELDS: list[dict[str, Any]] = [
         "show_if": {"key": "enable_krea_samples", "eq": True},
         # Keep populated fields editable so imported conflicts can be corrected
         # without deleting a model path automatically or locking both sources.
-        "readonly_if_any": [
-            [{"key": "turbo_dit", "eq": ""}, {"key": "convrot_int8", "eq": True}],
-            [{"key": "turbo_dit", "eq": ""}, {"key": "blocks_to_swap", "neq": 0}],
-            [{"key": "turbo_dit", "eq": ""}, {"key": "turbo_lora", "neq": ""}],
+        "locks": [
+            {
+                "when": [{"key": "turbo_dit", "eq": ""}, {"key": "convrot_int8", "eq": True}],
+                "reason_key": "field.krea_turboDitLocked",
+            },
+            {
+                "when": [{"key": "turbo_dit", "eq": ""}, {"key": "blocks_to_swap", "neq": 0}],
+                "reason_key": "field.krea_turboDitLocked",
+            },
+            {
+                "when": [{"key": "turbo_dit", "eq": ""}, {"key": "turbo_lora", "neq": ""}],
+                "reason_key": "field.krea_turboDitLocked",
+            },
         ],
-        "readonly_reason_key": "field.krea_turboDitLocked",
         "profiles": [KREA2_PROFILE_ID],
     },
     {
@@ -915,10 +886,14 @@ KREA2_FIELDS += [
     _krea_field("step_rules", "text", "", "optimizer", hint_key="field.step_rulesHint", placeholder="1:1000,0.5:1600,0.1",
                 show_if={"key": "lr_scheduler", "eq": "piecewise_constant"}),
     _krea_field("convrot_int8", "toggle", False, "performance", hint_key="field.convrot_int8Hint",
-                readonly_if_any=[[{"key": "enable_krea_samples", "eq": True},
-                                  {"key": "turbo_dit", "neq": ""},
-                                  {"key": "convrot_int8", "eq": False}]],
-                readonly_reason_key="field.krea_convrotTurboLocked"),
+                locks=[{
+                    "when": [
+                        {"key": "enable_krea_samples", "eq": True},
+                        {"key": "turbo_dit", "neq": ""},
+                        {"key": "convrot_int8", "eq": False},
+                    ],
+                    "reason_key": "field.krea_convrotTurboLocked",
+                }]),
     _krea_field("convrot_int8_bwd", "select", "bf16", "performance", hint_key="field.convrot_int8_bwdHint",
                 show_if={"key": "convrot_int8", "eq": True},
                 options=[{"v": v, "l": v, "dk": f"opt.convrot_int8_bwd_{v}"} for v in ("bf16", "int8")]),
@@ -928,8 +903,10 @@ KREA2_FIELDS += [
                 show_if=[{"key": "save_state", "eq": True}, {"key": "save_every_n_steps", "neq": ""}], layout_parent="save_state"),
     _krea_field("turbo_lora", "text", "", "preview", role="file-model", hint_key="field.turbo_loraHint",
                 show_if={"key": "enable_krea_samples", "eq": True},
-                readonly_if_any=[[{"key": "turbo_lora", "eq": ""}, {"key": "turbo_dit", "neq": ""}]],
-                readonly_reason_key="field.krea_turboLoraLocked"),
+                locks=[{
+                    "when": [{"key": "turbo_lora", "eq": ""}, {"key": "turbo_dit", "neq": ""}],
+                    "reason_key": "field.krea_turboLoraLocked",
+                }]),
     _krea_field("turbo_lora_multiplier", "number", 1.0, "preview", step=0.05, hint_key="field.turbo_lora_multiplierHint",
                 show_if=[{"key": "enable_krea_samples", "eq": True}, {"key": "turbo_lora", "neq": ""}]),
 ]

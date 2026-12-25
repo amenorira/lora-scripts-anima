@@ -169,6 +169,61 @@ class TrainingConfigYamlTests(unittest.TestCase):
                 parse_training_config_text(raw_sample)
             self.assertIsNone(syntax_ctx.exception.code)
 
+    def test_extract_training_form_normalizes_krea2_legacy_optimizers_and_adafactor_scheduler(self):
+        v1_alias = {
+            "kind": "training",
+            "schema_version": 1,
+            "profile": {"id": "krea2-lora"},
+            "form": {
+                "optimizer_type": "Prodigy",
+                "lr_scheduler": "cosine",
+            },
+        }
+        restored_v1 = extract_training_form(v1_alias)
+        self.assertEqual(restored_v1["optimizer_type"], "prodigyopt.Prodigy")
+
+        v2_alias = parse_training_config_text(
+            "kind: training\nschema_version: 2\nprofile:\n  id: krea2-lora\n"
+            "parameters:\n  optimizer:\n    optimizer_type: AdamW8bit\n"
+        )
+        self.assertEqual(extract_training_form(v2_alias)["optimizer_type"], "adamw8bit")
+
+        v2_hidden = parse_training_config_text(
+            "kind: training\nschema_version: 2\nprofile:\n  id: krea2-lora\n"
+            "parameters:\n  optimizer:\n    optimizer_type: torch.optim.Adam\n"
+        )
+        self.assertEqual(extract_training_form(v2_hidden)["optimizer_type"], "torch.optim.Adam")
+
+        v2_ada_rel = parse_training_config_text(
+            "kind: training\nschema_version: 2\nprofile:\n  id: krea2-lora\n"
+            "parameters:\n  optimizer:\n    optimizer_type: adafactor\n"
+            "    krea_adafactor_relative_step: true\n    lr_scheduler: adafactor\n"
+        )
+        restored_rel = extract_training_form(v2_ada_rel)
+        self.assertEqual(restored_rel["optimizer_type"], "AdaFactor")
+        self.assertEqual(restored_rel["lr_scheduler"], "constant")
+
+        v2_ada_fixed = parse_training_config_text(
+            "kind: training\nschema_version: 2\nprofile:\n  id: krea2-lora\n"
+            "parameters:\n  optimizer:\n    optimizer_type: AdaFactor\n"
+            "    krea_adafactor_relative_step: false\n    lr_scheduler: adafactor\n"
+        )
+        self.assertEqual(extract_training_form(v2_ada_fixed)["lr_scheduler"], "adafactor")
+
+        v2_non_ada = parse_training_config_text(
+            "kind: training\nschema_version: 2\nprofile:\n  id: krea2-lora\n"
+            "parameters:\n  optimizer:\n    optimizer_type: AdamW\n    lr_scheduler: adafactor\n"
+        )
+        self.assertEqual(extract_training_form(v2_non_ada)["lr_scheduler"], "adafactor")
+
+        v1_non_string = {
+            "kind": "training",
+            "schema_version": 1,
+            "profile": {"id": "krea2-lora"},
+            "form": {"model_train_type": "krea2-lora", "optimizer_type": None},
+        }
+        self.assertIsNone(extract_training_form(v1_non_string)["optimizer_type"])
+
     def test_export_config_and_krea2_routes_return_coded_errors(self):
         import asyncio
         import json

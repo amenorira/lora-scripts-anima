@@ -13,8 +13,6 @@ import uuid
 from enum import Enum
 from typing import Dict, List, Optional
 
-import psutil
-
 from backend.log import log
 
 _FINISHED_KEEP_MAX = 20    # 终态任务最多保留条数
@@ -35,6 +33,8 @@ _TERMINAL_STATUSES = frozenset({TaskStatus.FINISHED, TaskStatus.TERMINATED, Task
 
 def kill_proc_tree(pid: int, *, processes: list | None = None) -> None:
     """终止进程树。等待退出超时后抛出 TimeoutExpired，由调用方继续保留资源占用。"""
+    import psutil
+
     if processes is None:
         processes = []
     try:

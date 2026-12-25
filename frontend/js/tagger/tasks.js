@@ -89,7 +89,8 @@ window.taggerTasksMixin = {
     else (this._taggerModeStates[mode] ||= {}).taskId = taskId;
     this._taggerTasks[taskId] = {status:'created',engine:mode.startsWith('api-') ? 'api' : this.taggerModel()?.engine,
       _mode:mode};
-    localStorage.setItem(this._taggerTaskStorageKey(mode), taskId);
+    const storageKey = this._taggerTaskStorageKey(mode);
+    if (storageKey) localStorage.setItem(storageKey, taskId);
     this._pruneTaggerTasks();
     this._setTaggerRealtimeTask(taskId);
   },
@@ -132,7 +133,8 @@ window.taggerTasksMixin = {
       this._rememberTaggerServer(body.data);
       this.applyTaggerTaskSnapshot(body.data, '', taskId, false);
       const mode = this.taggerTaskById(taskId)._mode;
-      localStorage.setItem(this._taggerTaskStorageKey(mode), taskId);
+      const storageKey = this._taggerTaskStorageKey(mode);
+      if (storageKey) localStorage.setItem(storageKey, taskId);
       if (body.data.engine === 'api' && this.taggerTaskActive(taskId)) {
         if (body.data.caption_options) {
           this.restoreCaptionTaskOptions(body.data.caption_options);
@@ -178,8 +180,13 @@ window.taggerTasksMixin = {
     this.taggerResultText = '';
     this.taggerResultCategories = {};
     this.taggerCategoryState = {};
+    this._releaseTaggerPreview?.();
     for (const state of Object.values(this._taggerModeStates)) {
       if (!state) continue;
+      if (state.previewObjectUrl) {
+        try { URL.revokeObjectURL(state.previewObjectUrl); } catch (_) {}
+        state.previewObjectUrl = '';
+      }
       this._clearStoredTaggerResult(state);
       state.source = null;
       state.items = [];

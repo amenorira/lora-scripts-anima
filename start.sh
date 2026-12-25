@@ -10,11 +10,17 @@ VENV_DIR="${ANIMA_VENV_DIR:-$SCRIPT_DIR/venv}"
 GPU_BACKEND="${ANIMA_GPU_BACKEND:-auto}"
 USE_SYSTEM_PYTHON=0
 SKIP_RUNTIME_SYNC=0
+SKIP_FAST_STARTUP=0
+VERIFY_ENV=0
+PIP_MIRROR_FIXED=0
 case "${ANIMA_USE_SYSTEM_PYTHON:-0}" in
     1|true|TRUE|yes|YES|on|ON) USE_SYSTEM_PYTHON=1 ;;
 esac
 case "${ANIMA_SKIP_RUNTIME_SYNC:-0}" in
     1|true|TRUE|yes|YES|on|ON) SKIP_RUNTIME_SYNC=1 ;;
+esac
+case "${ANIMA_SKIP_FAST_STARTUP:-0}" in
+    1|true|TRUE|yes|YES|on|ON) SKIP_FAST_STARTUP=1 ;;
 esac
 
 # Match backend.log.COLORS without requiring Python during bootstrap.
@@ -82,8 +88,6 @@ _stop_startup_spinner() {
     fi
     trap - EXIT INT TERM
 }
-
-_start_startup_spinner
 
 _print_usage() {
     cat <<'EOF'
@@ -159,6 +163,11 @@ while [ $# -gt 0 ]; do
             GUI_ARGS+=("$1")
             shift
             ;;
+        --verify-env)
+            VERIFY_ENV=1
+            GUI_ARGS+=("$1")
+            shift
+            ;;
         --data-dir|--root-path)
             if [ $# -lt 2 ]; then
                 _stop_startup_spinner
@@ -179,17 +188,50 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-GPU_BACKEND="$(printf '%s' "$GPU_BACKEND" | tr '[:upper:]' '[:lower:]')"
 case "$GPU_BACKEND" in
-    auto|cuda|rocm) ;;
+    ''|auto|AUTO) GPU_BACKEND="auto" ;;
+    cuda|CUDA) GPU_BACKEND="cuda" ;;
+    rocm|ROCM) GPU_BACKEND="rocm" ;;
     *)
-        _stop_startup_spinner
-        _console_message "[FAIL] Invalid --backend value '$GPU_BACKEND' (expected: auto, cuda, or rocm). / 无效的 --backend 参数 '$GPU_BACKEND'（可选：auto、cuda、rocm）。"
-        exit 2
+        GPU_BACKEND="$(printf '%s' "$GPU_BACKEND" | tr '[:upper:]' '[:lower:]')"
+        case "$GPU_BACKEND" in
+            auto|cuda|rocm) ;;
+            *)
+                _stop_startup_spinner
+                _console_message "[FAIL] Invalid --backend value '$GPU_BACKEND' (expected: auto, cuda, or rocm). / 无效的 --backend 参数 '$GPU_BACKEND'（可选：auto、cuda、rocm）。"
+                exit 2
+                ;;
+        esac
         ;;
 esac
 
 VENV_PYTHON="$VENV_DIR/bin/python"
+
+export HF_HOME="${ANIMA_HF_CACHE_DIR:-${HF_HOME:-$SCRIPT_DIR/huggingface}}"
+export PYTHONUTF8=1
+STARTUP_HOOKS="$SCRIPT_DIR/tools/python_startup"
+case ":${PYTHONPATH:-}:" in
+    *":$STARTUP_HOOKS:"*) ;;
+    *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
+esac
+
+# -- Fast launch path (single Python process; falls back cleanly on exit 24) --
+FAST_CACHE_FILE="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/startup_env_ok.json"
+if [ "$USE_SYSTEM_PYTHON" != "1" ] \
+    && [ "$GPU_BACKEND" = "auto" ] \
+    && [ "$SKIP_RUNTIME_SYNC" != "1" ] \
+    && [ "$VERIFY_ENV" != "1" ] \
+    && [ "$SKIP_FAST_STARTUP" != "1" ] \
+    && [ -x "$VENV_PYTHON" ] \
+    && [ -f "$FAST_CACHE_FILE" ]; then
+    ANIMA_FAST_LAUNCH=1 "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+    FAST_RC=$?
+    if [ "$FAST_RC" -ne 24 ]; then
+        exit "$FAST_RC"
+    fi
+fi
+
+_start_startup_spinner
 
 # -- Bootstrap: select 64-bit Python 3.12 --
 # Prefer an existing compatible venv (unless --use-system-python is set), then a
@@ -264,51 +306,34 @@ fi
 #   未配置   → 并发探测 PyPI 官方与国内镜像，仅在官方慢/不可达时临时选用镜像
 # torch 的 +cu130 轮子仍由命令行 --extra-index-url 取得，与镜像源互不干扰。
 _fix_pip_mirror() {
-    local hosts=""
-    local skip_probe=0
-    local py="$RUNTIME_PYTHON"
+    local py="${1:-$RUNTIME_PYTHON}"
     [ -f "$py" ] || py="$PYTHON_BIN"
-    # 探测 pip 配置中的 index-url 与 extra-index-url（涵盖 pip.conf 与环境变量合并后的生效值）
-    local key val
-    while IFS=$'\t' read -r key val; do
-        [ -n "$val" ] || continue
-        [ "$key" = "global.no-index" ] && { skip_probe=1; continue; }
-        [ "$key" = "global.index-url" ] && skip_probe=1
-        if [[ "$val" == http://* ]]; then
-            local rest="${val#http://}"
-            [ -n "$rest" ] || continue
-            local var="PIP_INDEX_URL"
-            [ "$key" = "global.extra-index-url" ] && var="PIP_EXTRA_INDEX_URL"
-            export "$var=https://$rest"
-            hosts="$hosts ${rest%%/*}"
+    local upgraded_hosts=""
+    local kind key val
+    while IFS=$'\t' read -r kind key val; do
+        key="${key%$'\r'}"
+        val="${val%$'\r'}"
+        if [ "$kind" = "ENV" ] && [ -n "$val" ]; then
+            case "$key" in
+                PIP_INDEX_URL|PIP_PYPI_URL|PIP_EXTRA_INDEX_URL|PIP_TRUSTED_HOST|ANIMA_AUTO_PIP_INDEX_URL)
+                    export "$key=$val"
+                    ;;
+            esac
+        elif [ "$kind" = "UPGRADED_HOSTS" ] && [ -n "$key" ]; then
+            upgraded_hosts="$key"
         fi
-    done < <("$py" -m tools.pip_index_config 2>/dev/null)
-    # 同时处理已有的 PIP_* 环境变量（兜底：源仅来自 env 而非 config 的情况）
-    for var in PIP_INDEX_URL PIP_PYPI_URL PIP_EXTRA_INDEX_URL; do
-        local val="${!var}"
-        if [ -n "$val" ] && [[ "$val" == http://* ]]; then
-            local rest="${val#http://}"
-            [ -n "$rest" ] || continue
-            export "$var=https://$rest"
-            hosts="$hosts ${rest%%/*}"
-        fi
-    done
-    if [ -n "$hosts" ]; then
-        local merged="$PIP_TRUSTED_HOST"
-        for h in $hosts; do
-            case " $merged " in *" $h "*) ;; *) merged="$merged $h";; esac
-        done
-        export PIP_TRUSTED_HOST="${merged# }"
-        _console_message "[Setup] Upgraded HTTP pip mirror to HTTPS; trusted-host: ${merged# } / 已将 HTTP pip 镜像临时升级为 HTTPS。"
+    done < <("$py" -B -m tools.network_mirror pip-env 2>/dev/null)
+    if [ -n "$upgraded_hosts" ]; then
+        _console_message "[Setup] Upgraded HTTP pip mirror to HTTPS; trusted-host: $upgraded_hosts / 已将 HTTP pip 镜像临时升级为 HTTPS。"
     fi
-    if [ -z "${PIP_INDEX_URL:-}" ] && [ "$skip_probe" = "0" ]; then
-        local auto_url
-        auto_url="$("$py" -B -m tools.network_mirror pip-index 2>/dev/null | head -n 1 || true)"
-        if [ -n "$auto_url" ]; then
-            export PIP_INDEX_URL="$auto_url"
-            export ANIMA_AUTO_PIP_INDEX_URL="$auto_url"
-        fi
+}
+
+_ensure_pip_mirror() {
+    if [ "$PIP_MIRROR_FIXED" = "1" ]; then
+        return
     fi
+    PIP_MIRROR_FIXED=1
+    _fix_pip_mirror "${1:-}"
 }
 
 _pip_install() {
@@ -360,6 +385,7 @@ ensure_musubi_shared_runtime() {
     fi
 
     _console_message "[Sync] Synchronizing shared training dependencies... / 正在同步共享训练依赖……"
+    _ensure_pip_mirror "$RUNTIME_PYTHON"
     _pip_install "$RUNTIME_PYTHON" --upgrade-strategy only-if-needed -r "$SCRIPT_DIR/requirements.txt" || { _console_message "[ERROR] shared training dependencies install failed. / 共享训练依赖安装失败。"; exit 1; }
     "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports || { _console_message "[ERROR] Shared musubi runtime verification failed. / musubi 共享运行时校验失败。"; exit 1; }
 }
@@ -375,9 +401,11 @@ do_install() {
     if [ ! -f "$VENV_PYTHON" ]; then
         _console_message "Creating venv at $VENV_DIR... / 正在创建 venv（$VENV_DIR）……"
         "$PYTHON_BIN" -m venv "$VENV_DIR" || { _console_message "[ERROR] Failed to create venv. / 创建 venv 失败。"; exit 1; }
+        _ensure_pip_mirror "$VENV_PYTHON"
         _console_message "Upgrading pip... / 正在升级 pip……"
         "$VENV_PYTHON" -m pip install --upgrade pip -q 2>/dev/null || true
     fi
+    _ensure_pip_mirror "$VENV_PYTHON"
 
     _console_message "[1/2] Installing PyTorch and GPU acceleration runtime... / [1/2] 正在安装 PyTorch 与显卡加速运行时……"
     "$VENV_PYTHON" -X utf8 -m tools.ensure_runtime --bootstrap --backend "$GPU_BACKEND"
@@ -394,14 +422,6 @@ do_install() {
 }
 
 # -- Venv check --
-export HF_HOME="${ANIMA_HF_CACHE_DIR:-${HF_HOME:-$SCRIPT_DIR/huggingface}}"
-export PYTHONUTF8=1
-STARTUP_HOOKS="$SCRIPT_DIR/tools/python_startup"
-case ":${PYTHONPATH:-}:" in
-    *":$STARTUP_HOOKS:"*) ;;
-    *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
-esac
-_fix_pip_mirror
 if [ "$USE_SYSTEM_PYTHON" != "1" ] && [ ! -f "$VENV_PYTHON" ]; then
     _console_message "[Notice] Virtual environment (venv) not found at $VENV_DIR. / 未找到虚拟环境（$VENV_DIR）。"
     "$PYTHON_BIN" -X utf8 -m tools.runtime_profiles probe --backend "$GPU_BACKEND" --format text
@@ -442,4 +462,4 @@ fi
 ensure_musubi_shared_runtime
 
 # -- Launch --
-"$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+ANIMA_FAST_LAUNCH="" "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"

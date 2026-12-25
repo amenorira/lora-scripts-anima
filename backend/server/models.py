@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
-from backend.tagger.registry import DEFAULT_MODEL_ID
+from backend.constants import DEFAULT_TAGGER_MODEL_ID as DEFAULT_MODEL_ID
 
 # 含下划线的颜文字标签：下划线转空格时要豁免的名单
 KAOMOJI_KEEP_UNDERSCORE = (

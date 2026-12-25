@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from backend import constants as _constants, launch_utils
+from backend import constants as _constants
 from backend.constants import (
     CONFIG_DIR,
     OUTPUT_DIR,
@@ -24,7 +24,6 @@ from backend.constants import (
     TRAIN_DIR,
     VENDOR_ROOT,
 )
-from backend.regularization.storage import OUTPUT_ROOT as REGULARIZATION_OUTPUT_ROOT
 from backend.server import ui_state
 from backend.server.models import APIResponse, APIResponseFail, APIResponseSuccess
 from backend.tasks import tm
@@ -42,14 +41,25 @@ router = APIRouter()
 # tkinter 非线程安全：Tk root 与对话框必须在同一线程，否则偶发"对话框不弹出 /
 # main thread is not in main loop"。这里用单工作线程执行器把所有原生选择器调用
 # 串行化到固定线程，根治本地选择器"有时不生效"。单 worker 也保证同一时刻只有一个对话框。
-_tk_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="tk-picker")
+_tk_executor: concurrent.futures.ThreadPoolExecutor | None = None
 _git_version_cache: str | None = None
+
+
+def _get_tk_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _tk_executor
+    if _tk_executor is None:
+        _tk_executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="tk-picker"
+        )
+    return _tk_executor
 
 
 def _git_version() -> str:
     global _git_version_cache
     if _git_version_cache is not None:
         return _git_version_cache
+    from backend import launch_utils
+
     _git_version_cache = launch_utils.app_version(REPO_ROOT)
     return _git_version_cache
 
@@ -130,8 +140,9 @@ async def pick_file(
 ):
     if not tk_is_available():
         return APIResponseFail(message="unavailable / 不可用")
+    executor = _get_tk_executor()
     if picker_type == "folder":
-        coro = asyncio.get_event_loop().run_in_executor(_tk_executor, open_directory_selector, "", title)
+        coro = asyncio.get_event_loop().run_in_executor(executor, open_directory_selector, "", title)
     else:
         pattern = {
             "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
@@ -148,7 +159,7 @@ async def pick_file(
         def _pick():
             return open_file_selector("", title, file_types)
 
-        coro = asyncio.get_event_loop().run_in_executor(_tk_executor, _pick)
+        coro = asyncio.get_event_loop().run_in_executor(executor, _pick)
 
     result = await coro
     if result == "":
@@ -498,6 +509,8 @@ def _list_output_dirs(output_root: Path) -> list[dict]:
 
 @router.get("/get_files")
 async def get_files(pick_type) -> APIResponse:
+    from backend.regularization.storage import OUTPUT_ROOT as REGULARIZATION_OUTPUT_ROOT
+
     pick_preset = {
         "model-file": {"type": "file", "path": SD_MODELS_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": False},
         "model-saved-file": {"type": "file", "path": OUTPUT_DIR, "exts": _MODEL_FILE_EXTS, "skip_output_noise": True},
@@ -697,6 +710,10 @@ async def storage_space():
 @router.get("/graphic_cards")
 async def list_available_cards() -> APIResponse:
     if not printable_devices:
+        from backend.utils import devices
+
+        await asyncio.to_thread(devices.wait_for_probe, 10.0)
+    if not printable_devices:
         return APIResponse(status="pending")
 
     return APIResponseSuccess(data={"cards": printable_devices})
@@ -731,6 +748,8 @@ def _read_sd_scripts_version() -> dict:
     }
 
     if (sd_root / ".git").exists():
+        from backend import launch_utils
+
         try:
             result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "rev-parse", "--short", "HEAD"], timeout=5)
             if result.returncode == 0 and result.stdout.strip():

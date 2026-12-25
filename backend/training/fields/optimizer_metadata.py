@@ -370,35 +370,39 @@ def internal_scheduler_selectors(profile: str) -> frozenset[str]:
     )
 
 
-def _learning_rate_rules(profile: str) -> list[dict[str, Any]]:
-    rules = []
+def _learning_rate_default_rules(profile: str) -> list[dict[str, Any]]:
+    rules: list[dict[str, Any]] = []
     for selectors, rates in OPTIMIZER_LEARNING_RATES.items():
         for selector in selectors:
-            options = {} if selector in PRODIGY_OPTIMIZERS else {"set_if_default": True}
+            if selector in PRODIGY_OPTIMIZERS:
+                continue
             if profile == SD_SCRIPTS_PROFILE:
                 # 前端优先采用第一条匹配规则，模型专用值须排在通用值之前。
                 for model, value in rates.items():
                     if model in ("all", SD_SCRIPTS_PROFILE, KREA2_PROFILE):
                         continue
-                    watch = {"optimizer_type": selector, "model_train_type": model}
+                    when: list[dict[str, Any]] = [
+                        {"key": "optimizer_type", "eq": selector},
+                        {"key": "model_train_type", "eq": model},
+                    ]
                     if selector == ADAFACTOR_OPTIMIZER_TYPE:
-                        watch["adafactor_relative_step"] = False
-                    rules.append({"watch": watch, "set": value, **options})
+                        when.append({"key": "adafactor_relative_step", "eq": False})
+                    rules.append({"when": when, "value": value})
             value = rates.get(profile, rates.get("all"))
             if value is not None:
                 name = KREA2_OPTIMIZER_SELECTORS.get(selector, selector) if profile == KREA2_PROFILE else selector
-                rules.append({"watch": "optimizer_type", "when": name, "set": value, **options})
+                rules.append({"when": {"key": "optimizer_type", "eq": name}, "value": value})
     return rules
 
 
-def _sd_argument_rules(key: str, selectors: tuple[str, ...]) -> list[dict[str, Any]]:
+def _sd_argument_default_rules(key: str, selectors: tuple[str, ...]) -> list[dict[str, Any]]:
     # 项目推荐值优先。界面独立指定选择器和顺序，避免引入 Krea 专用别名。
     defaults = OPTIMIZER_ARGUMENT_DEFAULTS[key]
     if key == "betas":
         defaults = defaults | PROJECT_BETAS_OVERRIDES
     elif key == "weight_decay":
         defaults = defaults | PROJECT_WEIGHT_DECAY_OVERRIDES
-    rules = []
+    rules: list[dict[str, Any]] = []
     for selector in selectors:
         value = defaults[selector]
         if key == "betas":
@@ -407,7 +411,7 @@ def _sd_argument_rules(key: str, selectors: tuple[str, ...]) -> list[dict[str, A
             value = str(value).replace("e-0", "e-")
         else:
             value = float(value)
-        rules.append({"watch": "optimizer_type", "when": selector, "set": value, "set_if_default": True})
+        rules.append({"when": {"key": "optimizer_type", "eq": selector}, "value": value})
     return rules
 
 
@@ -421,19 +425,19 @@ _AUTOMAGIC_SELECTORS = (
     AUTOMAGIC5_OPTIMIZER_TYPE,
 )
 
-SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": _learning_rate_rules(SD_SCRIPTS_PROFILE),
-    "betas": _sd_argument_rules("betas", (
+SD_OPTIMIZER_DEFAULT_RULES: dict[str, list[dict[str, Any]]] = {
+    "learning_rate": _learning_rate_default_rules(SD_SCRIPTS_PROFILE),
+    "betas": _sd_argument_default_rules("betas", (
         *_ADAMW_SELECTORS, *_LION_SELECTORS, CAME_OPTIMIZER_TYPE, STABLE_ADAMW_OPTIMIZER_TYPE,
         ADOPT_OPTIMIZER_TYPE, EMOSENS_OPTIMIZER_TYPE, *_SCHEDULEFREE_SELECTORS, *_PRODIGY_SELECTORS,
         ADAN_OPTIMIZER_TYPE, MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
     )),
-    "eps": _sd_argument_rules("eps", (
+    "eps": _sd_argument_default_rules("eps", (
         *_ADAMW_SELECTORS, STABLE_ADAMW_OPTIMIZER_TYPE, ADOPT_OPTIMIZER_TYPE, EMOSENS_OPTIMIZER_TYPE,
         *_SCHEDULEFREE_SELECTORS, *_PRODIGY_SELECTORS, *_AUTOMAGIC_SELECTORS, MUON_OPTIMIZER_TYPE,
         ADAN_OPTIMIZER_TYPE, MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
     )),
-    "weight_decay": _sd_argument_rules("weight_decay", (
+    "weight_decay": _sd_argument_default_rules("weight_decay", (
         *_ADAMW_SELECTORS, *_LION_SELECTORS, *_PRODIGY_SELECTORS, ADAFACTOR_OPTIMIZER_TYPE,
         CAME_OPTIMIZER_TYPE, STABLE_ADAMW_OPTIMIZER_TYPE, ADOPT_OPTIMIZER_TYPE, *_SCHEDULEFREE_SELECTORS,
         *_AUTOMAGIC_SELECTORS, EMOSENS_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE, ADAN_OPTIMIZER_TYPE,
@@ -441,6 +445,6 @@ SD_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
     )),
 }
 
-KREA2_OPTIMIZER_AUTO_VALUES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": _learning_rate_rules(KREA2_PROFILE),
+KREA2_OPTIMIZER_DEFAULT_RULES: dict[str, list[dict[str, Any]]] = {
+    "learning_rate": _learning_rate_default_rules(KREA2_PROFILE),
 }

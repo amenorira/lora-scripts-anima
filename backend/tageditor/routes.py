@@ -35,7 +35,6 @@ from backend.tageditor.core import (
     _invalidate_cache,
     get_cached_scan_images, get_cached_scan_dataset, tag_list,
 )
-from backend.tageditor import dictionary
 from backend.tageditor.operations import apply_operation
 from backend.tageditor.repository import save_caption_transaction, restore_legacy_backups, restore_timeline_event, TimelineConflict
 from backend.tageditor.sessions import dataset_sessions, DatasetDirectoryError, DatasetSession, session_image_payload
@@ -671,17 +670,23 @@ async def api_clear_all_snapshots(dataset_dir: str = Query(...)):
 @router.get("/tageditor/dictionary")
 async def dictionary_status():
     """词典是否已安装、数据版本、体积，以及正在进行的安装进度。"""
+    from backend.tageditor import dictionary
+
     return {"status": "success", "data": await asyncio.to_thread(dictionary.status)}
 
 
 @router.get("/tageditor/dictionary/update")
 async def dictionary_update(force: bool = False):
+    from backend.tageditor import dictionary
+
     return {"status": "success", "data": await asyncio.to_thread(dictionary.check_update, force)}
 
 
 @router.post("/tageditor/dictionary/install")
 async def dictionary_install(data: dict | None = None):
     """下载并构建词典。force=true 时重新下载数据源（更新用）。"""
+    from backend.tageditor import dictionary
+
     force = bool((data or {}).get("force"))
     result = await asyncio.to_thread(dictionary.start_install, force)
     return {"status": "success", "data": result}
@@ -690,6 +695,8 @@ async def dictionary_install(data: dict | None = None):
 @router.get("/tageditor/dictionary/asset/{name}")
 async def dictionary_asset(name: str):
     """词典静态资源；文件名限定在已安装词典的清单里，避免路径穿越。"""
+    from backend.tageditor import dictionary
+
     path = await asyncio.to_thread(dictionary.asset_path, name)
     if path is None:
         return JSONResponse({"status": "error", "message": "Dictionary asset not found"}, status_code=404)

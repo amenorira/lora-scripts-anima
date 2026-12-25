@@ -7,6 +7,7 @@ process; files and all request/response operations stay on HTTP.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -28,6 +29,40 @@ _MAX_TERMINAL_TOPICS = 128
 _MAX_SUBSCRIBER_QUEUE = 64
 _TERMINAL_TASK_TTL = 600.0
 _TERMINAL_TASK_STATUSES = {"FINISHED", "FAILED", "TERMINATED", "STOPPED"}
+_SERVER_TRACKED_DATA_KEYS = (
+    "model_id",
+    "model_path",
+    "resolved_path",
+    "completed",
+    "total",
+    "excluded",
+    "step",
+    "steps",
+    "current",
+    "done",
+    "success",
+    "stage",
+    "phase",
+    "error",
+)
+_SERVER_TRACKED_PROGRESS_KEYS = (
+    "filename",
+    "downloaded",
+    "assembled",
+    "total",
+    "speed",
+    "percent",
+    "file_index",
+    "file_total",
+    "file_count",
+    "stage",
+    "phase",
+    "current",
+    "completed",
+    "step",
+    "steps",
+)
+_SERVER_TRACKED_RESULT_KEYS = ("save_to", "resolved_save_to")
 _MAX_TASK_LOG_ITEMS = 100
 _MAX_TASK_LOG_CHARS = 48 * 1024
 _MAX_TASK_PAYLOAD_BYTES = 64 * 1024
@@ -119,7 +154,48 @@ def _compact_task_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
         truncated = True
     if truncated:
         result["realtime_truncated"] = True
-    return result
+    return copy.deepcopy(result)
+
+
+def _is_summary_scalar(value: Any) -> bool:
+    return isinstance(value, (str, int, float, bool)) or value is None
+
+
+def _server_tracked_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Project a tracked-task payload into a compact summary for the ``server`` topic."""
+    raw_data = payload.get("data")
+    data: dict[str, Any] = {}
+    if isinstance(raw_data, dict):
+        for key in _SERVER_TRACKED_DATA_KEYS:
+            if key in raw_data and _is_summary_scalar(raw_data[key]):
+                data[key] = raw_data[key]
+        raw_progress = raw_data.get("progress")
+        if isinstance(raw_progress, dict):
+            progress = {
+                key: raw_progress[key]
+                for key in _SERVER_TRACKED_PROGRESS_KEYS
+                if key in raw_progress and _is_summary_scalar(raw_progress[key])
+            }
+            if progress:
+                data["progress"] = progress
+        raw_result = raw_data.get("result")
+        if isinstance(raw_result, dict):
+            result = {
+                key: raw_result[key]
+                for key in _SERVER_TRACKED_RESULT_KEYS
+                if key in raw_result and _is_summary_scalar(raw_result[key])
+            }
+            if result:
+                data["result"] = result
+    summary: dict[str, Any] = {
+        "task_id": payload["task_id"],
+        "kind": payload["kind"],
+        "status": payload["status"],
+        "data": data,
+    }
+    if "terminal_at" in payload and payload["terminal_at"] is not None:
+        summary["terminal_at"] = payload["terminal_at"]
+    return summary
 
 
 class RealtimeHub:
@@ -136,6 +212,7 @@ class RealtimeHub:
         self._history_sizes: dict[str, deque[int]] = defaultdict(deque)
         self._history_bytes: dict[str, int] = defaultdict(int)
         self._next_seq: dict[str, int] = defaultdict(int)
+        self._topic_start_seq: dict[str, int] = {}
         self._terminal_topics: dict[str, float] = {}
         self._sequence_floor = 0
 
@@ -150,6 +227,7 @@ class RealtimeHub:
             if index >= overflow and now - ended <= _TERMINAL_TASK_TTL:
                 continue
             self._sequence_floor = max(self._sequence_floor, self._next_seq.pop(topic, 0))
+            self._topic_start_seq.pop(topic, None)
             self._history.pop(topic, None)
             self._history_sizes.pop(topic, None)
             self._history_bytes.pop(topic, None)
@@ -158,14 +236,26 @@ class RealtimeHub:
     async def prune(self) -> None:
         self._prune()
 
-    async def publish(self, topic: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Publish one canonical event without ever blocking a producer."""
+    def mark_terminal(self, topic: str, ended_at: float | None = None) -> None:
+        """Record a task topic as terminal so ``_prune`` can reclaim it after TTL."""
+        if not topic.startswith("task:"):
+            return
+        if topic not in self._next_seq and topic not in self._history:
+            return
+        self._terminal_topics.setdefault(topic, time.time() if ended_at is None else ended_at)
+        if len(self._terminal_topics) > _MAX_TERMINAL_TOPICS:
+            self._prune()
+
+    def publish_nowait(self, topic: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Publish one canonical event synchronously without blocking a producer."""
         emitted_at = time.time()
-        self._next_seq[topic] = self._next_seq.get(topic, self._sequence_floor) + 1
+        seq = self._next_seq.get(topic, self._sequence_floor) + 1
+        self._next_seq[topic] = seq
+        self._topic_start_seq.setdefault(topic, seq)
         event: dict[str, Any] = {
             "op": "event",
             "topic": topic,
-            "seq": self._next_seq[topic],
+            "seq": seq,
             "type": event_type,
             "emitted_at": emitted_at,
             "payload": payload,
@@ -209,6 +299,10 @@ class RealtimeHub:
             offer_realtime(queue, event)
         return event
 
+    async def publish(self, topic: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Publish one canonical event without ever blocking a producer."""
+        return self.publish_nowait(topic, event_type, payload)
+
     async def subscribe(
         self,
         topic: str,
@@ -223,6 +317,7 @@ class RealtimeHub:
 
         history = self._history.get(topic, deque())
         latest_seq = self._next_seq.get(topic, 0)
+        start_seq = self._topic_start_seq.get(topic, 1)
         replay: list[dict[str, Any]] = []
         resync_required = bool(resume_seq and not latest_seq)
 
@@ -235,7 +330,9 @@ class RealtimeHub:
                 replay = [history[-1]] if latest_seq > resume_seq else []
             elif history:
                 oldest_seq = history[0]["seq"]
-                if resume_seq < oldest_seq - 1:
+                if resume_seq == 0 and oldest_seq == start_seq:
+                    replay = list(history)
+                elif resume_seq < oldest_seq - 1:
                     resync_required = True
                 else:
                     replay = [event for event in history if event["seq"] > resume_seq]
@@ -270,11 +367,6 @@ def _normalize_status(snapshot: dict[str, Any]) -> str:
     raw = str(snapshot.get("status") or "").strip().lower()
     if raw in {"running", "installing", "downloading", "loading"}:
         return "RUNNING"
-    if raw in {"created", "pending", "queued", "idle", ""}:
-        if snapshot.get("done"):
-            raw = "done"
-        else:
-            return "CREATED"
     if raw in {"done", "finished", "success", "completed"}:
         return "FINISHED"
     if raw in {"cancelled", "terminated", "stopped"}:
@@ -285,6 +377,8 @@ def _normalize_status(snapshot: dict[str, Any]) -> str:
         if snapshot.get("success") is False or snapshot.get("returncode") not in (None, 0):
             return "FAILED"
         return "FINISHED"
+    if raw in {"created", "pending", "queued", "idle", ""}:
+        return "CREATED"
     return "RUNNING"
 
 
@@ -296,12 +390,13 @@ class _TrackedTask:
     on_expire: Callable[[], None] | None = None
     last_status: str | None = None
     last_signature: str | None = None
+    last_server_signature: str | None = None
     terminal_at: float | None = None
     terminal_payload: dict[str, Any] | None = None
 
     async def read_payload(self) -> dict[str, Any] | None:
         if self.terminal_payload is not None:
-            return self.terminal_payload
+            return copy.deepcopy(self.terminal_payload)
         try:
             data = _compact_task_snapshot(await asyncio.to_thread(self.snapshot_provider))
         except Exception:
@@ -327,6 +422,20 @@ class RealtimeTaskRegistry:
         self._hub = hub
         self._tasks: dict[str, _TrackedTask] = {}
 
+    async def _publish_server_tracked(
+        self,
+        tracked: _TrackedTask,
+        payload: dict[str, Any],
+        *,
+        force: bool = False,
+    ) -> None:
+        summary = _server_tracked_summary(payload)
+        signature = json.dumps(summary, ensure_ascii=False, sort_keys=True, default=str)
+        if not force and signature == tracked.last_server_signature:
+            return
+        tracked.last_server_signature = signature
+        await self._hub.publish("server", "server.tracked_task", summary)
+
     async def register(
         self,
         task_id: str,
@@ -337,19 +446,20 @@ class RealtimeTaskRegistry:
     ) -> None:
         tracked = _TrackedTask(task_id, kind, snapshot_provider, on_expire)
         self._tasks[task_id] = tracked
+        initial_payload = {"task_id": task_id, "kind": kind, "status": "CREATED", "data": {}}
         await self._hub.publish(
             task_topic(task_id),
             "task.status",
-            {"task_id": task_id, "kind": kind, "status": "CREATED", "data": {}},
+            initial_payload,
         )
+        await self._publish_server_tracked(tracked, initial_payload)
 
     async def poll(self) -> None:
         tasks = list(self._tasks.values())
 
-        now = time.time()
         for tracked in tasks:
             if tracked.terminal_at is not None:
-                if now - tracked.terminal_at > _TERMINAL_TASK_TTL:
+                if time.time() - tracked.terminal_at > _TERMINAL_TASK_TTL:
                     if self._tasks.get(tracked.task_id) is not tracked:
                         continue
                     del self._tasks[tracked.task_id]
@@ -357,26 +467,45 @@ class RealtimeTaskRegistry:
                         await asyncio.to_thread(tracked.on_expire)
                 continue
             payload = await tracked.read_payload()
-            if payload is None:
+            if payload is None or self._tasks.get(tracked.task_id) is not tracked:
                 continue
             status = payload["status"]
             topic = task_topic(tracked.task_id)
             if status in _TERMINAL_TASK_STATUSES:
-                tracked.terminal_at = now
-                tracked.terminal_payload = payload
-                await self._hub.publish(topic, "task.status", payload)
+                observed_at = time.time()
+                terminal_payload = copy.deepcopy(payload)
+                terminal_payload["terminal_at"] = observed_at
+                tracked.terminal_at = observed_at
+                tracked.terminal_payload = terminal_payload
+                tracked.last_status = status
+                await self._hub.publish(topic, "task.status", copy.deepcopy(terminal_payload))
+                await self._publish_server_tracked(tracked, terminal_payload, force=True)
                 continue
             signature = json.dumps(payload["data"], ensure_ascii=False, sort_keys=True, default=str)
             if status != tracked.last_status:
                 await self._hub.publish(topic, "task.status", payload)
+                await self._publish_server_tracked(tracked, payload)
             elif signature != tracked.last_signature:
                 await self._hub.publish(topic, "task.progress", payload)
+                await self._publish_server_tracked(tracked, payload)
             tracked.last_status = status
             tracked.last_signature = signature
 
     def unregister(self, *task_ids: str) -> None:
         for task_id in task_ids:
-            self._tasks.pop(task_id, None)
+            tracked = self._tasks.pop(task_id, None)
+            if tracked is None or tracked.terminal_at is not None:
+                continue
+            now = time.time()
+            self._hub.mark_terminal(task_topic(task_id), now)
+            summary = _server_tracked_summary({
+                "task_id": tracked.task_id,
+                "kind": tracked.kind,
+                "status": "CANCELLED",
+                "data": {},
+                "terminal_at": now,
+            })
+            self._hub.publish_nowait("server", "server.tracked_task", summary)
 
     async def snapshot(self) -> list[dict[str, Any]]:
         tasks = list(self._tasks.values())

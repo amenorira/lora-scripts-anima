@@ -15,12 +15,13 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
-
-import httpx
-from PIL import Image, ImageOps
+from typing import TYPE_CHECKING, Any
 
 from backend.tagger.image_prep import flatten_to_white
+
+if TYPE_CHECKING:
+    import httpx
+    from PIL import Image
 
 DEFAULT_TIMEOUT = 600.0
 MAX_RETRIES = 3
@@ -204,6 +205,8 @@ def models_url(base_url: str) -> str:
 
 
 def create_client(config: ApiConfig) -> httpx.Client:
+    import httpx
+
     return httpx.Client(timeout=config.timeout, follow_redirects=True)
 
 
@@ -216,6 +219,8 @@ def _error_text(response, key: str, limit: int = 300) -> str:
 
 def encode_image(image: Image.Image, max_edge: int, jpeg_quality: int | None = 90) -> str:
     """Honor image orientation, resize and encode the request copy."""
+    from PIL import Image, ImageOps
+
     oriented = ImageOps.exif_transpose(image)
     work = flatten_to_white(oriented)
     if work is not oriented:
@@ -286,6 +291,8 @@ def interrogate(
     metadata: dict | None = None,
 ) -> tuple[dict, str]:
     """Return the validated MOSS JSON and original response text."""
+    import httpx
+
     data_url = encode_image(image, config.max_edge, config.jpeg_quality)
     payload = _build_payload(config, data_url)
     headers = _auth_headers(config.api_key, config.protocol)
@@ -363,6 +370,8 @@ def list_models(
     key = api_key.strip()
     if not key:
         raise ValueError("API key is required / 请填写 API 密钥")
+    import httpx
+
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         try:
             response = client.get(models_url(base), headers=_auth_headers(key, protocol))

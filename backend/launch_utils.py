@@ -8,25 +8,33 @@
 """
 from __future__ import annotations
 
-import locale
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
 import sys
-import sysconfig
-from importlib import metadata as importlib_metadata
 from pathlib import Path
-from typing import List, Optional
-
-from packaging.requirements import Requirement
 
 from backend.log import log
-from backend.utils.file_io import existing_ancestor
+from tools.startup_fastpath import (
+    invalidate_fast_env_cache,
+    is_fast_env_eligible,
+    read_cached_git_version,
+    read_fast_app_version,
+    read_package_version,
+    record_fast_env_valid,
+    record_git_version_cache,
+)
 
 python_bin = sys.executable
+
+
+def _existing_ancestor(path: Path) -> Path:
+    current = path
+    while not current.exists() and current.parent != current:
+        current = current.parent
+    return current
 
 
 def decode_subprocess_output(output: bytes | str | None) -> str:
@@ -38,6 +46,8 @@ def decode_subprocess_output(output: bytes | str | None) -> str:
     try:
         return output.decode("utf-8")
     except UnicodeDecodeError:
+        import locale
+
         get_encoding = getattr(locale, "getencoding", None)
         encoding = get_encoding() if get_encoding is not None else locale.getpreferredencoding(False)
         return output.decode(encoding, errors="replace")
@@ -85,13 +95,23 @@ def git_tag(path: str) -> str:
     return result
 
 
-def app_version(path: str | Path) -> str:
-    """保留 Git 构建描述；ZIP 安装或 Git 不可用时读取发行 VERSION。"""
+def app_version(path: str | Path, *, allow_subprocess: bool = True) -> str:
+    """保留 Git 构建描述（优先命中无子进程缓存）；ZIP 安装或 Git 不可用时读取发行 VERSION。"""
     root = Path(path)
     # 避免 ZIP 解压在其他 Git 仓库内时误读父仓库的版本。
     if (root / ".git").exists():
+        cached = _GIT_TAG_CACHE.get(str(root))
+        if cached and cached != "<none>":
+            return cached
+        fast_cached = read_cached_git_version(root)
+        if fast_cached:
+            _GIT_TAG_CACHE[str(root)] = fast_cached
+            return fast_cached
+        if not allow_subprocess:
+            return read_fast_app_version(root)
         version = git_tag(str(root))
         if version != "<none>":
+            record_git_version_cache(root, version)
             return version
     try:
         version = (root / "VERSION").read_text(encoding="utf-8").strip()
@@ -100,12 +120,12 @@ def app_version(path: str | Path) -> str:
     return f"v{version}" if version else "dev"
 
 
-def check_dirs(dirs: List) -> None:
+def check_dirs(dirs: list) -> None:
     for d in dirs:
         os.makedirs(d, exist_ok=True)
 
 
-def _command_error(errdesc: Optional[str], command, returncode: int,
+def _command_error(errdesc: str | None, command, returncode: int,
                    stdout: str = "", stderr: str = "") -> str:
     parts = [f"{errdesc or 'Error running command'}.",
              f"Command: {command}",
@@ -117,11 +137,11 @@ def _command_error(errdesc: Optional[str], command, returncode: int,
 
 
 def run(command,
-        desc: Optional[str] = None,
-        errdesc: Optional[str] = None,
-        custom_env: Optional[list] = None,
-        live: Optional[bool] = True,
-        shell: Optional[bool] = None):
+        desc: str | None = None,
+        errdesc: str | None = None,
+        custom_env: list | None = None,
+        live: bool | None = True,
+        shell: bool | None = None):
     """跑命令。live=True 直连控制台（返回 ""），否则捕获输出并返回解码后的 stdout。
 
     一律默认 shell=False，规避命令注入。
@@ -159,6 +179,8 @@ def _snapshot_pkg_versions() -> dict[str, str]:
 
     扫描失败返回空 dict，调用方回退到逐包查询。
     """
+    from importlib import metadata as importlib_metadata
+
     versions: dict[str, str] = {}
     try:
         for dist in importlib_metadata.distributions():
@@ -173,12 +195,14 @@ def _snapshot_pkg_versions() -> dict[str, str]:
     return versions
 
 
-def _installed_version(pkg_name: str, cache: dict[str, str]) -> Optional[str]:
+def _installed_version(pkg_name: str, cache: dict[str, str]) -> str | None:
     lowered = pkg_name.lower()
     for key in (lowered, lowered.replace("_", "-"), lowered.replace("-", "_")):
         if cache.get(key):
             return cache[key]
     # 缓存未命中（快照漏报或缓存被禁用）：逐包查 metadata
+    from importlib import metadata as importlib_metadata
+
     for candidate in (pkg_name, lowered, lowered.replace("_", "-")):
         try:
             return importlib_metadata.distribution(candidate).metadata["Version"]
@@ -192,6 +216,8 @@ def is_installed(requirement: str, friendly: str = None) -> bool:
 
     friendly 传入时按空格拆分优先使用（兼容旧调用）。
     """
+    from packaging.requirements import Requirement
+
     global _PKG_VERSION_CACHE
     if _PKG_VERSION_CACHE is None:
         _PKG_VERSION_CACHE = _snapshot_pkg_versions()
@@ -228,18 +254,36 @@ def is_installed(requirement: str, friendly: str = None) -> bool:
 # ── pip 变更 ─────────────────────────────────────────────
 
 def run_pip(command: str, desc=None, live: bool = False):
-    """通过当前解释器跑 pip。pip 可能增删改包，结束后必须失效版本缓存。"""
+    """通过当前解释器跑 pip。pip 可能增删改包，结束后必须失效版本与启动快路径缓存。"""
+    import shlex
+
     global _PKG_VERSION_CACHE
-    args = [python_bin, "-m", "pip"] + shlex.split(command)
+    tokens = shlex.split(command)
+    if tokens and tokens[0] == "install":
+        has_no_index = "--no-index" in tokens[1:]
+        if not has_no_index:
+            explicit_index = any(
+                tok in ("-i", "--index-url", "--pypi-url")
+                or tok.startswith(("--index-url=", "--pypi-url="))
+                for tok in tokens[1:]
+            )
+            try:
+                from tools.network_mirror import ensure_pip_mirror_env
+
+                ensure_pip_mirror_env(probe_mirror=not explicit_index)
+            except Exception:
+                pass
+    args = [python_bin, "-m", "pip"] + tokens
     try:
         return run(args, desc=f"Installing {desc} / 正在安装 {desc}", errdesc=f"Couldn't install {desc} / 无法安装 {desc}",
                    live=live, shell=False)
     finally:
         _PKG_VERSION_CACHE = None
+        invalidate_fast_env_cache(base_dir_path())
 
 
-def pip_install(package: str, version: Optional[str] = None,
-                index_url: Optional[str] = None, live: bool = True) -> None:
+def pip_install(package: str, version: str | None = None,
+                index_url: str | None = None, live: bool = True) -> None:
     """安装一个包；version/index_url 可选。"""
     requirement = f"{package}=={version}" if version else package
     command = f"install {requirement}"
@@ -250,29 +294,20 @@ def pip_install(package: str, version: Optional[str] = None,
 
 # ── 特定依赖的装机/修复逻辑 ───────────────────────────────
 
-def torch_accelerator_info(version: Optional[str] = None) -> tuple[str, Optional[str]]:
+def torch_accelerator_info(version: str | None = None) -> tuple[str, str | None]:
     """Read standard torch wheel tags without importing torch; probe untagged builds only.
 
     Returns ("cuda", "13.0"), ("rocm", "7.2.1"), or ("cpu", None).
     """
-    try:
-        if version is None:
-            version = importlib_metadata.version("torch")
-        lower = version.strip().lower()
-        cu_match = re.search(r"\+cu(\d+)", lower)
-        if cu_match:
-            digits = cu_match.group(1)
-            formatted = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
-            return "cuda", formatted
-        rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", lower)
-        if rocm_match:
-            return "rocm", rocm_match.group(1)
-        if "+rocm" in lower:
-            return "rocm", None
-        if "+cpu" in lower:
-            return "cpu", None
-    except importlib_metadata.PackageNotFoundError:
+    from tools.runtime_profiles import parse_torch_wheel_tag
+
+    if version is None:
+        version = read_package_version("torch", allow_importlib_fallback=True)
+    if not version:
         return "cpu", None
+    backend, backend_ver = parse_torch_wheel_tag(version)
+    if backend is not None:
+        return backend, backend_ver
     # Locally built / untagged wheels still need a runtime probe.
     try:
         import torch
@@ -289,7 +324,7 @@ def torch_accelerator_info(version: Optional[str] = None) -> tuple[str, Optional
         return "cpu", None
 
 
-def torch_cuda_version(version: Optional[str] = None) -> Optional[str]:
+def torch_cuda_version(version: str | None = None) -> str | None:
     """Read standard wheel tags without loading torch; probe custom builds only."""
     backend, ver = torch_accelerator_info(version)
     return ver if backend == "cuda" else None
@@ -304,6 +339,8 @@ def setup_windows_bitsandbytes() -> None:
     if backend != "cuda":
         return
 
+    import sysconfig
+
     expected_dll = f"libbitsandbytes_cuda{cuda.replace('.', '')}.dll" if cuda else None
 
     bnb_dir = Path(sysconfig.get_paths()["purelib"]) / "bitsandbytes"
@@ -317,22 +354,22 @@ def setup_windows_bitsandbytes() -> None:
         run_pip("install --no-deps bitsandbytes==0.50.2", "bitsandbytes", live=True)
 
 
-from tools.runtime_profiles import (
-    ONNX_CONFLICT_PACKAGES as _ONNX_CONFLICT_PACKAGES,
-    ROCM_LINUX_ACCEPTED_ORT_PACKAGES as _ROCM_LINUX_ACCEPTED_ORT_PACKAGES,
-    resolve_onnxruntime_spec,
-)
-
-
 def _uninstall_conflicting_onnxruntime() -> None:
-    for package in _ONNX_CONFLICT_PACKAGES:
+    from tools.runtime_profiles import ONNX_CONFLICT_PACKAGES
+
+    for package in ONNX_CONFLICT_PACKAGES:
         if is_installed(package):
             run_pip(f"uninstall {package} -y", "onnxruntime", live=True)
 
 
-def setup_onnxruntime(onnx_version: Optional[str] = None,
-                      index_url: Optional[str] = None) -> None:
+def setup_onnxruntime(onnx_version: str | None = None,
+                      index_url: str | None = None) -> None:
     """按当前 torch 后端确保匹配的 onnxruntime 就位，并避免不同 flavor 互相覆盖。"""
+    from tools.runtime_profiles import (
+        ROCM_LINUX_ACCEPTED_ORT_PACKAGES,
+        resolve_onnxruntime_spec,
+    )
+
     backend, backend_ver = torch_accelerator_info()
     env_version = (os.environ.get("ONNXRUNTIME_VERSION") or "").strip() or None
     package, pinned, target = resolve_onnxruntime_spec(
@@ -345,7 +382,7 @@ def setup_onnxruntime(onnx_version: Optional[str] = None,
 
     # Linux ROCm 未显式指定版本时，保留已安装的 MIGraphX / ROCm / CPU onnxruntime
     if backend == "rocm" and sys.platform != "win32" and not pinned:
-        if any(is_installed(pkg) for pkg in _ROCM_LINUX_ACCEPTED_ORT_PACKAGES):
+        if any(is_installed(pkg) for pkg in ROCM_LINUX_ACCEPTED_ORT_PACKAGES):
             return
     elif is_installed(target):
         return
@@ -374,6 +411,8 @@ _REQUIREMENTS_MANAGED_ELSEWHERE = frozenset({
 
 
 def _requirement_name(line: str) -> str:
+    from packaging.requirements import Requirement
+
     candidate = line.rsplit("/", 1)[-1]
     try:
         name = Requirement(candidate).name
@@ -382,11 +421,13 @@ def _requirement_name(line: str) -> str:
     return name.lower().replace("_", "-")
 
 
-def check_requirements() -> None:
-    """对照 requirements.txt 补齐缺失依赖。"""
+def check_requirements() -> bool:
+    """对照 requirements.txt 补齐缺失依赖，全部满足或补齐成功时返回 True。"""
+    import shlex
+
     req_file = Path(__file__).parents[1] / "requirements.txt"
     if not req_file.exists():
-        return
+        return True
 
     log.info("Checking requirements / 检查依赖", extra={"console": False})
     missing = []
@@ -401,17 +442,21 @@ def check_requirements() -> None:
 
     if not missing:
         log.info("All requirements satisfied / 所有依赖已满足", extra={"console": False})
-        return
+        return True
 
     log.info(f"Installing {len(missing)} missing packages / 安装 {len(missing)} 个缺失的包")
+    all_ok = True
     for package in missing:
         try:
             run_pip(f"install {shlex.quote(package)}", desc=package, live=True)
         except Exception as e:
+            all_ok = False
             log.warning(f"Failed to install {package} / 安装失败: {e}")
+    return all_ok
 
 
-def prepare_environment(prepare_onnxruntime: bool = True) -> None:
+def prepare_runtime_env() -> None:
+    """设置必要的运行时环境变量并确保基础目录存在（零 pip、零 torch 导入）。"""
     backend, _ = torch_accelerator_info()
     if sys.platform == "win32" and backend == "cuda":
         # Windows CUDA 上关掉 xformers 的 triton 探测
@@ -432,21 +477,55 @@ def prepare_environment(prepare_onnxruntime: bool = True) -> None:
     from backend.constants import AUTOSAVE_DIR, LOGS_DIR
     check_dirs([AUTOSAVE_DIR, LOGS_DIR])
 
+
+def _is_fast_env_baseline_ready() -> bool:
+    """Verify Stage 1 (GPU runtime) and Stage 2 (shared musubi metadata) are healthy."""
     try:
-        check_requirements()
+        from backend.training.execution.musubi_runtime import shared_runtime_status
+        from tools.ensure_runtime import is_runtime_baseline_healthy
+
+        return bool(
+            is_runtime_baseline_healthy()
+            and shared_runtime_status(verify_imports=False).get("ok")
+        )
+    except Exception:
+        return False
+
+
+def prepare_environment(prepare_onnxruntime: bool = True) -> None:
+    prepare_runtime_env()
+
+    all_ok = True
+    try:
+        if check_requirements() is False:
+            all_ok = False
     except Exception as e:
+        all_ok = False
         log.warning(f"Requirements check failed: {e} / 依赖检查失败")
 
     try:
         setup_windows_bitsandbytes()
     except Exception:
+        all_ok = False
         log.warning("bitsandbytes setup skipped (GPU may be unavailable) / bitsandbytes 初始化跳过 (可能无 GPU)")
 
     if prepare_onnxruntime:
         try:
             setup_onnxruntime()
         except Exception:
+            all_ok = False
             log.warning("onnxruntime setup skipped (GPU may be unavailable) / onnxruntime 初始化跳过 (可能无 GPU)")
+
+    if not all_ok:
+        invalidate_fast_env_cache(base_dir_path())
+    elif prepare_onnxruntime and is_fast_env_eligible(for_write=True):
+        if _is_fast_env_baseline_ready():
+            try:
+                record_fast_env_valid(base_dir_path())
+            except Exception:
+                pass
+        else:
+            invalidate_fast_env_cache(base_dir_path())
 
 
 # ── 端口与磁盘 ───────────────────────────────────────────
@@ -474,10 +553,10 @@ def find_available_ports(port_init: int, port_range: int):
 _ENV_CHECKED = False
 
 
-def _check_mount_disk_space(label: str, path: Path, seen_devices: set[int]) -> Optional[int]:
+def _check_mount_disk_space(label: str, path: Path, seen_devices: set[int]) -> int | None:
     """Check disk free space for a mount once per unique st_dev, logging warnings."""
     try:
-        probe = existing_ancestor(path)
+        probe = _existing_ancestor(path)
         dev = os.stat(probe).st_dev
     except OSError:
         return None

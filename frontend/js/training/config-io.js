@@ -130,14 +130,18 @@ window.trainingConfigIoMixin = {
     if (Object.hasOwn(parsed, 'preview_loras') && this._normalizePreviewLoras) {
       parsed = { ...parsed, preview_loras: this._normalizePreviewLoras(parsed.preview_loras) };
     }
-    const migrated = this._migrateSdOptionModes ? this._migrateSdOptionModes(parsed, importedType) : parsed;
+    const migrated = { ...(this._migrateSdOptionModes ? this._migrateSdOptionModes(parsed, importedType) : parsed) };
     // Validate supplied selections before profile switching or draft persistence.
     // Draft recovery may use defaults; an import must report unsupported values.
     window.getVisibleSections(importedType).forEach(section => {
       (section.fields || []).forEach(field => {
-        if (field.type !== 'select' || !Array.isArray(field.options) || !field.options.length
-            || !Object.hasOwn(migrated, field.key)) return;
-        if (!this._profileSelectValues(field, importedType).includes(migrated[field.key])) {
+        if (field.type !== 'select' || !Object.hasOwn(migrated, field.key)) return;
+        if (typeof this._canonicalizeSelectValue === 'function') {
+          migrated[field.key] = this._canonicalizeSelectValue(field, migrated[field.key]);
+        }
+        const validValues = this._profileSelectValues(field, importedType);
+        if (!validValues.length) return;
+        if (!validValues.includes(migrated[field.key])) {
           throw new Error(this.t('common.unsupportedConfigOption')
             .replace('{field}', () => field.key).replace('{value}', () => JSON.stringify(migrated[field.key])));
         }
@@ -165,20 +169,38 @@ window.trainingConfigIoMixin = {
       this.form = { ...defaults, ...imported, model_train_type: importedType };
       this._markTrainingDraftEdited?.(importedType);
       this._optimizerDrafts = { ...this._optimizerDrafts, [importedType]: {} };
-      this._optimizerRestore = null;
+      this._resetProfileLockStash?.(importedType);
       this._activeTrainType = importedType;
       this._replaceProfileFieldSources(importedType, defaults, importSourceKeys, 'import');
       adjustments.forEach(({ key }) => {
         if (this.form[key] !== defaults[key]) this._setFieldSource(key, 'auto', importedType);
       });
       this._normalizeProfileSelectValues(importedType, defaults);
+      this.formDefaults = { ...defaults };
+      const reconciled = this._reconcileTrainingForm?.({ mode: 'import', skipUi: true });
+      if (reconciled && !options?.skipCapabilityAdjust) {
+        const forced = [
+          ...(reconciled.preAdjustments || []),
+          ...(reconciled.lockChanges || []),
+          ...(reconciled.postAdjustments || []),
+        ];
+        forced.forEach(({ key, from, to, field }) => {
+          if (!Object.hasOwn(imported, key) || adjustedKeys.has(key)) return;
+          const def = field || this._fieldDefinition?.(key, importedType);
+          if ((key === 'text_encoder_lr' || key === 'unet_lr') && from === ''
+              && def && this._fieldShowIfMet?.(def) === false) {
+            return;
+          }
+          adjustedKeys.add(key);
+          adjustments.push({ key, from, to });
+        });
+      }
       if (importedType === 'krea2-lora') this._syncKrea2CacheDir();
       this._captureProfileDraft(importedType, this.form, defaults);
-      this.formDefaults = { ...defaults };
       // Edits after an import must undo within that configuration's dataset.
       this.formHistory = [{ ...this.form }];
       this.formHistoryIdx = 0;
-      this.rebuildForm();
+      this.rebuildForm({ skipReconcile: true });
       this.updateToml();
       this._captureProfileDraft(importedType, this.form, defaults);
       // History reuse may happen away from the training route.

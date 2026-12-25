@@ -163,3 +163,62 @@ test('cross-profile file import survives the real Alpine training type watcher',
     assert.equal(renders, 1);
   } finally { app._trainTypeWatcher(); }
 });
+
+test('select fields canonicalize valueAliases and accept legacyValues without exposing them in dropdown options', async () => {
+  const fields = [
+    {
+      key: 'optimizer_type',
+      type: 'select',
+      default: 'adamw8bit',
+      groups: [{ label: 'Baseline', options: [{ v: 'adamw8bit', l: 'AdamW8bit' }, { v: 'prodigyopt.Prodigy', l: 'Prodigy' }, { v: 'pytorch_optimizer.CAME', l: 'CAME' }] }],
+      legacyValues: ['torch.optim.Adam', 'torch.optim.NAdam', 'torch.optim.RAdam', 'torch.optim.SGD'],
+      valueAliases: { adamw8bit: 'adamw8bit', prodigy: 'prodigyopt.Prodigy', came: 'pytorch_optimizer.CAME' },
+    },
+    { key: 'learning_rate' },
+  ];
+  const h = importApplication(fields);
+  const { window: profileWin } = loadFrontend(['training/profiles'], {
+    window: { getVisibleSections: () => [{ fields }], TRAIN_GROUP_MAP: { 'krea2-lora': 'krea2' } },
+  });
+  h.app.trainTypes = [{ v: 'krea2-lora' }];
+  h.app.form = { model_train_type: 'krea2-lora', optimizer_type: 'adamw8bit', learning_rate: '1e-4' };
+  h.app._buildFormDefaults = () => ({ model_train_type: 'krea2-lora', optimizer_type: 'adamw8bit', learning_rate: '1e-4' });
+  h.app._normalizeProfileSelectValues = profileWin.trainingProfiles._normalizeProfileSelectValues;
+  h.app._syncKrea2CacheDir = () => false;
+
+  // Visible dropdown options must exclude hidden legacy values.
+  assert.deepEqual(
+    h.app._selectFieldOptions(fields[0]).map(o => o.v),
+    ['adamw8bit', 'prodigyopt.Prodigy', 'pytorch_optimizer.CAME'],
+  );
+
+  // Import accepts case-insensitive aliases and canonicalizes before storing.
+  for (const [raw, expected] of [['AdamW8bit', 'adamw8bit'], ['Prodigy', 'prodigyopt.Prodigy'], [' CAME ', 'pytorch_optimizer.CAME']]) {
+    const applied = await h.app._applyImportedFlatConfig({ model_train_type: 'krea2-lora', optimizer_type: raw }, () => true);
+    assert.equal(applied.optimizer_type, expected);
+  }
+
+  // Import accepts all 4 hidden legacy torch optimizers and retains them past _normalizeProfileSelectValues.
+  for (const legacy of ['torch.optim.Adam', 'torch.optim.RAdam', 'torch.optim.NAdam', 'torch.optim.SGD']) {
+    const applied = await h.app._applyImportedFlatConfig({ model_train_type: 'krea2-lora', optimizer_type: legacy }, () => true);
+    assert.equal(applied.optimizer_type, legacy);
+  }
+
+  // Draft recovery (_normalizeProfileSelectValues) canonicalizes aliases, retains legacy values, and resets unknown values.
+  const draftAlias = { optimizer_type: 'Prodigy' };
+  h.app._normalizeProfileSelectValues('krea2-lora', { optimizer_type: 'adamw8bit' }, draftAlias);
+  assert.equal(draftAlias.optimizer_type, 'prodigyopt.Prodigy');
+
+  const draftLegacy = { optimizer_type: 'torch.optim.SGD' };
+  h.app._normalizeProfileSelectValues('krea2-lora', { optimizer_type: 'adamw8bit' }, draftLegacy);
+  assert.equal(draftLegacy.optimizer_type, 'torch.optim.SGD');
+
+  const draftInvalid = { optimizer_type: 'BogusOptimizer' };
+  h.app._normalizeProfileSelectValues('krea2-lora', { optimizer_type: 'adamw8bit' }, draftInvalid);
+  assert.equal(draftInvalid.optimizer_type, 'adamw8bit');
+
+  // Import still rejects unknown values and prototype property names.
+  for (const invalid of ['BogusOptimizer', 'toString', 'constructor']) {
+    assert.throws(() => h.app._applyImportedFlatConfig({ model_train_type: 'krea2-lora', optimizer_type: invalid }, () => true));
+  }
+});

@@ -11,16 +11,27 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
-from packaging.version import InvalidVersion, Version
 
 from backend.constants import REPO_ROOT, SD_MODELS_DIR
 from backend.core.install_jobs import InstallJobs
 from backend.core.realtime import realtime_tasks
-from backend.launch_utils import torch_cuda_version
 from backend.log import log
 from backend.server.routes.flash_attention import router as flash_attention_router
 from backend.server.routes.moss_acceleration import router as moss_acceleration_router
-from tools.ensure_runtime import TORCH, XFORMERS, baseline_triton_spec, package_version
+
+
+def __getattr__(name: str):
+    if name == "package_version":
+        from tools.ensure_runtime import package_version
+
+        globals()["package_version"] = package_version
+        return package_version
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _pkg_version():
+    g = globals()
+    return g["package_version"] if "package_version" in g else __getattr__("package_version")
 
 router = APIRouter()
 router.include_router(flash_attention_router)
@@ -34,11 +45,15 @@ _triton_jobs = InstallJobs("triton", log_lines=20)
 
 def _pip_install(emit, cmd: list[str], max_retries: int = 2) -> int:
     """Stream pip output into the shared task log, retrying only automatic mirrors on the default index."""
-    from tools.network_mirror import select_pip_index
+    from tools.network_mirror import select_pip_index, upgrade_http_pip_mirror_env
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    no_index = any(arg.split("=", 1)[0] == "--no-index" for arg in cmd)
+    has_explicit_index = any(arg.split("=", 1)[0] in {"--index-url", "--pypi-url", "-i"} for arg in cmd)
+    if not no_index:
+        env, _ = upgrade_http_pip_mirror_env(env, include_index_url=not has_explicit_index)
     auto_index = None
-    if not any(arg.split("=", 1)[0] in {"--index-url", "--pypi-url", "-i", "--no-index"} for arg in cmd):
+    if not no_index and not has_explicit_index:
         inherited = env.get("ANIMA_AUTO_PIP_INDEX_URL")
         auto_index = inherited if inherited and inherited == env.get("PIP_INDEX_URL") else select_pip_index(env=env)
         if auto_index:
@@ -233,8 +248,10 @@ async def anima_model_download(request: Request) -> dict:
 # ── xformers and Triton ───────────────────────────────────────
 
 def _xformers_status_sync() -> dict:
+    from backend.launch_utils import torch_cuda_version
     from backend.utils.accelerator import get_accelerator_capabilities
 
+    pkg_version = _pkg_version()
     caps = get_accelerator_capabilities()
     xf_cap = caps.get("capabilities", {}).get("xformers", {})
     backend = str(caps.get("backend") or "cpu")
@@ -242,8 +259,8 @@ def _xformers_status_sync() -> dict:
     can_install = bool(xf_cap.get("can_install", False))
     reason = xf_cap.get("reason")
 
-    version = package_version("xformers")
-    torch_version = package_version("torch")
+    version = pkg_version("xformers")
+    torch_version = pkg_version("torch")
     env = {
         "python_tag": f"cp{sys.version_info.major}{sys.version_info.minor}",
         "torch_ver": torch_version,
@@ -293,6 +310,9 @@ async def xformers_install() -> dict:
             ),
         }
 
+    from backend.launch_utils import torch_cuda_version
+    from tools.ensure_runtime import XFORMERS
+
     command = [
         sys.executable,
         "-m",
@@ -305,7 +325,7 @@ async def xformers_install() -> dict:
         "on",
         f"xformers=={XFORMERS}",
     ]
-    torch_ver = await asyncio.to_thread(package_version, "torch")
+    torch_ver = await asyncio.to_thread(_pkg_version(), "torch")
     cuda = torch_cuda_version(torch_ver)
     if cuda:
         command.extend(["--index-url", f"https://download.pytorch.org/whl/cu{cuda.replace('.', '')}"])
@@ -314,9 +334,12 @@ async def xformers_install() -> dict:
 
 def _matching_triton_spec(torch_version: str | None = None) -> str:
     """Return the Triton minor range matched to the active PyTorch version."""
+    from packaging.version import InvalidVersion, Version
+    from tools.ensure_runtime import TORCH, baseline_triton_spec
+
     try:
         if torch_version is None:
-            torch_version = package_version("torch")
+            torch_version = _pkg_version()("torch")
         version = Version(str(torch_version).split("+")[0])
     except InvalidVersion:
         return ""
@@ -336,6 +359,7 @@ def _matching_triton_spec(torch_version: str | None = None) -> str:
 def _triton_status_sync() -> dict:
     from backend.utils.accelerator import get_accelerator_capabilities
 
+    pkg_version = _pkg_version()
     caps = get_accelerator_capabilities()
     triton_cap = caps.get("capabilities", {}).get("triton", {})
     backend = str(caps.get("backend") or "cpu")
@@ -351,7 +375,7 @@ def _triton_status_sync() -> dict:
         candidates = ("triton", "pytorch-triton-rocm", "triton-windows")
 
     for package in candidates:
-        version = package_version(package)
+        version = pkg_version(package)
         if version is not None:
             return {
                 "supported": triton_cap.get("supported"),

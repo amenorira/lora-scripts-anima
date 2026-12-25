@@ -4,7 +4,6 @@ import asyncio
 from fastapi import APIRouter, Request
 
 from backend.core.install_jobs import InstallJobs
-from tools import moss_acceleration
 
 router = APIRouter()
 install_jobs = InstallJobs("moss-acceleration")
@@ -12,11 +11,15 @@ install_jobs = InstallJobs("moss-acceleration")
 
 @router.get("/moss-acceleration/status")
 async def status() -> dict:
+    from tools import moss_acceleration
+
     return await asyncio.to_thread(moss_acceleration.current_status)
 
 
 @router.post("/moss-acceleration/enabled")
 async def enabled(request: Request) -> dict:
+    from tools import moss_acceleration
+
     try:
         body = await request.json()
         value = body.get("enabled") if isinstance(body, dict) else None
@@ -43,4 +46,6 @@ async def enabled(request: Request) -> dict:
 
 @router.post("/moss-acceleration/install")
 async def install() -> dict:
+    from tools import moss_acceleration
+
     return await install_jobs.start(moss_acceleration.install)

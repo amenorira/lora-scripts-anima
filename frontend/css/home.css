@@ -345,7 +345,7 @@
 .home-changelog-body blockquote {
   margin: 12px 0 16px;
   padding: 8px 12px;
-  border-left: 3px solid var(--warning);
+  border-left: 2px solid var(--border-input);
   background: var(--bg-surface-raised);
   color: var(--text-secondary);
 }

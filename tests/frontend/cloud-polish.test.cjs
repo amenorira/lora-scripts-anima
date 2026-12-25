@@ -16,8 +16,7 @@ test('invalid output names block training and focus the field', async () => {
   const app = composeMixins(window.utilsMixin, window.trainingCoreMixin, window.trainingTomlMixin, {
     form: { model_train_type: 'sdxl-lora', output_name: 'my_lora' },
     formErrors: {}, formDefaults: { output_name: 'my_lora' },
-    _allSections: () => [], t,
-    _enforceCheckpointingUiConstraints() {}, _enforceMossTextEncoderFreeze() {}, scheduleStepEstimate() {},
+    _allSections: () => [], t, scheduleStepEstimate() {},
     $nextTick: fn => fn(), focusTrainingField: key => focused.push(key), toast() {},
   });
 

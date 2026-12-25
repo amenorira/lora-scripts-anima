@@ -58,6 +58,9 @@
   <link rel="stylesheet" href="anima-ui/css/lora-resize.css">
   <link rel="stylesheet" href="anima-ui/css/motion.css">
   <link rel="stylesheet" href="anima-ui/css/tag-dictionary.css">
+  <link rel="stylesheet" href="anima-ui/css/loop-marquee.css">
+  <link rel="stylesheet" href="anima-ui/css/crop-preview.css">
+  <link rel="stylesheet" href="anima-ui/css/prompt-workbench.css">
   <script src="anima-ui/js/shared/net.js" defer></script>
   <script src="anima-ui/js/shared/ui-state.js" defer></script>
   <script src="anima-ui/js/shared/i18n.js" defer></script>
@@ -69,7 +72,6 @@
   <script src="anima-ui/js/shared/image-viewport.js" defer></script>
   <script src="anima-ui/js/shared/ui-interactions.js" defer></script>
   <script src="anima-ui/js/shared/loop-marquee.js" defer></script>
-  <link rel="stylesheet" href="anima-ui/css/loop-marquee.css">
   <script src="anima-ui/js/shared/confirmation-dialog.js" defer></script>
   <script src="anima-ui/js/shared/preview-chart.js" defer></script>
   <script src="anima-ui/js/shared/notifications.js" defer></script>
@@ -77,6 +79,7 @@
   <script src="anima-ui/js/app/config.js" defer></script>
   <script src="anima-ui/js/shared/anima-select.js" defer></script>
   <script src="anima-ui/js/shared/realtime.js" defer></script>
+  <script src="anima-ui/js/shared/backend-status.js" defer></script>
   <script src="anima-ui/js/monitor/logs.js" defer></script>
   <script src="anima-ui/js/monitor/previews.js" defer></script>
   <script src="anima-ui/js/monitor/sample-layout.js" defer></script>
@@ -124,11 +127,9 @@
   <script src="anima-ui/js/training/shape-preview.js" defer></script>
   <script src="anima-ui/js/training/crop-preview-grid.js" defer></script>
   <script src="anima-ui/js/training/crop-preview.js" defer></script>
-  <link rel="stylesheet" href="anima-ui/css/crop-preview.css">
   <script src="anima-ui/js/training/prompt-workbench.js" defer></script>
   <script src="anima-ui/js/training/prompt-tag-tools.js" defer></script>
   <script src="anima-ui/js/training/prompt-triggers.js" defer></script>
-  <link rel="stylesheet" href="anima-ui/css/prompt-workbench.css">
   <script src="anima-ui/js/training/toml.js" defer></script>
   <script src="anima-ui/js/training/run-control.js" defer></script>
   <script src="anima-ui/js/training/config-io.js" defer></script>
@@ -205,7 +206,7 @@
         <!-- Monitor -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.monitor')">Monitor</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="monitor-dashboard" data-group="monitor" :class="{ active: currentRoute === 'monitor-dashboard' && !selectedRunDir }"
-           @click="navigate('monitor-dashboard')" href="javascript:void(0)" :aria-current="currentRoute === 'monitor-dashboard' && !selectedRunDir ? 'page' : null">
+           @click.prevent="navigate('monitor-dashboard')" href="#monitor-dashboard" :aria-current="currentRoute === 'monitor-dashboard' && !selectedRunDir ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
@@ -215,7 +216,7 @@
         </a>
 
         <a class="sidebar-item loop-marquee-host" data-route="tensorboard" data-group="monitor" :class="{ active: currentRoute === 'tensorboard' }"
-           @click="navigate('tensorboard')" href="javascript:void(0)" :aria-current="currentRoute === 'tensorboard' ? 'page' : null">
+           @click.prevent="navigate('tensorboard')" href="#tensorboard" :aria-current="currentRoute === 'tensorboard' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
@@ -227,7 +228,7 @@
         <!-- Training -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.training')">Training</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="train-*" data-group="training" :class="{ active: currentRoute && currentRoute.startsWith('train-') }"
-           @click="navigate('train-basic')" href="javascript:void(0)" :aria-current="currentRoute && currentRoute.startsWith('train-') ? 'page' : null">
+           @click.prevent="navigate('train-basic')" href="#train-basic" :aria-current="currentRoute && currentRoute.startsWith('train-') ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
@@ -236,7 +237,7 @@
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="history" data-group="training" :class="{ active: currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) }"
-           @click="navigate('history')" href="javascript:void(0)" :aria-current="currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) ? 'page' : null">
+           @click.prevent="navigate('history')" href="#history" :aria-current="currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -248,7 +249,7 @@
         <!-- Documentation -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.documentation')">Documentation</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="docs" data-group="docs" :class="{ active: currentRoute === 'docs' }"
-           @click="navigate('docs')" href="javascript:void(0)" :aria-current="currentRoute === 'docs' ? 'page' : null">
+           @click.prevent="navigate('docs')" href="#docs" :aria-current="currentRoute === 'docs' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
@@ -260,7 +261,7 @@
         <!-- Tools -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.tools')">Tools</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="tagger" data-group="tools" :class="{ active: currentRoute === 'tagger' }"
-           @click="navigate('tagger')" href="javascript:void(0)" :aria-current="currentRoute === 'tagger' ? 'page' : null">
+           @click.prevent="navigate('tagger')" href="#tagger" :aria-current="currentRoute === 'tagger' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
@@ -269,7 +270,7 @@
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="tagEditor" data-group="tools" :class="{ active: currentRoute === 'tagEditor' }"
-           @click="navigate('tagEditor')" href="javascript:void(0)" :aria-current="currentRoute === 'tagEditor' ? 'page' : null">
+           @click.prevent="navigate('tagEditor')" href="#tagEditor" :aria-current="currentRoute === 'tagEditor' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -278,21 +279,21 @@
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="ai-captioning" data-group="tools" :class="{ active: currentRoute === 'ai-captioning' }"
-           @click="navigate('ai-captioning')" href="javascript:void(0)" :aria-current="currentRoute === 'ai-captioning' ? 'page' : null">
+           @click.prevent="navigate('ai-captioning')" href="#ai-captioning" :aria-current="currentRoute === 'ai-captioning' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m7 15 3-6 3 6M8 13h4M16 9v6M9 1v3M15 1v3M9 20v3M15 20v3"/></svg></span>
             <span class="sidebar-item-label"><span x-text="t('nav.aiCaptioning')">AI Annotation</span></span>
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="regularization" data-group="tools" :class="{ active: currentRoute === 'regularization' }"
-           @click="navigate('regularization')" href="javascript:void(0)" :aria-current="currentRoute === 'regularization' ? 'page' : null">
+           @click.prevent="navigate('regularization')" href="#regularization" :aria-current="currentRoute === 'regularization' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21M16 3v6M13 6h6"/></svg></span>
             <span class="sidebar-item-label"><span x-text="t('nav.regularization')">Regularization images</span></span>
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="lora-resize" data-group="tools" :class="{ active: currentRoute === 'lora-resize' }"
-           @click="navigate('lora-resize')" href="javascript:void(0)" :aria-current="currentRoute === 'lora-resize' ? 'page' : null">
+           @click.prevent="navigate('lora-resize')" href="#lora-resize" :aria-current="currentRoute === 'lora-resize' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg></span>
             <span class="sidebar-item-label"><span x-text="t('nav.loraResize')">LoRA Resize</span></span>
@@ -302,7 +303,7 @@
         <!-- System -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.system')">System</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="environment" data-group="system" :class="{ active: currentRoute === 'environment' }"
-           @click="navigate('environment')" href="javascript:void(0)" :aria-current="currentRoute === 'environment' ? 'page' : null">
+           @click.prevent="navigate('environment')" href="#environment" :aria-current="currentRoute === 'environment' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -311,12 +312,12 @@
           </span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="settings" data-group="system" :class="{ active: currentRoute === 'settings' }"
-           @click="navigate('settings')" href="javascript:void(0)" :aria-current="currentRoute === 'settings' ? 'page' : null">
+           @click.prevent="navigate('settings')" href="#settings" :aria-current="currentRoute === 'settings' ? 'page' : null">
           <span class="sidebar-item-inner">
             <span class="nav-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">UI Settings</span></span>
+            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">General Settings</span></span>
           </span>
         </a>
 
@@ -324,13 +325,154 @@
     </div>
 
     <div class="sidebar-bottom">
-      <!-- Backend connectivity and global GPU task indicator -->
-      <div class="backend-status" :class="{ connected: realtimeState === 'online' && !trainingActive && !regularizationActive, paused: realtimeState === 'online' && trainingActive && controlState?.state === 'paused', training: realtimeState === 'online' && ((trainingActive && controlState?.state !== 'paused') || regularizationActive), degraded: realtimeState === 'degraded' || realtimeState === 'connecting', disconnected: realtimeState === 'offline' }"
-           :title="backendStatusLabel">
-        <span class="backend-status-dot"></span>
+      <!-- Backend connectivity and global read-only status popover -->
+      <button type="button" id="backendStatusBtn" class="backend-status" :class="backendStatusTriggerClass"
+              popovertarget="backendStatusPopover"
+              :aria-expanded="backendStatusPopoverOpen ? 'true' : 'false'"
+              aria-controls="backendStatusPopover"
+              :aria-label="sidebarCollapsed ? backendStatusLabel : null"
+              :title="backendStatusLabel"
+              @click="onBackendStatusTriggerClick($event)">
+        <span class="backend-status-dot backend-status-dot-inline" aria-hidden="true"></span>
+        <span class="backend-status-ring" aria-hidden="true">
+          <svg viewBox="0 0 22 22" fill="none">
+            <circle class="backend-status-ring-track" cx="11" cy="11" r="9" stroke-width="2"></circle>
+            <circle class="backend-status-ring-fill" cx="11" cy="11" r="9" stroke-width="2" stroke-linecap="round"
+                    stroke-dasharray="56.55"
+                    :stroke-dashoffset="backendRingDashoffset"
+                    :style="backendPrimaryProgress > 0 ? 'opacity:1' : 'opacity:0'"></circle>
+          </svg>
+          <span class="backend-status-dot"></span>
+        </span>
         <span class="backend-status-label" x-text="backendStatusLabel"></span>
+        <span class="backend-status-pct" x-show="realtimeState !== 'offline' && backendActiveTaskCount <= 1 && backendPrimaryProgress > 0"
+              x-text="backendPrimaryProgress + '%'" x-cloak></span>
+        <span class="backend-status-count" x-show="realtimeState !== 'offline' && backendActiveTaskCount > 1"
+              x-text="backendActiveTaskCount" x-cloak></span>
         <span class="backend-status-time" x-show="realtimeState === 'offline' && backendDisconnectedDuration"
-              x-text="backendDisconnectedDuration"></span>
+              x-text="backendDisconnectedDuration" x-cloak></span>
+        <svg class="backend-status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="18 15 12 9 6 15"></polyline>
+        </svg>
+        <span class="backend-status-corner-dot" x-show="realtimeState !== 'offline' && backendActiveTaskCount > 1" x-cloak aria-hidden="true"></span>
+        <span class="backend-status-progress" aria-hidden="true"
+              :style="backendPrimaryProgress > 0 ? 'width:' + backendPrimaryProgress + '%;opacity:0.72' : 'width:0%;opacity:0'"></span>
+      </button>
+      <div id="backendStatusPopover" popover="auto" class="backend-status-popover"
+           :class="{ 'is-open': backendStatusPopoverFallbackOpen, 'is-sidebar-collapsed': sidebarCollapsed }"
+           role="region" :aria-label="t('common.backendStatusRegion')">
+        <div class="bsp-header">
+          <div class="bsp-state" :class="backendStatusTriggerClass">
+            <span class="bsp-dot" aria-hidden="true"></span>
+            <span class="bsp-state-title" :title="backendPopoverTitle" x-text="backendPopoverTitle"></span>
+          </div>
+          <div class="bsp-conn">
+            <span class="bsp-conn-mode" x-text="backendConnectionModeLabel"></span>
+            <span class="bsp-signal" :data-grade="backendRttGrade" aria-hidden="true">
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 1 }" style="height:3px"></span>
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 2 }" style="height:5.5px"></span>
+              <span class="bsp-signal-bar" :class="{ lit: backendSignalLitCount >= 3 }" style="height:8px"></span>
+            </span>
+            <span class="bsp-rtt" :data-grade="backendRttGrade" x-text="backendHeaderRttText"></span>
+          </div>
+        </div>
+        <template x-if="backendPopoverNote">
+          <div class="bsp-note" x-text="backendPopoverNote"></div>
+        </template>
+        <template x-if="realtimeState !== 'offline' && (backendStatusTasks.length > 0 || backendStatusGpu)">
+          <div class="bsp-body" tabindex="0">
+            <template x-if="backendStatusTasks.length > 0">
+              <div class="bsp-section">
+                <div class="bsp-section-head">
+                  <span class="bsp-section-title" x-text="t('common.backendTasksTitle')"></span>
+                  <span class="bsp-section-meta" x-text="backendTasksSectionMeta"></span>
+                </div>
+                <template x-for="item in backendStatusTasks" :key="item.key">
+                  <div class="bsp-task-item">
+                    <template x-if="item.isTraining">
+                      <div>
+                        <div class="bsp-row-between">
+                          <span class="bsp-task-title" :title="item.title" x-text="item.title"></span>
+                          <span class="bsp-task-pct" :class="{ paused: item.paused, accent: !item.paused }" x-text="item.pctText"></span>
+                        </div>
+                        <div class="bsp-track" x-show="item.pct != null">
+                          <i :class="{ paused: item.paused }" :style="'width:' + (item.pct || 0) + '%'"></i>
+                        </div>
+                        <div class="bsp-train-metrics">
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricSteps')"></div>
+                            <div class="bsp-metric-val" x-text="item.stepText"></div>
+                          </div>
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricEta')"></div>
+                            <div class="bsp-metric-val" x-text="item.etaText"></div>
+                          </div>
+                          <div>
+                            <div class="bsp-metric-label" x-text="t('common.backendMetricLoss')"></div>
+                            <div class="bsp-metric-val" x-text="item.lossText"></div>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
+                    <template x-if="!item.isTraining">
+                      <div>
+                        <div class="bsp-row-between">
+                          <span class="bsp-task-title" :title="item.title" x-text="item.title"></span>
+                          <span class="bsp-task-pct" :class="{ done: item.done }" x-text="item.pctText"></span>
+                        </div>
+                        <div class="bsp-track" x-show="!item.done && item.pct != null">
+                          <i :style="'width:' + (item.pct || 0) + '%'"></i>
+                        </div>
+                        <div class="bsp-row-between bsp-task-sub-row" x-show="item.detailLeft || item.detailRight">
+                          <span class="bsp-task-sub bsp-mono" :title="item.detailLeft" x-text="item.detailLeft"></span>
+                          <span class="bsp-task-sub bsp-task-sub-end" x-text="item.detailRight"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
+            <template x-if="backendStatusGpu">
+              <div class="bsp-section">
+                <div class="bsp-row-between">
+                  <span class="bsp-gpu-name" :title="backendStatusGpu?.name || ''" x-text="backendStatusGpu?.name || ''"></span>
+                  <span class="bsp-gpu-meta" x-show="backendStatusGpu?.hasMeta">
+                    <span x-show="backendStatusGpu?.tempText" :data-grade="backendStatusGpu?.tempGrade" x-text="backendStatusGpu?.tempText || ''"></span>
+                    <span x-show="backendStatusGpu?.powerText" x-text="backendStatusGpu?.powerText || ''"></span>
+                  </span>
+                </div>
+                <template x-if="backendStatusGpu?.hasMeters">
+                  <div class="bsp-gpu-grid">
+                    <template x-if="backendStatusGpu?.hasVram">
+                      <div class="bsp-gpu-meter bsp-gpu-meter--vram">
+                        <div class="bsp-meter-head">
+                          <span class="bsp-meter-label" x-text="t('common.backendMetricVram')"></span>
+                          <span class="bsp-meter-val-group">
+                            <span class="bsp-meter-val" :data-grade="backendStatusGpu?.vramGrade" x-text="backendStatusGpu?.vramPctText || ''"></span>
+                            <span class="bsp-meter-sub" x-text="backendStatusGpu?.vramText || ''"></span>
+                          </span>
+                        </div>
+                        <div class="bsp-track"><i :data-grade="backendStatusGpu?.vramGrade" :style="'width:' + (backendStatusGpu?.vramPct || 0) + '%'"></i></div>
+                      </div>
+                    </template>
+                    <template x-if="backendStatusGpu?.hasLoad">
+                      <div class="bsp-gpu-meter bsp-gpu-meter--load">
+                        <div class="bsp-meter-head">
+                          <span class="bsp-meter-label" x-text="t('common.backendMetricGpu')"></span>
+                          <span class="bsp-meter-val-group">
+                            <span class="bsp-meter-val" data-grade="ok" x-text="backendStatusGpu?.loadPctText || ''"></span>
+                          </span>
+                        </div>
+                        <div class="bsp-track"><i data-grade="ok" :style="'width:' + (backendStatusGpu?.loadPct || 0) + '%'"></i></div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+        </template>
       </div>
       <!-- Theme dropdown -->
       <div class="sidebar-dropdown" x-data="actionMenu" x-id="['sidebar-menu']" :class="{ open }" @keydown="key($event)" @focusout="focusOut($event)">
@@ -1781,7 +1923,7 @@
       <!-- Route: Settings -->
       <div class="route-settings" x-show="currentRoute === 'settings'" x-cloak>
         <div class="page-header page-heading-row">
-          <h1 class="page-title" x-text="t('settings.title')">UI Settings</h1>
+          <h1 class="page-title" x-text="t('settings.title')">General Settings</h1>
         </div>
         <div class="settings-sections">
           <section aria-labelledby="settingsTrainingTitle">
@@ -1817,6 +1959,34 @@
                   <span class="toggle-track"><span class="toggle-thumb"></span></span>
                 </span>
               </label>
+            </div>
+          </section>
+          <section aria-labelledby="settingsDownloadsTitle">
+            <h2 class="settings-section-title" id="settingsDownloadsTitle" x-text="t('settings.downloads')">Downloads</h2>
+            <div class="settings-panel">
+              <div class="settings-row settings-row--control">
+                <div class="settings-row-main">
+                  <label class="settings-row-label" for="downloadSourceSelect" @click.stop x-text="t('settings.downloadSource')">Model download source</label>
+                  <span class="settings-row-desc" id="downloadSourceSettingDesc">
+                    <span x-text="t('settings.downloadSourceDesc')">Applies to models, taggers, dictionaries, and prebuilt wheels.</span>
+                    <span class="settings-row-note" x-text="t('settings.downloadSourceNote')">Auto tests speed and latency to pick the fastest source. Choosing a specific source prioritizes it and still falls back to other sources if unavailable.</span>
+                  </span>
+                </div>
+                <div class="settings-row-action settings-row-action--select">
+                  <div class="anima-select"
+                       x-data="animaSelect(() => ({ options: [{ v: 'auto', l: t('settings.downloadSourceAuto') }, { v: 'huggingface', l: 'Hugging Face' }, { v: 'modelscope', l: 'ModelScope' }, { v: 'hf-mirror', l: 'HF Mirror' }] }), downloadSource, { align: 'right', minWidth: 168 })"
+                       x-effect="value = downloadSource"
+                       @anima-select-change="setDownloadSource($event.detail.value)">
+                    <button id="downloadSourceSelect" type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('settings.downloadSource') + '：' + selectedLabel" aria-describedby="downloadSourceSettingDesc" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
+                      <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
+                      <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6"/>
+                      </svg>
+                    </button>
+                    <template x-if="open" x-workspace-part="select-menu"></template>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
           <section aria-labelledby="settingsConnectionTitle">
@@ -1878,11 +2048,11 @@
                 Stop Training
               </button>
             </div>
-            <div x-show="trainingBlocked || regularizationActive" class="start-blocked-inline" @click="navigate(regularizationActive ? 'regularization' : 'monitor-dashboard')">
+            <button type="button" x-show="trainingBlocked || regularizationActive" class="start-blocked-inline" @click="navigate(regularizationActive ? 'regularization' : 'monitor-dashboard')">
               <span class="start-blocked-dot"></span>
               <span x-text="regularizationActive ? t('common.regularizationInProgress') : t(controlState?.state === 'paused' ? 'control.paused' : 'training.taskRunning')"></span>
               <span class="start-blocked-link" x-text="regularizationActive ? t('common.viewGeneration') : t('training.goToMonitor')"></span>
-            </div>
+            </button>
           </div>
         </div>
       </template>
@@ -1986,7 +2156,7 @@
             <div class="anima-select"
                  x-data="animaSelect(() => controlPromptSelectConfig, controlIndex)"
                  @anima-select-change="selectControlPrompt($event.detail.value)">
-              <input type="hidden" :value="controlIndex">
+              <input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="controlIndex">
               <button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" :aria-label="t('control.selectPrompt') + '：' + selectedLabel" aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'">
                 <span class="anima-select-trigger-text" x-text="selectedLabel"></span>
                 <svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -2597,7 +2767,7 @@
 
 <!-- ── Parameter guide in the current workspace ────────── -->
 <dialog class="modal-overlay" x-dialog="parameterDocOpen" @click.self="closeParameterDoc()"
-        @dialog-close="closeParameterDoc()" :aria-label="docsDocumentTitle(parameterDocSlug)" x-cloak>
+        @dialog-close="closeParameterDoc()" @dialog-after-close="clearParameterDocContent()" :aria-label="docsDocumentTitle(parameterDocSlug)" x-cloak>
   <div class="modal modal-workbench parameter-doc-modal">
     <div class="modal-header">
       <span style="flex:1" x-text="docsDocumentTitle(parameterDocSlug)"></span>

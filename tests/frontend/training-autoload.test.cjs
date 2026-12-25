@@ -39,7 +39,7 @@ function application(entries, autoLoadHistory) {
     _invalidateTrainingPickers() {}, _disposeKreaDitFormatWatcher() {},
     _cancelScheduledTrainTypeSwitch() {}, _cancelProfileFieldWatcherSetup() {},
     _cancelTrainingPreflight() {}, stopSectionScroll() {}, _destroyTrainTypePanel() {},
-    buildSectionNav() {}, renderTrainingForm() {}, setupAutoValueWatchers() {},
+    buildSectionNav() {}, renderTrainingForm() {},
     setupShowIfWatchers() {}, setupReadonlyWatchers() {}, setupKreaDitFormatWatcher() {},
     _clearProfileFieldWatchers() {}, _scheduleProfileFieldWatchers() {}, _refreshTrainingOptionErrors() {},
     updateToml() {}, rebuildForm() {}, toast() {}, startProgress() {}, finishProgress() {},

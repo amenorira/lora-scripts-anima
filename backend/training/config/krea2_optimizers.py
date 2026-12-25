@@ -66,18 +66,24 @@ def extend_fields(fields):
     custom['profiles'] = ['krea2-lora']
     fields.append(custom)
     for key in ('gradient_accumulation_steps', 'max_grad_norm', 'lr_scheduler', 'lr_warmup_steps'):
-        for attribute in ('auto_value', 'readonly_if', 'readonly_if_any', 'readonly_reason_key', 'hint_key_by'):
+        for attribute in ('default_rules', 'locks', 'hint_key_by'):
             if attribute in reference[key]:
                 existing[key][attribute] = translate_metadata(deepcopy(reference[key][attribute]))
-    for attribute in ('hint_key_by', 'readonly_if'):
+    existing['lr_warmup_steps']['locks'].insert(0, {
+        'when': {'key': 'lr_scheduler', 'eq': 'constant'},
+        'value': 0,
+        'reason_key': 'field.lr_warmup_steps_internalLocked',
+    })
+    for attribute in ('hint_key_by', 'locks'):
         existing['learning_rate'][attribute] = translate_metadata(deepcopy(reference['learning_rate'][attribute]))
     existing['learning_rate']['hint_key_by']['values'][LORA_MUON_OPTIMIZER_TYPE] = 'field.krea_learning_rateHint_lora_muon'
     for key in ('betas', 'eps', 'weight_decay', 'adafactor_scale_parameter', 'adafactor_warmup_init'):
-        for attribute in ('auto_value', 'hint_key_by'):
+        for attribute in ('default_rules', 'locks', 'hint_key_by'):
             if attribute in reference[key]:
                 existing[FIELD_ALIASES[key]][attribute] = translate_metadata(deepcopy(reference[key][attribute]))
-    for attribute in ('auto_value', 'readonly_if_any', 'readonly_reason_key'):
-        existing['enable_loraplus'][attribute] = translate_metadata(deepcopy(reference['enable_loraplus'][attribute]))
+    for attribute in ('default_rules', 'locks'):
+        if attribute in reference['enable_loraplus']:
+            existing['enable_loraplus'][attribute] = translate_metadata(deepcopy(reference['enable_loraplus'][attribute]))
 
 
 def validate_optimizer(config, arguments, gpu_ids=None):

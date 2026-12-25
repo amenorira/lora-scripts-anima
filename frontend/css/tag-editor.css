@@ -16,8 +16,8 @@
   .te-topbar-secondary { grid-column: 1 / -1; grid-row: 2; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
 }
 .te-topbar-btn { height: 28px; padding: 0 8px; font-size: 11px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; gap: 3px; transition: border-color 0.1s, color 0.1s; }
-.te-topbar-btn:hover { border-color: var(--accent); color: var(--accent); }
-.te-topbar-btn.refresh-button:hover { border-color: var(--border-input); color: var(--text-primary); }
+.te-topbar-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.te-topbar-btn.refresh-button:hover:not(:disabled) { border-color: var(--border-input); color: var(--text-primary); }
 .te-topbar-btn:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
 .te-topbar-sep { width: 1px; height: 20px; background: var(--border-default); flex-shrink: 0; }
 .te-menu { position: relative; flex-shrink: 0; }
@@ -61,9 +61,9 @@
 .te-sort-dir { width: 24px; height: 24px; justify-content: center; padding: 0; }
 
 .te-save-btn { height: 28px; padding: 0 10px; font-size: 11px; font-weight: 600; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-tertiary); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: background-color 0.1s, border-color 0.1s, color 0.1s; }
-.te-save-btn:hover { border-color: var(--accent); color: var(--accent); }
+.te-save-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .te-save-btn.dirty { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.te-save-btn.dirty:hover { background: var(--accent-solid); color: #fff; }
+.te-save-btn.dirty:hover:not(:disabled) { background: var(--accent-solid); color: #fff; }
 .te-save-btn:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
 
 /* ===== Main Area ===== */
@@ -234,7 +234,8 @@ dialog.te-shortcuts::backdrop, dialog.te-lightbox::backdrop { background: transp
 .te-card-check input[type=checkbox]:checked { background: var(--accent-solid); border-color: var(--accent-solid); }
 .te-card-check input[type=checkbox]:checked::after { content: ''; position: absolute; left: 3px; top: 0; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .te-card-mod { position: absolute; top: 4px; right: 4px; z-index: 3; color: var(--warning); opacity: 0.85; }
-.te-card-nocap { position: absolute; top: 4px; left: 4px; z-index: 3; color: var(--danger, #e53e3e); opacity: 0.85; }
+.te-card-nocap { position: absolute; top: 4px; left: 4px; z-index: 3; color: var(--danger, #e53e3e); opacity: 0.85; pointer-events: none; transition: opacity 0.1s; }
+.te-card:is(:hover, :focus-within, .selected) .te-card-nocap { opacity: 0; }
 .te-card.te-card-no-cap { outline: 1px dashed var(--text-muted); outline-offset: -3px; }
 .te-card-overlay { position: absolute; bottom: 0; left: 0; right: 0; padding: 4px 6px; background: rgba(0,0,0,0.55); z-index: 2; opacity: 0; transition: opacity 0.1s; pointer-events: none; }
 .te-card:hover .te-card-overlay, .te-card:focus-within .te-card-overlay { opacity: 1; }
@@ -260,7 +261,7 @@ body.te-resizing, body.te-resizing * { cursor: col-resize !important; user-selec
 .te-editor-name { font-size: 12px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; --loop-marquee-gutter-right: 5px; }
 .te-editor-nav { display: flex; gap: 1px; }
 .te-editor-nav button { width: 24px; height: 24px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-tertiary); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background-color 0.1s, border-color 0.1s, color 0.1s; }
-.te-editor-nav button:hover { border-color: var(--accent); color: var(--accent); }
+.te-editor-nav button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .te-editor-nav button:disabled { opacity: 0.3; cursor: not-allowed; }
 
 
@@ -296,7 +297,8 @@ body.te-preview-resizing, body.te-preview-resizing * { cursor: row-resize !impor
 .te-editor-add input { flex: 1; min-width: 0; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border-input); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-primary); outline: none; }
 .te-editor-add input:focus { border-color: var(--border-focus); }
 .te-editor-add button { font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-secondary); cursor: pointer; font-weight: 600; }
-.te-editor-add button:hover { background: var(--accent-solid); color: #fff; border-color: var(--accent-solid); }
+.te-editor-add button:hover:not(:disabled) { background: var(--accent-solid); color: #fff; border-color: var(--accent-solid); }
+.te-editor-add button:disabled { opacity: var(--disabled-opacity, 0.45); cursor: not-allowed; }
 
 .te-editor-revert { margin-left: auto; flex-shrink: 0; font-size: 11px; padding: 4px 6px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .te-editor-revert:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }

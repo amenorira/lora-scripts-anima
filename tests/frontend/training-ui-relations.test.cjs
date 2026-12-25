@@ -1,26 +1,40 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, readRepo, trainingFieldSections } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, loadFrontend, readRepo, trainingFieldSections, createMemoryStorage } = require('./helpers.cjs');
 
-function application(profile, values = {}) {
-  const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/toml', 'training/dataset-repeat', 'training/config-io'], {
+function application(profile, values = {}, globals = {}, { persist = false } = {}) {
+  const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/toml', 'training/dataset-repeat', 'training/config-io', 'monitor/history-render'], {
     window: { TRAIN_SECTIONS: trainingFieldSections() }, document: { getElementById: () => null, querySelectorAll: () => [] }, btoa, TextEncoder, clearTimeout,
     requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
+    AbortController, ...globals,
   });
   const w = context.window;
   context.ROUTE_CONFIG = w.ROUTE_CONFIG;
   w.t = key => key;
-  const app = Object.assign({}, w.utilsMixin, w.trainingCoreMixin, w.trainingTomlMixin, w.datasetRepeatMixin, w.trainingConfigIoMixin, {
-    t: key => key, toast() {}, pushHistory() {}, _persistProfileFieldSources() {},
-    _persistProfileDrafts() {}, _scheduleProfileFieldWatchers() {},
+  const app = Object.assign({}, w.utilsMixin, w.trainingCoreMixin, w.trainingTomlMixin, w.datasetRepeatMixin, w.trainingConfigIoMixin, w.monitorHistoryRenderMixin, {
+    t: key => key, tMonitor: key => key, toast() {},
+    ...(persist ? {} : { _persistProfileFieldSources() {}, _persistProfileDrafts() {} }),
+    _scheduleProfileFieldWatchers() {},
     _allShowIfKeys: () => [], updateTomlDebounced() {}, updateToml() {},
-    renderTrainingForm() {}, $nextTick: callback => callback(),
+    renderTrainingForm() {}, rebuildForm() {}, startProgress() {}, finishProgress() {},
+    navigate() {}, historyReuseBusy: '', _reuseRequestSeq: 0,
+    loadSystemCapabilities: async () => ({ backend: 'cuda', capabilities: {} }),
+    $nextTick: callback => callback(),
   });
+  app._profileFormDrafts = {};
+  app._profileFieldSources = {};
+  app._profileLockStashes = {};
+  app._profileActiveLockedKeys = {};
+  app._optimizerDrafts = {};
   app.formDefaults = app._buildFormDefaults(profile);
   app.form = { ...app.formDefaults, model_train_type: profile, ...values };
   app.formErrors = {};
   app.currentRoute = 'train-basic';
   app._activeTrainType = profile;
+  app._replaceProfileFieldSources(profile, app.formDefaults, Object.keys(values), 'user');
+  app._activateProfileLockStash(profile);
+  app.formHistory = [{ ...app.form }];
+  app.formHistoryIdx = 0;
   return app;
 }
 
@@ -39,13 +53,14 @@ test('restored drafts retain their fields while incompatible network selections 
   }
 });
 
-function watchAutoValues(app) {
+function mountReactiveReadonlyWatchers(app) {
   // Load the shipped Alpine reactivity/watch implementation without starting
-  // its DOM scan. Microtasks are enabled before registering production watchers.
+  // its DOM scan. Verify synchronous reconciliation and pure readonly watchers.
   const context = loadFrontend(['vendor/alpine.min', ...TRAINING_CORE_SCRIPTS], {
     window: { Element: class {} },
-    document: { createElement: () => ({}), addEventListener() {} },
+    document: { createElement: () => ({}), addEventListener() {}, querySelectorAll: () => [] },
     MutationObserver: class {}, queueMicrotask() {}, setTimeout, clearTimeout,
+    requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
   });
   context.queueMicrotask = queueMicrotask;
   const alpine = context.window.Alpine;
@@ -54,21 +69,19 @@ function watchAutoValues(app) {
   app.$nextTick = alpine.nextTick;
   app._watchTrainingState = (getter, callback) => context.window.trainingCoreMixin._watchTrainingState.call(app,
     getter, (...args) => { triggered.calls++; callback(...args); });
-  app.setupAutoValueWatchers();
+  app._reconcileTrainingForm({ mode: 'init' });
+  app.setupReadonlyWatchers();
   return triggered;
 }
 
-test('optimizer drafts survive Alpine dependency watchers and later edits still trigger constraints', async () => {
+test('optimizer drafts survive synchronous reconciliation and Alpine readonly watchers', async () => {
   const app = application('anima-lora', { optimizer_type: 'AdamW8bit', adafactor_relative_step: true });
-  app._profileFieldSources = {};
-  app._replaceProfileFieldSources('anima-lora', app.formDefaults, ['optimizer_type', 'adafactor_relative_step']);
-  const triggered = watchAutoValues(app);
+  const triggered = mountReactiveReadonlyWatchers(app);
   const settle = () => app.$nextTick();
   try {
     await settle();
     app.setField('optimizer_type', 'AdaFactor');
-    // Resolve against restored relative_step=false before asynchronous watchers
-    // can mask a one-pass reset using the old relative_step=true state.
+    // Resolve synchronously against restored relative_step=false.
     assert.equal(app.form.learning_rate, '2e-5');
     assert.equal(app.form.adafactor_scale_parameter, false);
     await settle();
@@ -77,10 +90,12 @@ test('optimizer drafts survive Alpine dependency watchers and later edits still 
     await settle();
     assert.ok(triggered.calls > 0);
     assert.equal(app.form.adafactor_scale_parameter, true);
+    app.setField('adafactor_warmup_init', true);
     app.setField('adafactor_relative_step', false);
     await settle();
     assert.equal(app.form.adafactor_scale_parameter, false);
-    app.setField('adafactor_warmup_init', true);
+    assert.equal(app.form.adafactor_warmup_init, false);
+    app.setField('adafactor_scale_parameter', true);
     app.setField('learning_rate', '0.123');
     app.setField('betas', '0.3, 0.4');
     app.setField('optimizer_args_custom', 'amsgrad=True');
@@ -112,16 +127,19 @@ test('optimizer drafts survive Alpine dependency watchers and later edits still 
     assert.equal(app.form.betas, '0.3, 0.4');
     assert.equal(app.form.optimizer_args_custom, 'amsgrad=True');
     assert.equal(app.form.adafactor_relative_step, false);
-    assert.equal(app.form.adafactor_scale_parameter, false);
-    assert.equal(app.form.adafactor_warmup_init, true);
+    assert.equal(app.form.adafactor_scale_parameter, true);
+    assert.equal(app.form.adafactor_warmup_init, false);
     assert.equal(app._fieldSources.learning_rate, 'user');
     assert.equal(app.form.lr_scheduler, 'cosine');
     app.setField('adafactor_relative_step', true);
     await settle();
     assert.equal(app.form.lr_scheduler, 'constant');
     assert.equal(app.form.lr_warmup_steps, 0);
+    app.setField('adafactor_relative_step', false);
+    await settle();
+    assert.equal(app.form.lr_scheduler, 'cosine');
   } finally {
-    app._autoValueWatchers.forEach(dispose => dispose());
+    app._readonlyWatchers.forEach(dispose => dispose());
   }
 });
 
@@ -129,7 +147,7 @@ test('Krea imported preview conflicts retain editable paths and can be resolved 
   for (const [clear, keep] of [['turbo_dit', 'turbo_lora'], ['turbo_lora', 'turbo_dit']]) {
     const app = application('krea2-lora', { enable_krea_samples: true,
       turbo_dit: './turbo.safetensors', turbo_lora: './turbo-lora.safetensors' });
-    app._applyInitialAutoValues();
+    app._reconcileTrainingForm({ mode: 'init' });
     const keptPath = app.form[keep];
     assert.ok(app.formErrors.turbo_lora);
     assert.equal(app._readonlyReason(app.findFieldDef(clear)), '');
@@ -139,7 +157,7 @@ test('Krea imported preview conflicts retain editable paths and can be resolved 
   }
   const app = application('krea2-lora', { enable_krea_samples: true,
     convrot_int8: true, blocks_to_swap: 2, turbo_dit: './turbo.safetensors' });
-  app._applyInitialAutoValues();
+  app._reconcileTrainingForm({ mode: 'init' });
   app.setField('convrot_int8', false);
   app.setField('blocks_to_swap', 0);
   assert.equal(app.form.turbo_dit, './turbo.safetensors');
@@ -269,4 +287,608 @@ test('automagic_move_decay showIf matches numeric zero equivalents and rejects e
   assert.equal(app._readonlyReason(app.findFieldDef('automagic_fused')), 'field.automagic_fusedLocked');
   app._enforceAutomagicFusedUiConstraints();
   assert.equal(app.form.automagic_fused, false);
+});
+
+test('hard-lock fields keep user edits across ordinary optimizer switches and soft defaults honor defaultByGroup', () => {
+  const app = application('anima-lora');
+  app._reconcileTrainingForm({ mode: 'init' });
+  app.setField('gradient_accumulation_steps', 4);
+  app.setField('full_bf16', true);
+  app.setField('enable_loraplus', true);
+  app.setField('lr_warmup_steps', 100);
+  app.setField('split_attn', true);
+
+  for (const opt of ['Lion', 'AdamW', 'CAME', 'AdamW8bit']) {
+    app.setField('optimizer_type', opt);
+    assert.equal(app.form.gradient_accumulation_steps, 4, opt);
+    assert.equal(app.form.full_bf16, true, opt);
+    assert.equal(app.form.enable_loraplus, true, opt);
+    assert.equal(app.form.lr_warmup_steps, 100, opt);
+    assert.equal(app.form.split_attn, true, opt);
+  }
+
+  // MOSS and Anima soft lr_scheduler defaults return to group default 'constant', never SDXL 'cosine_with_restarts'.
+  for (const [profile, expectedDefault] of [
+    ['anima-lora', 'constant'],
+    ['moss-image-lora', 'constant'],
+    ['sdxl-lora', 'cosine_with_restarts'],
+  ]) {
+    const pApp = application(profile);
+    pApp._reconcileTrainingForm({ mode: 'init' });
+    assert.equal(pApp.form.lr_scheduler, expectedDefault, profile);
+    pApp.setField('optimizer_type', 'Prodigy');
+    assert.equal(pApp.form.lr_scheduler, 'cosine', `${profile} Prodigy recommendation`);
+    assert.equal(pApp._fieldSources.lr_scheduler, 'auto');
+    pApp.setField('optimizer_type', 'AdamW8bit');
+    assert.equal(pApp.form.lr_scheduler, expectedDefault, `${profile} fallback`);
+    assert.equal(pApp._fieldSources.lr_scheduler, 'default');
+  }
+});
+
+test('passing through consecutive locked optimizers preserves first stash, restores provenance, and merges warnings', () => {
+  const toasts = [];
+  const app = application('anima-lora');
+  app.toast = (msg, tone) => toasts.push({ msg, tone });
+  app._reconcileTrainingForm({ mode: 'init' });
+  app.setField('mixed_precision', 'fp16');
+  app.setField('gradient_accumulation_steps', 4);
+  app.setField('lr_scheduler', 'cosine');
+  app.setField('lr_warmup_steps', 100);
+  app.setField('full_bf16', true);
+  app.setField('enable_loraplus', true);
+  toasts.length = 0;
+
+  // Enter EmoSens: locks grad_acc=1, scheduler=constant, warmup=0, loraplus=false; adjusts mixed_precision fp16->bf16.
+  const emosens = 'vendor.emo_optimizer.emosens.EmoSens';
+  app.setField('optimizer_type', emosens);
+  assert.equal(app.form.gradient_accumulation_steps, 1);
+  assert.equal(app.form.mixed_precision, 'bf16');
+  assert.equal(app.form.lr_scheduler, 'constant');
+  assert.equal(app.form.lr_warmup_steps, 0);
+  assert.equal(app.form.enable_loraplus, false);
+  assert.equal(app.form.full_bf16, true);
+  // Locked fields sync formDefaults so .field-changed is off while locked.
+  assert.equal(app.formDefaults.gradient_accumulation_steps, 1);
+  assert.equal(app.formDefaults.lr_scheduler, 'constant');
+  // EmoSens merges both gradient_accumulation_steps and mixed_precision into ONE warning toast.
+  const emosensWarnings = toasts.filter(item => item.tone === 'warning' && item.msg.includes('field.emosensAutoAdjusted'));
+  assert.equal(emosensWarnings.length, 1);
+  // Cross-section warning for enable_loraplus (network section) also fires because it changed from true -> false.
+  assert.ok(toasts.some(item => item.tone === 'warning' && item.msg.includes('field.enable_loraplus_optimizerLocked')));
+
+  // Switch EmoSens -> ScheduleFree: grad_acc & loraplus unlock and restore; scheduler/warmup stay locked with original stash intact.
+  app.setField('optimizer_type', 'AdamWScheduleFree');
+  assert.equal(app.form.gradient_accumulation_steps, 4);
+  assert.equal(app._fieldSources.gradient_accumulation_steps, 'user');
+  assert.equal(app.form.enable_loraplus, true);
+  assert.equal(app.form.lr_scheduler, 'constant');
+  assert.equal(app.form.lr_warmup_steps, 0);
+  assert.equal(app._lockStash.lr_scheduler.value, 'cosine');
+  assert.equal(app._lockStash.lr_warmup_steps.value, 100);
+
+  // Switch ScheduleFree -> Automagic3: full_bf16 locks false (stashing true), scheduler/warmup still locked.
+  toasts.length = 0;
+  app.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic3');
+  assert.equal(app.form.full_bf16, false);
+  assert.equal(app._lockStash.full_bf16.value, true);
+  assert.ok(toasts.some(item => item.tone === 'warning' && item.msg.includes('field.full_bf16_automagicLocked')));
+
+  // Switch back to AdamW8bit: all stashed fields restore original values, sources, and baseline formDefaults.
+  app.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(app.form.full_bf16, true);
+  assert.equal(app._fieldSources.full_bf16, 'user');
+  assert.equal(app.form.lr_scheduler, 'cosine');
+  assert.equal(app._fieldSources.lr_scheduler, 'user');
+  assert.equal(app.form.lr_warmup_steps, 100);
+  assert.equal(app._fieldSources.lr_warmup_steps, 'user');
+  assert.equal(app.formDefaults.lr_scheduler, 'constant');
+  assert.deepEqual({ ...app._lockStash }, {});
+
+  // No warning when target already equals lock value (full_bf16 is already false).
+  app.setField('full_bf16', false);
+  toasts.length = 0;
+  app.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic3');
+  assert.equal(toasts.filter(item => item.tone === 'warning').length, 0);
+});
+
+test('unlock restores original source before applying soft recommendations and honors lock sub-conditions', () => {
+  // SDXL default ('default') -> ScheduleFree (locked) -> Prodigy (soft recommendation applies -> cosine)
+  const defApp = application('sdxl-lora');
+  defApp._reconcileTrainingForm({ mode: 'init' });
+  assert.equal(defApp.form.lr_scheduler, 'cosine_with_restarts');
+  defApp.setField('optimizer_type', 'AdamWScheduleFree');
+  assert.equal(defApp.form.lr_scheduler, 'constant');
+  defApp.setField('optimizer_type', 'Prodigy');
+  assert.equal(defApp.form.lr_scheduler, 'cosine');
+  assert.equal(defApp._fieldSources.lr_scheduler, 'auto');
+  defApp.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(defApp.form.lr_scheduler, 'cosine_with_restarts');
+  assert.equal(defApp._fieldSources.lr_scheduler, 'default');
+
+  // SDXL user ('user') -> ScheduleFree (locked) -> Prodigy (user value preserved -> linear)
+  const userApp = application('sdxl-lora');
+  userApp._reconcileTrainingForm({ mode: 'init' });
+  userApp.setField('lr_scheduler', 'linear');
+  userApp.setField('optimizer_type', 'AdamWScheduleFree');
+  assert.equal(userApp.form.lr_scheduler, 'constant');
+  userApp.setField('optimizer_type', 'Prodigy');
+  assert.equal(userApp.form.lr_scheduler, 'linear');
+  assert.equal(userApp._fieldSources.lr_scheduler, 'user');
+
+  // Lock sub-condition release: ProdigyPlus use_stableadamw off restores max_grad_norm; workers 0->2 restores persistent_data_loader_workers; xformers->torch restores split_attn.
+  const subApp = application('anima-lora');
+  subApp._reconcileTrainingForm({ mode: 'init' });
+  subApp.setField('max_grad_norm', 0.5);
+  subApp.setField('optimizer_type', 'prodigyplus.ProdigyPlusScheduleFree');
+  assert.equal(subApp.form.max_grad_norm, 0);
+  subApp.setField('prodigyplus_use_stableadamw', false);
+  assert.equal(subApp.form.max_grad_norm, 0.5);
+
+  subApp.setField('max_data_loader_n_workers', 4);
+  subApp.setField('persistent_data_loader_workers', true);
+  subApp.setField('max_data_loader_n_workers', 0);
+  assert.equal(subApp.form.persistent_data_loader_workers, false);
+  subApp.setField('max_data_loader_n_workers', 2);
+  assert.equal(subApp.form.persistent_data_loader_workers, true);
+
+  subApp.setField('attn_mode', 'torch');
+  subApp.setField('split_attn', false);
+  subApp.setField('attn_mode', 'xformers');
+  assert.equal(subApp.form.split_attn, true);
+  subApp.setField('attn_mode', 'torch');
+  assert.equal(subApp.form.split_attn, false);
+});
+
+test('automagic_fused disables after Stage 2 unlocks conflicting grad_acc or max_grad_norm', () => {
+  const am3 = 'vendor.automagic_optimizer.integration.Automagic3';
+  const emosens = 'vendor.emo_optimizer.emosens.EmoSens';
+  const toasts = [];
+  const app = application('anima-lora');
+  app.toast = (msg, tone) => toasts.push({ msg, tone });
+  app._reconcileTrainingForm({ mode: 'init' });
+
+  // Build an Automagic3 draft with automagic_fused=true.
+  app.setField('optimizer_type', am3);
+  app.setField('gradient_accumulation_steps', 1);
+  app.setField('max_grad_norm', 0);
+  app.setField('automagic_fused', true);
+  assert.equal(app.form.automagic_fused, true);
+
+  // Switch to AdamW8bit with grad_acc=4, then pass through EmoSens (locks grad_acc=1 in stash), then back to Automagic3.
+  app.setField('optimizer_type', 'AdamW8bit');
+  app.setField('gradient_accumulation_steps', 4);
+  app.setField('optimizer_type', emosens);
+  assert.equal(app.form.gradient_accumulation_steps, 1);
+  toasts.length = 0;
+  app.setField('optimizer_type', am3);
+  assert.equal(app.form.gradient_accumulation_steps, 4);
+  assert.equal(app.form.automagic_fused, false);
+  assert.ok(toasts.some(item => item.tone === 'warning' && item.msg.includes('field.automagic_fusedAutoDisabled')));
+
+  // Same check via AdaFactor (locks max_grad_norm=0 in stash) -> Automagic3.
+  app.setField('gradient_accumulation_steps', 1);
+  app.setField('max_grad_norm', 0);
+  app.setField('automagic_fused', true);
+  app.setField('optimizer_type', 'AdamW8bit');
+  app.setField('max_grad_norm', 1);
+  app.setField('optimizer_type', 'AdaFactor');
+  assert.equal(app.form.max_grad_norm, 0);
+  app.setField('optimizer_type', am3);
+  assert.equal(app.form.max_grad_norm, 1);
+  assert.equal(app.form.automagic_fused, false);
+});
+
+test('MOSS Prodigy keeps text_encoder_lr frozen empty and omits 1.0 placeholder', () => {
+  const moss = application('moss-image-lora');
+  moss._reconcileTrainingForm({ mode: 'init' });
+  moss.setField('optimizer_type', 'Prodigy');
+  assert.equal(moss.form.text_encoder_lr, '');
+  assert.equal(moss.form.network_train_unet_only, true);
+  assert.equal(moss.form.network_train_text_encoder_only, false);
+  assert.equal(moss._readonlyReason(moss.findFieldDef('text_encoder_lr')), 'field.mossTextEncoderFrozen');
+  assert.deepEqual({ ...moss._optimizerAutoValueMap(moss.findFieldDef('text_encoder_lr'), 'moss-image-lora') }, {});
+
+  // Anima & SDXL placeholder maps read valued locks (with or) and defaultRules (including model_train_type AND groups).
+  const anima = application('anima-lora');
+  const lrField = anima.findFieldDef('learning_rate');
+  const lrMap = anima._optimizerAutoValueMap(lrField, 'anima-lora');
+  assert.equal(lrMap.Prodigy, '1.0');
+  assert.equal(lrMap['prodigyplus.ProdigyPlusScheduleFree'], '1.0');
+  assert.equal(lrMap.Lion, '5e-6');
+  assert.equal(lrMap['vendor.emo_optimizer.emosens.EmoSens'], '0.1');
+  const sdxlLrMap = anima._optimizerAutoValueMap(lrField, 'sdxl-lora');
+  assert.equal(sdxlLrMap['vendor.emo_optimizer.emosens.EmoSens'], '1.0');
+});
+
+test('Krea 2 preserves text-number decimals, applies LoRA-Muon soft default, bypass_mode locks, resetLycorisFields, and DiT format probe', async () => {
+  const app = application('krea2-lora');
+  app._reconcileTrainingForm({ mode: 'init' });
+
+  // Krea 2 LoRA-Muon max_grad_norm soft default = 0.
+  app.setField('optimizer_type', 'vendor.lora_muon.LoRA_Muon');
+  assert.equal(app.form.max_grad_norm, 0);
+  assert.equal(app._fieldSources.max_grad_norm, 'auto');
+  app.setField('optimizer_type', 'adamw8bit');
+  assert.equal(app.form.max_grad_norm, 1);
+
+  // Typing decimals/scientific notation in text+valueType:number fields must never coerce or drop characters.
+  app.setField('lr_scheduler', 'cosine');
+  for (const raw of ['0.', '0.0', '0.05']) {
+    app.setField('lr_warmup_steps', raw);
+    assert.strictEqual(app.form.lr_warmup_steps, raw);
+  }
+  app.setField('learning_rate', '1e-4');
+  assert.strictEqual(app.form.learning_rate, '1e-4');
+
+  // Switching to constant locks lr_warmup_steps=0 and stashes '0.05'; returning to cosine restores '0.05'.
+  app.setField('lr_scheduler', 'constant');
+  assert.equal(app.form.lr_warmup_steps, 0);
+  app.setField('lr_scheduler', 'cosine');
+  assert.strictEqual(app.form.lr_warmup_steps, '0.05');
+
+  // Semantic equality: '0' -> lock 0 does not emit false lockChanges.
+  app.setField('lr_warmup_steps', '0');
+  const reconciled = app._reconcileTrainingForm({ mode: 'edit', changedKey: 'lr_scheduler', skipUi: true });
+  assert.equal(reconciled.lockChanges.length, 0);
+  app.form.lr_scheduler = 'constant';
+  const recConst = app._reconcileTrainingForm({ mode: 'edit', changedKey: 'lr_scheduler', skipUi: true });
+  assert.equal(recConst.lockChanges.some(c => c.key === 'lr_warmup_steps'), false);
+
+  // Krea 2 bypass_mode 4-lock priority (guarded by network_module='lycoris.kohya') + resetLycorisFields (#11/#12).
+  app.setField('network_module', 'lycoris.kohya');
+  app.setField('lycoris_algo', 'lora');
+  app.setField('dropout', 0.1);
+  assert.equal(app.form.bypass_mode, true);
+  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), 'field.krea_bypass_modeDropoutLocked');
+  app.setField('dora_wd', true);
+  assert.equal(app.form.bypass_mode, false); // dora_wd (priority 3) overrides dropout (priority 4)
+  app.setField('fp8_base', true);
+  assert.equal(app.form.bypass_mode, true); // fp8_base (priority 1) overrides dora_wd (priority 3)
+  app.setField('fp8_base', false);
+  assert.equal(app.form.bypass_mode, false);
+  app.setField('dora_wd', false);
+  app.setField('dropout', 0);
+  assert.equal(app.form.bypass_mode, false);
+
+  // resetLycorisFields internal lock: user sets bypass_mode=true, then dora_wd=true (locks bypass_mode=false with stash=true);
+  // resetting LyCORIS clears stash and leaves bypass_mode=false cleanly!
+  app.setField('bypass_mode', true);
+  app.setField('dora_wd', true);
+  assert.equal(app.form.bypass_mode, false);
+  assert.equal(app._lockStash.bypass_mode.value, true);
+  app.resetLycorisFields();
+  assert.equal(app.form.dora_wd, false);
+  assert.equal(app.form.bypass_mode, false);
+  assert.equal(app._lockStash.bypass_mode, undefined);
+
+  // resetLycorisFields external lock: fp8_base=true stays locked bypass_mode=true with no new stash created.
+  app.setField('fp8_base', true);
+  app.setField('rank_dropout', 0.2);
+  app.resetLycorisFields();
+  assert.equal(app.form.rank_dropout, 0);
+  assert.equal(app.form.bypass_mode, true);
+  assert.equal(app._lockStash.bypass_mode, undefined);
+  app.setField('fp8_base', false);
+  assert.equal(app.form.bypass_mode, false);
+
+  // _checkKreaDitFormat async convrot_int8 probe turns off fp8_base and locks bypass_mode=true.
+  const ditApp = application('krea2-lora', { dit: './int8.safetensors', network_module: 'lycoris.kohya', fp8_base: true }, {
+    fetch: async () => ({ ok: true, json: async () => ({ status: 'success', data: { format: 'convrot_int8' } }) }),
+  });
+  ditApp._reconcileTrainingForm({ mode: 'init' });
+  ditApp._kreaDitFormatRequestSeq = 7;
+  await ditApp._checkKreaDitFormat('./int8.safetensors', 7);
+  assert.equal(ditApp.form.convrot_int8, true);
+  assert.equal(ditApp.form.fp8_base, false);
+  assert.equal(ditApp.form.bypass_mode, true);
+});
+
+test('lockStash persists cleanly without polluting profiles, isolates across profiles, and survives import/history-undo', async () => {
+  const storage = createMemoryStorage();
+  const sourcesKey = 'anima-form-profile-sources-v1-train-basic';
+  const emosens = 'vendor.emo_optimizer.emosens.EmoSens';
+
+  const makePersistedApp = () => application('anima-lora', {}, { localStorage: storage }, { persist: true });
+
+  // Start fresh, edit grad_acc=4, switch to EmoSens -> persists lockStashes sibling key without touching profiles[trainType].
+  const a = makePersistedApp();
+  a._initializeTrainingFormState('train-basic', false);
+  a.setField('gradient_accumulation_steps', 4);
+  a.setField('optimizer_type', emosens);
+  a._captureProfileDraft('anima-lora', a.form);
+  a._persistProfileDrafts('train-basic');
+  a._persistProfileFieldSources('train-basic');
+  a._persistActiveTrainingForm('train-basic');
+
+  const stored = JSON.parse(storage.getItem(sourcesKey));
+  assert.equal(stored.profiles['anima-lora'].gradient_accumulation_steps, 'auto');
+  assert.deepEqual(stored.lockStashes['anima-lora'].gradient_accumulation_steps, { value: 4, source: 'user' });
+
+  // Switching trainType isolates lockStash per profile.
+  a.switchTrainType('sdxl-lora');
+  assert.equal(a.form.gradient_accumulation_steps, 1);
+  assert.deepEqual({ ...a._lockStash }, {});
+  a.switchTrainType('anima-lora');
+  assert.equal(a.form.optimizer_type, emosens);
+  assert.equal(a._lockStash.gradient_accumulation_steps.value, 4);
+
+  // Page reload restores persisted lockStash; leaving EmoSens restores 4 and omits empty lockStashes key on persist.
+  const reloaded = makePersistedApp();
+  reloaded._initializeTrainingFormState('train-basic', false);
+  assert.equal(reloaded.form.optimizer_type, emosens);
+  assert.equal(reloaded.form.gradient_accumulation_steps, 1);
+  assert.equal(reloaded._lockStash.gradient_accumulation_steps.value, 4);
+  reloaded.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(reloaded.form.gradient_accumulation_steps, 4);
+  assert.equal(reloaded._fieldSources.gradient_accumulation_steps, 'user');
+  reloaded._persistProfileFieldSources('train-basic');
+  const storedAfterUnlock = JSON.parse(storage.getItem(sourcesKey));
+  assert.equal(Object.hasOwn(storedAfterUnlock, 'lockStashes'), false);
+
+  // Config import with violating values forces legal lock value, reports adjustments, and never stashes invalid value.
+  await reloaded._applyImportedFlatConfig({
+    model_train_type: 'anima-lora',
+    optimizer_type: emosens,
+    gradient_accumulation_steps: 4,
+    mixed_precision: 'fp16',
+  });
+  assert.equal(reloaded.form.gradient_accumulation_steps, 1);
+  assert.equal(reloaded.form.mixed_precision, 'bf16');
+  assert.deepEqual({ ...reloaded._lockStash }, {});
+  assert.ok(reloaded._lastConfigImportAdjustedFields.some(i => i.key === 'gradient_accumulation_steps' && i.to === 1));
+  assert.ok(reloaded._lastConfigImportAdjustedFields.some(i => i.key === 'mixed_precision' && i.to === 'bf16'));
+  reloaded.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(reloaded.form.gradient_accumulation_steps, 1);
+
+  // undoHistoryReuse restores _profileLockStashes and _lockStash.
+  reloaded.setField('gradient_accumulation_steps', 6);
+  reloaded.setField('optimizer_type', emosens);
+  assert.equal(reloaded._lockStash.gradient_accumulation_steps.value, 6);
+  reloaded.currentRoute = 'history';
+  await reloaded.reuseConfig('output/old', { reuse_params: { model_train_type: 'anima-lora', gradient_accumulation_steps: 2 } });
+  assert.deepEqual({ ...reloaded._lockStash }, {});
+  await reloaded.undoHistoryReuse();
+  assert.equal(reloaded.form.optimizer_type, emosens);
+  assert.equal(reloaded._lockStash.gradient_accumulation_steps.value, 6);
+  reloaded.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(reloaded.form.gradient_accumulation_steps, 6);
+});
+
+test('pure DOM projection in updateReadonlyStates never mutates form and preserves static readonly rows', () => {
+  const makeRow = key => {
+    const attrs = new Map([['data-field-row', key]]);
+    const classes = new Set();
+    const control = { disabled: false };
+    const row = {
+      children: [],
+      getAttribute: k => attrs.get(k) ?? null,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: k => attrs.delete(k),
+      hasAttribute: k => attrs.has(k),
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        contains: c => classes.has(c),
+      },
+      querySelector: () => null,
+      querySelectorAll: sel => {
+        if (sel === '.field-readonly-warn') return row.children.filter(c => c.className === 'field-readonly-warn');
+        if (sel.includes('input')) return [control];
+        return [];
+      },
+      appendChild(node) { node.parentNode = row; row.children.push(node); },
+      control,
+    };
+    return row;
+  };
+
+  const gradRow = makeRow('gradient_accumulation_steps');
+  const cacheDirRow = makeRow('dataset_cache_dir');
+  cacheDirRow.classList.add('field-readonly');
+  const rows = [gradRow, cacheDirRow];
+
+  const app = application('krea2-lora', {}, {
+    document: {
+      getElementById: () => null,
+      querySelectorAll: sel => (sel === '[data-field-row]' ? rows : []),
+      createElement: () => ({ className: '', textContent: '', remove() {
+        if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+      } }),
+    },
+  });
+  // Directly mutate form without reconciling: updateReadonlyStates must NOT mutate form values!
+  app.form.optimizer_type = 'vendor.emo_optimizer.emosens.EmoSens';
+  app.form.gradient_accumulation_steps = 4;
+  app.updateReadonlyStates(false);
+  assert.equal(app.form.gradient_accumulation_steps, 4, 'updateReadonlyStates must be pure DOM projection');
+  assert.equal(gradRow.getAttribute('data-readonly-if-active'), '1');
+  assert.equal(gradRow.getAttribute('data-readonly-if-reason'), 'field.gradient_accumulation_steps_emosensLocked');
+  assert.equal(gradRow.classList.contains('field-readonly'), true);
+  assert.equal(gradRow.control.disabled, true);
+  assert.equal(cacheDirRow.classList.contains('field-readonly'), true, 'static readonly row keeps class');
+
+  // Unlocking clears dynamic attrs/warn while leaving static readonly intact.
+  app.form.optimizer_type = 'adamw8bit';
+  app.updateReadonlyStates(false);
+  assert.equal(gradRow.hasAttribute('data-readonly-if-active'), false);
+  assert.equal(gradRow.hasAttribute('data-readonly-if-reason'), false);
+  assert.equal(gradRow.control.disabled, false);
+  assert.equal(cacheDirRow.classList.contains('field-readonly'), true);
+
+  // _evalShowIfCond handles gt edge cases and array AND groups.
+  for (const val of ['', null, undefined, false, '0', 0, 'abc']) {
+    app.form.dropout = val;
+    assert.equal(app._evalShowIfCond({ key: 'dropout', gt: 0 }), false, String(val));
+  }
+  for (const val of ['0.05', 0.1, 1]) {
+    app.form.dropout = val;
+    assert.equal(app._evalShowIfCond({ key: 'dropout', gt: 0 }), true, String(val));
+  }
+  app.form.lycoris_algo = 'lora';
+  assert.equal(app._evalShowIfCond([{ key: 'lycoris_algo', eq: 'lora' }, { key: 'dropout', gt: 0 }]), true);
+  app.form.lycoris_algo = 'lokr';
+  assert.equal(app._evalShowIfCond([{ key: 'lycoris_algo', eq: 'lora' }, { key: 'dropout', gt: 0 }]), false);
+});
+
+test('already-locked fields from init/import/reset do not pollute lockStash on unrelated edits', async () => {
+  const storage = createMemoryStorage();
+  const sourcesKey = 'anima-form-profile-sources-v1-train-basic';
+
+  // 1. Krea 2 init already locks lr_warmup_steps=0 under default lr_scheduler='constant'.
+  const krea = application('krea2-lora', {}, { localStorage: storage }, { persist: true });
+  krea._reconcileTrainingForm({ mode: 'init' });
+  assert.deepEqual({ ...krea._lockStash }, {});
+  krea.setField('output_name', 'my_krea_run');
+  krea._persistProfileFieldSources('train-basic');
+  assert.deepEqual({ ...krea._lockStash }, {});
+  const storedKrea = JSON.parse(storage.getItem(sourcesKey));
+  assert.equal(Object.hasOwn(storedKrea, 'lockStashes'), false);
+
+  // 2. Imported locked config (EmoSens) stays free of stash even after unrelated edits.
+  const emosens = 'vendor.emo_optimizer.emosens.EmoSens';
+  const anima = application('anima-lora');
+  await anima._applyImportedFlatConfig({ model_train_type: 'anima-lora', optimizer_type: emosens });
+  assert.deepEqual({ ...anima._lockStash }, {});
+  anima.setField('output_name', 'imported_run');
+  assert.deepEqual({ ...anima._lockStash }, {});
+
+  // 3. External lock after resetLycorisFields() does not pollute lockStash on unrelated edits.
+  krea.setField('network_module', 'lycoris.kohya');
+  krea.setField('fp8_base', true);
+  krea.resetLycorisFields();
+  assert.equal(krea.form.bypass_mode, true);
+  assert.deepEqual({ ...krea._lockStash }, {});
+  krea.setField('output_name', 'after_lycoris_reset');
+  assert.deepEqual({ ...krea._lockStash }, {});
+});
+
+test('resetField preserves collaterally locked user values and surfaces post-rule conflict warnings', () => {
+  // 1. Krea 2 resetField('lr_scheduler') -> 'constant' stashes user lr_warmup_steps='0.05'.
+  const krea = application('krea2-lora');
+  krea._reconcileTrainingForm({ mode: 'init' });
+  krea.setField('lr_scheduler', 'cosine');
+  krea.setField('lr_warmup_steps', '0.05');
+  krea.resetField('lr_scheduler');
+  assert.equal(krea.form.lr_scheduler, 'constant');
+  assert.equal(krea.form.lr_warmup_steps, 0);
+  assert.equal(krea._lockStash.lr_warmup_steps.value, '0.05');
+  krea.setField('lr_scheduler', 'cosine');
+  assert.strictEqual(krea.form.lr_warmup_steps, '0.05');
+
+  // 2. ProdigyPlus resetField('prodigyplus_use_stableadamw') stashes user max_grad_norm=0.5.
+  const anima = application('anima-lora');
+  anima._reconcileTrainingForm({ mode: 'init' });
+  anima.setField('optimizer_type', 'prodigyplus.ProdigyPlusScheduleFree');
+  anima.setField('prodigyplus_use_stableadamw', false);
+  anima.setField('max_grad_norm', 0.5);
+  anima.resetField('prodigyplus_use_stableadamw');
+  assert.equal(anima.form.max_grad_norm, 0);
+  assert.equal(anima._lockStash.max_grad_norm.value, 0.5);
+  anima.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(anima.form.max_grad_norm, 0.5);
+
+  // 3. Automagic3 resetField('max_grad_norm') disables automagic_fused and shows warning toast.
+  const toasts = [];
+  anima.toast = (msg, tone) => toasts.push({ msg, tone });
+  anima.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic3');
+  anima.setField('gradient_accumulation_steps', 1);
+  anima.setField('max_grad_norm', 0);
+  anima.setField('automagic_fused', true);
+  toasts.length = 0;
+  anima.resetField('max_grad_norm');
+  assert.equal(anima.form.max_grad_norm, 1);
+  assert.equal(anima.form.automagic_fused, false);
+  assert.ok(toasts.some(item => item.tone === 'warning' && item.msg.includes('field.automagic_fusedAutoDisabled')));
+});
+
+test('Prodigy scope toggles and hidden fields never trigger spurious warnings or import adjustments', async () => {
+  const toasts = [];
+  const anima = application('anima-lora');
+  anima.toast = (msg, tone) => toasts.push({ msg, tone });
+  anima._reconcileTrainingForm({ mode: 'init' });
+  anima.setField('optimizer_type', 'Prodigy');
+  toasts.length = 0;
+
+  // Scope toggles under Prodigy must not ping-pong text_encoder_lr/unet_lr or fire cross-section warnings.
+  anima.setField('network_train_unet_only', false);
+  anima.setField('network_train_unet_only', true);
+  anima.setField('cache_text_encoder_outputs', true);
+  anima.setField('network_train_text_encoder_only', true);
+  assert.equal(toasts.filter(item => item.tone === 'warning').length, 0);
+
+  // Importing legal Prodigy config with excluded empty text_encoder_lr reports 0 adjustments.
+  await anima._applyImportedFlatConfig({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Prodigy',
+    network_train_unet_only: true,
+    learning_rate: '1.0',
+    unet_lr: '1.0',
+    text_encoder_lr: '',
+  });
+  assert.equal(anima._lastConfigImportAdjustedFields.length, 0);
+
+  // Legitimate Krea 2 constant + non-zero warmup import adjustment is still reported.
+  const krea = application('krea2-lora');
+  await krea._applyImportedFlatConfig({
+    model_train_type: 'krea2-lora',
+    lr_scheduler: 'constant',
+    lr_warmup_steps: '0.05',
+  });
+  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'lr_warmup_steps' && i.to === 0));
+
+  // Hidden full_bf16 (mixed_precision='fp16') and hidden enable_loraplus (lycoris lokr) do not emit cross-section warnings.
+  const hiddenApp = application('anima-lora');
+  const hiddenToasts = [];
+  hiddenApp.toast = (msg, tone) => hiddenToasts.push({ msg, tone });
+  hiddenApp._reconcileTrainingForm({ mode: 'init' });
+  hiddenApp.setField('full_bf16', true);
+  hiddenApp.setField('mixed_precision', 'fp16');
+  hiddenToasts.length = 0;
+  hiddenApp.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic3');
+  assert.equal(hiddenToasts.filter(item => item.tone === 'warning').length, 0);
+
+  hiddenApp.setField('optimizer_type', 'AdamW8bit');
+  hiddenApp.setField('enable_loraplus', true);
+  hiddenApp.setField('network_module', 'lycoris.kohya');
+  hiddenApp.setField('lycoris_algo', 'lokr');
+  hiddenToasts.length = 0;
+  hiddenApp.setField('optimizer_type', 'Prodigy');
+  assert.equal(hiddenToasts.filter(item => item.tone === 'warning').length, 0);
+});
+
+test('AdaFactor turning off relative_step clears user warmup_init, unlocks enable_loraplus, and keeps Krea valid', async () => {
+  // Anima AdaFactor
+  const anima = application('anima-lora');
+  anima._reconcileTrainingForm({ mode: 'init' });
+  anima.setField('enable_loraplus', true);
+  anima.setField('optimizer_type', 'AdaFactor');
+  anima.setField('adafactor_relative_step', true);
+  anima.setField('adafactor_warmup_init', true);
+  assert.equal(anima.form.enable_loraplus, false);
+  anima.setField('adafactor_relative_step', false);
+  assert.equal(anima.form.adafactor_warmup_init, false);
+  assert.equal(anima.form.enable_loraplus, true);
+  assert.equal(anima._readonlyReason(anima.findFieldDef('enable_loraplus')), '');
+  assert.equal(
+    anima._resolveFieldHintOverrideKey(anima.findFieldDef('learning_rate'), anima.form),
+    'field.learning_rateHint_adafactor_manual',
+  );
+
+  // Krea 2 AdaFactor toggle and broken import normalization
+  const krea = application('krea2-lora');
+  krea._reconcileTrainingForm({ mode: 'init' });
+  krea.setField('optimizer_type', 'AdaFactor');
+  krea.setField('krea_adafactor_relative_step', true);
+  krea.setField('krea_adafactor_warmup_init', true);
+  krea.setField('krea_adafactor_relative_step', false);
+  assert.equal(krea.form.krea_adafactor_warmup_init, false);
+
+  await krea._applyImportedFlatConfig({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'AdaFactor',
+    krea_adafactor_relative_step: false,
+    krea_adafactor_warmup_init: true,
+  });
+  assert.equal(krea.form.krea_adafactor_warmup_init, false);
+  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'krea_adafactor_warmup_init' && i.to === false));
 });

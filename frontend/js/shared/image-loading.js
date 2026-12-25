@@ -104,6 +104,10 @@
     requests.set(element, request);
     element.decoding = 'async';
     const current = () => requests.get(element) === request && element.isConnected;
+    const abortStale = () => {
+      if (requests.get(element) === request) requests.delete(element);
+      return false;
+    };
     const ticket = cache?.ticket();
     request.ready = (async () => {
       if (!source) { element.removeAttribute('src'); return false; }
@@ -111,7 +115,7 @@
       // original with a thumbnail for a single frame while navigating back.
       const cached = cache?.get(cacheKey);
       if (cached) {
-        if (!current()) return false;
+        if (!current()) return abortStale();
         element.src = cached.src;
         element.dispatchEvent(new CustomEvent('image-ready', {detail: {width: cached.naturalWidth, height: cached.naturalHeight}}));
         return true;
@@ -120,7 +124,7 @@
       else element.removeAttribute('src');
       try {
         const image = await decode(source);
-        if (!current()) return false;
+        if (!current()) return abortStale();
         cache?.put(cacheKey, image, ticket);
         element.src = image.src;
         element.dispatchEvent(new CustomEvent('image-ready', {detail: {width: image.naturalWidth, height: image.naturalHeight}}));

@@ -10,6 +10,8 @@ const LEGACY_TRAIN_ROUTE_ALIASES = {
   'train-anima': 'train-basic',
 };
 
+const normalizeDownloadSource = v => (['auto', 'huggingface', 'modelscope', 'hf-mirror'].includes(v) ? v : 'auto');
+
 function migrateLegacyTrainRoute(from, to) {
   const suffixes = ['', 'profiles-', 'profile-sources-v1-'];
   suffixes.forEach((suffix) => {
@@ -69,6 +71,7 @@ document.addEventListener('alpine:init', () => {
     autoLoadHistory: true,
     confirmPreviewBeforeTraining: true,
     desktopNotifications: false,
+    downloadSource: 'auto',
     selectedGpuIndex: null,
 
     // Backend connectivity
@@ -79,13 +82,6 @@ document.addEventListener('alpine:init', () => {
     _disconnectedTimer: null,
     // 训练与正则生成状态由全局状态轮询同步。
       trainingActive: false,
-    get backendStatusLabel() {
-      if (this.realtimeState === 'offline') return this.t('common.backendDisconnected');
-      if (this.realtimeState === 'degraded' || this.realtimeState === 'connecting') return this.t('common.backendDelayed');
-      if (this.trainingActive) return this.t(this.controlState?.state === 'paused' ? 'control.paused' : 'common.trainingInProgress');
-      if (this.regularizationActive) return this.t('common.regularizationInProgress');
-      return this.t('common.backendConnected');
-    },
     // 本地系统文件选择器是否可用（默认隐藏，避免无图形环境的云端/Linux 服务器首帧闪现按钮）
     localPickerAvailable: false,
     trainFieldsLoadFailed: false,
@@ -181,6 +177,7 @@ document.addEventListener('alpine:init', () => {
         if (this.theme === 'auto') this.resolveTheme();
       });
 
+      this.initBackendStatusPopover?.();
       this.startRealtime();
 
       this.buildRouteContent();
@@ -568,6 +565,7 @@ document.addEventListener('alpine:init', () => {
         if (s.autoLoadHistory!==undefined) this.autoLoadHistory = s.autoLoadHistory;
         if (typeof s.confirmPreviewBeforeTraining === 'boolean') this.confirmPreviewBeforeTraining = s.confirmPreviewBeforeTraining;
         if (typeof s.desktopNotifications === 'boolean') this.desktopNotifications = s.desktopNotifications;
+        this.downloadSource = normalizeDownloadSource(s.downloadSource);
         if (typeof s.weakNetworkMode === 'boolean') {
           this.weakNetworkMode = s.weakNetworkMode;
         } else {
@@ -598,9 +596,18 @@ document.addEventListener('alpine:init', () => {
         confirmPreviewBeforeTraining: this.confirmPreviewBeforeTraining,
         desktopNotifications: this.desktopNotifications,
         weakNetworkMode: this.weakNetworkMode,
+        downloadSource: this.downloadSource,
       }));
       this.resolveTheme();
       this.toast(this.t('common.saved'));
+    },
+
+    setDownloadSource(value) {
+      const next = normalizeDownloadSource(value);
+      if (next === this.downloadSource) return;
+      this.downloadSource = next;
+      this.saveUISettings();
+      void window.ANIMA_UI_STATE?.flush?.();
     },
 
     async setDesktopNotifications(enabled, input) {
@@ -830,7 +837,7 @@ document.addEventListener('alpine:init', () => {
   };  // end data object
 
   window.composeAppMixins(data, {
-    utils: window.utilsMixin, realtime: window.realtimeMixin,
+    utils: window.utilsMixin, realtime: window.realtimeMixin, backendStatus: window.backendStatusMixin,
     confirmationDialog: window.confirmationDialogMixin,
     monitorCore: window.monitorCoreMixin, monitorRender: window.monitorRenderMixin,
     environmentCore: window.environmentCoreMixin, environmentRender: window.environmentRenderMixin,

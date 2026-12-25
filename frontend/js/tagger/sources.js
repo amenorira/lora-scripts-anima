@@ -206,7 +206,7 @@ window.taggerSourcesMixin = {
       this._releaseTaggerPreview();
       this._taggerPreviewObjectUrl = previewUrl;
       installed = true;
-      this.setTaggerSource(body.data);
+      this.setTaggerSource(body.data, { preservePreview: true });
     } catch (error) {
       if (version === this._taggerSourceScanVersion && route === this.currentRoute) this.toast(error.message, 'error');
     } finally {
@@ -252,7 +252,8 @@ window.taggerSourcesMixin = {
     }
   },
 
-  setTaggerSource(source) {
+  setTaggerSource(source, { preservePreview = false } = {}) {
+    if (!preservePreview) this._releaseTaggerPreview?.();
     if (!this.taggerRunning) {
       this._clearTaggerTask();
     }

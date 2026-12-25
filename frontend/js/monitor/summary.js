@@ -1355,6 +1355,7 @@ window.monitorSummaryMixin = {
         }
       });
       ro.observe(timeTile);
+      (root._overviewROs ||= []).push(ro);
     }
   },
 

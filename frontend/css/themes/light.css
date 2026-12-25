@@ -10,8 +10,9 @@
 
   --accent: #2563eb;
   --accent-solid: var(--accent);
-  --accent-solid-hover: var(--accent-solid);
+  --accent-solid-hover: var(--accent-hover);
   --accent-hover: #1d4ed8;
+  --timestep-range-dim: color-mix(in srgb, var(--bg-sunken) 65%, transparent);
   --accent-soft: rgba(37, 99, 235, 0.10);
   --accent-muted: rgba(37, 99, 235, 0.06);
   --danger: #dc2626;

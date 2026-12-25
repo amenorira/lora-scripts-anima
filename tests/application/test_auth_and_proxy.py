@@ -345,6 +345,7 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         import asyncio
         from fastapi import FastAPI
         from backend.training import shape_preview
+        from backend.utils.startup_warmup import warmup_manager
 
         events: list[str] = []
         cache_started = asyncio.Event()
@@ -369,6 +370,9 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         async def noop_async(*_a, **_kw):
             return None
 
+        async def ready_tb(*_a, **_kw):
+            return "ready"
+
         async def stop_tb():
             events.append("tb_stop")
 
@@ -380,12 +384,14 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
                 patch("backend.regularization.service.recover"),
                 patch("backend.regularization.service.runs", return_value=[]),
                 patch.object(application.tensorboard, "start"),
+                patch.object(application.tensorboard, "wait_ready", side_effect=ready_tb),
                 patch.object(application.tensorboard, "stop", side_effect=stop_tb),
                 patch.object(application.task_monitor, "start", side_effect=noop_async),
                 patch.object(application.task_monitor, "stop", side_effect=stop_monitor),
                 patch.object(application, "report_runtime_banner", side_effect=noop_async),
-                patch.object(application, "warm_startup_caches", side_effect=slow_cache),
-                patch.object(application, "warm_shape_preview", side_effect=slow_shape),
+                patch.object(warmup_manager, "_run_torch_probe", side_effect=noop_async),
+                patch.object(warmup_manager, "_run_io_warmup", side_effect=slow_cache),
+                patch.object(shape_preview, "warm_up", side_effect=slow_shape),
                 patch.object(shape_preview, "close_preview_pool", side_effect=lambda: events.append("close_pool")),
             ):
                 async with application._application_lifespan(FastAPI()):
@@ -403,6 +409,7 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         import asyncio
         from fastapi import FastAPI
         from backend.training import shape_preview
+        from backend.utils.startup_warmup import warmup_manager
 
         closed = []
 
@@ -415,17 +422,22 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         async def noop_async(*_a, **_kw):
             return None
 
+        async def ready_tb(*_a, **_kw):
+            return "ready"
+
         async def exercise():
             with (
                 patch("backend.regularization.service.recover"),
                 patch("backend.regularization.service.runs", return_value=[]),
                 patch.object(application.tensorboard, "start"),
+                patch.object(application.tensorboard, "wait_ready", side_effect=ready_tb),
                 patch.object(application.tensorboard, "stop", side_effect=noop_async),
                 patch.object(application.task_monitor, "start", side_effect=noop_async),
                 patch.object(application.task_monitor, "stop", side_effect=noop_async),
                 patch.object(application, "report_runtime_banner", side_effect=noop_async),
-                patch.object(application, "warm_startup_caches", side_effect=broken_cache),
-                patch.object(application, "warm_shape_preview", side_effect=broken_shape),
+                patch.object(warmup_manager, "_run_torch_probe", side_effect=noop_async),
+                patch.object(warmup_manager, "_run_io_warmup", side_effect=broken_cache),
+                patch.object(shape_preview, "warm_up", side_effect=broken_shape),
                 patch.object(shape_preview, "close_preview_pool", side_effect=lambda: closed.append(True)),
             ):
                 async with application._application_lifespan(FastAPI()):

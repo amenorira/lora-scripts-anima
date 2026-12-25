@@ -253,18 +253,41 @@ window.captionWorkspaceMixin = {
       }
     } catch (_) {}
   },
+  _captionPreviewId() {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return 'caption-' + globalThis.crypto.randomUUID();
+    return 'caption-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  },
   async waitCaptionPreviewSettled() {
     const id = this.captionPreviewRequestId;
+    const apiTimeoutSec = Number(this.taggerApiSettings?.timeout);
+    const maxWaitMs = Math.max(
+      120000,
+      (Number.isFinite(apiTimeoutSec) && apiTimeoutSec > 0 ? apiTimeoutSec : 600) * 1000 + 30000,
+    );
+    const deadline = Date.now() + maxWaitMs;
+    let consecutiveErrors = 0;
     // Poll for server confirmation before clearing the active preview.
     while (id === this.captionPreviewRequestId && this.captionPreviewBusy) {
       try {
-        const body = await (await fetch(window.animaUrl('/api/tagger/caption/preview-state'))).json();
+        const response = await fetch(window.animaUrl('/api/tagger/caption/preview-state'));
+        if (response.ok === false) throw new Error('HTTP ' + response.status);
+        const body = await response.json();
+        consecutiveErrors = 0;
         if (body.status === 'success' && (!body.data.active || body.data.request_id !== id)) {
           this.captionPreviewStatus = 'idle';
           this.captionExternalTaggerBusy = !!body.data.tagger_busy;
           break;
         }
-      } catch (_) {}
+      } catch (_) {
+        consecutiveErrors++;
+      }
+      if (consecutiveErrors >= 8 || Date.now() >= deadline) {
+        if (id === this.captionPreviewRequestId) {
+          this.captionPreviewStatus = 'idle';
+          if (!this.captionPreviewError) this.captionPreviewError = this.t('common.requestFailed');
+        }
+        break;
+      }
       await new Promise(resolve => setTimeout(resolve, 800));
     }
   },
@@ -279,7 +302,7 @@ window.captionWorkspaceMixin = {
       && JSON.stringify([this.captionOptions,this.captionApiPayload()]) === settings;
     await this.syncCaptionPreviewState(isCurrent);
     if (!isCurrent() || !this.captionPreviewCanStart()) return;
-    const id = 'caption-' + crypto.randomUUID();
+    const id = this._captionPreviewId();
     this.captionPreviewRequestId = id;
     this.captionPreviewStatus = 'preparing';
     this.captionSingleResult = null;
@@ -305,11 +328,19 @@ window.captionWorkspaceMixin = {
     this.captionPreviewStatus = 'cancelling';
     // The cancel HTTP request can reach the server before the preview POST.
     // Retry until acknowledged or the original request has actually settled.
-    while (id === this.captionPreviewRequestId && this.captionPreviewBusy) {
+    let attempts = 0;
+    let consecutiveErrors = 0;
+    while (id === this.captionPreviewRequestId && this.captionPreviewBusy && attempts < 40 && consecutiveErrors < 8) {
+      attempts++;
       try {
-        const body = await (await fetch(window.animaUrl('/api/tagger/caption/preview-cancel'), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:id})})).json();
+        const response = await fetch(window.animaUrl('/api/tagger/caption/preview-cancel'), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:id})});
+        if (response.ok === false) throw new Error('HTTP ' + response.status);
+        const body = await response.json();
+        consecutiveErrors = 0;
         if (body.data?.cancelling) return;
-      } catch (_) {}
+      } catch (_) {
+        consecutiveErrors++;
+      }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
   },
@@ -577,10 +608,14 @@ window.captionWorkspaceMixin = {
     this.captionDetailView = views[index];
     this.$nextTick?.(() => document.getElementById('caption-review-tab-' + this.captionDetailView)?.focus({preventScroll:true}));
   },
-  captionOverviewImage(index, variant = 'thumb') {
+  captionOverviewImage(itemOrIndex, variant = 'thumb') {
     const source = this.captionBatchState().source;
     if (!source) return '';
-    const item = this.captionOverviewItems.find(item => item.index === index) || this.captionOverviewDetail;
+    const isItem = itemOrIndex && typeof itemOrIndex === 'object';
+    const index = isItem ? itemOrIndex.index : itemOrIndex;
+    const item = isItem
+      ? itemOrIndex
+      : (this.captionOverviewItems.find(entry => entry.index === index) || this.captionOverviewDetail);
     const url = '/api/image-preview?' + new URLSearchParams({scope:'tagger',source_token:source.source_token,index:String(index),variant,
       identity:item?.path || '',version:item?.image_version || ''});
     return window.animaUrl(url);

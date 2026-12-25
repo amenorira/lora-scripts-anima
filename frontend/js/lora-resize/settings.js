@@ -152,12 +152,28 @@
     },
 
     loraResizePresetItems() {
+      const eff = this._loraResizeEffectiveNumericSettings();
+      const analysis = this.loraResizeAnalysis;
+      const cacheKey = [
+        analysis?.analysis_id || analysis?.path || '',
+        analysis?.layers?.length || 0,
+        eff.new_rank,
+        eff.new_conv_rank,
+        this.loraResizeSettings.save_precision || '',
+        this.loraResizeSettings.dynamic_method || '',
+        this.loraResizeTradeoffSweep?.recommended?.x ?? '',
+        this.locale || '',
+        this.localeRevision || 0,
+      ].join('|');
+      if (this._loraResizePresetCache?.key === cacheKey) {
+        return this._loraResizePresetCache.items;
+      }
       const items = [
         { key: 'mild', label: this.loraResizeT('presetMild'), preview: this.loraResizePresetPreview('mild'), recommended: false },
         { key: 'balanced', label: this.loraResizeT('presetBalanced'), preview: this.loraResizePresetPreview('balanced'), recommended: false },
         { key: 'compact', label: this.loraResizeT('presetCompact'), preview: this.loraResizePresetPreview('compact'), recommended: false },
       ];
-      if (this.loraResizeAnalysis && this.loraResizeTradeoffSweep?.recommended) {
+      if (analysis && this.loraResizeTradeoffSweep?.recommended) {
         items.push({
           key: 'recommended',
           label: this.loraResizeT('presetRecommended'),
@@ -165,6 +181,7 @@
           recommended: true,
         });
       }
+      this._loraResizePresetCache = { key: cacheKey, items };
       return items;
     },
 

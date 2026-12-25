@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,8 +11,9 @@ from unittest.mock import patch
 
 
 from backend import constants
-from backend.server import ui_state
+from backend.server import application, ui_state
 from backend.server.routes import system as system_routes
+from tools import network_mirror as nm
 
 
 class _DummyRequest:
@@ -35,12 +37,23 @@ class UiStateBackendTests(unittest.TestCase):
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.train_dir.mkdir(parents=True, exist_ok=True)
 
+        self._env_backup = os.environ.copy()
+        os.environ.pop("HF_ENDPOINT", None)
         ui_state.clear_cache()
+        nm.set_download_source("auto")
+        nm.invalidate_hf_cache()
 
         self._config_patch = patch.object(constants, "CONFIG_DIR", self.config_dir)
         self._config_patch.start()
+        self.addCleanup(self._restore_env_and_mirror)
         self.addCleanup(self._config_patch.stop)
         self.addCleanup(ui_state.clear_cache)
+
+    def _restore_env_and_mirror(self):
+        nm.set_download_source("auto")
+        nm.invalidate_hf_cache()
+        os.environ.clear()
+        os.environ.update(self._env_backup)
 
     def test_patch_writes_readable_flat_json_and_roundtrips(self):
         form_obj = {
@@ -200,6 +213,107 @@ class UiStateBackendTests(unittest.TestCase):
         self.assertIn("prompt.txt", names)
         self.assertNotIn("ui_state.json", names)
         self.assertFalse(any(name.startswith("ui_state.json.corrupt.") for name in names))
+
+    def test_download_source_syncs_through_ui_state_api_and_reverts_cleanly(self):
+        def _patch(body):
+            return asyncio.run(system_routes.update_ui_state(_DummyRequest(body)))
+
+        def _put(entries):
+            return asyncio.run(system_routes.replace_ui_state(_DummyRequest({"entries": entries})))
+
+        for source, expected_ep in (
+            ("hf-mirror", nm.HF_MIRROR),
+            ("auto", None),
+            ("huggingface", nm.HF_OFFICIAL),
+            ("modelscope", None),
+        ):
+            with self.subTest(source=source):
+                resp = _patch({"set": {"anima-ui-settings": json.dumps({"downloadSource": source})}})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(nm.get_download_source(), source)
+                self.assertEqual(os.environ.get("HF_ENDPOINT"), expected_ep)
+
+        # Unrelated PATCH preserves active source and caches; remove/replace revert to auto.
+        nm._hf_cache = (999999999.0, [nm.HF_OFFICIAL, nm.HF_MIRROR])
+        _patch({"set": {"anima-theme": "light"}})
+        self.assertEqual(nm.get_download_source(), "modelscope")
+        self.assertIsNotNone(nm._hf_cache)
+
+        _patch({"remove": ["anima-ui-settings"]})
+        self.assertEqual(nm.get_download_source(), "auto")
+        self.assertIsNone(nm._hf_cache)
+
+        _put({"anima-ui-settings": json.dumps({"downloadSource": "hf-mirror"})})
+        self.assertEqual(nm.get_download_source(), "hf-mirror")
+        _put({"anima-theme": "dark"})
+        self.assertEqual(nm.get_download_source(), "auto")
+        self.assertNotIn("HF_ENDPOINT", os.environ)
+
+    def test_sync_download_source_handles_dict_json_string_and_invalid(self):
+        cases = (
+            (None, "auto"),
+            ({}, "auto"),
+            ({"anima-ui-settings": "not-json"}, "auto"),
+            ({"anima-ui-settings": {"downloadSource": "invalid"}}, "auto"),
+            ({"anima-ui-settings": {"downloadSource": "ModelScope"}}, "modelscope"),
+            ({"anima-ui-settings": json.dumps({"downloadSource": "huggingface"})}, "huggingface"),
+        )
+        for entries, expected in cases:
+            with self.subTest(entries=entries):
+                self.assertEqual(ui_state.sync_download_source(entries), expected)
+                self.assertEqual(nm.get_download_source(), expected)
+
+    def test_startup_lifespan_hydrates_download_source_before_warmup(self):
+        from fastapi import FastAPI
+        from backend.monitor import history
+        from backend.training import shape_preview
+        from backend.utils import startup_warmup
+
+        (self.config_dir / "ui_state.json").write_text(
+            json.dumps({"version": 1, "entries": {"anima-ui-settings": {"downloadSource": "hf-mirror"}}}),
+            encoding="utf-8",
+        )
+        ui_state.clear_cache()
+        order: list[str] = []
+        warm_done = asyncio.Event()
+        orig_sync, orig_warm = ui_state.sync_download_source, nm.warm_up_hf_endpoint
+
+        async def noop_async(*_a, **_kw):
+            return None
+
+        def tracked_warm():
+            order.append(f"warm:{nm.get_download_source()}")
+            try:
+                return orig_warm()
+            finally:
+                warm_done.set()
+
+        async def exercise():
+            with (
+                patch("backend.regularization.service.recover"),
+                patch("backend.regularization.service.runs", return_value=[]),
+                patch.object(application.tensorboard, "start"),
+                patch.object(application.tensorboard, "stop", side_effect=noop_async),
+                patch.object(application.tensorboard, "wait_ready", side_effect=noop_async),
+                patch.object(application.task_monitor, "start", side_effect=noop_async),
+                patch.object(application.task_monitor, "stop", side_effect=noop_async),
+                patch.object(application, "report_runtime_banner", side_effect=noop_async),
+                patch.object(startup_warmup.warmup_manager, "_run_torch_probe", side_effect=noop_async),
+                patch.object(startup_warmup, "_calibrate_git_version", return_value=None),
+                patch.object(shape_preview, "warm_up", side_effect=noop_async),
+                patch.object(shape_preview, "close_preview_pool"),
+                patch.object(history, "scan_history"),
+                patch.object(ui_state, "sync_download_source", side_effect=lambda *a, **kw: (order.append("sync"), orig_sync(*a, **kw))[1]),
+                patch.object(nm, "warm_up_hf_endpoint", side_effect=tracked_warm),
+                patch.object(nm, "_probe_hf_endpoints") as probe_hf,
+            ):
+                async with application._application_lifespan(FastAPI()):
+                    await asyncio.wait_for(warm_done.wait(), timeout=2.0)
+                probe_hf.assert_not_called()
+
+        asyncio.run(exercise())
+        self.assertEqual(order, ["sync", "warm:hf-mirror"])
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
 
 
 if __name__ == "__main__":

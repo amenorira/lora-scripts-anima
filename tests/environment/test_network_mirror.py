@@ -1,5 +1,6 @@
 """Tests for automatic network endpoint detection, speed probing, and mirror fallback."""
 from contextlib import nullcontext
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +11,7 @@ from tools import network_mirror as nm
 from tools.pip_index_config import read_indexes
 
 _MIB = 1024 * 1024
+_PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
 _WHEEL_ENTRY = {
     "hf_repo": "org/wheels", "hf_path": "flash_attn.whl", "ms_repo": "org/wheels",
     "url": "https://github.com/org/wheels/releases/download/v1/flash_attn.whl", "size": 80_000_000,
@@ -56,17 +58,25 @@ class NetworkMirrorTests(unittest.TestCase):
     def setUp(self):
         self._env_backup = os.environ.copy()
         for key in (
-            "HF_ENDPOINT", nm.AUTO_HF_ENDPOINT_ENV, "PIP_INDEX_URL", nm.DOWNLOAD_SOURCE_ENV,
+            "HF_ENDPOINT", "PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL",
+            "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL",
+            "ANIMA_DOWNLOAD_SOURCE", "ANIMA_AUTO_HF_ENDPOINT",
             "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "MODELSCOPE_API_KEY", "MODELSCOPE_SDK_TOKEN",
-            *nm._PROXY_ENV_KEYS,
+            *_PROXY_ENV_KEYS,
         ):
             os.environ.pop(key, None)
+        nm._pip_config_checked = False
+        nm._pip_mirror_probed = False
+        nm.set_download_source("auto")
         nm.invalidate_hf_cache()
 
     def tearDown(self):
+        nm._pip_config_checked = False
+        nm._pip_mirror_probed = False
+        nm.set_download_source("auto")
+        nm.invalidate_hf_cache()
         os.environ.clear()
         os.environ.update(self._env_backup)
-        nm.invalidate_hf_cache()
 
     def test_official_blocked_selects_mirror_first(self):
         def fake_probe(url, *, timeout=2.0, **kwargs):
@@ -77,17 +87,10 @@ class NetworkMirrorTests(unittest.TestCase):
 
         self.assertEqual(eps, [nm.HF_MIRROR, nm.HF_OFFICIAL])
         self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
-        self.assertEqual(os.environ.get(nm.AUTO_HF_ENDPOINT_ENV), nm.HF_MIRROR)
 
-    def test_explicit_user_hf_endpoint_preserved_and_auto_cache_reprobes(self):
-        os.environ["HF_ENDPOINT"] = "https://custom-hf.example"
-        with patch.object(nm, "_probe_url") as probe:
-            eps = nm.resolve_hf_endpoints()
-        probe.assert_not_called()
-        self.assertEqual(eps[0], "https://custom-hf.example")
-        self.assertEqual(os.environ["HF_ENDPOINT"], "https://custom-hf.example")
-
-        os.environ.pop("HF_ENDPOINT")
+    def test_env_vars_do_not_override_auto_mode_and_cache_reprobes(self):
+        os.environ["HF_ENDPOINT"] = "https://stale-custom.example"
+        os.environ["ANIMA_DOWNLOAD_SOURCE"] = "hf-mirror"
         calls = []
 
         def fake_probe(url, *, timeout=2.0, **kwargs):
@@ -97,10 +100,17 @@ class NetworkMirrorTests(unittest.TestCase):
         with patch.object(nm, "_probe_url", side_effect=fake_probe):
             first = nm.resolve_hf_endpoints()
             second = nm.resolve_hf_endpoints()
-        self.assertEqual(first[0], nm.HF_OFFICIAL)
-        self.assertEqual(second[0], nm.HF_OFFICIAL)
+        self.assertEqual(first, [nm.HF_OFFICIAL, nm.HF_MIRROR])
+        self.assertEqual(second, [nm.HF_OFFICIAL, nm.HF_MIRROR])
         self.assertEqual(len(calls), 2)
-        self.assertEqual(os.environ[nm.AUTO_HF_ENDPOINT_ENV], nm.HF_OFFICIAL)
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_OFFICIAL)
+
+        with patch.object(nm, "_probe_sources_concurrent", return_value={}) as probe:
+            nm.resolve_download_sources(
+                "circlestone-labs/Anima", "model.safetensors",
+                ms_repo="circlestone-labs/Anima", expected_size=50_000_000,
+            )
+        probe.assert_called_once()
 
         nm.invalidate_hf_cache()
         with patch.object(
@@ -109,85 +119,60 @@ class NetworkMirrorTests(unittest.TestCase):
             side_effect=lambda url, **kw: (url.startswith(nm.HF_MIRROR), 0.05 if url.startswith(nm.HF_MIRROR) else 2.0),
         ):
             third = nm.resolve_hf_endpoints()
-        self.assertEqual(third[0], nm.HF_MIRROR)
-        self.assertEqual(os.environ["HF_ENDPOINT"], nm.HF_MIRROR)
-        self.assertEqual(os.environ[nm.AUTO_HF_ENDPOINT_ENV], nm.HF_MIRROR)
+        self.assertEqual(third, [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
 
-    def test_auto_hf_endpoint_env_not_treated_as_user_override_in_child_process(self):
-        # Simulates a child process inheriting auto-applied HF_ENDPOINT + ANIMA_AUTO_HF_ENDPOINT.
-        os.environ["HF_ENDPOINT"] = nm.HF_MIRROR
-        os.environ[nm.AUTO_HF_ENDPOINT_ENV] = nm.HF_MIRROR
-
-        with patch.object(nm, "_probe_url", side_effect=lambda u, **kw: (u.startswith(nm.HF_OFFICIAL), 0.1)) as p_url:
-            eps = nm.resolve_hf_endpoints()
-        self.assertEqual(eps, [nm.HF_OFFICIAL, nm.HF_MIRROR])
-        self.assertEqual(p_url.call_count, 2)
-
-        os.environ["HF_ENDPOINT"] = nm.HF_MIRROR
-        os.environ[nm.AUTO_HF_ENDPOINT_ENV] = nm.HF_MIRROR
-        nm.invalidate_hf_cache()
-        with patch.object(nm, "_probe_sources_concurrent", return_value={}) as probe:
-            nm.resolve_download_sources(
-                "circlestone-labs/Anima", "model.safetensors",
-                ms_repo="circlestone-labs/Anima", expected_size=50_000_000,
-            )
-        probe.assert_called_once()
-
-        # Explicit user change away from auto marker IS respected without probing.
-        os.environ["HF_ENDPOINT"] = nm.HF_OFFICIAL
-        with patch.object(nm, "_probe_url") as p_url:
-            eps = nm.resolve_hf_endpoints()
-        p_url.assert_not_called()
-        self.assertEqual(eps, [nm.HF_OFFICIAL, nm.HF_MIRROR])
-
-    def test_explicit_hf_endpoint_official_and_mirror_and_custom_placed_first(self):
-        cases = [
-            (nm.HF_OFFICIAL, ["huggingface", "modelscope", "hf-mirror"], ["huggingface", "hf-mirror"]),
-            (nm.HF_MIRROR, ["hf-mirror", "modelscope", "huggingface"], ["hf-mirror", "huggingface"]),
-            ("https://custom-hf.example", ["hf-custom", "modelscope", "hf-mirror", "huggingface"], ["hf-custom", "hf-mirror", "huggingface"]),
-        ]
-        for ep, expected_with_ms, expected_hf_only in cases:
-            with self.subTest(ep=ep):
-                os.environ["HF_ENDPOINT"] = ep
-                with patch.object(nm, "_probe_url") as p_url, patch.object(nm, "_probe_sources_concurrent") as p_spd:
-                    eps = nm.resolve_hf_endpoints()
-                    with_ms = nm.resolve_download_sources(
-                        "circlestone-labs/Anima", "model.safetensors",
-                        ms_repo="circlestone-labs/Anima", expected_size=50_000_000,
-                    )
-                    hf_only = nm.resolve_download_sources(
-                        "circlestone-labs/Anima", "model.safetensors",
-                        expected_size=50_000_000,
-                    )
-                p_url.assert_not_called()
-                p_spd.assert_not_called()
-                self.assertEqual(eps[0], ep)
-                self.assertEqual([s.provider for s in with_ms], expected_with_ms)
-                self.assertTrue(with_ms[0].url.startswith(ep + "/"))
-                self.assertEqual([s.provider for s in hf_only], expected_hf_only)
-                self.assertTrue(hf_only[0].url.startswith(ep + "/"))
-
-    def test_explicit_download_source_precedes_explicit_hf_endpoint_consistently(self):
-        os.environ["HF_ENDPOINT"] = "https://custom-hf.example"
-        for raw_mode, expected_first_provider, expected_hf_first in (
-            ("hf", "huggingface", nm.HF_OFFICIAL),
-            ("huggingface", "huggingface", nm.HF_OFFICIAL),
-            ("mirror", "hf-mirror", nm.HF_MIRROR),
-            ("hf-mirror", "hf-mirror", nm.HF_MIRROR),
-            ("ms", "modelscope", "https://custom-hf.example"),
+    def test_download_source_state_transitions_update_caches_and_hf_endpoint(self):
+        # Seed caches in auto mode and confirm re-setting "auto" keeps caches intact.
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_OFFICIAL, nm.HF_MIRROR]):
+            nm.resolve_hf_endpoints()
+        with patch.object(
+            nm, "_probe_sources_concurrent",
+            side_effect=_make_speed_probe({"huggingface": 80.0, "modelscope": 15.0, "hf-mirror": 20.0}, size=50_000_000),
         ):
-            with self.subTest(mode=raw_mode):
-                os.environ[nm.DOWNLOAD_SOURCE_ENV] = raw_mode
+            nm.resolve_download_sources("circlestone-labs/Anima", "model.safetensors", ms_repo="circlestone-labs/Anima", expected_size=50_000_000)
+        self.assertEqual(nm.set_download_source("auto"), "auto")
+        self.assertIsNotNone(nm._hf_cache)
+        self.assertIsNotNone(nm._cached_provider_order())
+
+        # Explicit HF modes invalidate caches, set HF_ENDPOINT immediately, skip probing, and keep fallbacks.
+        for raw, mode, exp_eps, exp_order in (
+            ("hf-mirror", "hf-mirror", [nm.HF_MIRROR, nm.HF_OFFICIAL], ["hf-mirror", "modelscope", "huggingface"]),
+            ("  HuggingFace ", "huggingface", [nm.HF_OFFICIAL, nm.HF_MIRROR], ["huggingface", "hf-mirror", "modelscope"]),
+        ):
+            with self.subTest(mode=mode):
+                self.assertEqual(nm.set_download_source(raw), mode)
+                self.assertEqual(nm.get_download_source(), mode)
+                self.assertIsNone(nm._hf_cache)
+                self.assertEqual(os.environ.get("HF_ENDPOINT"), exp_eps[0])
                 with patch.object(nm, "_probe_url") as p_url, patch.object(nm, "_probe_sources_concurrent") as p_spd:
-                    eps = nm.resolve_hf_endpoints()
-                    ranked = nm.resolve_download_sources(
-                        "circlestone-labs/Anima", "model.safetensors",
-                        ms_repo="circlestone-labs/Anima", expected_size=50_000_000,
-                    )
+                    self.assertEqual(nm.resolve_hf_endpoints(), exp_eps)
+                    ranked = nm.resolve_download_sources("circlestone-labs/Anima", "model.safetensors", ms_repo="circlestone-labs/Anima", expected_size=50_000_000)
                 p_url.assert_not_called()
                 p_spd.assert_not_called()
-                self.assertEqual(eps[0], expected_hf_first)
-                self.assertEqual(ranked[0].provider, expected_first_provider)
+                self.assertEqual([s.provider for s in ranked], exp_order)
+                # Switching back to auto clears stale HF_ENDPOINT and caches.
+                self.assertEqual(nm.set_download_source("auto"), "auto")
+                self.assertNotIn("HF_ENDPOINT", os.environ)
+                self.assertIsNone(nm._hf_cache)
+
+        # huggingface -> modelscope clears stale HF_OFFICIAL, skips speed probe, and probes HF endpoints for fallback.
+        nm.set_download_source("huggingface")
+        self.assertEqual(nm.set_download_source("modelscope"), "modelscope")
+        self.assertNotIn("HF_ENDPOINT", os.environ)
+        with patch.object(nm, "_probe_sources_concurrent") as p_spd:
+            ranked = nm.resolve_download_sources("circlestone-labs/Anima", "model.safetensors", ms_repo="circlestone-labs/Anima", expected_size=50_000_000)
+        p_spd.assert_not_called()
+        self.assertEqual([s.provider for s in ranked], ["modelscope", "hf-mirror", "huggingface"])
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as p_hf:
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        p_hf.assert_called_once()
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+        # Invalid/empty/None inputs normalize to "auto" and clear stale HF_ENDPOINT.
+        for bad in ("bogus", None, ""):
+            self.assertEqual(nm.set_download_source(bad), "auto")
+        self.assertNotIn("HF_ENDPOINT", os.environ)
 
     def test_pip_auto_selection_preserves_effective_install_config(self):
         from pip._internal.configuration import kinds
@@ -255,13 +240,137 @@ class NetworkMirrorTests(unittest.TestCase):
                     attempts.append(env.get("PIP_INDEX_URL"))
                     return nullcontext(Mock(stdout=[], returncode=0 if len(attempts) == 3 else 1))
 
-                with patch.dict(os.environ, env, clear=True), \
+                with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull, **env}, clear=True), \
                      patch.object(route.time, "sleep"), patch.object(route.subprocess, "Popen", side_effect=fake_pip), \
                      patch.object(nm, "select_pip_index", return_value=selected) as select:
                     self.assertEqual(route._pip_install(Mock(), ["pip", "install", *flags, "example"]), 0)
                     self.assertEqual(attempts, expected)
                     if flags:
                         select.assert_not_called()
+
+    def test_upgrade_http_pip_mirror_env_handles_ini_multi_url_and_avoids_extra_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text(
+                "[global]\n"
+                "index-url = http://mirrors.aliyun.com/pypi/simple\n"
+                "extra-index-url =\n"
+                "    HTTP://pypi.douban.com:8080/simple\n"
+                "    https://download.pytorch.org/whl/cu130\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini), "PIP_TRUSTED_HOST": "existing.local"}, clear=False), \
+                 patch.object(nm.subprocess, "check_output", side_effect=AssertionError("unexpected subprocess")):
+                # Non-pip env additions (as in Web UI _pip_install) must stay in-process.
+                child_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+                upgraded, hosts = nm.upgrade_http_pip_mirror_env(child_env)
+                self.assertEqual(upgraded["PIP_INDEX_URL"], "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(
+                    upgraded["PIP_EXTRA_INDEX_URL"],
+                    "https://pypi.douban.com:8080/simple https://download.pytorch.org/whl/cu130",
+                )
+                self.assertEqual(hosts, ["mirrors.aliyun.com", "pypi.douban.com"])
+                self.assertEqual(upgraded["PIP_TRUSTED_HOST"], "existing.local mirrors.aliyun.com pypi.douban.com")
+
+                # Explicit index flag upgrades only extra-index-url, not index-url.
+                extra_only, extra_hosts = nm.upgrade_http_pip_mirror_env(child_env, include_index_url=False)
+                self.assertNotIn("PIP_INDEX_URL", extra_only)
+                self.assertEqual(extra_hosts, ["pypi.douban.com"])
+                self.assertEqual(extra_only["PIP_TRUSTED_HOST"], "existing.local pypi.douban.com")
+
+            # no-index skips upgrades completely.
+            offline = Path(tmp) / "offline.ini"
+            offline.write_text("[global]\nno-index = true\nindex-url = http://mirrors.aliyun.com/pypi/simple\n", encoding="utf-8")
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(offline)}, clear=False):
+                same, no_hosts = nm.upgrade_http_pip_mirror_env()
+                self.assertNotIn("PIP_INDEX_URL", same)
+                self.assertEqual(no_hosts, [])
+
+    def test_ensure_pip_mirror_env_upgrades_http_separates_probe_memo_and_cli_pip_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text("[global]\nindex-url = http://mirrors.aliyun.com/pypi/simple\n", encoding="utf-8")
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=False), \
+                 patch.object(nm, "_probe_many") as probe:
+                nm.ensure_pip_mirror_env()
+                self.assertEqual(os.environ.get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(os.environ.get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com")
+                self.assertNotIn("ANIMA_AUTO_PIP_INDEX_URL", os.environ)
+                probe.assert_not_called()
+
+            # probe_mirror=False must not block a subsequent probe_mirror=True when no index is configured.
+            nm._pip_config_checked = False
+            nm._pip_mirror_probed = False
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
+                 patch.object(nm, "select_pip_index", return_value=nm.PYPI_MIRRORS[0]) as select:
+                nm.ensure_pip_mirror_env(probe_mirror=False)
+                select.assert_not_called()
+                nm.ensure_pip_mirror_env(probe_mirror=True)
+                nm.ensure_pip_mirror_env(probe_mirror=True)
+                select.assert_called_once()
+                self.assertEqual(os.environ.get("PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
+                self.assertEqual(os.environ.get("ANIMA_AUTO_PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
+
+            # CLI pip-env emits ENV lines and UPGRADED_HOSTS for HTTP mirror, or ANIMA_AUTO_PIP_INDEX_URL for auto mirror.
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch("sys.stdout", buf), \
+                 patch.object(nm, "_probe_many") as probe:
+                self.assertEqual(nm.main(["pip-env"]), 0)
+                probe.assert_not_called()
+            lines = buf.getvalue().splitlines()
+            self.assertIn("ENV\tPIP_INDEX_URL\thttps://mirrors.aliyun.com/pypi/simple", lines)
+            self.assertIn("ENV\tPIP_TRUSTED_HOST\tmirrors.aliyun.com", lines)
+            self.assertIn("UPGRADED_HOSTS\tmirrors.aliyun.com", lines)
+
+            buf2 = io.StringIO()
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
+                 patch("sys.stdout", buf2), \
+                 patch.object(nm, "select_pip_index", return_value=nm.PYPI_MIRRORS[1]):
+                self.assertEqual(nm.main(["pip-env"]), 0)
+            lines2 = buf2.getvalue().splitlines()
+            self.assertIn(f"ENV\tPIP_INDEX_URL\t{nm.PYPI_MIRRORS[1]}", lines2)
+            self.assertIn(f"ENV\tANIMA_AUTO_PIP_INDEX_URL\t{nm.PYPI_MIRRORS[1]}", lines2)
+            self.assertFalse(any(line.startswith("UPGRADED_HOSTS\t") for line in lines2))
+
+    def test_pip_install_upgrades_http_mirror_without_popping_on_retry(self):
+        from backend.server.routes import environment as route
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "pip.ini"
+            ini.write_text(
+                "[global]\nindex-url = http://mirrors.aliyun.com/pypi/simple\n"
+                "extra-index-url = http://pypi.douban.com/simple https://download.pytorch.org/whl/cu130\n",
+                encoding="utf-8",
+            )
+            seen_envs: list[dict[str, str]] = []
+
+            def fake_pip(cmd, *, env, **kwargs):
+                seen_envs.append(dict(env))
+                return nullcontext(Mock(stdout=[], returncode=0 if len(seen_envs) == 2 else 1))
+
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch.object(route.time, "sleep"), \
+                 patch.object(route.subprocess, "Popen", side_effect=fake_pip), \
+                 patch.object(nm, "_probe_many") as probe:
+                self.assertEqual(route._pip_install(Mock(), ["pip", "install", "example"], max_retries=1), 0)
+            probe.assert_not_called()
+            self.assertEqual(len(seen_envs), 2)
+            for env in seen_envs:
+                self.assertEqual(env.get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
+                self.assertEqual(env.get("PIP_EXTRA_INDEX_URL"), "https://pypi.douban.com/simple https://download.pytorch.org/whl/cu130")
+                self.assertEqual(env.get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com pypi.douban.com")
+
+            # Explicit --index-url only upgrades extra-index-url and skips select_pip_index.
+            explicit_envs: list[dict[str, str]] = []
+            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
+                 patch.object(route.subprocess, "Popen", side_effect=lambda cmd, *, env, **kw: (explicit_envs.append(dict(env)), nullcontext(Mock(stdout=[], returncode=0)))[1]), \
+                 patch.object(nm, "select_pip_index") as select:
+                self.assertEqual(route._pip_install(Mock(), ["pip", "install", "--index-url", "https://download.pytorch.org/whl/cu130", "xformers"]), 0)
+            select.assert_not_called()
+            self.assertNotIn("PIP_INDEX_URL", explicit_envs[0])
+            self.assertEqual(explicit_envs[0].get("PIP_EXTRA_INDEX_URL"), "https://pypi.douban.com/simple https://download.pytorch.org/whl/cu130")
+            self.assertEqual(explicit_envs[0].get("PIP_TRUSTED_HOST"), "pypi.douban.com")
 
     def test_probe_url_rejects_html_and_wrong_prefix_accepts_json_byte(self):
         cases = [
@@ -284,7 +393,8 @@ class NetworkMirrorTests(unittest.TestCase):
                 206,
                 {"Content-Type": "application/octet-stream", "Content-Range": f"bytes 0-{nm.SPEED_PROBE_BYTES - 1}/4000000000"},
                 payload,
-                chunk_hook=lambda n, pos: clock.__setitem__(0, clock[0] + (0.02 if pos == 0 else 0.00625)),
+                # 64 KiB per chunk: 4 warm-up chunks + 60 timed chunks (3840 KiB) at 0.001s/chunk => 64 MiB/s
+                chunk_hook=lambda n, pos: clock.__setitem__(0, clock[0] + (0.02 if pos == 0 else 0.001)),
             )
 
         src = nm.DownloadSource("https://modelscope.cn/models/a/b/resolve/master/m.bin", "modelscope")
@@ -295,8 +405,32 @@ class NetworkMirrorTests(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertTrue(res.range_supported)
         self.assertEqual(res.total_size, 4_000_000_000)
-        self.assertGreater(res.speed_bps, nm.MIRROR_GOOD_SPEED_BPS)
-        self.assertAlmostEqual(res.speed_bps, 512 * 1024 / 0.05, delta=512 * 1024)
+        timed_bytes = nm.SPEED_PROBE_BYTES - nm.SPEED_PROBE_WARMUP_BYTES
+        self.assertAlmostEqual(res.speed_bps, timed_bytes / 0.06, delta=2 * _MIB)
+
+    def test_probe_source_speed_short_timed_window_falls_back_to_total_elapsed(self):
+        src = nm.DownloadSource("https://hf-mirror.com/a/b/resolve/main/m.bin", "hf-mirror")
+        cases = (
+            ("tiny_tail_bytes", 16 * 1024, 0.40, 0.40, 0.001),
+            ("sub_5ms_burst", 512 * 1024, 0.50, 0.05, 0.0002),
+        )
+        for label, tail_bytes, open_dt, warm_dt, tail_dt in cases:
+            with self.subTest(case=label):
+                size = nm.SPEED_PROBE_WARMUP_BYTES + tail_bytes
+                clock = [200.0]
+
+                def fake_open(req, *, timeout=None, sz=size, odt=open_dt, wdt=warm_dt, tdt=tail_dt, clk=clock):
+                    clk[0] += odt
+                    return _FakeHTTPResponse(
+                        206, {"Content-Range": f"bytes 0-{sz - 1}/100000000"}, b"a" * sz,
+                        chunk_hook=lambda _n, pos: clk.__setitem__(0, clk[0] + (wdt if pos < nm.SPEED_PROBE_WARMUP_BYTES else tdt)),
+                    )
+
+                with patch.object(nm.time, "monotonic", side_effect=lambda clk=clock: clk[0]), \
+                     patch.object(nm.urllib.request, "urlopen", side_effect=fake_open):
+                    res = nm._probe_source_speed(src, timeout=3.0)
+                self.assertTrue(res.ok)
+                self.assertAlmostEqual(res.speed_bps, size / res.elapsed, delta=1024.0)
 
     def test_probe_source_speed_http200_range_false_html_rejected_and_small_fallback(self):
         src = nm.DownloadSource("https://example.invalid/large.bin", "direct")
@@ -339,27 +473,31 @@ class NetworkMirrorTests(unittest.TestCase):
 
         self.assertEqual(seen_auth, [None, None, None, None])
 
-    def test_hf_endpoints_prefer_mirror_when_latency_close(self):
+    def test_hf_endpoints_latency_probe_unbiased(self):
         cases = [
-            ("close_latency", 0.25, 0.18, [nm.HF_MIRROR, nm.HF_OFFICIAL]),
-            ("upstream_much_faster", 0.35, 0.05, [nm.HF_OFFICIAL, nm.HF_MIRROR]),
+            ("overseas_official_faster", (True, 0.04), (True, 0.18), [nm.HF_OFFICIAL, nm.HF_MIRROR]),
+            ("tie_within_margin_prefers_official", (True, 0.12), (True, 0.10), [nm.HF_OFFICIAL, nm.HF_MIRROR]),
+            ("mirror_clearly_faster", (True, 0.25), (True, 0.10), [nm.HF_MIRROR, nm.HF_OFFICIAL]),
+            ("official_blocked_mirror_ok", (False, 2.0), (True, 0.15), [nm.HF_MIRROR, nm.HF_OFFICIAL]),
+            ("mirror_blocked_official_ok", (True, 0.20), (False, 2.0), [nm.HF_OFFICIAL, nm.HF_MIRROR]),
+            ("both_fail_clean_fallback", (False, 2.0), (False, 2.0), [nm.HF_OFFICIAL, nm.HF_MIRROR]),
         ]
-        for label, mir_t, off_t, expected in cases:
+        for label, off_res, mir_res, expected in cases:
             with self.subTest(case=label):
                 nm.invalidate_hf_cache()
                 with patch.object(
                     nm, "_probe_url",
-                    side_effect=lambda u, *, timeout=2.0, m=mir_t, o=off_t, **kw: (True, m if u.startswith(nm.HF_MIRROR) else o),
+                    side_effect=lambda u, *, timeout=2.0, o=off_res, m=mir_res, **kw: m if u.startswith(nm.HF_MIRROR) else o,
                 ):
                     self.assertEqual(nm.resolve_hf_endpoints(), expected)
 
-    def test_speed_probe_ranking_policies(self):
+    def test_speed_probe_ranks_strictly_by_measured_throughput(self):
         cases = [
-            ("mirror_preferred_when_fast_enough", {"modelscope": 12.0, "hf-mirror": 6.0, "huggingface": 25.0}, 4_000_000_000, ["modelscope", "hf-mirror", "huggingface"]),
-            ("mirror_preferred_below_dominant_ratio", {"modelscope": 15.0, "hf-mirror": 8.0, "huggingface": 60.0}, 100_000_000, ["modelscope", "hf-mirror", "huggingface"]),
-            ("tie_break_uses_max_mirror_for_good_threshold", {"modelscope": 4.5, "hf-mirror": 5.2, "huggingface": 12.0}, 100_000_000, ["modelscope", "hf-mirror", "huggingface"]),
-            ("upstream_dominant_ratio_switches_to_hf", {"modelscope": 6.0, "hf-mirror": 4.0, "huggingface": 60.0}, 100_000_000, ["huggingface", "modelscope", "hf-mirror"]),
-            ("upstream_switches_to_hf_when_much_faster", {"modelscope": 2.0, "hf-mirror": 1.5, "huggingface": 35.0}, 100_000_000, ["huggingface", "modelscope", "hf-mirror"]),
+            ("colab_overseas_hf_wins", {"huggingface": 80.0, "modelscope": 15.0, "hf-mirror": 20.0}, 4_000_000_000, ["huggingface", "hf-mirror", "modelscope"]),
+            ("hf_slightly_faster_still_wins", {"huggingface": 14.0, "modelscope": 12.0, "hf-mirror": 8.0}, 100_000_000, ["huggingface", "modelscope", "hf-mirror"]),
+            ("domestic_no_proxy_modelscope_wins", {"modelscope": 25.0, "hf-mirror": 12.0}, 100_000_000, ["modelscope", "hf-mirror", "huggingface"]),
+            ("domestic_no_proxy_hfmirror_wins", {"modelscope": 10.0, "hf-mirror": 30.0}, 100_000_000, ["hf-mirror", "modelscope", "huggingface"]),
+            ("tie_breaks_by_original_order", {"huggingface": 20.0, "modelscope": 20.0, "hf-mirror": 20.0}, 100_000_000, ["huggingface", "modelscope", "hf-mirror"]),
         ]
         for label, speeds_mib, size, expected_order in cases:
             with self.subTest(case=label):
@@ -373,11 +511,11 @@ class NetworkMirrorTests(unittest.TestCase):
                 self.assertEqual(ranked[0].probed_total, size)
                 self.assertTrue(ranked[0].range_supported)
 
-    def test_non_modelscope_probe_does_not_demote_modelscope_and_ignores_direct_and_tiny(self):
-        # 1) Probing an HF-only + direct large file must NOT demote unprobed modelscope behind HF.
+    def test_provider_order_cache_merges_cleanly_and_ignores_direct_and_tiny(self):
+        # 1) HF-only probe where hf-mirror beats huggingface ranks hf-mirror first without polluting with direct.
         with patch.object(
             nm, "_probe_sources_concurrent",
-            side_effect=_make_speed_probe({"direct": 30.0, "hf-mirror": 10.0, "huggingface": 8.0}, size=200_000_000),
+            side_effect=_make_speed_probe({"direct": 30.0, "hf-mirror": 15.0, "huggingface": 8.0}, size=200_000_000),
         ):
             nm.resolve_download_sources(
                 "SmilingWolf/wd-eva02-large-tagger-v3", "model.onnx",
@@ -390,11 +528,11 @@ class NetworkMirrorTests(unittest.TestCase):
             )
 
         cached = nm._cached_provider_order()
-        self.assertEqual(cached, ["modelscope", "hf-mirror", "huggingface"])
+        self.assertEqual(cached, ["hf-mirror", "modelscope", "huggingface"])
         self.assertNotIn("direct", cached)
-        self.assertEqual([s.provider for s in small], ["modelscope", "hf-mirror", "huggingface"])
+        self.assertEqual([s.provider for s in small], ["hf-mirror", "modelscope", "huggingface"])
 
-        # 2) HF-only probe where upstream beats hf-mirror places huggingface ahead of unprobed modelscope.
+        # 2) HF-only probe where huggingface beats hf-mirror puts huggingface first.
         nm.invalidate_hf_cache()
         with patch.object(
             nm, "_probe_sources_concurrent",
@@ -410,7 +548,26 @@ class NetworkMirrorTests(unittest.TestCase):
         self.assertEqual(nm._cached_provider_order(), ["huggingface", "modelscope", "hf-mirror"])
         self.assertEqual([s.provider for s in upstream_small], ["huggingface", "modelscope", "hf-mirror"])
 
-        # 3) Tiny unknown-size file (< LARGE_FILE_PROBE_THRESHOLD) must not poison cache.
+        # 3) Already-observed modelscope winner is preserved across a subsequent HF-only probe.
+        nm.invalidate_hf_cache()
+        with patch.object(
+            nm, "_probe_sources_concurrent",
+            side_effect=_make_speed_probe({"modelscope": 40.0, "hf-mirror": 15.0, "huggingface": 5.0}, size=200_000_000),
+        ):
+            nm.resolve_download_sources(
+                "circlestone-labs/Anima", "model.safetensors",
+                ms_repo="circlestone-labs/Anima", expected_size=200_000_000,
+            )
+        with patch.object(
+            nm, "_probe_sources_concurrent",
+            side_effect=_make_speed_probe({"hf-mirror": 15.0, "huggingface": 5.0}, size=200_000_000),
+        ):
+            nm.resolve_download_sources(
+                "SmilingWolf/wd-eva02-large-tagger-v3", "model.onnx", expected_size=200_000_000,
+            )
+        self.assertEqual(nm._cached_provider_order(), ["modelscope", "hf-mirror", "huggingface"])
+
+        # 4) Tiny unknown-size file (< LARGE_FILE_PROBE_THRESHOLD) must not poison cache.
         nm.invalidate_hf_cache()
         with patch.object(
             nm, "_probe_sources_concurrent",
@@ -444,14 +601,12 @@ class NetworkMirrorTests(unittest.TestCase):
 
         self.assertEqual(eps, [nm.HF_OFFICIAL, nm.HF_MIRROR])
         self.assertNotIn("HF_ENDPOINT", os.environ)
-        self.assertNotIn(nm.AUTO_HF_ENDPOINT_ENV, os.environ)
 
         with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as probe:
             fresh = nm.resolve_hf_endpoints()
         probe.assert_called_once()
         self.assertEqual(fresh, [nm.HF_MIRROR, nm.HF_OFFICIAL])
         self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
-        self.assertEqual(os.environ.get(nm.AUTO_HF_ENDPOINT_ENV), nm.HF_MIRROR)
 
     def test_small_file_reuses_cached_provider_order_without_speed_probe(self):
         probe_fn = _make_speed_probe({"modelscope": 20.0, "hf-mirror": 10.0, "huggingface": 10.0}, size=50_000_000)
@@ -481,7 +636,7 @@ class NetworkMirrorTests(unittest.TestCase):
             )
         p_spd.assert_called_once()
 
-        # Pure SOCKS via all_proxy (no HTTPS_PROXY/https_proxy) disables urllib probing and uses default order.
+        # Pure SOCKS via all_proxy (no HTTPS_PROXY/https_proxy) disables urllib probing and uses neutral order.
         os.environ.pop("https_proxy")
         os.environ["all_proxy"] = "socks5h://127.0.0.1:7890"
         self.assertTrue(nm._has_socks_proxy())
@@ -493,11 +648,10 @@ class NetworkMirrorTests(unittest.TestCase):
             )
         p_spd.assert_not_called()
         p_url.assert_not_called()
-        self.assertEqual(eps, [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        self.assertEqual(eps, [nm.HF_OFFICIAL, nm.HF_MIRROR])
         self.assertNotIn("HF_ENDPOINT", os.environ)
-        self.assertNotIn(nm.AUTO_HF_ENDPOINT_ENV, os.environ)
         self.assertIsNone(nm._hf_cache)
-        self.assertEqual([s.provider for s in ranked], ["modelscope", "hf-mirror", "huggingface"])
+        self.assertEqual([s.provider for s in ranked], ["huggingface", "modelscope", "hf-mirror"])
 
         # Explicit HTTPS_PROXY=socks5://... also disables probing.
         os.environ.pop("all_proxy")
@@ -507,13 +661,17 @@ class NetworkMirrorTests(unittest.TestCase):
     def test_wheel_download_sources_and_classify_url_provider(self):
         with patch.object(nm, "_probe_url", side_effect=lambda u, **kw: (u.startswith(nm.HF_MIRROR), 0.1)):
             sources = nm.wheel_download_sources(_WHEEL_ENTRY, probe_speed=False)
-        self.assertEqual([s.provider for s in sources], ["modelscope", "hf-mirror", "huggingface", "direct"])
-        self.assertIn("/datasets/org/wheels/resolve/main/flash_attn.whl", sources[1].url)
-        self.assertIn("/datasets/org/wheels/resolve/master/flash_attn.whl", sources[0].url)
+        self.assertEqual([s.provider for s in sources], ["hf-mirror", "modelscope", "huggingface", "direct"])
+        self.assertIn("/datasets/org/wheels/resolve/main/flash_attn.whl", sources[0].url)
+        self.assertIn("/datasets/org/wheels/resolve/master/flash_attn.whl", sources[1].url)
 
-        os.environ["HF_ENDPOINT"] = "https://hf-mirror.internal:8443"
+        nm.invalidate_hf_cache()
+        with patch.object(nm, "_probe_url", side_effect=lambda u, **kw: (u.startswith(nm.HF_OFFICIAL), 0.05)):
+            official_sources = nm.wheel_download_sources(_WHEEL_ENTRY, probe_speed=False)
+        self.assertEqual([s.provider for s in official_sources], ["huggingface", "modelscope", "hf-mirror", "direct"])
+
         self.assertEqual(nm.classify_url_provider("https://cdn.modelscope.ai/a"), "modelscope")
-        self.assertEqual(nm.classify_url_provider("https://hf-mirror.internal:8443/a/b"), "hf-custom")
+        self.assertEqual(nm.classify_url_provider("https://hf-mirror.internal:8443/a/b"), "direct")
         self.assertEqual(nm.classify_url_provider("https://files.pythonhosted.org/x.whl"), "direct")
 
     def test_probe_source_speed_enforces_wall_clock_deadline_with_read1_on_trickling_link(self):
@@ -523,7 +681,7 @@ class NetworkMirrorTests(unittest.TestCase):
         class _TricklingResp(_FakeHTTPResponse):
             def __init__(self):
                 # Mixed-case "Bytes" also verifies case-insensitive Content-Range parsing.
-                super().__init__(206, {"Content-Range": "Bytes 0-589823/100000000"}, b"z" * nm.SPEED_PROBE_BYTES)
+                super().__init__(206, {"Content-Range": f"Bytes 0-{nm.SPEED_PROBE_BYTES - 1}/100000000"}, b"z" * nm.SPEED_PROBE_BYTES)
                 sock = Mock()
                 sock.settimeout.side_effect = lambda t: timeouts_seen.append(t)
                 self.fp = Mock(raw=Mock(_sock=sock))
@@ -553,8 +711,66 @@ class NetworkMirrorTests(unittest.TestCase):
                 "circlestone-labs/Anima", "model.safetensors",
                 ms_repo="circlestone-labs/Anima", expected_size=100_000_000,
             )
-        self.assertEqual([s.provider for s in ranked], ["modelscope", "hf-mirror", "huggingface"])
+        self.assertEqual([s.provider for s in ranked], ["huggingface", "modelscope", "hf-mirror"])
         self.assertIsNone(nm._cached_provider_order())
+
+    def test_resolve_hf_endpoints_cache_hit_syncs_env_and_mode_switch_wins_race(self):
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as probe:
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+            os.environ.pop("HF_ENDPOINT", None)
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        probe.assert_called_once()
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+        # Switching to an explicit HF mode mid-probe must return the explicit endpoint without caching stale probe.
+        nm.invalidate_hf_cache()
+        def switch_mid_probe():
+            nm.set_download_source("hf-mirror")
+            return [nm.HF_OFFICIAL, nm.HF_MIRROR]
+
+        with patch.object(nm, "_probe_hf_endpoints", side_effect=switch_mid_probe):
+            self.assertEqual(nm.resolve_hf_endpoints(), [nm.HF_MIRROR, nm.HF_OFFICIAL])
+        self.assertIsNone(nm._hf_cache)
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+    def test_apply_hf_endpoint_env_recovers_after_source_switch_invalidation_and_respects_socks(self):
+        # Switching auto -> modelscope clears HF_ENDPOINT; apply_hf_endpoint_env re-probes once and caches.
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_MIRROR, nm.HF_OFFICIAL]) as probe:
+            nm.warm_up_hf_endpoint()
+            nm.set_download_source("modelscope")
+            self.assertNotIn("HF_ENDPOINT", os.environ)
+            env1 = nm.apply_hf_endpoint_env({"FOO": "1"})
+            env2 = nm.apply_hf_endpoint_env({"FOO": "2"})
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(env1, {"FOO": "1", "HF_ENDPOINT": nm.HF_MIRROR})
+        self.assertEqual(env2, {"FOO": "2", "HF_ENDPOINT": nm.HF_MIRROR})
+        self.assertEqual(os.environ.get("HF_ENDPOINT"), nm.HF_MIRROR)
+
+        # After invalidate_hf_cache(), stale HF_ENDPOINT in env must be refreshed rather than skipped.
+        nm.invalidate_hf_cache()
+        with patch.object(nm, "_probe_hf_endpoints", return_value=[nm.HF_OFFICIAL, nm.HF_MIRROR]) as probe:
+            refreshed = nm.apply_hf_endpoint_env({"HF_ENDPOINT": nm.HF_MIRROR})
+        probe.assert_called_once()
+        self.assertEqual(refreshed["HF_ENDPOINT"], nm.HF_OFFICIAL)
+
+        # Pure SOCKS in custom env or process env leaves target untouched in auto/modelscope,
+        # while explicit HF mode still applies the pinned endpoint.
+        nm.set_download_source("auto")
+        with patch.object(nm, "_probe_hf_endpoints") as probe:
+            socks_custom = nm.apply_hf_endpoint_env({"ALL_PROXY": "socks5h://127.0.0.1:7890"})
+            self.assertNotIn("HF_ENDPOINT", socks_custom)
+            with patch.dict(os.environ, {"ALL_PROXY": "socks5h://127.0.0.1:7890"}, clear=False):
+                socks_proc = nm.apply_hf_endpoint_env({"BAR": "1"})
+                self.assertNotIn("HF_ENDPOINT", socks_proc)
+                nm.set_download_source("hf-mirror")
+                explicit_socks = nm.apply_hf_endpoint_env({"BAR": "1"})
+                self.assertEqual(explicit_socks["HF_ENDPOINT"], nm.HF_MIRROR)
+        probe.assert_not_called()
+
+        # Unexpected probe failure falls back cleanly without breaking child launch.
+        nm.set_download_source("auto")
+        with patch.object(nm, "resolve_hf_endpoints", side_effect=RuntimeError("boom")):
+            self.assertEqual(nm.apply_hf_endpoint_env({"KEEP": "yes"}), {"KEEP": "yes"})
 
 
 if __name__ == "__main__":

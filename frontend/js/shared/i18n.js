@@ -77,11 +77,7 @@ const I18N = (() => {
     return _locale;
   }
 
-  const ready = init().then(() => {
-    LOCALES.filter(locale => locale.code !== _locale).forEach(({ code }) => {
-      _loadLocale(code).catch(() => {});
-    });
-  });
+  const ready = init();
 
   /**
    * Look up a dotted key path (e.g. "tagger.imageDir").

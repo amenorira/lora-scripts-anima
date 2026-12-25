@@ -57,8 +57,9 @@ from backend.training.config.optimizer_contracts import (
     OPTIMIZER_ARGUMENT_DEFAULTS,
 )
 from backend.training.fields.optimizer_metadata import (
-    SD_OPTIMIZER_AUTO_VALUES,
+    SD_OPTIMIZER_DEFAULT_RULES,
     SD_SCRIPTS_PROFILE,
+    internal_scheduler_selectors,
     optimizer_beta_hint_map,
     optimizer_eps_selectors,
     optimizer_groups,
@@ -100,9 +101,11 @@ from backend.training.fields.optimizer_metadata import (
 #   readonly   — 静态只读（可选）。用于展示由应用自动管理、不可手工覆盖的值。
 #   group      — 所属训练类型: "all" / "sdxl" / "anima" / "diT", 列表表示多选
 #                None 或 "all" 表示所有类型通用。前端根据 model_train_type 过滤显示。
-#   auto_value — 自动填值规则（可选）: [{"watch": "key", "when": "val", "set": new_val}, ...]
-#                set 为 null 表示恢复默认值。
-#                set_if_default 为 true 时，仅在目标字段来源仍为默认值或自动推荐时更新。
+#   default_rules — 条件推荐默认值（可选，软推荐）: [{"when": <cond>, "value": v}, ...]
+#                   仅在字段未命中带值锁且来源仍为默认值或自动推荐时生效；无命中回退基准默认。
+#   locks      — 条件锁定约束（可选，硬锁/纯只读）:
+#                [{"when": <cond>, "value": <可选>, "reason_key": "..."}, ...]
+#                带 value 时强制锁定值并只读；不带 value 时仅只读锁定、保留原值。
 #   omit_default — 默认值省略（可选，默认 false）。仅当 registry default == sd-scripts
 #                  argparse default 时才可标记 True：前端在值==default 时不传给
 #                  sd-scripts、不在 TOML 预览显示，输入框以淡色 placeholder 提示默认值。
@@ -244,50 +247,30 @@ def _loraplus_ratio_show_if() -> list[list[dict[str, Any]]]:
     return groups
 
 
-def _loraplus_auto_disable_rules() -> list[dict[str, Any]]:
-    rules = [
-        {"watch": "optimizer_type", "when": optimizer, "set": False}
-        for optimizer in LORAPLUS_INCOMPATIBLE_OPTIMIZERS
-    ]
-    rules.append(
+def _loraplus_locks() -> list[dict[str, Any]]:
+    return [
         {
-            "watch": {
-                "optimizer_type": ADAFACTOR_OPTIMIZER_TYPE,
-                "adafactor_relative_step": True,
-            },
-            "set": False,
-        }
-    )
-    rules.append(
+            "when": show_if_one_of("optimizer_type", LORAPLUS_INCOMPATIBLE_OPTIMIZERS),
+            "value": False,
+            "reason_key": "field.enable_loraplus_optimizerLocked",
+        },
         {
-            "watch": {
-                "optimizer_type": ADAFACTOR_OPTIMIZER_TYPE,
-                "adafactor_warmup_init": True,
-            },
-            "set": False,
-        }
-    )
-    return rules
-
-
-def _loraplus_readonly_conditions() -> list[dict[str, Any] | list[dict[str, Any]]]:
-    conditions: list[dict[str, Any] | list[dict[str, Any]]] = [
-        {"key": "optimizer_type", "eq": optimizer}
-        for optimizer in LORAPLUS_INCOMPATIBLE_OPTIMIZERS
+            "when": [
+                {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE},
+                {"key": "adafactor_relative_step", "eq": True},
+            ],
+            "value": False,
+            "reason_key": "field.enable_loraplus_optimizerLocked",
+        },
+        {
+            "when": [
+                {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE},
+                {"key": "adafactor_warmup_init", "eq": True},
+            ],
+            "value": False,
+            "reason_key": "field.enable_loraplus_optimizerLocked",
+        },
     ]
-    conditions.append(
-        [
-            {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE},
-            {"key": "adafactor_relative_step", "eq": True},
-        ]
-    )
-    conditions.append(
-        [
-            {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE},
-            {"key": "adafactor_warmup_init", "eq": True},
-        ]
-    )
-    return conditions
 
 
 _AUTOMAGIC_V34_TYPES = (
@@ -305,6 +288,23 @@ _SD_OPTIMIZER_SELECTORS = tuple(
 )
 _SD_BETA_HINTS = optimizer_beta_hint_map(SD_SCRIPTS_PROFILE)
 _SD_EPS_OPTIMIZERS = optimizer_eps_selectors(SD_SCRIPTS_PROFILE)
+_SD_INTERNAL_SCHEDULER_OPTIMIZERS = tuple(
+    selector
+    for selector in _SD_OPTIMIZER_SELECTORS
+    if selector in internal_scheduler_selectors(SD_SCRIPTS_PROFILE)
+)
+_TEXT_CACHE_LOCKS: list[dict[str, Any]] = [
+    {"when": {"key": "shuffle_caption", "eq": True}, "reason_key": "field.cache_text_encoder_outputsLocked"},
+    {"when": {"key": "caption_tag_dropout_rate", "neq": 0}, "reason_key": "field.cache_text_encoder_outputsLocked"},
+    {"when": {"key": "caption_dropout_every_n_epochs", "neq": 0}, "reason_key": "field.cache_text_encoder_outputsLocked"},
+    {
+        "when": [
+            {"key": "model_train_type", "eq": "sdxl-lora"},
+            {"key": "caption_dropout_rate", "neq": 0},
+        ],
+        "reason_key": "field.cache_text_encoder_outputsLocked",
+    },
+]
 
 
 FIELDS: list[dict[str, Any]] = [
@@ -372,7 +372,7 @@ shared_training_field('network_dropout', default=0, target="toml"),
     {"key": "train_adaln", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_adaln", "target": "ui", "group": "anima", "nested": False, "show_if": show_if_one_of("network_module", ADALN_INCLUDE_MODULES), "hint_key": "field.train_adalnHint", "doc_slug": "adaln", "doc_anchor": "overview"},
     # LoRA+ 通过 network_args 传递。UI 开关控制是否生成下列三个
     # sd-scripts 原生参数；支持面与各 network module 的 create_network 实现保持一致。
-    {"key": "enable_loraplus", "type": "toggle", "default": False, "section": "network", "desc_key": "field.enable_loraplus", "target": "ui", "nested": False, "show_if_any": _loraplus_show_if(), "layout_parent": "network_module", "hint_key": "field.enable_loraplusHint", "auto_value": _loraplus_auto_disable_rules(), "readonly_if_any": _loraplus_readonly_conditions(), "readonly_reason_key": "field.enable_loraplus_optimizerLocked", "doc_slug": "lora-plus", "doc_anchor": "overview"},
+    {"key": "enable_loraplus", "type": "toggle", "default": False, "section": "network", "desc_key": "field.enable_loraplus", "target": "ui", "nested": False, "show_if_any": _loraplus_show_if(), "layout_parent": "network_module", "hint_key": "field.enable_loraplusHint", "locks": _loraplus_locks(), "doc_slug": "lora-plus", "doc_anchor": "overview"},
     # 三个比率项的 show_if_any 每组末位是 network_module，不显式 layout_parent 会被
     # 归到 network_module 下；这里显式挂到 enable_loraplus 作为其子项。
     {"key": "loraplus_lr_ratio", "type": "number", "default": 2.0, "section": "network", "desc_key": "field.loraplus_lr_ratio", "target": "ui", "min": 1.0, "step": 0.5, "layout_parent": "enable_loraplus", "show_if_any": _loraplus_ratio_show_if(), "hint_key": "field.loraplus_lr_ratioHint", "hint_key_by": {"key": "network_module", "values": {"networks.lora": "field.loraplus_lr_ratioHint_standard_lora", "networks.lora_anima": "field.loraplus_lr_ratioHint_standard_lora", "networks.lora_generic": "field.loraplus_lr_ratioHint_standard_lora"}}, "doc_slug": "lora-plus", "doc_anchor": "loraplus-lr-ratio"},
@@ -453,8 +453,13 @@ shared_training_field('train_batch_size', default=1, target="toml", omit_default
 shared_training_field('gradient_accumulation_steps',
     default=1,
     target="toml",
-    auto_value=[{"watch": "optimizer_type", "when": EMOSENS_OPTIMIZER_TYPE, "set": 1}],
-    readonly_if={"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE, "reason_key": "field.gradient_accumulation_steps_emosensLocked"},
+    locks=[
+        {
+            "when": {"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE},
+            "value": 1,
+            "reason_key": "field.gradient_accumulation_steps_emosensLocked",
+        }
+    ],
     omit_default=True,
 ),
 shared_training_field('gradient_checkpointing',
@@ -468,7 +473,7 @@ shared_training_field('seed', default=1337, target="toml"),
 shared_training_field('mixed_precision', default="bf16", target="toml"),
     # full_bf16: 将模型 + Network 全部参数 cast 为 bf16，消除 autocast 与 compile/LoRA 交互的 dtype 不一致问题。
     # 与 mixed_precision=bf16 搭配使用；仅在选择 bf16 时显示。默认关闭（标准 mixed precision 行为）。
-    {"key": "full_bf16", "type": "toggle", "default": False, "section": "training", "desc_key": "field.full_bf16", "hint_key": "field.full_bf16Hint", "target": "toml", "show_if": {"key": "mixed_precision", "eq": "bf16"}, "auto_value": [{"watch": "optimizer_type", "when": opt, "set": False} for opt in _AUTOMAGIC_TYPES], "readonly_if": {**show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), "reason_key": "field.full_bf16_automagicLocked"}, "omit_default": True},
+    {"key": "full_bf16", "type": "toggle", "default": False, "section": "training", "desc_key": "field.full_bf16", "hint_key": "field.full_bf16Hint", "target": "toml", "show_if": {"key": "mixed_precision", "eq": "bf16"}, "locks": [{"when": show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), "value": False, "reason_key": "field.full_bf16_automagicLocked"}], "omit_default": True},
     # Anima: Timestep & Weighting (training core for DiT)
     {"key": "timestep_sampling", "type": "select", "default": "sigmoid", "section": "training", "desc_key": "field.timestep_sampling", "hint_key": "field.timestep_samplingHint", "target": "toml", "group": "anima", "options": [{"v": "sigmoid", "l": "sigmoid", "dk": "opt.timestep_sampling_sigmoid"}, {"v": "sigma", "l": "sigma", "dk": "opt.timestep_sampling_sigma"}, {"v": "uniform", "l": "uniform", "dk": "opt.timestep_sampling_uniform"}, {"v": "shift", "l": "shift", "dk": "opt.timestep_sampling_shift"}, {"v": "flux_shift", "l": "flux_shift", "dk": "opt.timestep_sampling_flux_shift"}, {"v": "truncated_logit_normal", "l": "truncated_logit_normal", "dk": "opt.timestep_sampling_truncated_logit_normal"}], "doc_slug": "timesteps", "doc_anchor": "sampling"},
     {"key": "sigmoid_scale", "type": "number", "default": 1.0, "section": "training", "desc_key": "field.sigmoid_scale", "hint_key": "field.sigmoid_scaleHint", "target": "toml", "step": 0.05, "group": "anima", "show_if": {"key": "timestep_sampling", "eq": "sigmoid", "_or": ["shift", "flux_shift"]}, "omit_default": True, "doc_slug": "timesteps", "doc_anchor": "sigmoid-scale"},
@@ -489,7 +494,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 # 学习率取值链：unet_lr / text_encoder_lr 非空时覆盖 learning_rate；为空时回退 learning_rate。
 # 默认留空 → 默认走 learning_rate 一个总学习率（符合 sd-scripts fallback 语义与 i18n 描述）；
 # 用户想分开调 U-Net / 文本编码器学习率时再填入分量值。
-# auto_value 范围：
+# default_rules / locks 范围：
 #   - Anima：按优化器提供保守起点；仅覆盖未手动修改的值，导入配置保持原值。
 #   - Prodigy→1.0、EmoSens+Anima→0.1、EmoSens+SDXL→1.0（算法缩放基准）。
 #   - unet_lr / text_encoder_lr：仅 Prodigy 填 1.0 并只读（D-adaptation 硬性要求三者同 1.0）。
@@ -498,11 +503,11 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 #   network_train_unet_only=True   → text_encoder_lr 置空（被排除的分量不写 TOML）
 #   network_train_text_encoder_only=True → unet_lr 置空
 {"key": "optimizer_type", "type": "select", "default": "AdamW8bit", "section": "optimizer", "desc_key": "field.optimizer_type", "target": "toml", "doc_slug": "optimizers", "doc_anchor": "optimizer-type", "groups": optimizer_groups(SD_SCRIPTS_PROFILE), "keep_children_position": True},
-{"key": "learning_rate", "type": "text", "value_type": "number", "default": BASE_LEARNING_RATE, "section": "optimizer", "desc_key": "field.learning_rate", "target": "toml", "hint_key_by": {"key": "optimizer_type", "values": {LORA_MUON_OPTIMIZER_TYPE: "field.learning_rateHint_lora_muon", EMOSENS_OPTIMIZER_TYPE: "field.learning_rateHint_emosens", AUTOMAGIC_OPTIMIZER_TYPE: "field.learning_rateHint_automagic", AUTOMAGIC4_OPTIMIZER_TYPE: "field.learning_rateHint_automagic4", AUTOMAGIC5_OPTIMIZER_TYPE: "field.learning_rateHint_automagic5", PRODIGY_OPTIMIZER_TYPE: "field.learning_rateHint_prodigy", PRODIGYPLUS_OPTIMIZER_TYPE: "field.learning_rateHint_prodigy"}}, "doc_slug": "optimizers", "doc_anchor": "learning-rate", "auto_value": SD_OPTIMIZER_AUTO_VALUES["learning_rate"], "readonly_if": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE], "reason_key": "field.learning_rate_prodigyLocked"}},
-{"key": "unet_lr", "type": "text", "value_type": "number", "default": "", "section": "optimizer", "desc_key": "field.unet_lr", "hint_key_by": {"key": "optimizer_type", "values": {EMOSENS_OPTIMIZER_TYPE: "field.component_lrHint_emosens"}}, "target": "toml", "show_if": {"key": "network_train_text_encoder_only", "neq": True}, "auto_value": [{"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": PRODIGY_LR_FACTOR}, {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": PRODIGY_LR_FACTOR}], "readonly_if": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE], "reason_key": "field.unet_lr_prodigyLocked"}, "omit_default": True},
-{"key": "text_encoder_lr", "type": "text", "value_type": "number", "default": "", "section": "optimizer", "desc_key": "field.text_encoder_lr", "hint_key_by": {"key": "optimizer_type", "values": {EMOSENS_OPTIMIZER_TYPE: "field.component_lrHint_emosens"}}, "target": "toml", "show_if": {"key": "network_train_unet_only", "neq": True}, "auto_value": [{"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": PRODIGY_LR_FACTOR}, {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": PRODIGY_LR_FACTOR}], "readonly_if": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE], "reason_key": "field.text_encoder_lr_prodigyLocked"}, "omit_default": True},
-{"key": "lr_scheduler", "type": "select", "default": "cosine_with_restarts", "section": "optimizer", "desc_key": "field.lr_scheduler", "hint_key": "field.lr_schedulerHint", "target": "toml", "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup", "options": [{"v": "cosine_with_restarts", "l": "cosine_with_restarts", "dk": "opt.lr_scheduler_cosine_with_restarts"}, {"v": "cosine", "l": "cosine", "dk": "opt.lr_scheduler_cosine"}, {"v": "cosine_with_min_lr", "l": "cosine_with_min_lr", "dk": "opt.lr_scheduler_cosine_with_min_lr"}, {"v": "inverse_sqrt", "l": "inverse_sqrt", "dk": "opt.lr_scheduler_inverse_sqrt"}, {"v": "warmup_stable_decay", "l": "warmup_stable_decay", "dk": "opt.lr_scheduler_warmup_stable_decay"}, {"v": "piecewise_constant", "l": "piecewise_constant", "dk": "opt.lr_scheduler_piecewise_constant"}, {"v": "linear", "l": "linear", "dk": "opt.lr_scheduler_linear"}, {"v": "polynomial", "l": "polynomial", "dk": "opt.lr_scheduler_polynomial"}, {"v": "constant", "l": "constant", "dk": "opt.lr_scheduler_constant"}, {"v": "constant_with_warmup", "l": "constant_with_warmup", "dk": "opt.lr_scheduler_constant_with_warmup"}], "auto_value": [{"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": "cosine", "set_if_default": True}, {"watch": "optimizer_type", "when": EMOSENS_OPTIMIZER_TYPE, "set": "constant"}, {"watch": "optimizer_type", "when": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "set": "constant"}, {"watch": "optimizer_type", "when": RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": "constant"}, {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": "constant"}, *[{"watch": "optimizer_type", "when": opt, "set": "constant"} for opt in _AUTOMAGIC_TYPES], {"watch": {"optimizer_type": ADAFACTOR_OPTIMIZER_TYPE, "adafactor_relative_step": True}, "set": "constant"}, {"watch": "model_train_type", "when": "anima-lora", "set": "constant", "set_if_default": True}], "readonly_if_any": [{"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": RADAM_SCHEDULEFREE_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}]], "readonly_reason_key": "field.lr_scheduler_locked"},
-{"key": "lr_warmup_steps", "type": "number", "default": 0, "section": "optimizer", "desc_key": "field.lr_warmup_steps", "hint_key": "field.lr_warmup_stepsHint", "target": "toml", "min": 0, "auto_value": [{"watch": "lr_scheduler", "when": "piecewise_constant", "set": 0}, {"watch": "optimizer_type", "when": EMOSENS_OPTIMIZER_TYPE, "set": 0}, *[{"watch": "optimizer_type", "when": opt, "set": 0} for opt in _AUTOMAGIC_TYPES], {"watch": "optimizer_type", "when": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, "set": 0}, {"watch": "optimizer_type", "when": RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, "set": 0}, {"watch": "optimizer_type", "when": PRODIGYPLUS_OPTIMIZER_TYPE, "set": 0}, {"watch": {"optimizer_type": ADAFACTOR_OPTIMIZER_TYPE, "adafactor_relative_step": True}, "set": 0}], "readonly_if_any": [{"key": "lr_scheduler", "eq": "piecewise_constant"}, {"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE}, show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), {"key": "optimizer_type", "eq": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": RADAM_SCHEDULEFREE_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}]], "readonly_reason_key": "field.lr_warmup_steps_internalLocked", "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
+{"key": "learning_rate", "type": "text", "value_type": "number", "default": BASE_LEARNING_RATE, "section": "optimizer", "desc_key": "field.learning_rate", "target": "toml", "hint_key_by": {"key": "optimizer_type", "values": {LORA_MUON_OPTIMIZER_TYPE: "field.learning_rateHint_lora_muon", EMOSENS_OPTIMIZER_TYPE: "field.learning_rateHint_emosens", AUTOMAGIC_OPTIMIZER_TYPE: "field.learning_rateHint_automagic", AUTOMAGIC4_OPTIMIZER_TYPE: "field.learning_rateHint_automagic4", AUTOMAGIC5_OPTIMIZER_TYPE: "field.learning_rateHint_automagic5", PRODIGY_OPTIMIZER_TYPE: "field.learning_rateHint_prodigy", PRODIGYPLUS_OPTIMIZER_TYPE: "field.learning_rateHint_prodigy"}}, "doc_slug": "optimizers", "doc_anchor": "learning-rate", "default_rules": SD_OPTIMIZER_DEFAULT_RULES["learning_rate"], "locks": [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE]}, "value": PRODIGY_LR_FACTOR, "reason_key": "field.learning_rate_prodigyLocked"}]},
+{"key": "unet_lr", "type": "text", "value_type": "number", "default": "", "section": "optimizer", "desc_key": "field.unet_lr", "hint_key_by": {"key": "optimizer_type", "values": {EMOSENS_OPTIMIZER_TYPE: "field.component_lrHint_emosens"}}, "target": "toml", "show_if": {"key": "network_train_text_encoder_only", "neq": True}, "locks": [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE]}, "value": PRODIGY_LR_FACTOR, "reason_key": "field.unet_lr_prodigyLocked"}], "omit_default": True},
+{"key": "text_encoder_lr", "type": "text", "value_type": "number", "default": "", "section": "optimizer", "desc_key": "field.text_encoder_lr", "hint_key_by": {"key": "optimizer_type", "values": {EMOSENS_OPTIMIZER_TYPE: "field.component_lrHint_emosens"}}, "target": "toml", "show_if": {"key": "network_train_unet_only", "neq": True}, "locks": [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE, "_or": [PRODIGYPLUS_OPTIMIZER_TYPE]}, "value": PRODIGY_LR_FACTOR, "reason_key": "field.text_encoder_lr_prodigyLocked"}], "omit_default": True},
+{"key": "lr_scheduler", "type": "select", "default": "cosine_with_restarts", "default_by_group": {"anima": "constant"}, "section": "optimizer", "desc_key": "field.lr_scheduler", "hint_key": "field.lr_schedulerHint", "target": "toml", "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup", "options": [{"v": "cosine_with_restarts", "l": "cosine_with_restarts", "dk": "opt.lr_scheduler_cosine_with_restarts"}, {"v": "cosine", "l": "cosine", "dk": "opt.lr_scheduler_cosine"}, {"v": "cosine_with_min_lr", "l": "cosine_with_min_lr", "dk": "opt.lr_scheduler_cosine_with_min_lr"}, {"v": "inverse_sqrt", "l": "inverse_sqrt", "dk": "opt.lr_scheduler_inverse_sqrt"}, {"v": "warmup_stable_decay", "l": "warmup_stable_decay", "dk": "opt.lr_scheduler_warmup_stable_decay"}, {"v": "piecewise_constant", "l": "piecewise_constant", "dk": "opt.lr_scheduler_piecewise_constant"}, {"v": "linear", "l": "linear", "dk": "opt.lr_scheduler_linear"}, {"v": "polynomial", "l": "polynomial", "dk": "opt.lr_scheduler_polynomial"}, {"v": "constant", "l": "constant", "dk": "opt.lr_scheduler_constant"}, {"v": "constant_with_warmup", "l": "constant_with_warmup", "dk": "opt.lr_scheduler_constant_with_warmup"}], "default_rules": [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE}, "value": "cosine"}], "locks": [{"when": show_if_one_of("optimizer_type", _SD_INTERNAL_SCHEDULER_OPTIMIZERS), "value": "constant", "reason_key": "field.lr_scheduler_locked"}, {"when": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}], "value": "constant", "reason_key": "field.lr_scheduler_locked"}]},
+{"key": "lr_warmup_steps", "type": "number", "default": 0, "section": "optimizer", "desc_key": "field.lr_warmup_steps", "hint_key": "field.lr_warmup_stepsHint", "target": "toml", "min": 0, "locks": [{"when": {"key": "lr_scheduler", "eq": "piecewise_constant"}, "value": 0, "reason_key": "field.lr_warmup_steps_internalLocked"}, {"when": show_if_one_of("optimizer_type", _SD_INTERNAL_SCHEDULER_OPTIMIZERS), "value": 0, "reason_key": "field.lr_warmup_steps_internalLocked"}, {"when": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}], "value": 0, "reason_key": "field.lr_warmup_steps_internalLocked"}], "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "lr_scheduler_num_cycles", "type": "number", "default": 1, "section": "optimizer", "desc_key": "field.lr_scheduler_num_cycles", "hint_key": "field.lr_scheduler_num_cyclesHint", "hint_key_by": {"key": "lr_scheduler", "values": {"cosine_with_restarts": "field.lr_scheduler_num_cyclesHint_restarts", "warmup_stable_decay": "field.lr_scheduler_num_cyclesHint_wsd"}}, "target": "toml", "min": 1, "step": 1, "show_if": {"key": "lr_scheduler", "eq": "cosine_with_restarts", "_or": ["cosine_with_min_lr", "warmup_stable_decay"]}, "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "lr_scheduler_timescale", "type": "number", "default": INVERSE_SQRT_TIMESCALE_DEFAULT, "section": "optimizer", "desc_key": "field.lr_scheduler_timescale", "hint_key": "field.lr_scheduler_timescaleHint", "target": "toml", "min": 1, "step": 1, "show_if": {"key": "lr_scheduler", "eq": "inverse_sqrt"}, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "lr_scheduler_min_lr_ratio", "type": "number", "default": 0, "section": "optimizer", "desc_key": "field.lr_scheduler_min_lr_ratio", "hint_key": "field.lr_scheduler_min_lr_ratioHint", "hint_key_by": {"key": "lr_scheduler", "values": {"warmup_stable_decay": "field.lr_scheduler_min_lr_ratioHint_wsd"}}, "target": "toml", "min": 0, "max": 1, "step": 0.01, "show_if": {"key": "lr_scheduler", "eq": "cosine_with_min_lr", "_or": ["warmup_stable_decay"]}, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
@@ -511,8 +516,8 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "decay_type", "type": "select", "default": "cosine", "section": "optimizer", "desc_key": "field.decay_type", "hint_key": "field.decay_typeHint", "target": "ui", "scheduler_arg": "decay_type", "show_if": {"key": "lr_scheduler", "eq": "warmup_stable_decay"}, "options": [{"v": value, "l": value, "dk": f"opt.wsd_decay_{value}"} for value in ("linear", "cosine", "1-sqrt")], "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "step_rules", "type": "text", "default": "", "section": "optimizer", "desc_key": "field.step_rules", "hint_key": "field.step_rulesHint", "target": "ui", "scheduler_arg": "step_rules", "placeholder": "1:1000,0.5:1600,0.1", "show_if": {"key": "lr_scheduler", "eq": "piecewise_constant"}, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
 {"key": "lr_scheduler_power", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.lr_scheduler_power", "target": "toml", "min": 0.1, "step": 0.1, "show_if": {"key": "lr_scheduler", "eq": "polynomial"}, "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "scheduler-warmup"},
-{"key": "max_grad_norm", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.max_grad_norm", "target": "toml", "min": 0, "step": 0.1, "hint_key": "field.max_grad_normHint", "hint_key_by": {"key": "optimizer_type", "values": {LORA_MUON_OPTIMIZER_TYPE: "field.max_grad_normHint_lora_muon"}}, "auto_value": [{"watch": "optimizer_type", "when": ADAFACTOR_OPTIMIZER_TYPE, "set": 0}, {"watch": "optimizer_type", "when": LORARITE_OPTIMIZER_TYPE, "set": 0}, {"watch": {"optimizer_type": PRODIGYPLUS_OPTIMIZER_TYPE, "prodigyplus_use_stableadamw": True}, "set": 0}, {"watch": {"optimizer_type": PRODIGYPLUS_OPTIMIZER_TYPE, "eps": "None"}, "set": 0}, {"watch": "optimizer_type", "when": PRODIGY_OPTIMIZER_TYPE, "set": 0, "set_if_default": True}, {"watch": {"optimizer_type": LORA_MUON_OPTIMIZER_TYPE, "model_train_type": "anima-lora"}, "set": 0, "set_if_default": True}], "readonly_if_any": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "optimizer_type", "eq": LORARITE_OPTIMIZER_TYPE}, [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "prodigyplus_use_stableadamw", "eq": True}], [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "eps", "eq": "None"}]], "readonly_reason_key": "field.max_grad_norm_optimizerLocked", "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "gradient-clipping"},
-{"key": "weight_decay", "type": "number", "default": "", "section": "optimizer", "desc_key": "field.weight_decay", "target": "merged", "min": 0, "step": 0.01, "hint_key": "field.weight_decayHint", "doc_slug": "optimizers", "doc_anchor": "weight-decay", "auto_value": SD_OPTIMIZER_AUTO_VALUES["weight_decay"], "layout_parent": "optimizer_type"},
+{"key": "max_grad_norm", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.max_grad_norm", "target": "toml", "min": 0, "step": 0.1, "hint_key": "field.max_grad_normHint", "hint_key_by": {"key": "optimizer_type", "values": {LORA_MUON_OPTIMIZER_TYPE: "field.max_grad_normHint_lora_muon"}}, "default_rules": [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE}, "value": 0}, {"when": [{"key": "optimizer_type", "eq": LORA_MUON_OPTIMIZER_TYPE}, {"key": "model_train_type", "eq": "anima-lora"}], "value": 0}], "locks": [{"when": show_if_one_of("optimizer_type", (ADAFACTOR_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE)), "value": 0, "reason_key": "field.max_grad_norm_optimizerLocked"}, {"when": [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "prodigyplus_use_stableadamw", "eq": True}], "value": 0, "reason_key": "field.max_grad_norm_optimizerLocked"}, {"when": [{"key": "optimizer_type", "eq": PRODIGYPLUS_OPTIMIZER_TYPE}, {"key": "eps", "eq": "None"}], "value": 0, "reason_key": "field.max_grad_norm_optimizerLocked"}], "omit_default": True, "doc_slug": "optimizers", "doc_anchor": "gradient-clipping"},
+{"key": "weight_decay", "type": "number", "default": "", "section": "optimizer", "desc_key": "field.weight_decay", "target": "merged", "min": 0, "step": 0.01, "hint_key": "field.weight_decayHint", "doc_slug": "optimizers", "doc_anchor": "weight-decay", "default_rules": SD_OPTIMIZER_DEFAULT_RULES["weight_decay"], "layout_parent": "optimizer_type"},
 {"key": "foreach", "type": "select", "default": "auto", "section": "optimizer", "desc_key": "field.foreach", "target": "merged", "hint_key": "field.foreachHint", "show_if": show_if_one_of("optimizer_type", tuple(sorted(FOREACH_OPTIMIZERS))), "options": [{"v": value, "l": value, "label_key": f"opt.tristate_{value}", "dk": f"opt.foreach_{value}Desc"} for value in FOREACH_FORM_VALUES], "optimizer_arg_values": FOREACH_FORM_VALUES, "doc_slug": "optimizers", "doc_anchor": "foreach"},
 {"key": "adamw_fused", "type": "select", "default": "auto", "section": "optimizer", "desc_key": "field.adamw_fused", "target": "merged", "hint_key": "field.adamw_fusedHint", "show_if": {"key": "optimizer_type", "eq": "AdamW"}, "options": [{"v": value, "l": value, "label_key": f"opt.tristate_{value}", "dk": f"opt.adamw_fused_{value}Desc"} for value in FOREACH_FORM_VALUES], "optimizer_arg_values": FOREACH_FORM_VALUES, "layout_parent": "optimizer_type", "doc_slug": "optimizers", "doc_anchor": "adamw-fused"},
 {"key": "bnb_min_8bit_size", "type": "number", "default": 4096, "section": "optimizer", "desc_key": "field.bnb_min_8bit_size", "target": "merged", "min": 0, "step": 1, "show_if": {"key": "optimizer_type", "eq": "AdamW8bit", "_or": ["PagedAdamW8bit", "Lion8bit", "PagedLion8bit"]}, "hint_key": "field.bnb_min_8bit_sizeHint", "doc_slug": "optimizers", "doc_anchor": "min-8bit-size"},
@@ -547,7 +552,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "automagic_dir_decay", "type": "number", "default": AUTOMAGIC5_DIR_DECAY_DEFAULT, "section": "optimizer", "desc_key": "field.automagic_dir_decay", "hint_key": "field.automagic_dir_decayHint", "target": "merged", "min": 0, "max": 1, "max_exclusive": True, "step": 0.01, "show_if": {"key": "optimizer_type", "eq": AUTOMAGIC5_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "automagic5-options"},
 {"key": "automagic_auto_pools", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.automagic_auto_pools", "hint_key": "field.automagic_auto_poolsHint", "target": "merged", "show_if": {"key": "optimizer_type", "eq": AUTOMAGIC5_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "automagic5-options"},
 {"key": "automagic_use_triton", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.automagic_use_triton", "hint_key": "field.automagic_use_tritonHint", "target": "merged", "show_if": {"key": "optimizer_type", "eq": AUTOMAGIC5_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "automagic5-options"},
-{"key": "automagic_fused", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.automagic_fused", "target": "merged", "show_if": show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), "hint_key": "field.automagic_fusedHint", "doc_slug": "optimizers", "doc_anchor": "automagic-lr", "readonly_if_any": [{"key": "gradient_accumulation_steps", "neq": 1}, {"key": "max_grad_norm", "neq": 0}, {"key": "mixed_precision", "eq": "fp16"}], "readonly_reason_key": "field.automagic_fusedLocked"},
+{"key": "automagic_fused", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.automagic_fused", "target": "merged", "show_if": show_if_one_of("optimizer_type", _AUTOMAGIC_TYPES), "hint_key": "field.automagic_fusedHint", "doc_slug": "optimizers", "doc_anchor": "automagic-lr", "locks": [{"when": {"key": "gradient_accumulation_steps", "neq": 1}, "reason_key": "field.automagic_fusedLocked"}, {"when": {"key": "max_grad_norm", "neq": 0}, "reason_key": "field.automagic_fusedLocked"}, {"when": {"key": "mixed_precision", "eq": "fp16"}, "reason_key": "field.automagic_fusedLocked"}]},
     # EmoSens 专用：收敛灵敏度 stopcoef
     {"key": "stopcoef", "type": "number", "default": 0.04, "section": "optimizer", "desc_key": "field.stopcoef", "target": "merged", "min": 0, "step": 0.001, "hint_key": "field.stopcoefHint", "show_if": {"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "emosens-options"},
     {"key": "notify", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.notify", "target": "merged", "hint_key": "field.notifyHint", "show_if": {"key": "optimizer_type", "eq": EMOSENS_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "emosens-options"},
@@ -571,8 +576,8 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "schedulefree_warmup_steps", "type": "number", "default": SCHEDULEFREE_WARMUP_DEFAULT, "section": "optimizer", "desc_key": "field.schedulefree_warmup_steps", "target": "merged", "min": 0, "step": 1, "show_if": {"key": "optimizer_type", "eq": ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE}, "hint_key": "field.schedulefree_warmup_stepsHint", "doc_slug": "optimizers", "doc_anchor": "schedulefree-warmup"},
 {"key": "radam_schedulefree_silent_sgd_phase", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.radam_schedulefree_silent_sgd_phase", "target": "merged", "show_if": {"key": "optimizer_type", "eq": RADAM_SCHEDULEFREE_OPTIMIZER_TYPE}, "hint_key": "field.radam_schedulefree_silent_sgd_phaseHint", "doc_slug": "optimizers", "doc_anchor": "radam-schedulefree-options"},
 {"key": "adafactor_relative_step", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.adafactor_relative_step", "target": "merged", "show_if": {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, "hint_key": "field.adafactor_relative_stepHint", "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
-{"key": "adafactor_warmup_init", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.adafactor_warmup_init", "target": "merged", "show_if": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}], "hint_key": "field.adafactor_warmup_initHint", "auto_value": [{"watch": "adafactor_relative_step", "when": False, "set": False, "set_if_default": True}], "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
-{"key": "adafactor_scale_parameter", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.adafactor_scale_parameter", "target": "merged", "show_if": {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, "auto_value": [{"watch": "adafactor_relative_step", "when": True, "set": True, "set_if_default": True}, {"watch": "adafactor_relative_step", "when": False, "set": False, "set_if_default": True}], "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
+{"key": "adafactor_warmup_init", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.adafactor_warmup_init", "target": "merged", "show_if": [{"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, {"key": "adafactor_relative_step", "eq": True}], "hint_key": "field.adafactor_warmup_initHint", "default_rules": [{"when": {"key": "adafactor_relative_step", "eq": False}, "value": False}], "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
+{"key": "adafactor_scale_parameter", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.adafactor_scale_parameter", "target": "merged", "show_if": {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, "default_rules": [{"when": {"key": "adafactor_relative_step", "eq": True}, "value": True}, {"when": {"key": "adafactor_relative_step", "eq": False}, "value": False}], "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
 {"key": "adafactor_clip_threshold", "type": "number", "default": 1.0, "section": "optimizer", "desc_key": "field.adafactor_clip_threshold", "target": "merged", "min": 1e-8, "step": 0.1, "show_if": {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
 {"key": "adafactor_eps", "type": "text", "default": "1e-30, 1e-3", "section": "optimizer", "desc_key": "field.adafactor_eps", "target": "merged", "show_if": {"key": "optimizer_type", "eq": ADAFACTOR_OPTIMIZER_TYPE}, "hint_key": "field.adafactor_epsHint", "doc_slug": "optimizers", "doc_anchor": "adafactor-options"},
 # ── ADOPT 专用参数 ──
@@ -597,8 +602,8 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "correct_bias", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.soap_correct_bias", "target": "merged", "show_if": {"key": "optimizer_type", "eq": SOAP_OPTIMIZER_TYPE}, "hint_key": "field.soap_correct_biasHint", "doc_slug": "optimizers", "doc_anchor": "soap-options"},
 {"key": "precondition_1d", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.soap_precondition_1d", "target": "merged", "show_if": {"key": "optimizer_type", "eq": SOAP_OPTIMIZER_TYPE}, "hint_key": "field.soap_precondition_1dHint", "doc_slug": "optimizers", "doc_anchor": "soap-options"},
 # ── Optimizer Merged: betas / eps ──
-{"key": "betas", "type": "text", "section": "optimizer", "desc_key": "field.betas", "target": "merged", "hint_key": "field.betasHint", "hint_key_by": {"key": "optimizer_type", "values": _SD_BETA_HINTS}, "doc_slug": "optimizers", "doc_anchor": "betas", "show_if": show_if_one_of("optimizer_type", tuple(_SD_BETA_HINTS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["betas"]},
-{"key": "eps", "type": "text", "section": "optimizer", "desc_key": "field.eps", "target": "merged", "hint_key": "field.epsHint", "hint_key_by": {"key": "optimizer_type", "values": {ADOPT_OPTIMIZER_TYPE: "field.epsHint_adopt", LORARITE_OPTIMIZER_TYPE: "field.epsHint_lorarite", PRODIGYPLUS_OPTIMIZER_TYPE: "field.epsHint_prodigyplus"}}, "doc_slug": "optimizers", "doc_anchor": "eps", "show_if": show_if_one_of("optimizer_type", tuple(selector for selector in _SD_OPTIMIZER_SELECTORS if selector in _SD_EPS_OPTIMIZERS)), "auto_value": SD_OPTIMIZER_AUTO_VALUES["eps"]},
+{"key": "betas", "type": "text", "section": "optimizer", "desc_key": "field.betas", "target": "merged", "hint_key": "field.betasHint", "hint_key_by": {"key": "optimizer_type", "values": _SD_BETA_HINTS}, "doc_slug": "optimizers", "doc_anchor": "betas", "show_if": show_if_one_of("optimizer_type", tuple(_SD_BETA_HINTS)), "default_rules": SD_OPTIMIZER_DEFAULT_RULES["betas"]},
+{"key": "eps", "type": "text", "section": "optimizer", "desc_key": "field.eps", "target": "merged", "hint_key": "field.epsHint", "hint_key_by": {"key": "optimizer_type", "values": {ADOPT_OPTIMIZER_TYPE: "field.epsHint_adopt", LORARITE_OPTIMIZER_TYPE: "field.epsHint_lorarite", PRODIGYPLUS_OPTIMIZER_TYPE: "field.epsHint_prodigyplus"}}, "doc_slug": "optimizers", "doc_anchor": "eps", "show_if": show_if_one_of("optimizer_type", tuple(selector for selector in _SD_OPTIMIZER_SELECTORS if selector in _SD_EPS_OPTIMIZERS)), "default_rules": SD_OPTIMIZER_DEFAULT_RULES["eps"]},
 # ── CAME 专用参数 ──
 {"key": "came_weight_decouple", "type": "toggle", "default": True, "section": "optimizer", "desc_key": "field.came_weight_decouple", "target": "merged", "hint_key": "field.came_weight_decoupleHint", "show_if": {"key": "optimizer_type", "eq": "pytorch_optimizer.CAME"}, "doc_slug": "optimizers", "doc_anchor": "came-options"},
 {"key": "came_fixed_decay", "type": "toggle", "default": False, "section": "optimizer", "desc_key": "field.came_fixed_decay", "target": "merged", "hint_key": "field.came_fixed_decayHint", "show_if": [{"key": "optimizer_type", "eq": "pytorch_optimizer.CAME"}, {"key": "came_weight_decouple", "eq": True}], "doc_slug": "optimizers", "doc_anchor": "came-options"},
@@ -627,27 +632,26 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 {"key": "xformers", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.xformers", "target": "toml", "group": "sdxl"},
 {"key": "sdpa", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.sdpa", "target": "toml", "group": "sdxl", "omit_default": True},
 {"key": "attn_mode", "type": "select", "default": "torch", "section": "performance", "desc_key": "field.attn_mode", "target": "toml", "group": "anima", "options": [{"v": "torch", "l": "torch", "dk": "opt.attn_mode_torch"}, {"v": "flash", "l": "flash", "dk": "opt.attn_mode_flash"}, {"v": "xformers", "l": "xformers", "dk": "opt.attn_mode_xformers"}]},
-{"key": "split_attn", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.split_attn", "target": "toml", "group": "anima", "auto_value": [{"watch": "attn_mode", "when": "xformers", "set": True, "set_if_default": True}], "readonly_if": {"key": "attn_mode", "eq": "xformers", "reason_key": "field.split_attnXformersLocked"}},
+{"key": "split_attn", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.split_attn", "target": "toml", "group": "anima", "locks": [{"when": {"key": "attn_mode", "eq": "xformers"}, "value": True, "reason_key": "field.split_attnXformersLocked"}]},
     # Anima: TF32 / cuDNN — Ampere+ GPU 几乎免费的加速
     shared_training_field('cuda_allow_tf32', default=True, target="toml", group="anima"),
     shared_training_field('cuda_cudnn_benchmark', default=True, target="toml", group="anima"),
-{"key": "cache_latents", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_latents", "target": "toml", "readonly_if": {"key": "random_crop", "eq": True, "reason_key": "field.cache_latentsLocked"}},
-{"key": "cache_latents_to_disk", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_latents_to_disk", "hint_key": "field.cache_latents_to_diskHint", "target": "toml", "readonly_if": {"key": "random_crop", "eq": True, "reason_key": "field.cache_latentsLocked"}},
+{"key": "cache_latents", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_latents", "target": "toml", "locks": [{"when": {"key": "random_crop", "eq": True}, "reason_key": "field.cache_latentsLocked"}]},
+{"key": "cache_latents_to_disk", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_latents_to_disk", "hint_key": "field.cache_latents_to_diskHint", "target": "toml", "locks": [{"when": {"key": "random_crop", "eq": True}, "reason_key": "field.cache_latentsLocked"}]},
 # 文本编码器输出缓存：默认开启（配合默认 network_train_unet_only=True，纯收益，大幅省显存提速）
 # cache_text_encoder_outputs 与 caption dropout/shuffle 互斥（sd-scripts is_text_encoder_output_cacheable
 # 在 shuffle_caption / caption_tag_dropout_rate>0 时返回 false → anima_train_network.py assert 失败）。
-# 双重保护：前端 setField 联动自动关 cache（caption 互斥项激活时）+ readonly_if_any 锁定防用户回开
+# 双重保护：前端 setField 联动自动关 cache（caption 互斥项激活时）+ locks 只读锁定防用户回开
 # （任一互斥项激活期间 cache 开关灰显，光自动关不够，用户还能手动再开回 true）。
-{"key": "cache_text_encoder_outputs", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_text_encoder_outputs", "target": "toml", "hint_key": "field.cache_text_encoder_outputsHint", "readonly_if_any": [{"key": "shuffle_caption", "eq": True}, {"key": "caption_tag_dropout_rate", "neq": 0}, {"key": "caption_dropout_every_n_epochs", "neq": 0}, [{"key": "model_train_type", "eq": "sdxl-lora"}, {"key": "caption_dropout_rate", "neq": 0}]], "readonly_reason_key": "field.cache_text_encoder_outputsLocked"},
-# to_disk 联动 cache=true 已由 sd-scripts 后端兜底（anima_train_network.py:56-58），前端 auto_value 规则
-# 曾经 watch 自身导致用户把 to_disk 切回 false 时把 cache 复位为 default=True（switchTrainType 后被偷开），删除。
-{"key": "cache_text_encoder_outputs_to_disk", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.cache_text_encoder_outputs_to_disk", "hint_key": "field.cache_text_encoder_outputs_to_diskHint", "target": "toml", "readonly_if_any": [{"key": "shuffle_caption", "eq": True}, {"key": "caption_tag_dropout_rate", "neq": 0}, {"key": "caption_dropout_every_n_epochs", "neq": 0}, [{"key": "model_train_type", "eq": "sdxl-lora"}, {"key": "caption_dropout_rate", "neq": 0}]], "readonly_reason_key": "field.cache_text_encoder_outputsLocked"},
+{"key": "cache_text_encoder_outputs", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.cache_text_encoder_outputs", "target": "toml", "hint_key": "field.cache_text_encoder_outputsHint", "locks": deepcopy(_TEXT_CACHE_LOCKS)},
+# to_disk 联动 cache=true 已由 sd-scripts 后端兜底（anima_train_network.py:56-58），不在前端用规则反向改写 cache。
+{"key": "cache_text_encoder_outputs_to_disk", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.cache_text_encoder_outputs_to_disk", "hint_key": "field.cache_text_encoder_outputs_to_diskHint", "target": "toml", "locks": deepcopy(_TEXT_CACHE_LOCKS)},
 {"key": "no_half_vae", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.no_half_vae", "target": "toml", "group": "sdxl", "omit_default": True},
 {"key": "lowram", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.lowram", "target": "toml", "omit_default": True},
     # Anima: VAE performance
     {"key": "qwen_image_vae_2d", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.qwen_image_vae_2d", "hint_key": "field.qwen_image_vae_2dHint", "target": "toml", "group": "anima"},
     {"key": "vae_chunk_size", "type": "number", "default": "", "section": "performance", "desc_key": "field.vae_chunk_size", "target": "toml", "min": 2, "step": 2, "group": "anima", "hint_key": "field.vae_chunk_sizeHint"},
-    {"key": "vae_disable_cache", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.vae_disable_cache", "target": "toml", "group": "anima", "readonly_if": {"key": "qwen_image_vae_2d", "eq": True, "reason_key": "field.vae_disable_cache2dLocked"}},
+    {"key": "vae_disable_cache", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.vae_disable_cache", "target": "toml", "group": "anima", "locks": [{"when": {"key": "qwen_image_vae_2d", "eq": True}, "reason_key": "field.vae_disable_cache2dLocked"}]},
     {"key": "vae_batch_size", "type": "number", "default": "", "section": "performance", "desc_key": "field.vae_batch_size", "target": "toml", "min": 1, "step": 1, "hint_key": "field.vae_batch_sizeHint"},
     {"key": "blocks_to_swap", "type": "number", "section": "performance", "desc_key": "field.blocks_to_swap", "target": "toml", "min": 0, "step": 1, "group": "anima", "hint_key": "field.blocks_to_swapHint"},
     {"key": "block_swap_h2d_only", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.block_swap_h2d_only", "hint_key": "field.block_swap_h2d_onlyHint", "target": "toml", "group": ["anima", "moss_image"], "show_if": {"key": "blocks_to_swap", "neq": 0}, "omit_default": True},
@@ -881,14 +885,9 @@ _FIELD_KEY_MAP = {
     "arg_key": "argKey",
     "optimizer_arg_values": "optimizerArgValues",
     "dk": "dKey",
-    "auto_value": "autoValue",
+    "default_rules": "defaultRules",
     "quick_actions": "quickActions",
-    "readonly_if": "readonlyIf",
-    "readonly_if_any": "readonlyIfAny",
     "reason_key": "reasonKey",
-    "readonly_reason_key": "readonlyReasonKey",
-    "set_target": "setTarget",
-    "set_if_default": "setIfDefault",
     "omit_default": "omitDefault",
     "doc_slug": "docSlug",
     "doc_anchor_by_profile": "docAnchorByProfile",
@@ -900,7 +899,18 @@ _FIELD_KEY_MAP = {
     "lycoris_group": "lycorisGroup",
     "lycoris_order": "lycorisOrder",
     "scheduler_arg": "schedulerArg",
+    "legacy_values": "legacyValues",
+    "value_aliases": "valueAliases",
 }
+
+
+def _convert_condition(cond: Any) -> Any:
+    """Convert condition dict or AND-list of dicts, turning `_or` into `or`."""
+    if isinstance(cond, dict):
+        return {("or" if k == "_or" else k): v for k, v in cond.items()}
+    if isinstance(cond, list):
+        return [_convert_condition(item) for item in cond]
+    return cond
 
 
 def _to_camel(field: dict) -> dict:
@@ -921,58 +931,15 @@ def _to_camel(field: dict) -> dict:
             ]
         elif k in ("options", "quick_actions") and isinstance(v, list):
             result[new_key] = [_to_camel(o) for o in v]
-        elif k == "show_if" and isinstance(v, dict):
-            # Convert show_if; keep _or as "or" in camelCase
-            converted = {}
-            for sk, sv in v.items():
-                if sk == "_or":
-                    converted["or"] = sv
-                elif sk == "neq":
-                    converted["neq"] = sv
-                else:
-                    converted[sk] = sv
-            result[new_key] = converted
-        elif k == "show_if" and isinstance(v, list):
-            # Multi-condition AND: list of dicts → list of converted dicts
+        elif k in ("show_if", "show_if_any") and isinstance(v, (dict, list)):
+            result[new_key] = _convert_condition(v)
+        elif k in ("default_rules", "locks") and isinstance(v, list):
             result[new_key] = [
-                {("or" if sk == "_or" else ("neq" if sk == "neq" else sk)): sv
-                 for sk, sv in cond.items()}
-                for cond in v
-            ]
-        elif k == "show_if_any" and isinstance(v, list):
-            # OR-of-ANDs: list[list[dict]] → 外层 OR，内层 AND 组各自转换
-            result[new_key] = [
-                [{("or" if sk == "_or" else ("neq" if sk == "neq" else sk)): sv
-                  for sk, sv in cond.items()}
-                 for cond in group]
-                for group in v
-            ]
-        elif k == "readonly_if" and isinstance(v, dict):
-            # Convert readonly_if similarly to show_if
-            converted = {}
-            for rk, rv in v.items():
-                if rk == "_or":
-                    converted["or"] = rv
-                elif rk == "reason_key":
-                    converted["reasonKey"] = rv
-                else:
-                    converted[rk] = rv
-            result[new_key] = converted
-        elif k == "readonly_if_any" and isinstance(v, list):
-            # OR clauses; a nested list is an AND group.
-            result[new_key] = [
-                [
-                    {("or" if ck == "_or" else ck): cv for ck, cv in cond.items()}
-                    for cond in clause
-                ]
-                if isinstance(clause, list)
-                else {("or" if ck == "_or" else ck): cv for ck, cv in clause.items()}
-                for clause in v
-            ]
-        elif k == "auto_value" and isinstance(v, list):
-            result[new_key] = [
-                {_FIELD_KEY_MAP.get(ik, ik): iv for ik, iv in item.items()}
-                for item in v
+                {
+                    _FIELD_KEY_MAP.get(rk, rk): (_convert_condition(rv) if rk == "when" else rv)
+                    for rk, rv in rule.items()
+                }
+                for rule in v
             ]
         else:
             result[new_key] = v

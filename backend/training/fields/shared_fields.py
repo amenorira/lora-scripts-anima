@@ -96,11 +96,13 @@ _FIELDS = {
         "type": "toggle",
         "section": "performance",
         "hint_key": "field.persistent_data_loader_workersHint",
-        "readonly_if": {
-            "key": "max_data_loader_n_workers",
-            "eq": 0,
-            "reason_key": "field.persistent_data_loader_workersLocked",
-        },
+        "locks": [
+            {
+                "when": {"key": "max_data_loader_n_workers", "eq": 0},
+                "value": False,
+                "reason_key": "field.persistent_data_loader_workersLocked",
+            }
+        ],
     },
     "cuda_allow_tf32": {"type": "toggle", "section": "performance", "hint_key": "field.cuda_allow_tf32Hint"},
     "cuda_cudnn_benchmark": {"type": "toggle", "section": "performance", "hint_key": "field.cuda_cudnn_benchmarkHint"},

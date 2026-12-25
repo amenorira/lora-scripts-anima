@@ -2,41 +2,17 @@
 Training routes — POST /run, POST /run_script
 """
 import asyncio
+import importlib
 import json
 import os
 import shutil
-import tomllib
 from pathlib import Path
 
 from fastapi import APIRouter, Query, Request
 
 from backend import constants as _constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
-from backend.training.config.storage_paths import resolve_training_path
-from backend.training import run_train
-from backend.training.execution import launch, launch_krea2, preparation, run_files
-from backend.training.core_registry import (
-    TrainingProfileError,
-    profile_payload,
-    resolve_training_profile,
-)
-from backend.training.datasets.dataset_repeat import DatasetRepeatError, apply_subset_repeats
-from backend.training.cache.krea2_cache import get_krea2_cache_status
-from backend.training.config.krea2_options import KREA2_PROFILE_ID
-from backend.training.execution.krea2_preflight import inspect_krea2_checkpoint_format
-from backend.training.datasets.crop_preview import CropPreviewError
-from backend.training.datasets.krea2_dataset import Krea2ResolutionError
-from backend.training.datasets.step_estimator import StepEstimateError, estimate_training_steps
-from backend.training.shape_preview import ShapePreviewError
-from backend.training.cache.rebuild import delete_te_cache
-from backend.training.config.training_config import (
-    TrainingConfigError,
-    build_training_config,
-    dump_training_config,
-    extract_training_form,
-    parse_training_config_text,
-)
-from backend import launch_utils
+from backend.log import log
 from backend.server.models import (
     APIResponseFail,
     APIResponseSuccess,
@@ -44,15 +20,44 @@ from backend.server.models import (
     TrainingTomlParseRequest,
 )
 from backend.tasks import tm
-from backend.log import log
 from backend.utils.file_io import existing_ancestor
+
+_LAZY_IMPORTS = {
+    "launch": ("backend.training.execution.launch", None),
+    "launch_krea2": ("backend.training.execution.launch_krea2", None),
+    "preparation": ("backend.training.execution.preparation", None),
+    "run_files": ("backend.training.execution.run_files", None),
+    "run_train": ("backend.training", "run_train"),
+    "apply_subset_repeats": ("backend.training.datasets.dataset_repeat", "apply_subset_repeats"),
+    "launch_utils": ("backend.launch_utils", None),
+}
+
+
+def __getattr__(name: str):
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr = spec
+    mod = importlib.import_module(module_name)
+    value = mod if attr is None else getattr(mod, attr)
+    globals()[name] = value
+    return value
+
+
+def _lazy(name: str):
+    g = globals()
+    return g[name] if name in g else __getattr__(name)
+
 
 router = APIRouter()
 
 
 @router.post("/training/prompt-tags")
 async def training_prompt_tags(request: Request):
+    from backend.training.datasets.crop_preview import CropPreviewError
+    from backend.training.datasets.krea2_dataset import Krea2ResolutionError
     from backend.training.datasets.prompt_tags import inspect_prompt_tags
+    from backend.training.datasets.step_estimator import StepEstimateError
 
     payload, error = await _read_json_object(request, with_error_code=True)
     if error is not None:
@@ -72,7 +77,9 @@ async def training_prompt_tags(request: Request):
 
 @router.post("/training/crop-preview")
 async def training_crop_preview(request: Request, validate: bool = False):
-    from backend.training.datasets.crop_preview import inspect_crops, validate_crops
+    from backend.training.datasets.crop_preview import CropPreviewError, inspect_crops, validate_crops
+    from backend.training.datasets.krea2_dataset import Krea2ResolutionError
+    from backend.training.datasets.step_estimator import StepEstimateError
 
     payload, error = await _read_json_object(request, with_error_code=True)
     if error is not None:
@@ -97,7 +104,7 @@ async def training_crop_preview(request: Request, validate: bool = False):
 
 @router.post("/training/shape-preview")
 async def training_shape_preview(request: Request):
-    from backend.training.shape_preview import inspect_network, preview_pool
+    from backend.training.shape_preview import ShapePreviewError, inspect_network, preview_pool
 
     payload, error = await _read_json_object(request, with_error_code=True)
     if error is not None:
@@ -142,7 +149,7 @@ async def _read_json_object(
     return payload, None
 
 
-def _profile_error_response(exc: TrainingProfileError, config: dict) -> APIResponseFail:
+def _profile_error_response(exc: Exception, config: dict) -> APIResponseFail:
     profile_id = str(config.get("model_train_type") or "")
     if "Unsupported training profile" in str(exc):
         return APIResponseFail(
@@ -158,6 +165,13 @@ def _profile_error_response(exc: TrainingProfileError, config: dict) -> APIRespo
 @router.post("/training/export-config")
 async def export_training_config(request: Request):
     """Serialize the current form into the application-level YAML format."""
+    from backend.training.config.training_config import (
+        TrainingConfigError,
+        build_training_config,
+        dump_training_config,
+    )
+    from backend.training.core_registry import TrainingProfileError, resolve_training_profile
+
     payload, error = await _read_json_object(
         request,
         with_error_code=True,
@@ -185,7 +199,7 @@ async def export_training_config(request: Request):
             message=str(exc),
             data={"errorCode": exc.code or "invalidConfig", "errorParams": exc.params},
         )
-    filename = f"{run_files.safe_output_name(str(form.get('output_name') or 'training'))}.yaml"
+    filename = f"{_lazy('run_files').safe_output_name(str(form.get('output_name') or 'training'))}.yaml"
     return APIResponseSuccess(
         data={
             "content": dump_training_config(document),
@@ -208,7 +222,14 @@ def _config_import_error(exc: ValueError) -> APIResponseFail:
 @router.post("/training/parse-config")
 async def parse_training_toml(req: TrainingTomlParseRequest):
     """Parse a YAML application config or a legacy flat TOML config."""
+    import tomllib
+    from backend.training.config.krea2_options import KREA2_PROFILE_ID
     from backend.training.config.network_config import extract_network_form, validate_network_preset
+    from backend.training.config.training_config import (
+        TrainingConfigError,
+        extract_training_form,
+        parse_training_config_text,
+    )
 
     content = req.content.lstrip("\ufeff")
     try:
@@ -275,12 +296,16 @@ def _training_response(result: dict):
 
 
 async def _prepare_training(helper, *args):
-    result = await preparation.prepare_training(helper, *args, task_manager=tm, launcher=run_train)
+    result = await _lazy("preparation").prepare_training(
+        helper, *args, task_manager=tm, launcher=_lazy("run_train")
+    )
     return _training_response(result)
 
 
 def _inspect_output_path(path: str, output_name: str, resume: bool) -> dict:
     """同步检查路径；由 API 放入工作线程，避免离线盘阻塞事件循环。"""
+    from backend.training.config.storage_paths import resolve_training_path
+
     output_root = _constants.OUTPUT_DIR
     base = resolve_training_path(path or "./output")
     parent = _nearest_existing_parent(base)
@@ -292,7 +317,7 @@ def _inspect_output_path(path: str, output_name: str, resume: bool) -> dict:
             free_bytes = shutil.disk_usage(parent).free
         except OSError:
             pass
-    run_name = f"{run_files.safe_output_name(output_name)}_时间戳"
+    run_name = f"{_lazy('run_files').safe_output_name(output_name)}_时间戳"
     artifact_preview = base / run_name
     monitor_preview = output_root.resolve() / run_name
     return {
@@ -329,6 +354,8 @@ async def output_path_info(
 
 @router.post("/training/estimate")
 async def estimate_steps(request: Request):
+    from backend.training.datasets.step_estimator import StepEstimateError, estimate_training_steps
+
     config, error = await _read_json_object(request, with_error_code=True)
     if error:
         return error
@@ -352,6 +379,9 @@ async def estimate_steps(request: Request):
 @router.post("/training/dataset-repeat")
 async def update_dataset_repeat(request: Request):
     """按批次改训练集子目录的数字前缀（= sd-scripts 的 repeat），磁盘目录同步改名。"""
+    from backend.training.config.storage_paths import resolve_training_path
+    from backend.training.datasets.dataset_repeat import DatasetRepeatError
+
     payload, error = await _read_json_object(request, with_error_code=True)
     if error:
         return error
@@ -371,7 +401,7 @@ async def update_dataset_repeat(request: Request):
 
     try:
         result = await _settled_to_thread(
-            apply_subset_repeats,
+            _lazy("apply_subset_repeats"),
             resolve_training_path(raw_dir),
             payload.get("changes"),
         )
@@ -394,6 +424,7 @@ async def update_dataset_repeat(request: Request):
 @router.get("/training/cores")
 async def training_cores():
     """Expose installed runtime/profile capabilities for environment and UI pages."""
+    from backend.training.core_registry import profile_payload
 
     # The first full runtime check imports torch, torchvision, and the Krea 2
     # dependency set. On Windows that can take several seconds, so never run it
@@ -404,6 +435,9 @@ async def training_cores():
 
 @router.post("/training/krea2/model-format")
 async def krea2_model_format(request: Request):
+    from backend.training.config.storage_paths import resolve_training_path
+    from backend.training.execution.krea2_preflight import inspect_krea2_checkpoint_format
+
     payload, error = await _read_json_object(request)
     if error:
         return error
@@ -419,6 +453,10 @@ async def krea2_model_format(request: Request):
 
 @router.post("/training/krea2/cache-status")
 async def krea2_cache_status(request: Request):
+    from backend.training.cache.krea2_cache import get_krea2_cache_status
+    from backend.training.config.krea2_options import KREA2_PROFILE_ID
+    from backend.training.core_registry import TrainingProfileError, resolve_training_profile
+
     config, error = await _read_json_object(request)
     if error:
         return error
@@ -440,7 +478,7 @@ async def create_krea2_cache(request: Request):
     config, error = await _read_json_object(request)
     if error:
         return error
-    return await _prepare_training(launch_krea2.prepare_cache, config)
+    return await _prepare_training(_lazy("launch_krea2").prepare_cache, config)
 
 
 @router.post("/run")
@@ -448,7 +486,7 @@ async def create_toml_file(request: Request):
     config, error = await _read_json_object(request)
     if error:
         return error
-    return await _prepare_training(launch.prepare_run, config)
+    return await _prepare_training(_lazy("launch").prepare_run, config)
 
 
 @router.post("/run_script")
@@ -466,7 +504,8 @@ async def run_vendor_script(request: Request):
             message=f"Script not found / 脚本不存在: {script_name}",
             data={"errorCode": "invalidConfig", "errorParams": {}},
         )
-    cmd = [launch_utils.python_bin, str(script_path)]
+    lu = _lazy("launch_utils")
+    cmd = [lu.python_bin, str(script_path)]
     for key, value in options.items():
         if value is not False:
             cmd.append(f"--{key}")
@@ -475,7 +514,7 @@ async def run_vendor_script(request: Request):
 
     async def run_claimed():
         try:
-            await _settled_to_thread(launch_utils.run, cmd)
+            await _settled_to_thread(lu.run, cmd)
         except (OSError, RuntimeError):
             log.exception("Vendor script failed / 工具脚本运行失败")
         finally:
@@ -490,6 +529,8 @@ async def run_vendor_script(request: Request):
 @router.post("/training/te-cache/delete")
 async def delete_te_cache_files(request: TeCacheDeleteRequest):
     """删除训练/正则数据集目录树下的 TE 输出缓存（各引擎 npz 后缀）。"""
+    from backend.training.cache.rebuild import delete_te_cache
+
     deleted, errors = await asyncio.to_thread(delete_te_cache, request.dirs)
     if errors:
         return APIResponseFail(

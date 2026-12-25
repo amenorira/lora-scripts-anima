@@ -1,4 +1,4 @@
-"""Automatic network endpoint detection, weighted speed probing, and mirror fallback.
+"""Automatic network endpoint detection, throughput speed probing, and mirror fallback.
 
 Uses Python standard library only so it can run during early bootstrap before
 third-party packages (such as requests) are installed.
@@ -25,29 +25,27 @@ HF_OFFICIAL = "https://huggingface.co"
 HF_MIRROR = "https://hf-mirror.com"
 HF_PROBE_PATH = "/gpt2/resolve/main/config.json"
 
-DOWNLOAD_SOURCE_ENV = "ANIMA_DOWNLOAD_SOURCE"
-AUTO_HF_ENDPOINT_ENV = "ANIMA_AUTO_HF_ENDPOINT"
-_MIRROR_PROVIDERS = frozenset({"modelscope", "hf-mirror"})
-_HUB_PROVIDERS = ("modelscope", "hf-mirror", "huggingface")
+VALID_DOWNLOAD_SOURCES: tuple[str, ...] = ("auto", "huggingface", "modelscope", "hf-mirror")
+_HF_MODE_ENDPOINTS: dict[str, str] = {"huggingface": HF_OFFICIAL, "hf-mirror": HF_MIRROR}
+_HUB_PROVIDERS = ("huggingface", "modelscope", "hf-mirror")
+_DEFAULT_PROVIDER_ORDER = (*_HUB_PROVIDERS, "direct")
 _HOST_PROVIDERS = (
     ("modelscope.cn", "modelscope"), ("modelscope.ai", "modelscope"),
     ("hf-mirror.com", "hf-mirror"), ("huggingface.co", "huggingface"),
 )
 _MODE_ORDER: dict[str, tuple[str, ...]] = {
-    "modelscope": ("modelscope", "hf-custom", "hf-mirror", "huggingface", "direct"),
-    "hf-mirror": ("hf-mirror", "modelscope", "hf-custom", "huggingface", "direct"),
-    "huggingface": ("huggingface", "hf-custom", "hf-mirror", "modelscope", "direct"),
+    "modelscope": ("modelscope", "hf-mirror", "huggingface", "direct"),
+    "hf-mirror": ("hf-mirror", "modelscope", "huggingface", "direct"),
+    "huggingface": ("huggingface", "hf-mirror", "modelscope", "direct"),
 }
-_PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
 
 LARGE_FILE_PROBE_THRESHOLD = 10 * 1024 * 1024  # 10 MiB: probe target file directly
-SPEED_PROBE_WARMUP_BYTES = 64 * 1024           # 64 KiB warm-up discarded before timing
-SPEED_PROBE_BYTES = 576 * 1024                 # 64 KiB warm-up + 512 KiB timed transfer
-SPEED_PROBE_TIMEOUT = 3.0                      # total wall-clock seconds per candidate probe
-MIRROR_GOOD_SPEED_BPS = 5 * 1024 * 1024        # 5 MiB/s: mirror source is fast enough
-UPSTREAM_SPEEDUP_RATIO = 2.5                   # switch to upstream if >= 2.5x faster
-UPSTREAM_DOMINANT_RATIO = 5.0                  # override mirror preference if upstream is >= 5x faster
-MODELSCOPE_TIEBREAK_WEIGHT = 1.25              # prefer ModelScope over hf-mirror within 25% speed
+SPEED_PROBE_WARMUP_BYTES = 256 * 1024          # 256 KiB warm-up discarded before timing
+SPEED_PROBE_BYTES = 4 * 1024 * 1024            # 4 MiB total candidate probe window
+SPEED_PROBE_TIMEOUT = 2.0                      # total wall-clock seconds per candidate probe
+SPEED_PROBE_MIN_TIMED_BYTES = 256 * 1024       # require >= 256 KiB steady-state data
+SPEED_PROBE_MIN_TIMED_SECONDS = 0.005          # require >= 5 ms steady-state window
+HF_LATENCY_TIE_MARGIN = 0.03                   # prefer official HF within 30 ms tie margin
 
 PYPI_OFFICIAL = "https://pypi.org/simple"
 PYPI_MIRRORS = ("https://pypi.tuna.tsinghua.edu.cn/simple", "https://mirrors.aliyun.com/pypi/simple")
@@ -57,6 +55,7 @@ _PROBE_USER_AGENT = "lora-scripts-anima/network-probe"
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+\d+-\d+/(\d+)", re.IGNORECASE)
 
 _hf_lock = threading.Lock()
+_download_source = "auto"
 _hf_cache: tuple[float, list[str]] | None = None
 _hf_generation = 0
 _provider_order_cache: tuple[float, list[str]] | None = None
@@ -67,7 +66,7 @@ class DownloadSource:
     """Normalized candidate download source returned by the routing layer."""
 
     url: str
-    provider: str = "direct"  # "modelscope" | "hf-mirror" | "huggingface" | "hf-custom" | "direct"
+    provider: str = "direct"  # "modelscope" | "hf-mirror" | "huggingface" | "direct"
     probed_total: int | None = None
     range_supported: bool | None = None
 
@@ -209,11 +208,13 @@ def _probe_source_speed(
         total_received = warmup_got + timed_got
         if total_received == 0 and total_size != 0:
             return _SpeedProbeResult(False, 0.0, total_elapsed, total_size, range_supported)
-        speed_bps = (
-            timed_got / max(now - timed_started, 1e-4)
-            if timed_got > 0 and timed_started is not None
-            else total_received / total_elapsed
+        timed_dt = now - timed_started if timed_started is not None else 0.0
+        use_steady = (
+            timed_started is not None
+            and timed_got >= SPEED_PROBE_MIN_TIMED_BYTES
+            and timed_dt >= SPEED_PROBE_MIN_TIMED_SECONDS
         )
+        speed_bps = timed_got / timed_dt if use_steady else total_received / total_elapsed
         return _SpeedProbeResult(True, speed_bps, total_elapsed, total_size, range_supported)
 
     return _probe_http(
@@ -234,15 +235,28 @@ def _probe_sources_concurrent(
     )
 
 
-def _explicit_hf_endpoint() -> str | None:
-    env_ep = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
-    auto_ep = (os.environ.get(AUTO_HF_ENDPOINT_ENV) or "").strip().rstrip("/")
-    return env_ep if (env_ep and env_ep != auto_ep) else None
+def get_download_source() -> str:
+    """Return the active model download source mode."""
+    with _hf_lock:
+        return _download_source
 
 
-def _hf_endpoint_candidates(user_ep: str | None = None) -> list[str]:
-    raw = ([user_ep] if user_ep else []) + [HF_MIRROR, HF_OFFICIAL]
-    return _dedupe(raw, lambda u: u.strip().rstrip("/"))
+def set_download_source(source: str | None) -> str:
+    """Set the active model download source mode and sync caches / HF_ENDPOINT."""
+    global _download_source, _hf_cache, _hf_generation, _provider_order_cache
+    raw = source.strip().lower() if isinstance(source, str) else "auto"
+    normalized = raw if raw in VALID_DOWNLOAD_SOURCES else "auto"
+    with _hf_lock:
+        changed = normalized != _download_source
+        _download_source = normalized
+        if changed:
+            _hf_cache = _provider_order_cache = None
+            _hf_generation += 1
+        if endpoint := _HF_MODE_ENDPOINTS.get(normalized):
+            os.environ["HF_ENDPOINT"] = endpoint
+        elif changed:
+            os.environ.pop("HF_ENDPOINT", None)
+        return _download_source
 
 
 def classify_url_provider(url: str) -> str:
@@ -251,56 +265,45 @@ def classify_url_provider(url: str) -> str:
     for domain, provider in _HOST_PROVIDERS:
         if host == domain or host.endswith("." + domain):
             return provider
-    if user_ep := _explicit_hf_endpoint():
-        custom_host = (urlsplit(user_ep).hostname or "").lower()
-        if custom_host and host == custom_host:
-            return "hf-custom"
     return "direct"
 
 
-def _download_source_mode() -> str:
-    raw = (os.environ.get(DOWNLOAD_SOURCE_ENV) or "auto").strip().lower()
-    mode = {"ms": "modelscope", "hf": "huggingface", "mirror": "hf-mirror"}.get(raw, raw)
-    return mode if mode in _MODE_ORDER else "auto"
-
-
 def _probe_hf_endpoints(timeout: float = 2.0) -> list[str]:
-    """Probe HF endpoints, preferring the mirror when latency is close."""
+    """Probe HF endpoints and prefer whichever reachable endpoint has lower latency."""
     off_url, mir_url = HF_OFFICIAL + HF_PROBE_PATH, HF_MIRROR + HF_PROBE_PATH
     results = _probe_many((off_url, mir_url), timeout=timeout, expect_prefix=b"{", reject_html=True)
     off_ok, off_t = results.get(off_url, (False, timeout))
     mir_ok, mir_t = results.get(mir_url, (False, timeout))
-    if mir_ok and (not off_ok or mir_t <= off_t * 1.5 + 0.15):
-        return [HF_MIRROR, HF_OFFICIAL]
-    return [HF_OFFICIAL, HF_MIRROR] if off_ok else [HF_MIRROR, HF_OFFICIAL]
+    if off_ok and mir_ok:
+        return [HF_OFFICIAL, HF_MIRROR] if off_t <= mir_t + HF_LATENCY_TIE_MARGIN else [HF_MIRROR, HF_OFFICIAL]
+    return [HF_MIRROR, HF_OFFICIAL] if mir_ok else [HF_OFFICIAL, HF_MIRROR]
 
 
 def resolve_hf_endpoints(*, force_refresh: bool = False) -> list[str]:
-    """Return ordered HF endpoints: ANIMA_DOWNLOAD_SOURCE > explicit HF_ENDPOINT > auto-probe."""
+    """Return ordered HF endpoints based on active download source or latency probe."""
     global _hf_cache
 
-    mode = _download_source_mode()
-    if mode in ("huggingface", "hf-mirror"):
-        return [HF_OFFICIAL, HF_MIRROR] if mode == "huggingface" else [HF_MIRROR, HF_OFFICIAL]
-
     with _hf_lock:
-        if user_ep := _explicit_hf_endpoint():
-            return _hf_endpoint_candidates(user_ep)
+        if endpoint := _HF_MODE_ENDPOINTS.get(_download_source):
+            os.environ["HF_ENDPOINT"] = endpoint
+            return [endpoint, HF_MIRROR if endpoint == HF_OFFICIAL else HF_OFFICIAL]
         if not force_refresh and _hf_cache is not None and time.monotonic() - _hf_cache[0] < CACHE_TTL:
+            os.environ["HF_ENDPOINT"] = _hf_cache[1][0]
             return list(_hf_cache[1])
         generation = _hf_generation
 
     if _has_socks_proxy():
-        return [HF_MIRROR, HF_OFFICIAL]
+        return [HF_OFFICIAL, HF_MIRROR]
 
     probed = _probe_hf_endpoints()
 
     with _hf_lock:
-        if user_ep := _explicit_hf_endpoint():
-            return _hf_endpoint_candidates(user_ep)
         if _hf_generation == generation:
             _hf_cache = (time.monotonic(), probed)
-            os.environ["HF_ENDPOINT"] = os.environ[AUTO_HF_ENDPOINT_ENV] = probed[0]
+            os.environ["HF_ENDPOINT"] = probed[0]
+            return list(probed)
+        if endpoint := _HF_MODE_ENDPOINTS.get(_download_source):
+            return [endpoint, HF_MIRROR if endpoint == HF_OFFICIAL else HF_OFFICIAL]
         return list(probed)
 
 
@@ -308,18 +311,33 @@ def invalidate_hf_cache() -> None:
     """Clear cached endpoint and provider speed probe results so the next call re-probes."""
     global _hf_cache, _hf_generation, _provider_order_cache
     with _hf_lock:
-        _hf_cache = None
-        _provider_order_cache = None
+        _hf_cache = _provider_order_cache = None
         _hf_generation += 1
 
 
 def warm_up_hf_endpoint() -> str:
-    """Non-throwing startup helper that probes and caches the best HF endpoint."""
+    """Non-throwing startup helper that resolves and caches the preferred HF endpoint."""
     try:
         endpoints = resolve_hf_endpoints()
         return endpoints[0] if endpoints else HF_OFFICIAL
     except Exception:
-        return os.environ.get("HF_ENDPOINT") or HF_OFFICIAL
+        return _HF_MODE_ENDPOINTS.get(get_download_source(), HF_OFFICIAL)
+
+
+def apply_hf_endpoint_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an env dict with the active or probed HF_ENDPOINT applied."""
+    target = dict(os.environ if env is None else env)
+    if not _HF_MODE_ENDPOINTS.get(get_download_source()) and (
+        _has_socks_proxy(target) or _has_socks_proxy()
+    ):
+        return target
+    try:
+        endpoints = resolve_hf_endpoints()
+    except Exception:
+        return target
+    if endpoints:
+        target["HF_ENDPOINT"] = endpoints[0]
+    return target
 
 
 def modelscope_resolve_url(repo_id: str, path: str, *, revision: str = "master", repo_type: str = "model") -> str:
@@ -341,7 +359,7 @@ def _cached_provider_order() -> list[str] | None:
 
 
 def _store_provider_order(ordered: Sequence[DownloadSource], *, generation: int | None = None) -> None:
-    """Merge observed hub-provider ranking without demoting unprobed mirrors unnecessarily."""
+    """Merge observed hub-provider ranking into cached order without perturbing unprobed providers."""
     global _provider_order_cache
     observed = list(dict.fromkeys(src.provider for src in ordered if src.provider in _HUB_PROVIDERS))
     if len(observed) < 2:
@@ -354,9 +372,6 @@ def _store_provider_order(ordered: Sequence[DownloadSource], *, generation: int 
         base = list(dict.fromkeys((*cached, *_HUB_PROVIDERS)))
         obs_set, obs_iter = set(observed), iter(observed)
         merged = [next(obs_iter) if p in obs_set else p for p in base]
-        if "modelscope" not in obs_set and observed[0] == "huggingface" and merged.index("modelscope") < merged.index("huggingface"):
-            merged.remove("huggingface")
-            merged.insert(0, "huggingface")
         _provider_order_cache = (now, merged)
 
 
@@ -364,7 +379,7 @@ def _rank_probed_sources(
     sources: Sequence[DownloadSource], results: Mapping[str, _SpeedProbeResult],
     *, generation: int | None = None, expected_size: int | None = None,
 ) -> list[DownloadSource]:
-    """Rank sources by real probe throughput with mirror preference."""
+    """Rank reachable sources strictly by measured throughput, followed by failed sources."""
     default_fail = _SpeedProbeResult(False, 0.0, SPEED_PROBE_TIMEOUT)
     enriched: list[_ProbedCandidate] = []
     for index, src in enumerate(sources):
@@ -381,24 +396,7 @@ def _rank_probed_sources(
     if not ok_items:
         return [c.source for c in enriched]
 
-    mirrors = sorted(
-        (c for c in ok_items if c.source.provider in _MIRROR_PROVIDERS),
-        key=lambda c: (-(c.result.speed_bps * (MODELSCOPE_TIEBREAK_WEIGHT if c.source.provider == "modelscope" else 1.0)), c.index),
-    )
-    upstreams = sorted(
-        (c for c in ok_items if c.source.provider not in _MIRROR_PROVIDERS),
-        key=lambda c: (-c.result.speed_bps, c.index),
-    )
-    if mirrors and upstreams:
-        best_mirror = max(c.result.speed_bps for c in mirrors)
-        prefer_mirror = (
-            (best_mirror >= MIRROR_GOOD_SPEED_BPS and upstreams[0].result.speed_bps < best_mirror * UPSTREAM_DOMINANT_RATIO)
-            or upstreams[0].result.speed_bps < best_mirror * UPSTREAM_SPEEDUP_RATIO
-        )
-        ordered_ok = (mirrors + upstreams) if prefer_mirror else (upstreams + mirrors)
-    else:
-        ordered_ok = mirrors + upstreams
-
+    ordered_ok = sorted(ok_items, key=lambda c: (-c.result.speed_bps, c.index))
     ordered = [c.source for c in ordered_ok] + [c.source for c in enriched if not c.result.ok]
     known_sizes = [c.result.total_size for c in ok_items if c.result.total_size is not None]
     small_expected = expected_size is not None and expected_size < LARGE_FILE_PROBE_THRESHOLD
@@ -420,20 +418,14 @@ def resolve_download_sources(
     extra_urls: Sequence[str] = (), expected_size: int | None = None,
     probe_speed: bool | None = None,
 ) -> list[DownloadSource]:
-    """Build and rank multi-provider download sources using throughput-based speed probing.
-
-    Precedence: explicit ANIMA_DOWNLOAD_SOURCE > explicit HF_ENDPOINT > speed probe / cached order.
-    """
+    """Build and rank multi-provider download sources using UI preference or throughput probing."""
     candidates: list[DownloadSource] = []
-    if ms_repo and (ms_path or hf_path):
-        ms_url = modelscope_resolve_url(ms_repo, ms_path or hf_path or "", revision=ms_revision, repo_type=repo_type)
-        candidates.append(DownloadSource(ms_url, "modelscope"))
-
-    user_ep = _explicit_hf_endpoint()
     if repo_id and hf_path:
-        for ep in _hf_endpoint_candidates(user_ep):
-            url = _hf_url(ep, repo_id, hf_path, revision=revision, repo_type=repo_type)
-            candidates.append(DownloadSource(url, classify_url_provider(url)))
+        candidates.append(DownloadSource(_hf_url(HF_OFFICIAL, repo_id, hf_path, revision=revision, repo_type=repo_type), "huggingface"))
+    if ms_repo and (ms_path or hf_path):
+        candidates.append(DownloadSource(modelscope_resolve_url(ms_repo, ms_path or hf_path or "", revision=ms_revision, repo_type=repo_type), "modelscope"))
+    if repo_id and hf_path:
+        candidates.append(DownloadSource(_hf_url(HF_MIRROR, repo_id, hf_path, revision=revision, repo_type=repo_type), "hf-mirror"))
     for url in extra_urls:
         if clean := (url or "").strip():
             candidates.append(DownloadSource(clean, classify_url_provider(clean)))
@@ -442,31 +434,24 @@ def resolve_download_sources(
     if len(candidates) <= 1:
         return candidates
 
-    mode = _download_source_mode()
-    if mode in _MODE_ORDER:
+    if (mode := get_download_source()) in _MODE_ORDER:
         return _apply_provider_preference(candidates, _MODE_ORDER[mode])
-    if user_ep:
-        order = list(dict.fromkeys((classify_url_provider(user_ep), "hf-custom", "modelscope", "hf-mirror", "huggingface", "direct")))
-        ranked = _apply_provider_preference(candidates, order)
-        prefix = user_ep.rstrip("/")
-        return sorted(ranked, key=lambda s: not (s.url.rstrip("/") == prefix or s.url.startswith(prefix + "/")))
 
     should_probe = probe_speed if probe_speed is not None else (expected_size is None or expected_size >= LARGE_FILE_PROBE_THRESHOLD)
     socks_active = _has_socks_proxy()
     if should_probe and not socks_active:
         with _hf_lock:
             generation = _hf_generation
-        results = _probe_sources_concurrent(candidates)
-        return _rank_probed_sources(candidates, results, generation=generation, expected_size=expected_size)
+        return _rank_probed_sources(candidates, _probe_sources_concurrent(candidates), generation=generation, expected_size=expected_size)
 
     if cached := _cached_provider_order():
         return _apply_provider_preference(candidates, cached)
     if socks_active:
-        return _apply_provider_preference(candidates, ("modelscope", "hf-mirror", "huggingface", "direct"))
+        return _apply_provider_preference(candidates, _DEFAULT_PROVIDER_ORDER)
 
     hf_order = [classify_url_provider(ep) for ep in resolve_hf_endpoints()]
-    default_order = [*hf_order, "modelscope", "direct"] if (hf_order and hf_order[0] == "huggingface") else ["modelscope", *hf_order, "direct"]
-    return _apply_provider_preference(candidates, default_order)
+    fallback = _DEFAULT_PROVIDER_ORDER if (hf_order and hf_order[0] == "huggingface") else _MODE_ORDER["hf-mirror"]
+    return _apply_provider_preference(candidates, fallback)
 
 
 def wheel_download_sources(entry: Mapping[str, object], *, probe_speed: bool | None = None) -> list[DownloadSource]:
@@ -486,34 +471,112 @@ def wheel_download_sources(entry: Mapping[str, object], *, probe_speed: bool | N
     )
 
 
-def _skip_pip_probe(env: Mapping[str, str] | None = None) -> bool:
+_PIP_CONFIG_ENV_KEYS = frozenset({
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "HOME", "USERPROFILE", "VIRTUAL_ENV",
+})
+_PIP_INDEX_ENV_KEYS = ("PIP_INDEX_URL", "PIP_PYPI_URL")
+_PIP_URL_ENV_KEYS = (*_PIP_INDEX_ENV_KEYS, "PIP_EXTRA_INDEX_URL")
+_PIP_OUT_ENV_KEYS = (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL")
+_pip_config_checked = False
+_pip_mirror_probed = False
+
+
+def _pip_config_helpers():
     if __package__:
         from .pip_index_config import pip_flag_enabled, read_indexes
-    else:  # python tools/network_mirror.py pip-index
+    else:  # python tools/network_mirror.py pip-index / pip-env
         from pip_index_config import pip_flag_enabled, read_indexes
+    return pip_flag_enabled, read_indexes
 
-    source = os.environ if env is None else env
-    has_index = any(source.get(key, "").strip() for key in ("PIP_INDEX_URL", "PIP_PYPI_URL"))
-    if has_index or pip_flag_enabled(source.get("PIP_NO_INDEX", "")):
-        return True
+
+def _pip_config_signature(source: Mapping[str, str]) -> dict[str, str]:
+    return {u: v for k, v in source.items() if (u := k.upper()).startswith("PIP_") or u in _PIP_CONFIG_ENV_KEYS}
+
+
+def _read_pip_indexes(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """Read effective pip index config, spawning a subprocess only when pip config env differs."""
+    _, read_indexes = _pip_config_helpers()
     try:
         # pip loads paths such as PIP_CONFIG_FILE from its process environment.
-        if env is not None and dict(env) != dict(os.environ):
+        if env is not None and _pip_config_signature(env) != _pip_config_signature(os.environ):
             output = subprocess.check_output(
                 [sys.executable, "-B", str(Path(__file__).with_name("pip_index_config.py"))],
-                env=env, text=True,
+                env=dict(env), text=True,
             )
-            keys = {line.partition("\t")[0] for line in output.splitlines()}
-        else:
-            keys = read_indexes().keys()
-        return "global.index-url" in keys or "global.no-index" in keys
+            return dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
+        return read_indexes()
     except Exception:
-        return True  # A bootstrap interpreter may have venv but no pip to read its config.
+        return None  # A bootstrap interpreter may have venv but no pip to read its config.
+
+
+def _has_pip_index_env(source: Mapping[str, str]) -> bool:
+    return any(source.get(key, "").strip() for key in _PIP_INDEX_ENV_KEYS)
+
+
+def _upgrade_http_url_list(raw: str) -> tuple[str, list[str]]:
+    """Upgrade http:// URLs in a whitespace-separated list to https://, keeping other tokens."""
+    upgraded: list[str] = []
+    hosts: list[str] = []
+    for token in raw.split():
+        if token[:7].lower() == "http://":
+            secure = "https://" + token[7:]
+            if host := (urlsplit(secure).hostname or "").strip():
+                upgraded.append(secure)
+                hosts.append(host)
+                continue
+        upgraded.append(token)
+    return (" ".join(upgraded) if hosts else raw), hosts
+
+
+def _merge_trusted_hosts(target: dict[str, str], hosts: Sequence[str]) -> list[str]:
+    unique = _dedupe(hosts, str.lower)
+    if unique:
+        target["PIP_TRUSTED_HOST"] = " ".join(_dedupe((*target.get("PIP_TRUSTED_HOST", "").split(), *unique), str.lower))
+    return unique
+
+
+def upgrade_http_pip_mirror_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    include_index_url: bool = True,
+) -> tuple[dict[str, str], list[str]]:
+    """Upgrade http:// pip mirrors (config or env) to https:// and update PIP_TRUSTED_HOST."""
+    pip_flag_enabled, _ = _pip_config_helpers()
+    target = dict(os.environ if env is None else env)
+    if pip_flag_enabled(target.get("PIP_NO_INDEX", "")):
+        return target, []
+    indexes = _read_pip_indexes(env)
+    if indexes and "global.no-index" in indexes:
+        return target, []
+
+    upgraded_hosts: list[str] = []
+
+    def _upgrade_key(env_key: str, raw: str) -> None:
+        if raw:
+            secure, hosts = _upgrade_http_url_list(raw)
+            if hosts:
+                target[env_key] = secure
+                upgraded_hosts.extend(hosts)
+
+    if indexes:
+        if include_index_url and not _has_pip_index_env(target):
+            _upgrade_key("PIP_INDEX_URL", indexes.get("global.index-url", ""))
+        if not target.get("PIP_EXTRA_INDEX_URL", "").strip():
+            _upgrade_key("PIP_EXTRA_INDEX_URL", indexes.get("global.extra-index-url", ""))
+    for key in (_PIP_URL_ENV_KEYS if include_index_url else ("PIP_EXTRA_INDEX_URL",)):
+        _upgrade_key(key, target.get(key, ""))
+    return target, _merge_trusted_hosts(target, upgraded_hosts)
 
 
 def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1.5) -> str | None:
     """Return a fast PyPI mirror URL only when unset and pypi.org is slow/unreachable."""
-    if _skip_pip_probe(env):
+    pip_flag_enabled, _ = _pip_config_helpers()
+    source = os.environ if env is None else env
+    if _has_pip_index_env(source) or pip_flag_enabled(source.get("PIP_NO_INDEX", "")):
+        return None
+    indexes = _read_pip_indexes(env)
+    if indexes is None or "global.index-url" in indexes or "global.no-index" in indexes:
         return None
     probe_urls = [base.rstrip("/") + "/pip/" for base in (PYPI_OFFICIAL, *PYPI_MIRRORS)]
     results = _probe_many(probe_urls, timeout=timeout, byte_range=False)
@@ -524,17 +587,49 @@ def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1
     return min(working, key=lambda item: item[1])[0] if working else None
 
 
-def apply_pip_index_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return an env dict with auto-selected PIP_INDEX_URL applied if needed."""
-    target = dict(os.environ if env is None else env)
-    if selected := select_pip_index(env=target):
+def _resolve_pip_env(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    target, upgraded_hosts = upgrade_http_pip_mirror_env(env)
+    if not _has_pip_index_env(target) and (selected := select_pip_index(env=env)):
         target["PIP_INDEX_URL"] = selected
-    return target
+        target["ANIMA_AUTO_PIP_INDEX_URL"] = selected
+    return target, upgraded_hosts
+
+
+def apply_pip_index_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an env dict with HTTP pip upgrades and auto-selected PIP_INDEX_URL applied."""
+    return _resolve_pip_env(env)[0]
+
+
+def ensure_pip_mirror_env(*, probe_mirror: bool = True) -> None:
+    """Upgrade HTTP pip mirrors and lazily populate PIP_INDEX_URL on first actual pip install."""
+    global _pip_config_checked, _pip_mirror_probed
+    if not _pip_config_checked or any("http://" in os.environ.get(k, "").lower() for k in _PIP_URL_ENV_KEYS):
+        _pip_config_checked = True
+        with suppress(Exception):
+            upgraded_env, _ = upgrade_http_pip_mirror_env()
+            for key in (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST"):
+                if (val := upgraded_env.get(key)) and val != os.environ.get(key):
+                    os.environ[key] = val
+    if not probe_mirror or _pip_mirror_probed or _has_pip_index_env(os.environ):
+        return
+    _pip_mirror_probed = True
+    with suppress(Exception):
+        if selected := select_pip_index():
+            os.environ["PIP_INDEX_URL"] = selected
+            os.environ["ANIMA_AUTO_PIP_INDEX_URL"] = selected
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else "hf-endpoint"
+    if cmd == "pip-env":
+        target, upgraded_hosts = _resolve_pip_env()
+        for key in _PIP_OUT_ENV_KEYS:
+            if (value := target.get(key, "")) and value != os.environ.get(key, ""):
+                print(f"ENV\t{key}\t{value}")
+        if upgraded_hosts:
+            print("UPGRADED_HOSTS\t" + " ".join(upgraded_hosts))
+        return 0
     if cmd == "pip-index":
         if selected := select_pip_index():
             print(selected)

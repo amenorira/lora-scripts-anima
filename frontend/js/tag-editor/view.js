@@ -266,9 +266,9 @@ window.tagEditorView = {
         this._teCompactMedia.addEventListener('change', this._teCompactListener);
       }
     }
-    this.$nextTick(function() {
+    this.$nextTick?.(function() {
       var grid = document.getElementById('teV3Grid');
-      if (!grid) return;
+      if (!grid || typeof ResizeObserver !== 'function') return;
       var main = grid.closest('.te-main');
       if (self._teGridResizeObserver) self._teGridResizeObserver.disconnect();
       var update = function() {

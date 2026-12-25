@@ -1,4 +1,5 @@
 """Multi-source downloader tests: resume, Range size fallback, token isolation, 429, stall, SHA-256."""
+import errno
 import hashlib
 import io
 import os
@@ -128,6 +129,8 @@ class DownloaderTests(unittest.TestCase):
         self.assertNotIn("Range", get.call_args_list[1].kwargs["headers"])
 
     def test_token_isolation_between_modelscope_and_hf(self):
+        self.assertEqual(dl._HF_PROVIDERS, frozenset({"huggingface", "hf-mirror"}))
+        self.assertEqual(dl._MIRROR_PROVIDERS, frozenset({"modelscope", "huggingface", "hf-mirror"}))
         ms_src = DownloadSource("https://modelscope.cn/models/org/repo/resolve/master/file", "modelscope")
         hf_src = DownloadSource("https://huggingface.co/org/repo/resolve/main/file", "huggingface")
 
@@ -564,6 +567,317 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(pixai.ms_repo, "pixai-labs/pixai-tagger-v1.0")
         self.assertEqual(set(pixai.file_sha256.keys()), set(pixai.files))
         self.assertEqual(set(pixai.file_sizes.keys()), set(pixai.files))
+
+    def test_multipart_direct_assembly_reports_progress_verifies_sha_and_cleans_up(self):
+        payload = b"abcdefghijkl"
+        good_sha = hashlib.sha256(payload).hexdigest()
+        snapshots: list[dict] = []
+        logs: list[str] = []
+
+        class _Tracked(dict):
+            def update(self, *a, **kw):
+                super().update(*a, **kw)
+                snapshots.append(dict(self))
+
+        def fake_get(_url, *, headers, **_kw):
+            rng = headers.get("Range")
+            if rng == "bytes=0-5":
+                return reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+            return reply(b"ghijkl", 206, {"content-range": "bytes 6-11/12"})
+
+        progress = _Tracked()
+        with patch.object(dl, "_PART_MIN", 6), patch.object(dl, "_COPY_BUF", 4), \
+             patch.object(dl, "_REPORT_INTERVAL", 0.0), patch.object(dl, "_head_total", return_value=(12, True)), \
+             patch("requests.get", side_effect=fake_get):
+            out = dl.download_file(
+                ["https://direct.invalid/f.bin"], self.dest, progress=progress,
+                on_log=logs.append, expected_size=12, expected_sha256=good_sha,
+            )
+
+        self.assertEqual(out.read_bytes(), payload)
+        self.assertFalse(self.partial.exists())
+        self.assertEqual(list(self.dest.parent.glob(".*.tmp")), [])
+        assembling = [s for s in snapshots if s.get("phase") == "assembling"]
+        self.assertTrue(assembling and all(s["downloaded"] == 12 and s["total"] == 12 for s in assembling))
+        self.assertIn(12, [s["assembled"] for s in assembling])
+        self.assertTrue(any("assembling" in line for line in logs))
+        self.assertEqual(progress["phase"], "file_done")
+
+        # SHA-256 mismatch cleans up target .tmp and staging parts without replacing dest.
+        with patch.object(dl, "_PART_MIN", 6), patch.object(dl, "_head_total", return_value=(12, True)), \
+             patch("requests.get", side_effect=fake_get):
+            with self.assertRaises(dl.IntegrityError):
+                dl.download_file(["https://direct.invalid/f.bin"], self.dest, expected_size=12, expected_sha256="0" * 64)
+        self.assertEqual(self.dest.read_bytes(), payload)
+        self.assertEqual(list(self.dest.parent.glob(".*.tmp")), [])
+        self.assertFalse(Path(f"{dl._staging_prefix(self.dest)}.part0").exists())
+
+    def test_single_stream_exdev_promotion_reports_assembling_progress(self):
+        snapshots: list[dict] = []
+        logs: list[str] = []
+
+        class _Tracked(dict):
+            def update(self, *a, **kw):
+                super().update(*a, **kw)
+                snapshots.append(dict(self))
+
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def fake_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError(errno.EXDEV, "Cross-device link")
+            return real_replace(src, dst)
+
+        progress = _Tracked()
+        with patch.object(dl, "_COPY_BUF", 3), patch.object(dl, "_REPORT_INTERVAL", 0.0), \
+             patch.object(dl, "_head_total", return_value=(6, None)), \
+             patch.object(dl.os, "replace", side_effect=fake_replace), \
+             patch("requests.get", return_value=reply(b"abcdef")):
+            out = dl.download_file(["https://xdev.invalid/f.bin"], self.dest, progress=progress, on_log=logs.append)
+
+        self.assertEqual(out.read_bytes(), b"abcdef")
+        assembling = [s for s in snapshots if s.get("phase") == "assembling"]
+        self.assertEqual([s.get("assembled") for s in assembling], [0, 3, 6])
+        self.assertTrue(any("assembling" in line for line in logs))
+        self.assertEqual(progress["phase"], "file_done")
+
+    def test_iter_chunks_read1_stops_promptly_on_stall_and_preserves_parts_for_resume(self):
+        import http.client
+        from urllib3.response import HTTPResponse
+
+        # 1) _iter_chunks yields small packets immediately via urllib3 read1() without waiting to fill _CHUNK.
+        class _PacketSock:
+            def __init__(self, frames):
+                self._frames = iter(frames)
+
+            def makefile(self, _mode):
+                frames = self._frames
+
+                class _Raw(io.RawIOBase):
+                    def readable(self):
+                        return True
+
+                    def readinto(self, buf):
+                        data = next(frames, b"")
+                        buf[: len(data)] = data
+                        return len(data)
+
+                return io.BufferedReader(_Raw(), buffer_size=64)
+
+        for hdr, body, expected in (
+            (b"Content-Length: 6\r\n", [b"ab", b"cd", b"ef"], [b"ab", b"cd", b"ef"]),
+            (b"Transfer-Encoding: chunked\r\n", [b"2\r\nab\r\n", b"4\r\ncdef\r\n0\r\n\r\n"], [b"ab", b"cdef"]),
+        ):
+            with self.subTest(chunked=b"chunked" in hdr):
+                hc = http.client.HTTPResponse(_PacketSock([b"HTTP/1.1 200 OK\r\n" + hdr + b"\r\n", *body]))
+                hc.begin()
+                ur = HTTPResponse(body=hc, headers=list(hc.headers.items()), status=200, preload_content=False, original_response=hc)
+                self.assertEqual(list(dl._iter_chunks(MagicMock(raw=ur))), expected)
+
+        # 2) Multipart stall sets phase="retrying", aborts trickling part without IntegrityError, and resumes on next source.
+        part0_done = threading.Event()
+        stall_ready = threading.Event()
+        seen_ranges: list[tuple[str, str]] = []
+        phases: list[str] = []
+
+        class _Tracked(dict):
+            def update(self, *a, **kw):
+                super().update(*a, **kw)
+                if "phase" in self:
+                    phases.append(self["phase"])
+
+            def __setitem__(self, k, v):
+                super().__setitem__(k, v)
+                if k == "phase":
+                    phases.append(v)
+
+        def fake_get(url, *, headers, **_kw):
+            rng = headers.get("Range", "")
+            seen_ranges.append((url, rng))
+            if "trickle.invalid" in url:
+                if rng == "bytes=0-5":
+                    resp = reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+                    resp.__exit__.side_effect = lambda *a: part0_done.set()
+                    return resp
+
+                def _trickle(**_kw):
+                    part0_done.wait(timeout=2.0)
+                    yield b"g"
+                    stall_ready.set()
+                    for b in (b"h", b"i", b"j", b"k", b"l"):
+                        dl.time.sleep(0.02)
+                        yield b
+
+                resp = reply(b"", 206, {"content-range": "bytes 6-11/12"})
+                resp.iter_content.side_effect = _trickle
+                return resp
+            start = int(rng.removeprefix("bytes=").split("-")[0])
+            return reply(b"abcdefghijkl"[start:12], 206, {"content-range": f"bytes {start}-11/12"})
+
+        with patch.object(dl, "_PART_MIN", 6), patch.object(dl, "_REPORT_INTERVAL", 0.005), \
+             patch.object(dl, "_below_speed_window", side_effect=lambda *a: stall_ready.is_set()), \
+             patch.object(dl, "_head_total", return_value=(12, True)), \
+             patch("requests.get", side_effect=fake_get):
+            out = dl.download_file(
+                ["https://trickle.invalid/f.bin", "https://fast.invalid/f.bin"],
+                self.dest, progress=_Tracked(),
+            )
+
+        self.assertEqual(out.read_bytes(), b"abcdefghijkl")
+        self.assertIn("retrying", phases)
+        fast_ranges = [rng for u, rng in seen_ranges if "fast.invalid" in u]
+        self.assertEqual(len(fast_ranges), 1)
+        self.assertGreaterEqual(int(fast_ranges[0][6:].split("-")[0]), 7)
+
+    def test_download_model_files_preserves_error_phase_when_all_fail(self):
+        from tools import download_models
+
+        progress: dict = {}
+        with patch.object(download_models, "download_hub_file", side_effect=OSError("network down")):
+            paths = download_models.download_model_files(Path(self.temp.name), progress=progress, files=[download_models.MODEL_FILES[0]])
+        self.assertEqual(paths, [Path(".")])
+        self.assertEqual(progress["phase"], "error")
+
+    def test_local_storage_error_aborts_without_cross_source_retry_or_cache_invalidation(self):
+        # 1) Multipart assembly ENOSPC fails immediately on source 1: no re-copy, no source 2, no cache invalidation.
+        sources = [
+            DownloadSource("https://modelscope.cn/models/o/r/resolve/master/f.bin", "modelscope"),
+            DownloadSource("https://hf-mirror.com/o/r/resolve/main/f.bin", "hf-mirror"),
+        ]
+        copy_calls = 0
+
+        def fake_get(_url, *, headers, **_kw):
+            rng = headers.get("Range")
+            if rng == "bytes=0-5":
+                return reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+            return reply(b"ghijkl", 206, {"content-range": "bytes 6-11/12"})
+
+        def full_disk_replace(_src, _dst):
+            nonlocal copy_calls
+            copy_calls += 1
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)) as head, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate, \
+             patch.object(dl.os, "replace", side_effect=full_disk_replace), \
+             patch("requests.get", side_effect=fake_get) as get:
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl.download_file(sources, self.dest)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        self.assertEqual(copy_calls, 1)
+        head.assert_called_once()
+        self.assertEqual(get.call_count, 2)
+        invalidate.assert_not_called()
+
+        # 2) Single-stream non-EXDEV replace failure aborts immediately without wiping .partial or re-downloading.
+        dest2 = Path(self.temp.name) / "single.bin"
+        partial2 = Path(f"{dl._staging_prefix(dest2)}.partial")
+        with patch.object(dl, "_head_total", return_value=(6, None)) as head2, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate2, \
+             patch.object(dl.os, "replace", side_effect=PermissionError(errno.EACCES, "File locked")), \
+             patch("requests.get", return_value=reply(b"abcdef")) as get2:
+            with self.assertRaises(dl.LocalStorageError) as ctx2:
+                dl.download_file(sources, dest2)
+        self.assertEqual(ctx2.exception.errno, errno.EACCES)
+        head2.assert_called_once()
+        get2.assert_called_once()
+        invalidate2.assert_not_called()
+        self.assertTrue(partial2.exists())
+
+    def test_copy_to_staged_unlink_failure_never_masks_root_error_and_post_commit_unlink_is_safe(self):
+        part = Path(self.temp.name) / "src.part0"
+        part.write_bytes(b"abcdef")
+        real_unlink = Path.unlink
+
+        def fail_tmp_unlink(path_self, *args, **kwargs):
+            if path_self.suffix == ".tmp":
+                raise PermissionError(errno.EACCES, "locked tmp")
+            return real_unlink(path_self, *args, **kwargs)
+
+        # Unlink failure must not mask ENOSPC (LocalStorageError) or IntegrityError.
+        with patch.object(dl.os, "replace", side_effect=OSError(errno.ENOSPC, "No space left")), \
+             patch.object(Path, "unlink", autospec=True, side_effect=fail_tmp_unlink):
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl._copy_to_staged([part], self.dest, total=6)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+
+        with patch.object(Path, "unlink", autospec=True, side_effect=fail_tmp_unlink):
+            with self.assertRaises(dl.IntegrityError):
+                dl._copy_to_staged([part], self.dest, total=6, expected_sha256="0" * 64)
+
+        # Post-commit staging part unlink failure must not fail an already-committed download.
+        dest_ok = Path(self.temp.name) / "committed.bin"
+
+        def fail_part_unlink(path_self, *args, **kwargs):
+            if ".part" in path_self.name or path_self.suffix == ".meta":
+                raise PermissionError(errno.EACCES, "antivirus lock")
+            return real_unlink(path_self, *args, **kwargs)
+
+        def fake_get(_url, *, headers, **_kw):
+            rng = headers.get("Range")
+            if rng == "bytes=0-5":
+                return reply(b"abcdef", 206, {"content-range": "bytes 0-5/12"})
+            return reply(b"ghijkl", 206, {"content-range": "bytes 6-11/12"})
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)), \
+             patch.object(Path, "unlink", autospec=True, side_effect=fail_part_unlink), \
+             patch("requests.get", side_effect=fake_get):
+            out = dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], dest_ok)
+        self.assertEqual(out.read_bytes(), b"abcdefghijkl")
+
+    def test_buffered_close_enospc_and_multipart_local_error_priority(self):
+        # 1) BufferedWriter flush/close ENOSPC is caught as LocalStorageError without switching sources.
+        class _FailOnCloseFile:
+            def __init__(self):
+                self.buf = bytearray()
+
+            def write(self, data):
+                self.buf.extend(data)
+                return len(data)
+
+            def close(self):
+                raise OSError(errno.ENOSPC, "No space left on close")
+
+        real_open = open
+
+        def open_fail_close(path, mode="r", *args, **kwargs):
+            if str(path).endswith(".partial") and ("w" in mode or "a" in mode):
+                return _FailOnCloseFile()
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch.object(dl, "_head_total", return_value=(6, None)), \
+             patch.object(dl, "invalidate_hf_cache") as invalidate, \
+             patch("builtins.open", side_effect=open_fail_close), \
+             patch("requests.get", return_value=reply(b"abcdef")) as get:
+            with self.assertRaises(dl.LocalStorageError) as ctx:
+                dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], self.dest)
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        get.assert_called_once()
+        invalidate.assert_not_called()
+
+        # 2) In multipart race, LocalStorageError beats ConnectionError and skips fallback sources.
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        def _race_part(_url, _pf, _rs, _re, idx, _ps, _pb, stop, _tot, _hdrs):
+            barrier.wait()
+            if idx == 0:
+                raise ConnectionError("part 0 dropped")
+            stop.wait(timeout=2.0)
+            raise dl.LocalStorageError(errno.ENOSPC, "disk full")
+
+        with patch.object(dl, "_PART_MIN", 6), \
+             patch.object(dl, "_head_total", return_value=(12, True)) as head, \
+             patch.object(dl, "invalidate_hf_cache") as invalidate2, \
+             patch.object(dl, "_download_part", side_effect=_race_part):
+            with self.assertRaises(dl.LocalStorageError) as ctx2:
+                dl.download_file(["https://s1.invalid/f.bin", "https://s2.invalid/f.bin"], self.dest)
+        self.assertEqual(ctx2.exception.errno, errno.ENOSPC)
+        head.assert_called_once()
+        invalidate2.assert_not_called()
 
 
 if __name__ == "__main__":
