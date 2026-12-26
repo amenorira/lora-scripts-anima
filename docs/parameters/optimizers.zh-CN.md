@@ -289,7 +289,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 参数
 
-集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。上游已因高学习率区间易波动从界面移除 Automagic4，新训练建议改用 [`Automagic5`](#automagic5-options)（本训练器保留 Automagic4 以兼容既有配置）。
+集成自 AI Toolkit 的自适应优化器（[Automagic3](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。两者均统计参数组近期更新方向的一致性动态升降学习率（持续同向推高、频繁反向压低）；Automagic4 进一步根据平方梯度估计元素敏感度，自动缩小高敏权重的更新幅度，并在第 1 步仅采集基准统计、第 2 步起更新权重。上游已因高学习率区间易波动从界面移除 Automagic4，新训练建议改用 [`Automagic5`](#automagic5-options)（本训练器保留 Automagic4 以兼容既有配置）。
 
 | 参数 | 初始值 | 有效范围 | 作用与调参提示 |
 | --- | ---: | --- | --- |
@@ -308,7 +308,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="automagic5-options"></a>
 ### Automagic5 参数
 
-集成自 AI Toolkit 的自适应优化器（[Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)），每步分为两步处理：
+集成自 AI Toolkit 的自适应优化器（[Automagic5](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic5.py)），每步分为两步处理：
 
 1. **计算更新**：用 `beta1` 维护 8-bit 一阶动量、用 `beta2` 缩放梯度幅度；对二维及以上权重矩阵，还会先用 `dir_decay` 追踪最强的共同梯度方向并经 Householder 旋转单独归一化，防止该方向被逐元素缩放过度放大引发过冲。
 2. **调节学习率**：每步将当前梯度与近期更新方向做余弦对比，经 `snr_decay` 平滑多步一致性后，按 `lr_rate` 在 `[min_lr, max_lr]` 之间升降整组学习率（方向一致时提高、频繁反向时降低，后期信号减弱后自然衰减）。

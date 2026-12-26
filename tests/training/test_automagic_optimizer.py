@@ -628,6 +628,119 @@ class Automagic5RuntimeTests(unittest.TestCase):
                     torch.testing.assert_close(rp, p)
                     self.assertEqual(restored.state[rp]['step'], opt.state[p]['step'])
 
+    def test_pool_and_group_lr_stay_synced_across_dropped_delayed_and_cleared_params(self):
+        import torch
+        from vendor.automagic_optimizer.integration import Automagic3, Automagic4, Automagic5
+
+        cases = (
+            ('v3', lambda ps: Automagic3(ps, lr=1e-3, min_lr=1e-5, max_lr=0.1, polarity_history=2), 3, 5),
+            ('v4', lambda ps: Automagic4(ps, lr=1e-3, min_lr=1e-5, max_lr=0.1, polarity_history=2), 3, 6),
+            ('v5_flat', lambda ps: Automagic5(ps, lr=1e-3, min_lr=1e-5, max_lr=0.1, lr_rate=0.2, auto_pools=False, use_triton=False), 3, 6),
+            ('v5_pools', lambda ps: Automagic5(ps, lr=1e-3, min_lr=1e-5, max_lr=0.1, lr_rate=0.2, auto_pools=True, use_triton=False), 12, 6),
+        )
+        for name, factory, count, warmup_steps in cases:
+            with self.subTest(case=name):
+                torch.manual_seed(17)
+                params = [torch.nn.Parameter(torch.randn(4, 4)) for _ in range(count)]
+                opt = factory(params)
+                if name == 'v5_pools':
+                    self.assertGreater(len(opt._pools), 1)
+                    target_params = next(pp for _, pp, _, _ in opt._pools if len(pp) >= 3)
+                else:
+                    target_params = params
+                p_kept, p_dropped, p_delayed = target_params[:3]
+
+                for _ in range(warmup_steps):
+                    for p in params:
+                        p.grad = None if p is p_delayed else torch.ones_like(p)
+                    opt.step()
+
+                self.assertGreater(float(opt.state[p_kept]['lr']), 1.2e-3)
+                opt.state.pop(p_dropped)
+                for p in params:
+                    p.grad = torch.ones_like(p)
+                opt.step()
+
+                kept_lr = opt.state[p_kept]['lr']
+                self.assertGreater(float(kept_lr), 1.2e-3)
+                torch.testing.assert_close(opt.state[p_dropped]['lr'], kept_lr, rtol=1e-6, atol=0)
+                torch.testing.assert_close(opt.state[p_delayed]['lr'], kept_lr, rtol=1e-6, atol=0)
+
+                before_clear = opt.get_learning_rates()
+                opt.state.clear()
+                self.assertEqual(opt.get_learning_rates(), before_clear)
+                for p in params:
+                    p.grad = torch.ones_like(p)
+                opt.step()
+                self.assertGreater(float(opt.state[p_kept]['lr']), 1.2e-3)
+                for p in target_params:
+                    torch.testing.assert_close(opt.state[p]['lr'], opt.state[p_kept]['lr'], rtol=1e-6, atol=0)
+
+    def test_load_state_dict_clamps_and_caches_group_and_pool_lr(self):
+        import torch
+        from vendor.automagic_optimizer.integration import Automagic3, Automagic5
+
+        cases = (
+            (
+                'v3',
+                lambda ps, max_lr: Automagic3(ps, lr=1e-3, min_lr=1e-5, max_lr=max_lr, polarity_history=2),
+                3,
+            ),
+            (
+                'v5_flat',
+                lambda ps, max_lr: Automagic5(
+                    ps, lr=1e-3, min_lr=1e-5, max_lr=max_lr, lr_rate=0.05 if max_lr < 0.01 else 0.2,
+                    auto_pools=False, use_triton=False,
+                ),
+                3,
+            ),
+            (
+                'v5_pools',
+                lambda ps, max_lr: Automagic5(
+                    ps, lr=1e-3, min_lr=1e-5, max_lr=max_lr, lr_rate=0.05 if max_lr < 0.01 else 0.2,
+                    auto_pools=True, use_triton=False,
+                ),
+                12,
+            ),
+        )
+        for name, factory, count in cases:
+            with self.subTest(case=name):
+                torch.manual_seed(23)
+                params = [torch.nn.Parameter(torch.randn(4, 4)) for _ in range(count)]
+                opt = factory(params, 0.1)
+                for _ in range(6):
+                    for p in params:
+                        p.grad = torch.ones_like(p)
+                    opt.step()
+                self.assertTrue(all(lr > 1.5e-3 for lr in opt.get_learning_rates()))
+
+                checkpoint = copy.deepcopy(opt.state_dict())
+                tight_max = 1.2e-3
+                tight_max_f32 = float(torch.tensor(tight_max, dtype=torch.float32))
+                restored_params = [torch.nn.Parameter(p.detach().clone()) for p in params]
+                restored = factory(restored_params, tight_max)
+                restored.load_state_dict(checkpoint)
+
+                self.assertTrue(all(lr <= tight_max_f32 for lr in restored.get_learning_rates()))
+                if name == 'v3':
+                    self.assertIsNotNone(restored._group_lr_t[0])
+                    self.assertLessEqual(float(restored._group_lr_t[0]), tight_max_f32)
+                    target_params = restored_params
+                else:
+                    self.assertTrue(all(t is not None and float(t) <= tight_max_f32 for t in restored._pool_lr_t))
+                    for p in restored_params:
+                        self.assertLessEqual(float(restored.state[p]['lr']), tight_max_f32)
+                    target_params = next(pp for _, pp, _, _ in restored._pools if len(pp) >= 2) if name == 'v5_pools' else restored_params
+
+                dropped, kept = target_params[0], target_params[1]
+                restored.state.pop(dropped)
+                for p in restored_params:
+                    p.grad = torch.ones_like(p)
+                restored.step()
+                self.assertGreater(float(restored.state[dropped]['lr']), 1.1e-3)
+                self.assertLessEqual(float(restored.state[dropped]['lr']), tight_max_f32)
+                torch.testing.assert_close(restored.state[dropped]['lr'], restored.state[kept]['lr'], rtol=1e-6, atol=0)
+
 
 if __name__ == '__main__':
     unittest.main()

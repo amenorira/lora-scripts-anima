@@ -289,7 +289,7 @@ BF16 stochastic rounding follows the library default without a separate form tog
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 parameters
 
-Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward). Automagic4 was removed from the upstream UI due to LR instability; prefer [`Automagic5`](#automagic5-options) for new runs (Automagic4 remains available here for legacy configs).
+Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)). Both raise a group's learning rate when recent updates agree in sign and lower it when signs alternate; Automagic4 also dampens updates to high-sensitivity elements (measuring baseline statistics on step 1 and updating weights from step 2 onward). Automagic4 was removed from the upstream UI due to LR instability; prefer [`Automagic5`](#automagic5-options) for new runs (Automagic4 remains available here for legacy configs).
 
 | Parameter | Default | Accepted range | Role and tuning guidance |
 | --- | ---: | --- | --- |
@@ -308,7 +308,7 @@ Adaptive optimizers from AI Toolkit ([Automagic3](https://github.com/ostris/ai-t
 <a name="automagic5-options"></a>
 ### Automagic5 parameters
 
-Adaptive optimizer from AI Toolkit ([Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)). Each step runs in two stages:
+Adaptive optimizer from AI Toolkit ([Automagic5](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic5.py)). Each step runs in two stages:
 
 1. **Compute the update**: `beta1` maintains 8-bit first-moment momentum and `beta2` scales gradient magnitudes; on 2D+ weight matrices, `dir_decay` also tracks the strongest shared gradient direction and normalizes it separately via Householder rotation, preventing element-wise scaling from over-amplifying that direction and causing overshoot.
 2. **Adapt the learning rate**: each step measures cosine alignment between the current gradient and recent update direction, smooths that multi-step consistency via `snr_decay`, and adjusts the group learning rate within `[min_lr, max_lr]` at a rate bounded by `lr_rate` (raising when directions stay aligned, lowering when they alternate, and decaying as late-stage signal fades).
