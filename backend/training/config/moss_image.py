@@ -121,10 +121,6 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     if config.get("network_module") not in NETWORK_MODULES:
         errors.append("MOSS-Image: only networks.lora_generic, networks.loha and networks.lokr are supported / MOSS 仅支持原生 LoRA、LoHa 和 LoKr；暂不支持 LyCORIS")
     cache = config.get("cache_text_encoder_outputs") is True or config.get("cache_text_encoder_outputs_to_disk") is True
-    if cache and (config.get("network_train_unet_only") is not True or config.get("network_train_text_encoder_only") is True):
-        errors.append("MOSS-Image: Text Encoder caching requires network_train_unet_only / 文本缓存要求仅训练 DiT")
-    if cache and config.get("caption_dropout_every_n_epochs"):
-        errors.append("MOSS-Image: caption_dropout_every_n_epochs requires disabling Text Encoder caching / 整轮描述丢弃需要关闭文本缓存")
     if cache and config.get("token_warmup_step"):
         errors.append("MOSS-Image: token warmup requires disabling Text Encoder caching / Token 预热需要关闭文本缓存")
     if config.get("enable_multiline_caption") and not str(config.get("multiline_caption_separator", "---===---")).strip():

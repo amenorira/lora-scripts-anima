@@ -165,6 +165,113 @@ class NetworkConfigTests(unittest.TestCase):
         self.assertTrue(any(g["name"] == "layers.*.proj.q" for g in moss_no_mlp["groups"]))
         self.assertLess(moss_no_mlp["estimatedBytes"], moss_base["estimatedBytes"])
 
+    def test_validation_contract_parity_cases(self):
+        # SDXL min_timestep > max_timestep rejected; min == max (single timestep) and empty allowed.
+        self.assertTrue(any(
+            "min_timestep" in e for e in validate_training_config({
+                "model_train_type": "sdxl-lora", "min_timestep": 600, "max_timestep": 500,
+            })
+        ))
+        for valid_ts in (
+            {"min_timestep": 500, "max_timestep": 500},
+            {"min_timestep": "", "max_timestep": 500},
+            {"min_timestep": 200, "max_timestep": 600},
+        ):
+            self.assertFalse(any(
+                "min_timestep" in e for e in validate_training_config({"model_train_type": "sdxl-lora", **valid_ts})
+            ), valid_ts)
+
+        # Both native networks.lokr and lycoris.kohya(lokr) reject bool/non-finite/decimal/0/<-1, allow -1/8/""/None/omitted.
+        from backend.training.config.option_contracts import validate_lokr_factor
+        from backend.training.config.krea2_network import build_krea2_network_args, validate_krea2_network
+        for bad in (True, False, float("nan"), float("inf"), 1.5, "1.5", 0, -2):
+            self.assertIsNotNone(validate_lokr_factor(bad)[1], bad)
+        for ok_val in (-1, 1, 8, "4", "", None):
+            self.assertIsNone(validate_lokr_factor(ok_val)[1], ok_val)
+        for mod_cfg in (
+            {"network_module": "networks.lokr"},
+            {"network_module": "lycoris.kohya", "lycoris_algo": "lokr"},
+        ):
+            for bad in (0, -2, "1.5", True):
+                errs = validate_training_config({"model_train_type": "sdxl-lora", **mod_cfg, "lokr_factor": bad})
+                self.assertTrue(any("lokr_factor" in e for e in errs), (mod_cfg, bad, errs))
+            for ok_val in (-1, 8, "", None):
+                errs = validate_training_config({"model_train_type": "sdxl-lora", **mod_cfg, "lokr_factor": ok_val})
+                self.assertFalse(any("lokr_factor" in e for e in errs), (mod_cfg, ok_val, errs))
+            errs = validate_training_config({"model_train_type": "sdxl-lora", **mod_cfg})
+            self.assertFalse(any("lokr_factor" in e for e in errs), (mod_cfg, "omitted", errs))
+        krea_empty_factor = {
+            "network_module": "lycoris.kohya",
+            "lycoris_algo": "lokr",
+            "lokr_factor": "",
+        }
+        self.assertEqual(validate_krea2_network(krea_empty_factor), [])
+        self.assertEqual(krea_empty_factor["lokr_factor"], -1)
+        self.assertIn("factor=-1", build_krea2_network_args(krea_empty_factor, "preset.toml"))
+
+        # Resolution step: 16 for Anima/MOSS, 32 for SDXL.
+        self.assertTrue(any("resolution" in e for e in validate_training_config({
+            "model_train_type": "anima-lora", "resolution": "1000,1024",
+        })))
+        self.assertFalse(any("resolution" in e for e in validate_training_config({
+            "model_train_type": "moss-image-lora", "resolution": "1008,1024",
+        })))
+        self.assertTrue(any("resolution" in e for e in validate_training_config({
+            "model_train_type": "sdxl-lora", "resolution": "1008,1024",
+        })))
+
+        # base_weights_multiplier: reject non-numeric/non-finite/bool and misaligned counts.
+        for bad_mult in ("abc", "0.5, nan", [0.5, float("inf")], [True], "0.5"):
+            errs = validate_training_config({
+                "model_train_type": "sdxl-lora",
+                "base_weights": ["a.safetensors", "b.safetensors"],
+                "base_weights_multiplier": bad_mult,
+            })
+            self.assertTrue(any("base_weights_multiplier" in e for e in errs), (bad_mult, errs))
+        adapted_list, _ = adapt_config({
+            "model_train_type": "sdxl-lora",
+            "base_weights": ["a.safetensors", "b.safetensors"],
+            "base_weights_multiplier": [0.5, 1.0],
+        })
+        self.assertEqual(adapted_list["base_weights_multiplier"], [0.5, 1.0])
+        self.assertFalse(any("base_weights_multiplier" in e for e in validate_training_config({
+            "model_train_type": "sdxl-lora", "base_weights": "a.safetensors,b.safetensors", "base_weights_multiplier": "0.5,0.8",
+        })))
+
+        # MOSS ignores hidden loraplus_text_encoder_lr_ratio.
+        moss_errs = validate_training_config({
+            "model_train_type": "moss-image-lora",
+            "network_module": "networks.lora_generic",
+            "enable_loraplus": True,
+            "loraplus_text_encoder_lr_ratio": 4,
+        })
+        self.assertTrue(any("enable_loraplus" in e for e in moss_errs), moss_errs)
+        moss_adapted, _ = adapt_config({
+            "model_train_type": "moss-image-lora",
+            "network_module": "networks.lora_generic",
+            "enable_loraplus": True,
+            "loraplus_lr_ratio": 2,
+            "loraplus_text_encoder_lr_ratio": 4,
+        })
+        self.assertNotIn("loraplus_text_encoder_lr_ratio=4", moss_adapted.get("network_args", []))
+
+        # enable_loraplus requires a ratio on applicable modules only.
+        self.assertTrue(any("enable_loraplus" in e for e in validate_training_config({
+            "model_train_type": "anima-lora", "network_module": "networks.lora_anima", "enable_loraplus": True,
+        })))
+        self.assertFalse(any("enable_loraplus" in e for e in validate_training_config({
+            "model_train_type": "anima-lora", "network_module": "networks.lora_anima",
+            "enable_loraplus": True, "loraplus_lr_ratio": 4,
+        })))
+        self.assertFalse(any("enable_loraplus" in e for e in validate_training_config({
+            "model_train_type": "anima-lora", "network_module": "lycoris.kohya",
+            "lycoris_algo": "loha", "enable_loraplus": True,
+        })))
+        self.assertTrue(any("enable_loraplus" in e for e in validate_training_config({
+            "model_train_type": "anima-lora", "network_module": "lycoris.kohya",
+            "lycoris_algo": "lora", "enable_loraplus": True,
+        })))
+
 
 if __name__ == "__main__":
     unittest.main()

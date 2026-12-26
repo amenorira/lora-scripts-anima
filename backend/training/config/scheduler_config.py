@@ -12,6 +12,14 @@ SCHEDULER_FORM_ARGUMENTS = {
     "decay_type": ("warmup_stable_decay", "cosine"),
     "step_rules": ("piecewise_constant", ""),
 }
+SCHEDULER_PARAMETER_MODES = {
+    "lr_scheduler_timescale": {"inverse_sqrt"},
+    "lr_scheduler_min_lr_ratio": {"cosine_with_min_lr", "warmup_stable_decay"},
+    "lr_decay_steps": {"warmup_stable_decay"},
+    "warmup_type": {"warmup_stable_decay"},
+    "decay_type": {"warmup_stable_decay"},
+    "step_rules": {"piecewise_constant"},
+}
 CURVE_TYPES = ("linear", "cosine", "1-sqrt")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 STEP_RULES_ERROR = (

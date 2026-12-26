@@ -475,45 +475,45 @@ class PreflightRocmGuardsTests(unittest.TestCase):
         cuda_no_triton = _cuda_caps()
         cuda_no_triton["capabilities"]["triton"]["installed"] = False
 
-        # 1. Windows ROCm: Anima compile (inductor) and SDXL torch_compile (inductor) blocked with compileTritonUnsupported.
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
-            cfg_anima = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
-            settings, err = _run_inline(sd_scripts_preflight.prepare_settings(cfg_anima, [0], get_profile("anima-lora")))
-            self.assertIsNone(settings)
-            self.assertIsNotNone(err)
-            self.assertEqual(err["data"]["errorCode"], "compileTritonUnsupported")
+        with patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=_inline_to_thread):
+            # 1. Windows ROCm: Anima compile (inductor) and SDXL torch_compile (inductor) blocked with compileTritonUnsupported.
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
+                cfg_anima = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
+                settings, err = _run_inline(sd_scripts_preflight.prepare_settings(cfg_anima, [0], get_profile("anima-lora")))
+                self.assertIsNone(settings)
+                self.assertIsNotNone(err)
+                self.assertEqual(err["data"]["errorCode"], "compileTritonUnsupported")
 
-            cfg_sdxl = valid_training_config("sdxl-lora", optimizer_type="AdamW", sdpa=True, xformers=False, torch_compile=True, dynamo_backend="inductor")
-            settings_sdxl, err_sdxl = _run_inline(sd_scripts_preflight.prepare_settings(cfg_sdxl, [0], get_profile("sdxl-lora")))
-            self.assertIsNone(settings_sdxl)
-            self.assertIsNotNone(err_sdxl)
-            self.assertEqual(err_sdxl["data"]["errorCode"], "compileTritonUnsupported")
+                cfg_sdxl = valid_training_config("sdxl-lora", optimizer_type="AdamW", sdpa=True, xformers=False, torch_compile=True, dynamo_backend="inductor")
+                settings_sdxl, err_sdxl = _run_inline(sd_scripts_preflight.prepare_settings(cfg_sdxl, [0], get_profile("sdxl-lora")))
+                self.assertIsNone(settings_sdxl)
+                self.assertIsNotNone(err_sdxl)
+                self.assertEqual(err_sdxl["data"]["errorCode"], "compileTritonUnsupported")
 
-        for caps, code in [(residual, "compileTritonUnsupported"),
-                           (_rocm_linux_caps(triton_installed=False), "compileTritonMissingBundled")]:
-            with self.subTest(code=code), patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
-                cfg = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True)
-                _, error = _run_inline(sd_scripts_preflight.prepare_settings(cfg, [0], get_profile("anima-lora")))
-                self.assertEqual(error["data"]["errorCode"], code)
+            for caps, code in [(residual, "compileTritonUnsupported"),
+                               (_rocm_linux_caps(triton_installed=False), "compileTritonMissingBundled")]:
+                with self.subTest(code=code), patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
+                    cfg = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True)
+                    _, error = _run_inline(sd_scripts_preflight.prepare_settings(cfg, [0], get_profile("anima-lora")))
+                    self.assertEqual(error["data"]["errorCode"], code)
 
-        # 2. NVIDIA CUDA without Triton installed: blocked with compileTritonNotInstalled.
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=cuda_no_triton):
-            cfg_cuda = valid_training_config("anima-lora", optimizer_type="AdamW8bit", compile=True, compile_backend="inductor")
-            settings_cuda, err_cuda = _run_inline(sd_scripts_preflight.prepare_settings(cfg_cuda, [0], get_profile("anima-lora")))
-            self.assertIsNone(settings_cuda)
-            self.assertIsNotNone(err_cuda)
-            self.assertEqual(err_cuda["data"]["errorCode"], "compileTritonNotInstalled")
+            # 2. NVIDIA CUDA without Triton installed: blocked with compileTritonNotInstalled.
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=cuda_no_triton):
+                cfg_cuda = valid_training_config("anima-lora", optimizer_type="AdamW8bit", compile=True, compile_backend="inductor")
+                settings_cuda, err_cuda = _run_inline(sd_scripts_preflight.prepare_settings(cfg_cuda, [0], get_profile("anima-lora")))
+                self.assertIsNone(settings_cuda)
+                self.assertIsNotNone(err_cuda)
+                self.assertEqual(err_cuda["data"]["errorCode"], "compileTritonNotInstalled")
 
-        # 3. Linux ROCm with bundled Triton installed: compile passes preflight.
-        p_sub, p_est = self._mock_step_estimator()
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=linux_rocm), \
-             patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=_inline_to_thread), \
-             patch.object(supervisor, "is_rocm_backend", return_value=True), \
-             p_sub, p_est:
-            cfg_linux = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
-            settings_linux, err_linux = _run_inline(sd_scripts_preflight.prepare_settings(cfg_linux, [0], get_profile("anima-lora")))
-            self.assertIsNone(err_linux)
-            self.assertIsNotNone(settings_linux)
+            # 3. Linux ROCm with bundled Triton installed: compile passes preflight.
+            p_sub, p_est = self._mock_step_estimator()
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=linux_rocm), \
+                 patch.object(supervisor, "is_rocm_backend", return_value=True), \
+                 p_sub, p_est:
+                cfg_linux = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
+                settings_linux, err_linux = _run_inline(sd_scripts_preflight.prepare_settings(cfg_linux, [0], get_profile("anima-lora")))
+                self.assertIsNone(err_linux)
+                self.assertIsNotNone(settings_linux)
 
         # 4. Krea 2 compile (inductor) blocked on Windows ROCm without Triton, allowed on Linux ROCm with Triton.
         with tempfile.TemporaryDirectory() as td:

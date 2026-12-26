@@ -8,6 +8,9 @@ from backend.log import log
 from backend.training.config.storage_paths import resolve_training_path
 from backend.training.execution.preparation import (
     compile_capability_error,
+    convrot_int8_bwd_capability_error,
+    lycoris_kernel_capability_error,
+    multi_gpu_capability_error,
     optimizer_capability_error,
     resolve_automagic_triton,
     training_error as _training_error,
@@ -18,8 +21,30 @@ from backend.training.datasets.sd_dataset_config import (
 )
 from backend.training.datasets.step_estimator import StepEstimateError, _registered_dataset_subsets, estimate_training_steps
 from backend.training.execution.supervisor import detect_lycoris_kernel_backend
-from backend.utils import train_utils
 from backend.utils.accelerator import get_accelerator_capabilities
+
+
+def validate_model(model_name: str):
+    """底模路径预检：存在即可，能否加载由训练核心自己校验。
+    返回 (是否可用, 提示信息)。HF 仓库名（如 org/repo）直接放行。
+    """
+    raw = str(model_name or "").strip()
+    if not raw:
+        return False, "Validation failed: base model file not found, check the path / 校验失败：找不到底模文件，请检查路径"
+
+    resolved = str(resolve_training_path(raw))
+    if os.path.isdir(resolved):
+        if "model_index.json" not in os.listdir(resolved) and "unet" not in resolved:
+            log.warning(f"model_index.json not found under {resolved}, is this a complete HF model folder? / "
+                        f"目录里没看到 model_index.json，请确认这是完整的 HF 模型目录")
+        return True, "ok"
+    if os.path.isfile(resolved):
+        return True, "ok"
+    if raw.count("/") == 1 \
+            and raw[0] not in (".", "/") \
+            and raw.rsplit(".", 1)[-1] not in ("pt", "pth", "ckpt", "safetensors"):
+        return True, "ok"
+    return False, "Validation failed: base model file not found, check the path / 校验失败：找不到底模文件，请检查路径"
 
 
 @dataclass
@@ -52,40 +77,12 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     # ── Anima Backend Adapter: whitelist filter + NaN cleanup + path normalization ──
     # 保存原始 config（含 UI-only 字段如 positive_prompts），adapter 之后会被剥离
     _ui_config = dict(config)
-    accel_caps = get_accelerator_capabilities()
-    backend = accel_caps.get("backend", "cpu")
-    caps_map = accel_caps.get("capabilities") or {}
+    accel_caps = await _settled_to_thread(get_accelerator_capabilities)
 
-    if len(gpu_ids or []) > 1 and backend == "rocm" and not caps_map.get("multi_gpu", True):
-        return None, _training_error(
-            message=(
-                "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
-                "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡"
-            ),
-            code="multiGpuUnsupported",
-        )
-
-    error = optimizer_capability_error(config, accel_caps) or compile_capability_error(config, accel_caps)
+    error = multi_gpu_capability_error(gpu_ids, accel_caps)
     if error:
         return None, error
 
-    # ── LyCORIS 融合内核后端：进程级环境变量，不进 TOML ──────────
-    # vendor 经 LYCORIS_KERNEL_BACKEND 读取（kernels/dispatch.py:58 / select.py:78）。
-    # 启动前探测可用性：不可用的命名后端回退 auto 并携带警告（与 attn_mode 降级同模式）。
-    lycoris_kernel_backend: str | None = None
-    lycoris_kernel_warning = ""
-    if str(config.get("network_module") or "") == "lycoris.kohya":
-        requested = str(config.get("lycoris_kernel_backend") or "auto")
-        if backend == "rocm" and requested.strip().lower() == "tilelang":
-            return None, _training_error(
-                message=(
-                    "LyCORIS kernel backend 'tilelang' is not supported on AMD ROCm; "
-                    "please select 'auto' or 'torch' / "
-                    "AMD ROCm 后端不支持 LyCORIS tilelang 内核，请改用 auto 或 torch"
-                ),
-                code="lycorisKernelUnsupported",
-            )
-        lycoris_kernel_backend, lycoris_kernel_warning = detect_lycoris_kernel_backend(requested)
     from backend.training import adapt_config, detect_attention_backend, validate_training_config
 
     validation_errors = validate_training_config(config, gpu_ids=gpu_ids)
@@ -100,6 +97,29 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
     for w in adapter_warnings:
         log.warning(f"[Adapter] {w}")
     config = adapted_config
+
+    error = (
+        optimizer_capability_error(config, accel_caps)
+        or compile_capability_error(config, accel_caps)
+        or lycoris_kernel_capability_error(
+            {
+                "network_module": config.get("network_module"),
+                "lycoris_kernel_backend": _ui_config.get("lycoris_kernel_backend"),
+            },
+            accel_caps,
+        )
+    )
+    if error:
+        return None, error
+
+    # ── LyCORIS 融合内核后端：进程级环境变量，不进 TOML ──────────
+    # vendor 经 LYCORIS_KERNEL_BACKEND 读取（kernels/dispatch.py:58 / select.py:78）。
+    # 启动前探测可用性：不可用的命名后端回退 auto 并携带警告（与 attn_mode 降级同模式）。
+    lycoris_kernel_backend: str | None = None
+    lycoris_kernel_warning = ""
+    if str(config.get("network_module") or "") == "lycoris.kohya":
+        requested = str(_ui_config.get("lycoris_kernel_backend") or "auto")
+        lycoris_kernel_backend, lycoris_kernel_warning = detect_lycoris_kernel_backend(requested)
 
     updated_args, triton_warning = resolve_automagic_triton(
         config.get("optimizer_type"), config.get("optimizer_args"), accel_caps,
@@ -219,7 +239,7 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
     suggest_cpu_threads = 8 if image_count > 200 else 2
 
     validated, message = await _settled_to_thread(
-        train_utils.validate_model, config["pretrained_model_name_or_path"]
+        validate_model, config["pretrained_model_name_or_path"]
     )
     if not validated:
         return None, _training_error(message=message, code="baseModelInvalid", params={"path": str(config["pretrained_model_name_or_path"])}, details=message)
@@ -257,19 +277,12 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
         if caption_errors:
             return None, _training_error(message="\n".join(caption_errors), code="captionsInvalid", details=caption_errors)
         if config.get("convrot_int8_bwd") == "int8":
-            capabilities = get_accelerator_capabilities().get("capabilities") or {}
+            capabilities = (await _settled_to_thread(get_accelerator_capabilities)).get("capabilities") or {}
             has_triton = triton_available(capabilities.get("triton") or {})
             if has_triton:
                 has_triton = await _settled_to_thread(_convrot_int8_triton_available)
 
-            if not has_triton:
-                return None, _training_error(
-                    message=(
-                        "ConvRot INT8 backward requires Triton, which is unavailable in the current environment; "
-                        "please switch convrot_int8_bwd to 'bf16' / "
-                        "ConvRot INT8 反向需要 Triton，当前环境不可用，建议将 convrot_int8_bwd 改为 bf16"
-                    ),
-                    code="int8BackwardUnavailable",
-                )
+            if error := convrot_int8_bwd_capability_error(triton_ok=has_triton):
+                return None, error
 
     return suggest_cpu_threads, None

@@ -1,33 +1,13 @@
-import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
-from backend.training.execution.preparation import discard_preparation
-
-
-class VendorScriptTests(unittest.IsolatedAsyncioTestCase):
-    async def test_script_excludes_training_and_releases_after_failure(self):
-        from backend.server.routes import training
-        from backend.tasks import TaskManager
-        from tests.helpers import json_request
-
-        manager = TaskManager()
-        workers = []
-        options = {"script_name": "networks/merge_lora.py", "shuffle": False, "concat": True}
-        with (patch.object(training, "tm", manager),
-              patch.object(training.launch_utils, "run", side_effect=RuntimeError("failed")) as run,
-              patch.object(training.log, "exception")):
-            with patch.object(asyncio, "create_task", workers.append):
-                first = await training.run_vendor_script(json_request(options))
-                second = await training.run_vendor_script(json_request(options))
-            self.assertEqual((first.status, second.status), ("success", "fail"))
-            self.assertIsNone(manager.reserve_task())
-            await workers.pop()
-            self.assertEqual(run.call_args.args[0][2:], ["--concat"])
-            self.assertIsNotNone(manager.reserve_task())
+from backend.training.execution.preparation import (
+    attention_backend_capability_error,
+    automagic_triton_warning,
+    discard_preparation,
+)
 
 
 class TrainingPreparationCleanupTests(unittest.TestCase):
@@ -38,6 +18,7 @@ class TrainingPreparationCleanupTests(unittest.TestCase):
             run_dir = Path(temp_dir) / f"run_{task_id[:12]}"
             run_dir.mkdir()
             (run_dir / "config.toml").write_text("generated", encoding="utf-8")
+            (run_dir / "task_meta.json").write_text("{}", encoding="utf-8")
             model = run_dir / "model.safetensors"
             model.write_bytes(b"user model")
             discard_preparation(SimpleNamespace(
@@ -45,3 +26,21 @@ class TrainingPreparationCleanupTests(unittest.TestCase):
             ))
             self.assertEqual(model.read_bytes(), b"user model")
             self.assertFalse((run_dir / "config.toml").exists())
+            self.assertFalse((run_dir / "task_meta.json").exists())
+
+    def test_capability_helpers_report_rocm_and_cpu_fallbacks(self):
+        rocm = {"backend": "rocm", "capabilities": {"triton": {"supported": False, "installed": False}}}
+        cpu = {"backend": "cpu", "capabilities": {"triton": {"supported": False, "installed": False}}}
+        self.assertIn("ROCm", automagic_triton_warning(rocm))
+        self.assertIn("CUDA", automagic_triton_warning(cpu))
+        err = attention_backend_capability_error("xformers", rocm)
+        self.assertIsNotNone(err)
+        self.assertEqual(err["data"]["errorCode"], "attentionUnavailable")
+
+        from unittest.mock import patch
+        cuda = {"backend": "cuda", "capabilities": {"triton": {"supported": True, "installed": True}}}
+        with patch("tools.flash_attention.package_version", return_value=None):
+            cuda_err = attention_backend_capability_error("xformers", cuda)
+        self.assertIsNotNone(cuda_err)
+        self.assertEqual(cuda_err["data"]["errorCode"], "attentionUnavailable")
+        self.assertNotIn("falling back", cuda_err["message"])

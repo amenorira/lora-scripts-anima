@@ -55,7 +55,9 @@ def runtime_requirements(requirements_path: Path | None = None) -> dict[str, str
     missing = [name for name in _SHARED_RUNTIME_PACKAGES if name not in requirements]
     if missing:
         raise ValueError("Missing runtime dependencies in requirements.txt / 依赖清单缺少运行时依赖: " + ", ".join(missing))
-    return {**requirements, "torch": ">=2.9.1", "torchvision": ">=0.24.1"}
+    from tools.runtime_profiles import MIN_SUPPORTED_TORCH, MIN_SUPPORTED_TORCHVISION
+
+    return {**requirements, "torch": f">={MIN_SUPPORTED_TORCH}", "torchvision": f">={MIN_SUPPORTED_TORCHVISION}"}
 
 
 # Metadata alone can say that a wheel is installed even when a native module
@@ -183,9 +185,11 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
                 f"当前 transformers 无法提供 Krea 2 所需的 Qwen3-VL: {exc}"
             )
     else:
+        from tools.runtime_profiles import parse_torch_wheel_tag
+
         for package_name in ("torch", "torchvision"):
-            installed = (versions.get(package_name) or "").lower()
-            if "+cu" not in installed and "+rocm" not in installed:
+            backend, _ = parse_torch_wheel_tag(versions.get(package_name))
+            if backend not in {"cuda", "rocm"}:
                 errors.append(
                     f"{package_name} must be a CUDA or ROCm wheel for Krea 2, but package metadata has no GPU tag / "
                     f"Krea 2 需要 CUDA 或 ROCm 版 {package_name}，但当前包元数据未包含 GPU 标记"

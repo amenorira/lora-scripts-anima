@@ -7,11 +7,11 @@ semantics and must never inherit sd-scripts-only values.
 from __future__ import annotations
 
 import ast
-import logging
 import math
 from pathlib import Path
 from typing import Any
 
+from backend.log import log
 from backend.training.datasets.krea2_dataset import dataset_groups, parse_krea2_resolution
 from backend.training.config.krea2_network import (
     KREA2_NETWORK_MODULE, KREA2_LYCORIS_MODULE,
@@ -211,7 +211,7 @@ def _build_krea2_optimizer_args(config: dict[str, Any]) -> list[str]:
         strip_reserved=True,
     )
     for warning in warnings:
-        logging.getLogger("anima-trainer").warning(warning)
+        log.warning(warning)
     return serialize_optimizer_args(
         config, arguments, mappings=_KREA2_OPTIMIZER_ARGUMENTS, profile_id=KREA2_PROFILE_ID
     )

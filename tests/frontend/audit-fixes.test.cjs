@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, createMemoryStorage } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, createMemoryStorage, trainingFieldSections } = require('./helpers.cjs');
 
 test('numeric fields defer min clamping until commit while still enforcing max', () => {
   const { window } = loadFrontend(['training/field-relations']);
@@ -933,4 +933,221 @@ test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers a
   assert.ok(teCleared.includes(99));
   await teApp.tagEditorLoad('');
   assert.equal(layoutInited, 1);
+});
+
+test('frontend validation matches backend contract for timestep, resolution, base_weights, lokr_factor and loraplus', () => {
+  const { window } = loadFrontend(['training/validation'], {
+    window: { TRAIN_GROUP_MAP: { 'anima-lora': 'anima', 'sdxl-lora': 'sdxl', 'moss-image-lora': 'moss', 'krea2-lora': 'krea2' } },
+  });
+  const makeApp = form => composeMixins(window.trainingValidation, {
+    form: { vae: 'v.safetensors', qwen3: 'q.safetensors', ...form },
+    formErrors: {},
+    _allSections: () => [],
+    t: k => (k === 'common.resolutionStepError' ? 'step:{step}' : k),
+    $nextTick: () => {},
+    focusTrainingField: () => {},
+  });
+
+  // SDXL min_timestep >= max_timestep blocked; empty string and min < max allowed.
+  let app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: 500, max_timestep: 500 });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.min_timestep, 'common.minTimestepError');
+  app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: '', max_timestep: 500 });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: 200, max_timestep: 600 });
+  assert.equal(app.validateForm(), true);
+
+  // Resolution step: 16 for Anima/MOSS/Krea2, 32 for SDXL.
+  app = makeApp({ model_train_type: 'anima-lora', resolution: '1000,1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'moss-image-lora', resolution: '1008,1024' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024,1024' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', resolution: '1008,1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:32');
+
+  // base_weights_multiplier alignment and finite numeric check.
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.baseWeightsMultiplierError');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5, nan' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.invalidNumericValue');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: '', base_weights_multiplier: 'abc' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5, 0.8' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: ['a.safetensors', 'b.safetensors'], base_weights_multiplier: [0.5] });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.baseWeightsMultiplierError');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: ['a.safetensors', 'b.safetensors'], base_weights_multiplier: [0.5, 1.0] });
+  assert.equal(app.validateForm(), true);
+
+  // LoKr factor rejects 0/-2/1.5/bool across native and LyCORIS modules.
+  for (const modCfg of [
+    { network_module: 'networks.lokr' },
+    { network_module: 'lycoris.kohya', lycoris_algo: 'lokr' },
+  ]) {
+    for (const bad of [0, -2, '1.5', true]) {
+      app = makeApp({ model_train_type: 'sdxl-lora', ...modCfg, lokr_factor: bad });
+      assert.equal(app.validateForm(), false);
+      assert.equal(app.formErrors.lokr_factor, 'field.krea_factorRangeError');
+    }
+    app = makeApp({ model_train_type: 'sdxl-lora', ...modCfg, lokr_factor: -1 });
+    assert.equal(app.validateForm(), true);
+  }
+
+  // LoRA+: applicable module without ratio is blocked; MOSS ignores hidden TE ratio; Krea 2 checks enable_loraplus.
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'networks.lora_anima', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'moss-image-lora', network_module: 'networks.lora_generic', enable_loraplus: true, loraplus_text_encoder_lr_ratio: 4 });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'loha', enable_loraplus: true });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'lora', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+
+  // Verify 4 profiles against real backend schema exported by trainingFieldSections() with real _fieldShowIfMet.
+  const realSections = trainingFieldSections();
+  const realCtx = loadFrontend(['app/config', 'training/conditions', 'training/validation'], {
+    window: {
+      TRAIN_SECTIONS: realSections,
+      TRAIN_GROUP_MAP: { 'sdxl-lora': 'sdxl', 'anima-lora': 'anima', 'moss-image-lora': 'moss_image', 'krea2-lora': 'krea2' },
+    },
+  });
+  const realApp = form => composeMixins(realCtx.window.trainingConditions, realCtx.window.trainingValidation, {
+    form: {
+      pretrained_model_name_or_path: 'm.safetensors',
+      dit: 'd.safetensors',
+      vae: 'v.safetensors',
+      qwen3: 'q.safetensors',
+      text_encoder: 'te.safetensors',
+      train_data_dir: 'train',
+      dataset_cache_dir: './cache',
+      caption_extension: '.txt',
+      network_module: form.model_train_type === 'krea2-lora' ? 'networks.lora_krea2' : 'networks.lora',
+      learning_rate: '1e-4',
+      output_name: 'test',
+      output_dir: './output',
+      ...form,
+    },
+    formErrors: {},
+    _allSections: () => realCtx.window.getVisibleSections(form.model_train_type),
+    _numberConstraints: field => field,
+    t: k => (k === 'common.resolutionStepError' ? 'step:{step}' : k),
+    $nextTick: () => {},
+    focusTrainingField: () => {},
+  });
+  for (const [profile, badRes, okRes] of [
+    ['sdxl-lora', '1008,1024', '1024,1024'],
+    ['anima-lora', '1000,1024', '1008,1024'],
+    ['moss-image-lora', '1000,1024', '1008,1024'],
+    ['krea2-lora', '1024', '1024,1024'],
+  ]) {
+    let ra = realApp({ model_train_type: profile, resolution: badRes });
+    assert.equal(ra.validateForm(), false, profile);
+    assert.ok(ra.formErrors.resolution, profile);
+    ra = realApp({ model_train_type: profile, resolution: okRes });
+    assert.equal(ra.validateForm(), true, profile);
+  }
+  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  assert.equal(realKreaLoraPlus.validateForm(), false);
+  assert.equal(realKreaLoraPlus.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  const realKreaRatioMin = realApp({
+    model_train_type: 'krea2-lora',
+    network_module: 'networks.lora_krea2',
+    enable_loraplus: true,
+    loraplus_lr_ratio: 0,
+  });
+  assert.equal(realKreaRatioMin.validateForm(), false);
+  assert.equal(realKreaRatioMin.formErrors.loraplus_lr_ratio, 'common.invalidNumericValue');
+
+  // block_swap_h2d_only requires gradient checkpointing on Anima/MOSS; Muon filters use_scalar by algo/profile.
+  const h2dMissingCp = realApp({
+    model_train_type: 'anima-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: false,
+  });
+  assert.equal(h2dMissingCp.validateForm(), false);
+  assert.equal(h2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
+  const h2dWithCp = realApp({
+    model_train_type: 'anima-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: true,
+  });
+  assert.equal(Boolean(h2dWithCp.formErrors.block_swap_h2d_only), false);
+  const muonIgnoredScalar = makeApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'boft',
+    use_scalar: true,
+  });
+  assert.equal(Object.keys(muonIgnoredScalar._muonOptionErrors()).length, 0);
+  const muonCheckedScalar = makeApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+  });
+  assert.equal(muonCheckedScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
+  const muonSdxl = makeApp({
+    model_train_type: 'sdxl-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+    train_norm: true,
+  });
+  assert.equal(Object.keys(muonSdxl._muonOptionErrors()).length, 0);
+
+  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing and skips hidden train_norm under Muon.
+  const kreaH2dMissingCp = realApp({
+    model_train_type: 'krea2-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: false,
+  });
+  assert.equal(kreaH2dMissingCp.validateForm(), false);
+  assert.equal(kreaH2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
+  const kreaMuonHiddenNorm = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'torch.optim.Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    train_norm: true,
+  });
+  assert.equal(Object.keys(kreaMuonHiddenNorm._muonOptionErrors()).length, 0);
+  const kreaMuonScalar = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'torch.optim.Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+  });
+  assert.equal(kreaMuonScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
+
+  // Specialized semantic error takes precedence over generic numeric validation.
+  const specializedPrecedence = realApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    muon_momentum: 1.5,
+  });
+  assert.equal(specializedPrecedence.validateForm(), false);
+  assert.equal(specializedPrecedence.formErrors.muon_momentum, 'field.muonMomentumRangeError');
 });

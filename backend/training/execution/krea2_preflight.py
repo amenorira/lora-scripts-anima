@@ -15,9 +15,13 @@ from backend.training.config.storage_paths import resolve_training_path
 from backend.training.datasets.krea2_dataset import dataset_groups
 from backend.training.execution.musubi_runtime import shared_runtime_status
 from backend.training.execution.preparation import (
+    attention_backend_capability_error,
+    automagic_triton_warning,
     compile_capability_error,
+    convrot_int8_bwd_capability_error,
+    lycoris_kernel_capability_error,
+    multi_gpu_capability_error,
     optimizer_capability_error,
-    resolve_automagic_triton,
     triton_available,
 )
 from backend.utils.accelerator import get_accelerator_capabilities
@@ -85,49 +89,24 @@ def krea2_preflight(config: dict[str, Any], require_cache: bool = True, *, gpu_i
     runtime = shared_runtime_status()
     errors.extend(runtime["errors"])
     accel_caps = get_accelerator_capabilities()
-    backend = accel_caps.get("backend", "cpu")
     caps_map = accel_caps.get("capabilities") or {}
 
     effective_gpu_ids = gpu_ids if gpu_ids is not None else config.get("gpu_ids")
-    if isinstance(effective_gpu_ids, (list, tuple)) and len(effective_gpu_ids) > 1 and backend == "rocm" and not caps_map.get("multi_gpu", True):
-        errors.append(
-            "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
-            "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡"
-        )
-
-    if (
-        str(config.get("network_module") or "") == "lycoris.kohya"
-        and str(config.get("lycoris_kernel_backend") or "").strip().lower() == "tilelang"
-        and backend == "rocm"
+    for error in (
+        multi_gpu_capability_error(effective_gpu_ids, accel_caps),
+        lycoris_kernel_capability_error(config, accel_caps),
+        optimizer_capability_error(config, accel_caps),
+        compile_capability_error(config, accel_caps),
     ):
-        errors.append(
-            "LyCORIS kernel backend 'tilelang' is not supported on AMD ROCm; "
-            "please select 'auto' or 'torch' / "
-            "AMD ROCm 后端不支持 LyCORIS tilelang 内核，请改用 auto 或 torch"
-        )
-
-    for check in (optimizer_capability_error, compile_capability_error):
-        if error := check(config, accel_caps):
+        if error:
             errors.append(error["message"])
 
     if config.get("convrot_int8") and config.get("convrot_int8_bwd") == "int8":
-        if not triton_available(caps_map.get("triton") or {}):
-            errors.append(
-                "ConvRot INT8 backward requires Triton, which is unavailable in the current environment; "
-                "please switch convrot_int8_bwd to 'bf16' / "
-                "ConvRot INT8 反向需要 Triton，当前环境不可用，建议将 convrot_int8_bwd 改为 bf16"
-            )
+        if error := convrot_int8_bwd_capability_error(triton_ok=triton_available(caps_map.get("triton") or {})):
+            errors.append(error["message"])
 
-    if config.get("krea_attention_backend") == "flash_attn":
-        from backend.training.execution.supervisor import detect_attention_backend
-        actual, warning = detect_attention_backend("flash")
-        if actual != "flash":
-            errors.append(warning)
-    elif config.get("krea_attention_backend") == "xformers" and backend == "rocm":
-        errors.append(
-            "xFormers is not supported on AMD ROCm; please select 'sdpa' / "
-            "AMD ROCm 后端不支持 xFormers，请改用内置 SDPA"
-        )
+    if attn_error := attention_backend_capability_error(config.get("krea_attention_backend"), accel_caps):
+        errors.append(attn_error["message"])
     optional_optimizer_package = _selected_optional_optimizer_package(config.get("optimizer_type"))
     if optional_optimizer_package:
         try:
@@ -170,9 +149,7 @@ def krea2_preflight(config: dict[str, Any], require_cache: bool = True, *, gpu_i
         parsed_opt_args, _ = parse_optimizer_args(config)
         use_triton = config.get("automagic_use_triton") is True or parsed_opt_args.get("use_triton") is True
         if use_triton:
-            _, triton_warning = resolve_automagic_triton(
-                AUTOMAGIC5_OPTIMIZER_TYPE, ["use_triton=True"], accel_caps,
-            )
+            triton_warning = automagic_triton_warning(accel_caps)
             if triton_warning:
                 warnings.append(triton_warning)
     return {

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import ast
-import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+
+from backend.log import log
 
 
 AUTOMAGIC_OPTIMIZER_TYPE = "vendor.automagic_optimizer.integration.Automagic3"
@@ -1056,7 +1057,7 @@ def extract_optimizer_form(
     arguments = collect_optimizer_args(form, parsed, mappings=mappings, warnings=warnings)
     form.pop("bnb_percentile_clipping", None)
     for warning in warnings:
-        logging.getLogger("anima-trainer").warning(warning)
+        log.warning(warning)
     optimizer_type = str(form.get("optimizer_type", ""))
     if optimizer_type in AUTOMAGIC_OPTIMIZERS:
         arguments.pop("fused_guard", None)
@@ -1267,7 +1268,7 @@ def validate_optimizer_contract(
     return errors
 
 
-def _numeric_value(value: Any, default: float = 0.0) -> float:
+def numeric_value(value: Any, default: float = 0.0) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -1275,20 +1276,305 @@ def _numeric_value(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+def get_emosens_conflicts(config: dict[str, Any], gpu_ids: Any = None) -> list[str]:
+    """Return execution modes that do not preserve EmoSens ECC semantics."""
+    conflicts: list[str] = []
+
+    try:
+        accumulation = float(config.get("gradient_accumulation_steps", 1))
+    except (TypeError, ValueError):
+        accumulation = 1
+    if accumulation != 1:
+        conflicts.append(
+            "gradient_accumulation_steps must be 1 / gradient_accumulation_steps 必须为 1"
+        )
+
+    if str(config.get("mixed_precision", "bf16")).lower() == "fp16":
+        conflicts.append("mixed_precision cannot be fp16 / mixed_precision 不能为 fp16")
+
+    if isinstance(gpu_ids, (list, tuple)) and len(gpu_ids) > 1:
+        conflicts.append("only one GPU is supported / 仅支持单卡")
+
+    return conflicts
+
+
+def validate_emosens(config: dict[str, Any], gpu_ids: Any = None) -> list[str]:
+    if config.get("optimizer_type") != EMOSENS_OPTIMIZER_TYPE:
+        return []
+
+    errors = [f"EmoSens: {conflict}" for conflict in get_emosens_conflicts(config, gpu_ids)]
+    learning_rate = config.get("learning_rate", emosens_learning_rate(config.get("model_train_type", "sdxl-lora")))
+    try:
+        rate = float(learning_rate)
+    except (TypeError, ValueError):
+        errors.append("learning_rate: must be a number for EmoSens / 使用 EmoSens 时必须是数字")
+    else:
+        if not math.isfinite(rate) or rate <= 0:
+            errors.append(
+                "learning_rate: must be finite and > 0 for EmoSens / "
+                "使用 EmoSens 时必须为有限正数"
+            )
+    return errors
+
+
+_UNIT_HALF_OPEN = _number(0.0, 1.0, maximum_inclusive=False)
+_UNIT_OPEN_CLOSED = _number(0.0, 1.0, minimum_inclusive=False)
+_OPEN_0_2 = _number(0.0, 2.0, minimum_inclusive=False, maximum_inclusive=False)
+_AUTOMAGIC_COMMON_SPECS: dict[str, tuple[Any, ArgumentSpec]] = {
+    "min_lr": (1e-8, _POSITIVE),
+    "max_lr": (AUTOMAGIC_MAX_LR_DEFAULT, _POSITIVE),
+    "beta2": (AUTOMAGIC_BETA2_DEFAULT, _UNIT_HALF_OPEN),
+    "eps": (1e-30, _POSITIVE),
+    "weight_decay": (0.0, _NON_NEGATIVE),
+    "fused": (False, _boolean()),
+}
+_AUTOMAGIC_V34_SPECS: dict[str, tuple[Any, ArgumentSpec]] = {
+    "clip_threshold": (1.0, _POSITIVE),
+}
+_AUTOMAGIC4_SPECS: dict[str, tuple[Any, ArgumentSpec]] = {
+    "sensitivity_quantile": (0.9, _UNIT_OPEN_CLOSED),
+    "step_target": (0.1, _OPEN_0_2),
+}
+_AUTOMAGIC5_SPECS: dict[str, tuple[Any, ArgumentSpec]] = {
+    "beta1": (AUTOMAGIC5_BETA1_DEFAULT, _UNIT_HALF_OPEN),
+    "move_decay": (AUTOMAGIC5_MOVE_DECAY_DEFAULT, _UNIT_HALF_OPEN),
+    "snr_decay": (AUTOMAGIC5_SNR_DECAY_DEFAULT, _UNIT_HALF_OPEN),
+    "lr_rate": (AUTOMAGIC5_LR_RATE_DEFAULT, _POSITIVE),
+    "dir_decay": (AUTOMAGIC5_DIR_DECAY_DEFAULT, _UNIT_HALF_OPEN),
+    "kahan": (True, _boolean()),
+    "auto_pools": (False, _boolean()),
+    "use_triton": (False, _boolean()),
+}
+_AUTOMAGIC5_KAHAN_BITS = (0, 4, 8, 16)
+
+
+def validate_automagic(
+    config: dict[str, Any], args: dict[str, Any], gpu_ids: Any = None
+) -> list[str]:
+    optimizer_type = config.get("optimizer_type")
+    if optimizer_type not in AUTOMAGIC_OPTIMIZERS:
+        return []
+
+    name = optimizer_type.rsplit(".", 1)[-1]
+    is_v5 = optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE
+    errors: list[str] = []
+
+    # Reject explicit non-finite values before the shared form codec treats
+    # NaN as an unset field (especially needed on Krea 2, which skips FIELDS).
+    v5_guard_keys = (
+        AUTOMAGIC5_MERGED_ARG_MAP
+        if automagic5_uses_move_decay(config)
+        else tuple(key for key in AUTOMAGIC5_MERGED_ARG_MAP if key != "automagic_move_decay")
+    )
+    nan_guard_keys = (
+        *AUTOMAGIC_MERGED_ARG_MAP,
+        *(
+            v5_guard_keys
+            if is_v5
+            else (
+                *AUTOMAGIC_V34_MERGED_ARG_MAP,
+                *(AUTOMAGIC4_MERGED_ARG_MAP if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE else ()),
+            )
+        ),
+    )
+    for form_key in nan_guard_keys:
+        value = config.get(form_key)
+        if isinstance(value, float) and math.isnan(value):
+            errors.append(f"{form_key}: must be finite / 必须是有限数字")
+
+    arg_specs = dict(_AUTOMAGIC_COMMON_SPECS)
+    if is_v5:
+        arg_specs.update(_AUTOMAGIC5_SPECS)
+        extra_args = {"kahan_bits"}
+    else:
+        arg_specs.update(_AUTOMAGIC_V34_SPECS)
+        if optimizer_type == AUTOMAGIC4_OPTIMIZER_TYPE:
+            arg_specs.update(_AUTOMAGIC4_SPECS)
+        extra_args = {"polarity_history"}
+
+    supported_args = set(arg_specs) | extra_args
+    for key in sorted(args.keys() - supported_args):
+        errors.append(f"{name} optimizer_args: unsupported argument {key!r} / 不支持此参数")
+
+    numbers: dict[str, float] = {}
+    for key, (default, spec) in arg_specs.items():
+        value = args.get(key, default)
+        error = _validate_argument(value, spec)
+        if error:
+            errors.append(f"{name} {key}: {error}")
+        elif spec.kind == "number":
+            numbers[key] = float(value)
+        elif key == "fused" and value:
+            for conflict in get_automagic_fused_conflicts(config, gpu_ids):
+                errors.append(f"{name} fused: {conflict}")
+
+    if is_v5:
+        kahan_bits = args.get("kahan_bits", 8)
+        if isinstance(kahan_bits, bool) or not isinstance(kahan_bits, int) or kahan_bits not in _AUTOMAGIC5_KAHAN_BITS:
+            errors.append(f"{name} kahan_bits: must be one of 0, 4, 8, 16 / 必须是 0、4、8 或 16")
+    else:
+        history = args.get("polarity_history", 8)
+        try:
+            if isinstance(history, bool):
+                raise ValueError
+            history_number = float(history)
+            if not history_number.is_integer() or not 2 <= history_number <= 64:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"{name} polarity_history: must be an integer from 2 to 64 / 必须是 2 到 64 的整数")
+
+    min_lr = numbers.get("min_lr")
+    max_lr = numbers.get("max_lr")
+    if min_lr is not None and max_lr is not None and min_lr > max_lr:
+        errors.append(f"{name} min_lr: must not exceed max_lr / 不能大于 max_lr")
+
+    start_rates = [("learning_rate", config.get("learning_rate", AUTOMAGIC_START_LR_DEFAULT))]
+    start_rates.extend(
+        (key, config[key])
+        for key in ("unet_lr", "text_encoder_lr")
+        if not is_empty_optimizer_value(config.get(key))
+    )
+    parsed_start_rates: dict[str, float] = {}
+    for key, value in start_rates:
+        try:
+            rate = float(value)
+        except (TypeError, ValueError):
+            errors.append(f"{key}: must be a number for {name} / 使用 {name} 时必须是数字")
+            continue
+        if not math.isfinite(rate) or rate <= 0:
+            errors.append(f"{key}: must be finite and > 0 for {name} / 使用 {name} 时必须为有限正数")
+        elif min_lr is not None and max_lr is not None and not min_lr <= rate <= max_lr:
+            errors.append(
+                f"{key}: {name} start LR must be within [{min_lr}, {max_lr}] / "
+                "启动学习率必须位于 min_lr 与 max_lr 之间"
+            )
+        else:
+            parsed_start_rates[key] = rate
+
+    from backend.training.fields.field_registry import loraplus_applies
+
+    if (
+        optimizer_type in AUTOMAGIC_V34_OPTIMIZERS
+        and config.get("enable_loraplus") is True
+        and loraplus_applies(config.get("network_module"), config.get("lycoris_algo"))
+        and min_lr is not None
+        and max_lr is not None
+    ):
+        from backend.training.config.option_contracts import effective_training_scope
+
+        unet_only, text_encoder_only = effective_training_scope(config)
+
+        component_specs = (
+            (
+                "UNet/DiT",
+                not text_encoder_only,
+                "unet_lr",
+                "loraplus_unet_lr_ratio",
+            ),
+            (
+                "text encoder",
+                not unet_only,
+                "text_encoder_lr",
+                "loraplus_text_encoder_lr_ratio",
+            ),
+        )
+        for component, is_trained, base_key, component_ratio_key in component_specs:
+            if not is_trained:
+                continue
+            ratio_key = (
+                component_ratio_key
+                if not is_empty_optimizer_value(config.get(component_ratio_key))
+                else "loraplus_lr_ratio"
+            )
+            ratio_value = config.get(ratio_key)
+            if is_empty_optimizer_value(ratio_value):
+                continue
+            actual_base_key = (
+                base_key if not is_empty_optimizer_value(config.get(base_key)) else "learning_rate"
+            )
+            base_rate = parsed_start_rates.get(actual_base_key)
+            if base_rate is None:
+                continue
+            try:
+                ratio = float(ratio_value)
+            except (TypeError, ValueError):
+                continue  # generic field validation reports invalid ratio values
+            if not math.isfinite(ratio):
+                continue
+            effective_rate = base_rate * ratio
+            if not min_lr <= effective_rate <= max_lr:
+                errors.append(
+                    f"{ratio_key}: {name} effective {component} LoRA+ LR "
+                    f"{effective_rate:g} ({actual_base_key} {base_rate:g} x ratio {ratio:g}) "
+                    f"must be within [{min_lr:g}, {max_lr:g}] / LoRA+ 倍率后的实际 "
+                    f"{component} 学习率必须位于 min_lr 与 max_lr 之间"
+                )
+    return errors
+
+
 def get_automagic_fused_conflicts(
     config: dict[str, Any], gpu_ids: Any = None
 ) -> list[str]:
     """Execution constraints shared by validation and optimizer adaptation."""
     conflicts = []
-    if _numeric_value(config.get("gradient_accumulation_steps"), 1) != 1:
+    if numeric_value(config.get("gradient_accumulation_steps"), 1) != 1:
         conflicts.append("gradient_accumulation_steps must be 1 / gradient_accumulation_steps 必须为 1")
-    if _numeric_value(config.get("max_grad_norm"), 1) != 0:
+    if numeric_value(config.get("max_grad_norm"), 1) != 0:
         conflicts.append("max_grad_norm must be 0 / max_grad_norm 必须为 0")
     if config.get("mixed_precision", "bf16") == "fp16":
         conflicts.append("mixed_precision cannot be fp16 / mixed_precision 不能为 fp16")
     if isinstance(gpu_ids, (list, tuple)) and len(gpu_ids) > 1:
         conflicts.append("only one GPU is supported / 仅支持单卡")
     return conflicts
+
+
+def apply_optimizer_arg_defaults(
+    optimizer_type: str,
+    arguments: dict[str, Any],
+    *,
+    warmup_steps: float = 0.0,
+    parsed: dict[str, Any] | None = None,
+    strip_reserved: bool = True,
+    set_automagic_fused_default: bool = False,
+    respect_explicit_safeguard_warmup: bool = False,
+    warnings: list[str] | None = None,
+) -> None:
+    """Apply shared project optimizer defaults and reserved-arg guards in place."""
+    if optimizer_type in PROJECT_WEIGHT_DECAY_OVERRIDES:
+        arguments.setdefault("weight_decay", PROJECT_WEIGHT_DECAY_OVERRIDES[optimizer_type])
+    if optimizer_type in PROJECT_BETAS_OVERRIDES:
+        arguments.setdefault("betas", PROJECT_BETAS_OVERRIDES[optimizer_type])
+    if optimizer_type == SOAP_OPTIMIZER_TYPE:
+        arguments.setdefault("max_precondition_dim", SOAP_MAX_PRECONDITION_DIM_DEFAULT)
+    if optimizer_type in AUTOMAGIC_OPTIMIZERS:
+        if strip_reserved and "fused_guard" in arguments:
+            del arguments["fused_guard"]
+            if warnings is not None:
+                name = optimizer_type.rsplit(".", 1)[-1]
+                warnings.append(
+                    f"[Conflict] {name} fused_guard is reserved and was removed / "
+                    f"{name} fused_guard 是内部参数，已移除"
+                )
+        arguments.setdefault("max_lr", AUTOMAGIC_MAX_LR_DEFAULT)
+        arguments.setdefault("beta2", AUTOMAGIC_BETA2_DEFAULT)
+        if set_automagic_fused_default:
+            arguments.setdefault("fused", False)
+        if optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE:
+            arguments.setdefault("use_triton", False)
+            if parsed is not None and arguments.get("beta1", AUTOMAGIC5_BETA1_DEFAULT) != 0 and "move_decay" not in parsed:
+                arguments.pop("move_decay", None)
+    if (
+        optimizer_type == PRODIGY_OPTIMIZER_TYPE
+        and warmup_steps > 0
+        and (not respect_explicit_safeguard_warmup or parsed is None or "safeguard_warmup" not in parsed)
+        and arguments.get("safeguard_warmup") is not True
+    ):
+        arguments["safeguard_warmup"] = True
+        if warnings is not None:
+            warnings.append(
+                "Prodigy: safeguard_warmup=True enabled for external warmup / "
+                "检测到预热，已启用 safeguard_warmup"
+            )
 
 
 def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_ids: Any = None) -> None:
@@ -1313,12 +1599,14 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
     config.pop("bnb_percentile_clipping", None)
     config.pop("optimizer_args_custom", None)
 
-    if optimizer_type in PROJECT_WEIGHT_DECAY_OVERRIDES:
-        args.setdefault("weight_decay", PROJECT_WEIGHT_DECAY_OVERRIDES[optimizer_type])
-    if optimizer_type in PROJECT_BETAS_OVERRIDES:
-        args.setdefault("betas", PROJECT_BETAS_OVERRIDES[optimizer_type])
-    if optimizer_type == SOAP_OPTIMIZER_TYPE:
-        args.setdefault("max_precondition_dim", SOAP_MAX_PRECONDITION_DIM_DEFAULT)
+    apply_optimizer_arg_defaults(
+        optimizer_type,
+        args,
+        warmup_steps=numeric_value(config.get("lr_warmup_steps"), 0.0),
+        parsed=parsed,
+        strip_reserved=True,
+        warnings=warnings,
+    )
 
     if optimizer_type in PRODIGY_OPTIMIZERS:
         factor = float(PRODIGY_LR_FACTOR)
@@ -1333,7 +1621,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
                         f"learning_rate 已默认设为 {factor}（D-adaptation 缩放因子必须为 {factor}）"
                     )
                 continue
-            if not math.isclose(_numeric_value(value, factor), factor):
+            if not math.isclose(numeric_value(value, factor), factor):
                 config[key] = factor
                 warnings.append(
                     f"Prodigy: {key} forced to {factor} (D-adaptation requires factor {factor}) / "
@@ -1344,7 +1632,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
         if config.get("lr_scheduler") != "constant":
             config["lr_scheduler"] = "constant"
             warnings.append("ScheduleFree: lr_scheduler forced to constant / 已固定为 constant")
-        if _numeric_value(config.get("lr_warmup_steps"), 0.0) != 0:
+        if numeric_value(config.get("lr_warmup_steps"), 0.0) != 0:
             config["lr_warmup_steps"] = 0
             warnings.append(
                 "ScheduleFree: external lr_warmup_steps disabled; use optimizer warmup_steps "
@@ -1361,7 +1649,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
                 "AdaFactor: relative_step enabled because warmup_init=True / "
                 "warmup_init=True 时已启用 relative_step"
             )
-        if _numeric_value(config.get("max_grad_norm"), 1.0) != 0:
+        if numeric_value(config.get("max_grad_norm"), 1.0) != 0:
             config["max_grad_norm"] = 0
             warnings.append(
                 "AdaFactor: max_grad_norm forced to 0; use internal clip_threshold / "
@@ -1374,7 +1662,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
                     "AdaFactor: external scheduler disabled in relative_step mode / "
                     "relative_step 模式已关闭外部调度器"
                 )
-            if _numeric_value(config.get("lr_warmup_steps"), 0.0) != 0:
+            if numeric_value(config.get("lr_warmup_steps"), 0.0) != 0:
                 config["lr_warmup_steps"] = 0
                 warnings.append(
                     "AdaFactor: external lr_warmup_steps disabled in relative_step mode / "
@@ -1383,7 +1671,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
 
     if optimizer_type == LORARITE_OPTIMIZER_TYPE:
         # LoRA-RITE 必须使用自己的 clip_unmagnified_grad；外部全局裁剪会双重缩放
-        if _numeric_value(config.get("max_grad_norm"), 1.0) != 0:
+        if numeric_value(config.get("max_grad_norm"), 1.0) != 0:
             config["max_grad_norm"] = 0
             warnings.append(
                 "LoRA-RITE: max_grad_norm forced to 0; use clip_unmagnified_grad / "
@@ -1406,7 +1694,7 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
         use_stableadamw = args.get("use_stableadamw", True)
         eps = args.get("eps", 1e-8)
         uses_internal_scaling = use_stableadamw is not False or eps is None
-        if uses_internal_scaling and _numeric_value(config.get("max_grad_norm"), 1.0) != 0:
+        if uses_internal_scaling and numeric_value(config.get("max_grad_norm"), 1.0) != 0:
             config["max_grad_norm"] = 0
             warnings.append(
                 "ProdigyPlus: max_grad_norm forced to 0 while internal update scaling is active / "
@@ -1421,19 +1709,12 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
             )
 
     if optimizer_type == PRODIGY_OPTIMIZER_TYPE:
-        warmup_steps = _numeric_value(config.get("lr_warmup_steps"), 0.0)
-        if warmup_steps > 0 and args.get("safeguard_warmup") is not True:
-            args["safeguard_warmup"] = True
-            warnings.append(
-                "Prodigy: safeguard_warmup=True enabled for external warmup / "
-                "检测到预热，已启用 safeguard_warmup"
-            )
         if config.get("lr_scheduler") == "cosine_with_restarts":
             warnings.append(
                 "Prodigy: cosine_with_restarts can disturb D estimation; cosine or constant is recommended / "
                 "重启调度可能干扰 D 估计，建议使用 cosine 或 constant"
             )
-        if _numeric_value(config.get("max_grad_norm"), 0.0) > 0:
+        if numeric_value(config.get("max_grad_norm"), 0.0) > 0:
             warnings.append(
                 "Prodigy: external gradient clipping can affect D estimation / "
                 "外部梯度裁剪可能影响 D 估计"
@@ -1458,12 +1739,6 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
         name = optimizer_type.rsplit(".", 1)[-1]
         if is_empty_optimizer_value(config.get("learning_rate")):
             config["learning_rate"] = AUTOMAGIC_START_LR_DEFAULT
-        if "fused_guard" in args:
-            del args["fused_guard"]
-            warnings.append(
-                f"[Conflict] {name} fused_guard is reserved and was removed / "
-                f"{name} fused_guard 是内部参数，已移除"
-            )
         fused = args.get("fused", False)
         conflicts = get_automagic_fused_conflicts(config, gpu_ids) if fused else []
         args["fused"] = bool(fused and not conflicts)
@@ -1471,10 +1746,6 @@ def normalize_optimizer_config(config: dict[str, Any], warnings: list[str], gpu_
             warnings.append(f"[Conflict] {name} fused disabled / fused 已自动关闭: " + "; ".join(conflicts))
         if args["fused"]:
             args["fused_guard"] = True
-        args.setdefault("max_lr", AUTOMAGIC_MAX_LR_DEFAULT)
-        args.setdefault("beta2", AUTOMAGIC_BETA2_DEFAULT)
-        if optimizer_type == AUTOMAGIC5_OPTIMIZER_TYPE:
-            args.setdefault("use_triton", False)
         for precision_flag in ("full_bf16", "full_fp16"):
             if config.pop(precision_flag, False):
                 warnings.append(
