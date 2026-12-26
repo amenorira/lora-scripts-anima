@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -15,6 +16,8 @@ from backend.core.realtime import SERVER_INSTANCE_ID, realtime_tasks
 from backend.log import log
 from backend.server.models import APIResponseFail, APIResponseSuccess, TaggerInterrogateRequest
 from backend.tagger.errors import TaggerUserError, error_data
+
+_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 
 def __getattr__(name: str):
@@ -49,14 +52,34 @@ async def caption_template():
     return APIResponseSuccess(data={"prompt": captioning.upstream.DEFAULT_PROMPT})
 
 
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _check_upload_size(total: int) -> None:
+    if total > _MAX_UPLOAD_BYTES:
+        raise TaggerUserError("taggerUploadTooLarge", "Image exceeds the 100 MB upload limit / 图片超过 100 MB 限制")
+
+
 def _copy_upload(stream, target: Path) -> None:
     written = 0
     with target.open("wb") as output:
-        while chunk := stream.read(1024 * 1024):
+        while chunk := stream.read(_UPLOAD_CHUNK_BYTES):
             written += len(chunk)
-            if written > 100 * 1024 * 1024:
-                raise TaggerUserError("taggerUploadTooLarge", "Image exceeds the 100 MB upload limit / 图片超过 100 MB 限制")
+            _check_upload_size(written)
             output.write(chunk)
+
+
+async def _read_upload_limited(upload: UploadFile) -> bytes:
+    buffer = BytesIO()
+    total = 0
+    while chunk := await upload.read(_UPLOAD_CHUNK_BYTES):
+        total += len(chunk)
+        _check_upload_size(total)
+        buffer.write(chunk)
+    return buffer.getvalue()
+
+
+_SAFE_SUFFIX_RE = re.compile(r"\.[a-z0-9]{1,10}")
 
 
 def _verify_image(path: Path) -> None:
@@ -139,20 +162,29 @@ async def tagger_upload(file: UploadFile = File(...)):
             message="File is not an image / 文件不是图片",
             data={"errorCode": "taggerNotAnImage", "errorParams": {}},
         )
-    suffix = Path(file.filename or "upload.png").suffix.lower() or ".png"
+    raw_suffix = Path(file.filename or "upload.png").suffix.lower()
+    suffix = raw_suffix if _SAFE_SUFFIX_RE.fullmatch(raw_suffix) else ".png"
     upload_dir = TAGGER_CACHE_DIR / "uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    target = upload_dir / f"{uuid.uuid4().hex}{suffix}"
-    temporary = target.with_suffix(target.suffix + ".partial")
+    stem = uuid.uuid4().hex
+    temporary = upload_dir / f"{stem}.partial"
+    target = upload_dir / f"{stem}{suffix}"
+
+    def _store_and_register():
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _copy_upload(file.file, temporary)
+            _verify_image(temporary)
+            os.replace(temporary, target)
+            return _ws().register_upload(target)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
+
     try:
-        await asyncio.to_thread(_copy_upload, file.file, temporary)
-        await asyncio.to_thread(os.replace, temporary, target)
-        await asyncio.to_thread(_verify_image, target)
-        result = await asyncio.to_thread(_ws().register_upload, target)
+        result = await settled_to_thread(_store_and_register)
         return APIResponseSuccess(data=result)
     except Exception as exc:
-        temporary.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
         data = error_data(exc) or {"errorCode": "taggerUploadFailed", "errorParams": {"detail": str(exc)[:240]}}
         return APIResponseFail(message=f"Upload failed / 上传失败: {str(exc)[:240]}", data=data)
 
@@ -222,10 +254,11 @@ async def caption_preview(request: Request):
             data={"errorCode": "taggerPreviewCancelled", "errorParams": {}},
         )
     except Exception as exc:
-        message = str(exc)
-        key = str((body.get("api") or {}).get("api_key") or "")
-        if key:
-            message = message.replace(key, "[redacted]")
+        from backend.tagger import api_engine
+
+        api_cfg = body.get("api") or {}
+        effective_key = api_engine.resolve_api_key(api_cfg.get("api_key"), str(api_cfg.get("base_url") or ""))
+        message = api_engine.redact_secret(str(exc), effective_key)
         return APIResponseFail(message=message[:2000], data=error_data(exc))
     finally:
         # settled_to_thread waits for the worker's HTTP client before releasing.
@@ -324,23 +357,8 @@ async def tagger_single_image(
             data={"errorCode": "taggerNotAnImage", "errorParams": {}},
         )
 
-    try:
-        contents = await file.read()
-        image = Image.open(BytesIO(contents))
-    except UnidentifiedImageError:
-        return APIResponseFail(
-            message="Cannot identify image format / 无法识别图片格式",
-            data={"errorCode": "taggerUnidentifiedImage", "errorParams": {}},
-        )
-    except Exception as exc:
-        return APIResponseFail(
-            message=f"Failed to read image / 图片读取失败: {str(exc)[:200]}",
-            data={"errorCode": "taggerReadImageFailed", "errorParams": {"detail": str(exc)[:200]}},
-        )
-
     interrogator = _lazy("available_interrogators").get(interrogator_model)
     if interrogator is None:
-        image.close()
         return APIResponseFail(
             message=f"Unknown model: {interrogator_model} / 未知模型: {interrogator_model}",
             data={"errorCode": "taggerUnknownModel", "errorParams": {"model": interrogator_model}},
@@ -351,15 +369,31 @@ async def tagger_single_image(
     try:
         ws.claim_direct_tagger(owner)
     except RuntimeError as exc:
-        image.close()
         return APIResponseFail(message=str(exc), data=error_data(exc))
 
     try:
+        try:
+            contents = await _read_upload_limited(file)
+            image = Image.open(BytesIO(contents))
+        except TaggerUserError as exc:
+            return APIResponseFail(message=str(exc), data=error_data(exc))
+        except UnidentifiedImageError:
+            return APIResponseFail(
+                message="Cannot identify image format / 无法识别图片格式",
+                data={"errorCode": "taggerUnidentifiedImage", "errorParams": {}},
+            )
+        except Exception as exc:
+            return APIResponseFail(
+                message=f"Failed to read image / 图片读取失败: {str(exc)[:200]}",
+                data={"errorCode": "taggerReadImageFailed", "errorParams": {"detail": str(exc)[:200]}},
+            )
+
         from backend.tasks import gpu_inference_lock
 
         def _infer():
-            with gpu_inference_lock:
-                return interrogator.interrogate(image)
+            with image:
+                with gpu_inference_lock:
+                    return interrogator.interrogate(image)
 
         tags = await settled_to_thread(_infer)
     except Exception as exc:
@@ -370,7 +404,6 @@ async def tagger_single_image(
         )
     finally:
         ws.release_direct_tagger(owner)
-        image.close()
 
     categories = {
         category: [[tag_name, round(confidence, 4)] for tag_name, confidence in tag_list if confidence >= 0.01]
@@ -391,13 +424,15 @@ async def tagger_api_test(request: Request):
     from backend.tagger import api_engine
 
     body = await request.json()
+    base_url = str(body.get("base_url") or "")
+    effective_key = api_engine.resolve_api_key(body.get("api_key"), base_url)
     try:
         models = await asyncio.to_thread(
             api_engine.list_models,
-            str(body.get("base_url") or ""),
-            str(body.get("api_key") or os.environ.get("OPENAI_API_KEY") or "none"),
+            base_url,
+            effective_key,
             str(body.get("protocol") or api_engine.PROTOCOL_CHAT),
         )
         return APIResponseSuccess(data={"models": models[:100], "count": len(models)})
     except Exception as exc:
-        return APIResponseFail(message=str(exc), data=error_data(exc))
+        return APIResponseFail(message=api_engine.redact_secret(str(exc), effective_key), data=error_data(exc))
