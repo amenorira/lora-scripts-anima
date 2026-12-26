@@ -1,4 +1,5 @@
 /* Trigger guesses are scoped to captioned subsets; explicit corrections belong to the dataset. */
+(() => {
 const promptTriggerScopes = new WeakMap();
 const promptTriggerGuesses = new WeakMap();
 const promptTriggerMenuAnchors = new WeakMap();
@@ -155,3 +156,4 @@ window.trainingPromptTriggersMixin = {
     window.AnimaMenu.navigate(event);
   },
 };
+})();

@@ -1,8 +1,4 @@
 /* Preview prompts: ordered drafts above read-only dataset tag frequencies. */
-const promptWorkbenchViews = new WeakMap();
-const promptWorkbenchDrags = new WeakMap();
-const promptWorkbenchSelections = new WeakMap();
-const promptWorkbenchOrganizations = new WeakMap();
 const promptWorkbenchDefaultExclusions = '1girl, 1boy, background, standing, portrait, cowboy shot, upper body, looking at viewer, solo, smile, open mouth, closed mouth, blush, nude, nipples, anime, male focus';
 
 function promptWorkbenchParseTags(text, ranges = false) {
@@ -24,8 +20,6 @@ function promptWorkbenchParseTags(text, ranges = false) {
   return out;
 }
 
-const promptWorkbenchTagKey = tag => window.TagDictionary.normalizeKey(tag);
-
 function promptWorkbenchExclusionRules(text) {
   const seen = new Set();
   return String(text).split(/[,，\r\n]/).map(value => value.trim()).filter(value => {
@@ -35,6 +29,13 @@ function promptWorkbenchExclusionRules(text) {
     return true;
   });
 }
+
+(() => {
+const promptWorkbenchViews = new WeakMap();
+const promptWorkbenchDrags = new WeakMap();
+const promptWorkbenchSelections = new WeakMap();
+const promptWorkbenchOrganizations = new WeakMap();
+const promptWorkbenchTagKey = tag => window.TagDictionary.normalizeKey(tag);
 
 function removePromptWorkbenchTags(text, tags) {
   const keys = new Set([...tags].map(promptWorkbenchTagKey));
@@ -585,3 +586,4 @@ window.trainingPromptWorkbenchMixin = {
     if (target) this.movePromptWorkbenchItem(id, target.id, direction > 0);
   },
 };
+})();

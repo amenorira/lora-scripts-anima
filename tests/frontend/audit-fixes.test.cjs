@@ -1151,3 +1151,226 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   assert.equal(specializedPrecedence.validateForm(), false);
   assert.equal(specializedPrecedence.formErrors.muon_momentum, 'field.muonMomentumRangeError');
 });
+
+test('field-renderer, components-render and settings restore prevent template expression and attribute injection', () => {
+  const storage = {
+    getItem(key) {
+      if (key === 'anima-lora-resize-settings') return JSON.stringify({ dynamic_method: "');alert(1);//", save_precision: 'bf16', device: 'cuda:9' });
+      if (key === 'anima-reg-settings') return JSON.stringify({ model_type: "');alert(1);//", sampler: 'euler_a' });
+      if (key === 'anima-reg-prompt-defaults-v1') return '1';
+      return null;
+    },
+    setItem() {},
+  };
+  const { window: win } = loadFrontend([
+    'shared/utils',
+    'training/field-renderer',
+    'lora-resize/settings',
+    'regularization/index',
+    'environment/components-render',
+  ], {
+    btoa,
+    localStorage: storage,
+    window: {
+      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      localStorage: storage,
+    },
+  });
+  const payload = "');window.__xss=1;('";
+  const scope = Object.assign(Object.create(null), win.utilsMixin, win.trainingFieldRenderer, {
+    form: { model_train_type: 'anima-lora', test_sel: payload, test_dim: "a'\"\\b" },
+    formDefaults: { test_sel: '', test_dim: "a'\"\\b" },
+    t: k => k,
+    trainingText: k => k,
+    trainingI18nAttrs: () => '',
+    _resolveFieldHintText: () => '',
+    _resolveFieldHintKey: () => '',
+    _lycorisMainFormConditions: () => null,
+    _fieldLayoutParentKey: () => null,
+    _renderOutputNameQuickAction: () => '',
+    _renderFieldQuickActions: () => '',
+    _getEnvHint: () => '',
+    _getOutputPathHint: () => '',
+    _numberConstraints: () => ({}),
+    _optimizerAutoValueMap: () => ({}),
+    _trainingSelectConfig: () => ({ options: [{ v: '', l: 'empty' }] }),
+  });
+  const html = scope.renderField({
+    key: 'test_sel',
+    type: 'select',
+    docSlug: "a'\"b",
+    docAnchor: "c\\d'",
+    default: '',
+  });
+  const xData = html.match(/x-data="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let capturedSelectValue = null;
+  let xssRan = false;
+  const runXData = new Function('animaSelect', 'window', `return (${xData});`);
+  runXData((_cfg, value) => { capturedSelectValue = value; }, { set __xss(_) { xssRan = true; } });
+  assert.equal(xssRan, false);
+  assert.equal(capturedSelectValue, payload);
+  const docClick = html.match(/@click\.stop="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+  let capturedDocArgs = null;
+  new Function('openFieldDoc', docClick)((slug, anchor) => { capturedDocArgs = [slug, anchor]; });
+  assert.deepEqual(capturedDocArgs, ["a'\"b", "c\\d'"]);
+
+  // Verify test_dim actually renders and evaluates :class with a dangerous default payload.
+  const dimHtml = scope.renderField({ key: 'test_dim', type: 'text', default: payload });
+  assert.match(dimHtml, /data-field-row="test_dim"/);
+  const dimClassExpr = dimHtml.match(/:class="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let dimXssRan = false;
+  const dimClassResult = new Function('form', 'formDefaults', 'window', `return (${dimClassExpr});`)(
+    { test_dim: payload },
+    { test_dim: payload },
+    {
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      set __xss(_) { dimXssRan = true; },
+    },
+  );
+  assert.equal(dimXssRan, false);
+  assert.equal(typeof dimClassResult, 'object');
+  assert.equal(dimClassResult['field-filled'], false);
+  assert.equal(dimClassResult['field-changed'], false);
+
+  const lrz = composeMixins(win.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', save_precision: '', device: 'cpu', model: '', output_filename: '', output_dir: '', new_rank: 16 },
+    loraResizeSettings: {},
+  });
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }, { id: 'cuda:0' }] });
+  assert.equal(lrz.loraResizeSettings.dynamic_method, 'sv_fro');
+  assert.equal(lrz.loraResizeSettings.save_precision, 'bf16');
+  assert.equal(lrz.loraResizeSettings.device, 'cpu');
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+
+  const env = composeMixins(win.utilsMixin, win.environmentComponentsRenderMixin);
+  const details = env._renderCoreRepositoryDetails(k => k, { repo: 'org/repo" onmouseover="alert(1)', local_commit: 'abc1234' }, 'org/repo');
+  assert.doesNotMatch(details, /onmouseover="alert/);
+  assert.match(details, /https:\/\/github\.com\/org\/repo%22%20onmouseover%3D%22alert\(1\)/);
+});
+
+test('regularization and lora-resize settings restore enforce types, enums and reject array JSON', () => {
+  const storage = createMemoryStorage();
+  const { window } = loadFrontend(['shared/utils', 'regularization/index', 'lora-resize/settings'], { window: {}, localStorage: storage });
+  const initWith = raw => {
+    storage.clear();
+    storage.setItem('anima-reg-prompt-defaults-v1', '1');
+    if (raw !== undefined) storage.setItem('anima-reg-settings', raw);
+    const app = composeMixins(window.regularizationMixin, {
+      regMetadata: {
+        defaults: { model_type: 'anima', sampler: 'euler', caption_candidate: '', extra_positive: '', steps: 20 },
+        fields: { model_type: { enum: ['anima', 'sdxl'] }, sampler: { enum: ['euler', 'euler_a'] } },
+      },
+      regSettings: {},
+    });
+    app.regInitSettings();
+    return app.regSettings;
+  };
+  const valid = initWith('{"model_type":"sdxl","sampler":"euler_a","caption_candidate":"long","steps":28}');
+  assert.deepEqual(
+    { model_type: valid.model_type, sampler: valid.sampler, caption_candidate: valid.caption_candidate, steps: valid.steps },
+    { model_type: 'sdxl', sampler: 'euler_a', caption_candidate: 'long', steps: 28 },
+  );
+  const badTypes = initWith('{"extra_positive":123,"steps":true,"unknown":"x"}');
+  assert.equal(badTypes.extra_positive, 'masterpiece, best quality, score_7');
+  assert.equal(badTypes.steps, 20);
+  assert.equal('unknown' in badTypes, false);
+  const emptyNumber = initWith('{"steps":""}');
+  assert.equal(emptyNumber.steps, '');
+  const badEnum = initWith('{"model_type":"invalid","sampler":"bad","caption_candidate":"nope"}');
+  assert.equal(badEnum.model_type, 'anima');
+  assert.equal(badEnum.sampler, 'euler');
+  assert.equal(badEnum.caption_candidate, '');
+  const arrayJson = initWith('["not","an","object"]');
+  assert.equal(arrayJson.model_type, 'anima');
+  assert.equal(arrayJson.sampler, 'euler');
+  const corrupt = initWith('{broken json');
+  assert.equal(corrupt.model_type, 'anima');
+  assert.equal(corrupt.sampler, 'euler');
+
+  storage.clear();
+  storage.setItem('anima-lora-resize-settings', '["bad"]');
+  const lrz = composeMixins(window.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', new_rank: 16, device: 'cpu', model: '', output_filename: '', output_dir: '' },
+    loraResizeSettings: {},
+  });
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+  storage.setItem('anima-lora-resize-settings', '{"new_rank":"oops"}');
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+});
+
+test('tag-dictionary lib builds index, searches exact/prefix/alias/contains and formats counts', () => {
+  const { window } = loadFrontend(['tag-dictionary/lib']);
+  const dict = window.TagDictionary;
+  const records = [
+    ['long_hair', '长发', 0, 3600000, 'longhair|flowing_hair'],
+    ['long_sleeves', '长袖', 0, 580000, ''],
+    ['silver_hair', '银发', 0, 187000, 'white-ish_hair'],
+    ['foo_artist', '某画师', 1, 12000, ''],
+  ];
+  const index = dict.createIndex(records);
+
+  const exact = dict.search(index, 'long hair', 5);
+  assert.equal(exact[0].canonical, 'long_hair');
+  assert.equal(exact[0].match, 'canonical');
+  assert.equal(exact[0].animaTag, 'long hair');
+
+  const prefix = dict.search(index, 'long_', 5);
+  assert.deepEqual(Array.from(prefix.map(r => r.canonical)), ['long_hair', 'long_sleeves']);
+
+  const alias = dict.search(index, 'flowing hair', 5);
+  assert.equal(alias[0].canonical, 'long_hair');
+  assert.equal(alias[0].match, 'alias');
+
+  const contains = dict.search(index, 'lver', 5);
+  assert.equal(contains[0].canonical, 'silver_hair');
+  assert.equal(contains[0].match, 'contains');
+
+  const artist = dict.search(index, '@foo_artist', 5);
+  assert.equal(artist[0].animaTag, '@foo artist');
+
+  assert.equal(dict.formatCount(3600000), '3.6M');
+  assert.equal(dict.formatCount(580000), '580K');
+  assert.equal(dict.formatCount(12500), '12.5K');
+  assert.equal(dict.formatCount(187), '187');
+  assert.equal(dict.formatCount(0), '');
+});
+
+test('formatBytes modes, syncRealtimeTopic owner forwarding and previewSelectHtml bindings', () => {
+  const { window } = loadFrontend(['shared/utils', 'shared/anima-select'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  assert.equal(window.formatBytes(-5, { mode: 'fixed1' }), '0 B');
+  assert.equal(window.formatBytes(1536, { mode: 'fixed1' }), '1.5 KB');
+  assert.equal(window.formatBytes(5, { mode: 'adaptive' }), '5.00 B');
+  assert.equal(window.formatBytes(512.4, { mode: 'adaptive' }), '512 B');
+  assert.equal(window.formatBytes(0, { mode: 'compact' }), '');
+  assert.equal(window.formatBytes(100, { mode: 'compact' }), '1 KB');
+  assert.equal(window.formatBytes(1048576, { mode: 'dict' }), '1.0 MB');
+  assert.equal(window.formatBytes(0), '0 B');
+  assert.equal(window.formatBytes(-1), '—');
+
+  const events = [];
+  const ctx = {
+    realtimeSubscribe: (...args) => events.push(['sub', ...args]),
+    realtimeUnsubscribe: (...args) => events.push(['unsub', ...args]),
+  };
+  window.syncRealtimeTopic(ctx, '_topic', 'task:1');
+  window.syncRealtimeTopic(ctx, '_topic', 'task:2', null, 'ownerA');
+  assert.deepEqual(events, [['sub', 'task:1'], ['unsub', 'task:1', 'ownerA'], ['sub', 'task:2', 'ownerA']]);
+
+  const validZeroArg = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', 'mode', '_sampleLossOptions()');
+  assert.match(validZeroArg, /\$watch\('mode'/);
+  assert.match(validZeroArg, /\$watch\('_sampleLossOptions\(\)'/);
+  const injected = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', "x');alert(1);//", 'bad(1)');
+  assert.doesNotMatch(injected, /\$watch\(/);
+  assert.doesNotMatch(injected, /alert\(1\)/);
+});

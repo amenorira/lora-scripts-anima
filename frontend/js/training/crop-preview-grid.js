@@ -1,9 +1,5 @@
 /* The crop grid keeps layout offsets for all rows and renders a small window. */
-const cropPreviewGrids = new WeakMap();
-
-function getCropPreviewGrid() {
-  return cropPreviewGrids.get(document.getElementById('cropPreviewScroll'));
-}
+var getCropPreviewGrid;
 
 function buildCropGridLayout(view, columns, gaps) {
   const rows = [];
@@ -41,6 +37,10 @@ function cropGridRowAt(rows, y) {
   }
   return Math.min(low, rows.length - 1);
 }
+
+(() => {
+const cropPreviewGrids = new WeakMap();
+getCropPreviewGrid = () => cropPreviewGrids.get(document.getElementById('cropPreviewScroll'));
 
 document.addEventListener('alpine:init', () => {
   Alpine.data('cropPreviewGrid', () => {
@@ -239,3 +239,4 @@ document.addEventListener('alpine:init', () => {
     });
   });
 });
+})();

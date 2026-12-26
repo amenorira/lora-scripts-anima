@@ -542,12 +542,15 @@ document.addEventListener('alpine:init', () => {
 // Preview menus keep their compact presentation and event contract while using
 // the same selection, keyboard and positioning implementation as other selects.
 window.previewSelectHtml = function(options, value, label, triggerId = '', valueBinding = '', optionsBinding = '') {
-  const esc = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-  const initialValue = valueBinding ? esc(valueBinding) : esc(JSON.stringify(value));
-  const initialOptions = optionsBinding ? esc(optionsBinding) : esc(JSON.stringify(options));
+  const esc = window.escHtml;
+  const isBinding = expr => typeof expr === 'string' && /^[A-Za-z_$][\w$.]*(?:\(\))?$/.test(expr);
+  const validValueBinding = isBinding(valueBinding) ? valueBinding : '';
+  const validOptionsBinding = isBinding(optionsBinding) ? optionsBinding : '';
+  const initialValue = validValueBinding ? esc(validValueBinding) : esc(JSON.stringify(value));
+  const initialOptions = validOptionsBinding ? esc(validOptionsBinding) : esc(JSON.stringify(options));
   const watchers = [];
-  if (valueBinding) watchers.push(`$watch('${esc(valueBinding)}', next => value = next)`);
-  if (optionsBinding) watchers.push(`$watch('${esc(optionsBinding)}', next => options = next)`);
+  if (validValueBinding) watchers.push(`$watch('${esc(window.escapeJsString(validValueBinding))}', next => value = next)`);
+  if (validOptionsBinding) watchers.push(`$watch('${esc(window.escapeJsString(validOptionsBinding))}', next => options = next)`);
   const sync = watchers.length ? ` x-init="${watchers.join('; ')}"` : '';
   return `<div class="preview-select" x-data="previewSelect(${initialOptions}, ${initialValue})"${sync} @resize.window="close()">
     <button type="button" class="preview-select-trigger" ${triggerId ? `id="${esc(triggerId)}"` : ''} x-ref="trigger" role="combobox" aria-haspopup="listbox" aria-label="${esc(label)}" :aria-expanded="open" @click="toggle()">

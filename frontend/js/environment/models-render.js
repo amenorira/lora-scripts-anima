@@ -1,4 +1,5 @@
 // 模型分组 → 槽位 / 标题 / 无文件时回退仓库（与后端 MODEL_FILES 的 group 字段对应）
+(() => {
 const ENV_MODEL_GROUPS = {
   'Anima': { slot: 'animaModel', titleKey: 'animaModel.animaTitle', fallbackRepo: 'circlestone-labs/Anima' },
   'Krea 2': {
@@ -218,3 +219,4 @@ window.environmentModelsRenderMixin = {
     });
   },
 };
+})();

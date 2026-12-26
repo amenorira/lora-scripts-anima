@@ -59,6 +59,10 @@
   to { opacity: 0; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .page-progress-fill { transition: none; }
+}
+
 /* ── Toast (top, compact notification surface) ──────────── */
 .toast-container {
   position: fixed; top: 14px; left: 50%; transform: translateX(-50%);

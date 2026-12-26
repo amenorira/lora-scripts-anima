@@ -5,6 +5,7 @@
 
 // Legacy training routes were replaced by the train-type selector. Keep old
 // bookmarks working and copy their saved form/profile state before redirecting.
+(() => {
 const LEGACY_TRAIN_ROUTE_ALIASES = {
   'train-master': 'train-basic',
   'train-anima': 'train-basic',
@@ -860,3 +861,4 @@ document.addEventListener('alpine:init', () => {
 });  // Alpine.data('animaApp', ...)
 
 });  // alpine:init
+})();

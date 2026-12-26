@@ -6,20 +6,34 @@
     svd_lowrank_niter: { min: 0, max: 10, step: 1 },
   };
 
+  const SELECT_ALLOWED = {
+    dynamic_method: ['fixed', 'sv_fro', 'sv_cumulative', 'sv_ratio'],
+    save_precision: ['', 'fp16', 'bf16', 'float'],
+    svd_method: ['qr', 'merged'],
+  };
+
   window.loraResizeSettingsMixin = {
     _loraResizeNumericLimits(key) {
       return NUMERIC_LIMITS[key];
     },
 
     _loraResizeRestoreSettings(defaults) {
-      let saved = {};
-      try { saved = JSON.parse(localStorage.getItem('anima-lora-resize-settings') || '{}'); } catch (_) {}
+      let sameDirAsSource = false;
+      try {
+        const parsed = JSON.parse(localStorage.getItem('anima-lora-resize-settings') || '{}');
+        sameDirAsSource = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.same_dir_as_source === true);
+      } catch (_) {}
       Object.assign(this.loraResizeSettings, this.loraResizeSettingsDefaults);
-      for (const key of Object.keys(this.loraResizeSettingsDefaults)) {
-        if (key === 'model' || key === 'output_filename') continue;
-        if (key === 'output_dir' && saved?.same_dir_as_source === true) continue;
-        if (saved?.[key] != null) this.loraResizeSettings[key] = saved[key];
-      }
+      const validDevices = Array.isArray(defaults.devices) && defaults.devices.length
+        ? defaults.devices.map(d => String(d.id || ''))
+        : ['cuda', 'cpu'];
+      const exclude = sameDirAsSource ? ['model', 'output_filename', 'output_dir'] : ['model', 'output_filename'];
+      const safeSaved = window.readSavedSettings(
+        'anima-lora-resize-settings',
+        this.loraResizeSettingsDefaults,
+        { enums: { ...SELECT_ALLOWED, device: validDevices }, exclude },
+      );
+      Object.assign(this.loraResizeSettings, safeSaved);
       const gpuAvailable = defaults.gpu_available ?? defaults.cuda_available;
       if (!gpuAvailable && String(this.loraResizeSettings.device || '').startsWith('cuda')) {
         this.loraResizeSettings.device = 'cpu';

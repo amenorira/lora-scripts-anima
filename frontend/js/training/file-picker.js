@@ -197,13 +197,7 @@ window.trainingFilePicker = {
   },
 
   pickerSizeText(f) {
-    const b = Number(f && (f.size_bytes ?? f.size));
-    if (!b || !isFinite(b) || b <= 0) return '';
-    const gb = b / (1024 * 1024 * 1024);
-    if (gb >= 1) return (Math.round(gb * 10) / 10) + ' GB';
-    const mb = b / (1024 * 1024);
-    if (mb >= 1) return (Math.round(mb * 10) / 10) + ' MB';
-    return Math.max(1, Math.round(b / 1024)) + ' KB';
+    return window.formatBytes(f && (f.size_bytes ?? f.size), { mode: 'compact' });
   },
 
   // 行内第二行详情：数据集给图片/打标进度，续训目录给 run/epoch/step，所有条目末尾补修改时间

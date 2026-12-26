@@ -2,6 +2,7 @@
  * Composed into trainingCoreMixin with property descriptors intact.
  */
 // Indicator defaults come from the registry, independently of imported form defaults.
+(() => {
 window.FILLED_INDICATOR_KEYS = new Set([
   'pretrained_model_name_or_path', 'dit', 'vae', 'qwen3', 'text_encoder', 'train_data_dir', 'dataset_cache_dir',
   'output_name', 'output_dir',
@@ -278,12 +279,12 @@ window.trainingFieldRenderer = {
   // Static translations update only on locale changes, without one Alpine
   // effect per label or replacing controls (including unfinished input).
   trainingText(key, fallback = '') {
-    return `<span data-training-i18n="${this.escapeAttr(key)}" data-training-i18n-fallback="${this.escapeAttr(fallback)}">${this.esc(this.t(key, fallback))}</span>`;
+    return `<span data-training-i18n="${window.escHtml(key)}" data-training-i18n-fallback="${window.escHtml(fallback)}">${this.esc(this.t(key, fallback))}</span>`;
   },
 
   trainingI18nAttrs(key, fallback = '', targets = ['title', 'aria-label']) {
-    return targets.map(target => ` ${target}="${this.escapeAttr(this.t(key, fallback))}" data-training-i18n-${target}="${this.escapeAttr(key)}"`).join('')
-      + ` data-training-i18n-fallback="${this.escapeAttr(fallback)}"`;
+    return targets.map(target => ` ${target}="${window.escHtml(this.t(key, fallback))}" data-training-i18n-${target}="${window.escHtml(key)}"`).join('')
+      + ` data-training-i18n-fallback="${window.escHtml(fallback)}"`;
   },
 
   _refreshTrainingText(root) {
@@ -642,8 +643,9 @@ window.trainingFieldRenderer = {
     const docAnchor = field.docAnchorByProfile
       ? field.docAnchorByProfile[trainType] : field.docAnchor || '';
     const docSlug = field.docAnchorByProfile && !docAnchor ? null : field.docSlug;
+    const attrJs = v => this.esc(this.escapeJsString(v));
     const docLink = docSlug
-      ? `<button type="button" class="field-doc-link" @click.stop="openFieldDoc('${this.escapeAttr(docSlug)}','${this.escapeAttr(docAnchor)}')"${this.trainingI18nAttrs('docs.openGuide')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>${this.trainingText('docs.openGuide')}</button>`
+      ? `<button type="button" class="field-doc-link" @click.stop="openFieldDoc('${attrJs(docSlug)}','${attrJs(docAnchor)}')"${this.trainingI18nAttrs('docs.openGuide')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>${this.trainingText('docs.openGuide')}</button>`
       : '';
     const currentGroup = window.TRAIN_GROUP_MAP[this.form.model_train_type || 'anima-lora'] || 'all';
     let isRequired = field.required;
@@ -652,13 +654,16 @@ window.trainingFieldRenderer = {
     }
     const requiredMark = isRequired ? '<span class="field-required" aria-hidden="true">*</span>' : '';
     const dataKey = field.key;
+    const keyJs = attrJs(dataKey);
+    const roleJs = attrJs(field.role || '');
+    const toggleKey = field.toggleKey;
+    const toggleKeyJs = attrJs(toggleKey || '');
     const accessibleKey = field.argKey || dataKey;
     const fieldAriaLabel = this.escapeAttr(`${accessibleKey}，${label}`);
     const stepDownLabel = this.escapeAttr(this.t('common.decreaseField').replace('{field}', `${accessibleKey} ${label}`));
     const stepUpLabel = this.escapeAttr(this.t('common.increaseField').replace('{field}', `${accessibleKey} ${label}`));
     const labelAttrs = ` data-training-field-label="${this.escapeAttr(labelKey)}" data-training-field-name="${this.escapeAttr(accessibleKey)}"`;
     const isToggle = field.type === 'toggle';
-    const toggleKey = field.toggleKey;
     const isStaticReadonly = field.readonly === true;
     const staticReadonlyAttrs = (isStaticReadonly ? ' readonly aria-readonly="true"' : '')
       + (toggleKey ? ` :disabled="!form.${toggleKey}"` : '');
@@ -672,7 +677,7 @@ window.trainingFieldRenderer = {
     } else if (isToggle) {
       const previewScroll = dataKey === 'enable_preview'
         ? `; if ($event.target.checked) $nextTick(() => { if (form.enable_preview) scrollToSection('preview') })` : '';
-      inputHtml = `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${dataKey}" @change="setField('${dataKey}', $event.target.checked)${previewScroll}"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`;
+      inputHtml = `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${dataKey}" @change="setField('${keyJs}', $event.target.checked)${previewScroll}"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`;
     } else if (field.type === 'select') {
       const selectAlign = field.layout === 'stacked' ? 'left' : 'right';
       const dynamicSelectKeys = [
@@ -682,12 +687,12 @@ window.trainingFieldRenderer = {
         'compile_backend', 'dynamo_backend',
       ];
       const configExpression = dynamicSelectKeys.includes(dataKey)
-        ? `() => _trainingSelectConfig(findFieldDef('${dataKey}'))` : `'${this.escJson(this._trainingSelectConfig(field))}'`;
+        ? `() => _trainingSelectConfig(findFieldDef('${keyJs}'))` : `'${this.escJson(this._trainingSelectConfig(field))}'`;
       const triggerHtml = `<button type="button" class="anima-select-trigger" :class="{ focused: open }" @click="toggle($event)" aria-label="${fieldAriaLabel}"${labelAttrs} aria-haspopup="listbox" :aria-expanded="open ? 'true' : 'false'"><span class="anima-select-trigger-text" x-text="selectedLabel"></span><svg class="anima-select-chevron" :class="{ open: open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>`;
       const menuHtml = '<template x-if="open" x-workspace-part="select-menu"></template>';
-      inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${this.escapeAttr(val ?? '')}', {align:'${selectAlign}'})" @anima-select-change="setField('${dataKey}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
+      inputHtml = `<div class="anima-select" x-data="animaSelect(${configExpression}, '${attrJs(val ?? '')}', {align:'${selectAlign}'})" @anima-select-change="setField('${keyJs}', $event.detail.value)"><input type="hidden" aria-hidden="true" tabindex="-1" x-ref="modelInput" :value="form.${dataKey}">${triggerHtml}${menuHtml}</div>`;
     } else if (field.type === 'textarea') {
-      inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;
+      inputHtml = `<textarea aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${keyJs}', $event.target.value)" rows="3"${staticReadonlyAttrs}></textarea>`;
       if (dataKey === "positive_prompts") {
         inputHtml += this._positivePromptCountHint(dataKey);
       }
@@ -696,32 +701,30 @@ window.trainingFieldRenderer = {
       const sStep = constraints.step || 1;
       const isNumber = field.type === 'number';
       const defaultOnBlur = dataKey === 'lr_scheduler_timescale'
-        ? ` x-data="{ editing: false }" x-effect="_syncLrTimescaleDefault(editing)" :class="{ 'is-default': ['default', 'auto'].includes(_fieldSources?.lr_scheduler_timescale) }" @focus="editing = true" @blur="editing = false; if (String(form.${dataKey} ?? '').trim() === '') resetField('${dataKey}'); else setField('${dataKey}', $event.target.value, { commit: true, onlyIfChanged: true })"`
-        : (isNumber ? ` @blur="setField('${dataKey}', $event.target.value, { commit: true, onlyIfChanged: true })"` : '');
-      const inputHandler = isNumber ? `setField('${dataKey}', $event.target.value, { commit: false })` : `setField('${dataKey}', $event.target.value)`;
+        ? ` x-data="{ editing: false }" x-effect="_syncLrTimescaleDefault(editing)" :class="{ 'is-default': ['default', 'auto'].includes(_fieldSources?.lr_scheduler_timescale) }" @focus="editing = true" @blur="editing = false; if (String(form.${dataKey} ?? '').trim() === '') resetField('${keyJs}'); else setField('${keyJs}', $event.target.value, { commit: true, onlyIfChanged: true })"`
+        : (isNumber ? ` @blur="setField('${keyJs}', $event.target.value, { commit: true, onlyIfChanged: true })"` : '');
+      const inputHandler = isNumber ? `setField('${keyJs}', $event.target.value, { commit: false })` : `setField('${keyJs}', $event.target.value)`;
       const numberAttrs = `${constraints.min !== undefined ? ` min="${this.escapeAttr(constraints.min)}"` : ''}${constraints.max !== undefined ? ` max="${this.escapeAttr(constraints.max)}"` : ''} step="${this.escapeAttr(sStep)}"`;
-      inputHtml = `<div class="stepper"><button type="button" aria-label="${stepDownLabel}"${labelAttrs} data-training-field-step="decrease" @click="stepField('${dataKey}', -${sStep})">−</button><input type="number" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="${inputHandler}"${numberAttrs}${defaultOnBlur}${staticReadonlyAttrs}><button type="button" aria-label="${stepUpLabel}"${labelAttrs} data-training-field-step="increase" @click="stepField('${dataKey}', ${sStep})">+</button></div>`;
+      inputHtml = `<div class="stepper"><button type="button" aria-label="${stepDownLabel}"${labelAttrs} data-training-field-step="decrease" @click="stepField('${keyJs}', -${sStep})">−</button><input type="number" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="${inputHandler}"${numberAttrs}${defaultOnBlur}${staticReadonlyAttrs}><button type="button" aria-label="${stepUpLabel}"${labelAttrs} data-training-field-step="increase" @click="stepField('${keyJs}', ${sStep})">+</button></div>`;
     } else {
       // Placeholders use the same profile defaults and auto-value rules as the form.
       const placeholders = this._optimizerAutoValueMap(field);
       if (Object.keys(placeholders).length || field.argKey) {
-        const expression = JSON.stringify(placeholders).replace(/"/g, '&quot;');
-        const defaultValue = JSON.stringify(field.default ?? '').replace(/"/g, '&quot;');
-        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" :placeholder="(${expression})[form.optimizer_type] ?? ${defaultValue}"${staticReadonlyAttrs}>`;
+        const expression = this.escapeAttr(JSON.stringify(placeholders));
+        const defaultValue = this.escapeAttr(JSON.stringify(field.default ?? ''));
+        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${keyJs}', $event.target.value)" :placeholder="(${expression})[form.optimizer_type] ?? ${defaultValue}"${staticReadonlyAttrs}>`;
       } else if (field.placeholder) {
-        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" placeholder="${this.escapeAttr(field.placeholder)}"${staticReadonlyAttrs}>`;
+        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${keyJs}', $event.target.value)" placeholder="${this.escapeAttr(field.placeholder)}"${staticReadonlyAttrs}>`;
       } else if (field.omitDefault && field.default !== undefined && field.default !== '' && field.default !== null) {
         // omitDefault 字段：值==默认值时不传，输入框用淡色 placeholder 提示默认值
-        const _phVal = String(field.default).replace(/"/g, '&quot;');
-        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)" placeholder="${_phVal}"${staticReadonlyAttrs}>`;
+        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${keyJs}', $event.target.value)" placeholder="${this.escapeAttr(field.default)}"${staticReadonlyAttrs}>`;
       } else {
         // DEFAULT_DIM_KEYS 字段：值==schema 原始默认值时加 is-default class，CSS 淡色模拟 placeholder 视觉
         // （假留空——值仍保留，不触发必填校验失败、不影响训练流程；改值后 class 移除恢复正常字色）
-        // :class 属性用双引号包裹，内部字符串字面量必须用单引号，内部单引号转义为 \x27。
         const _dimCls = (window.DEFAULT_DIM_KEYS && window.DEFAULT_DIM_KEYS.has(dataKey) && field.default !== undefined && field.default !== '' && field.default !== null)
-          ? ` :class="{ 'is-default': String(form.${dataKey}) === String('${String(field.default).replace(/'/g, '\\x27')}') }"`
+          ? ` :class="{ 'is-default': String(form.${dataKey}) === String('${attrJs(field.default)}') }"`
           : '';
-        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${dataKey}', $event.target.value)"${_dimCls}${staticReadonlyAttrs}>`;
+        inputHtml = `<input type="text" aria-label="${fieldAriaLabel}"${labelAttrs} :value="form.${dataKey}" @input="setField('${keyJs}', $event.target.value)"${_dimCls}${staticReadonlyAttrs}>`;
       }
     }
 
@@ -730,8 +733,8 @@ window.trainingFieldRenderer = {
     if (field.role && field.role.startsWith('file-') && !isStaticReadonly) {
       const mode = field.role === 'file-folder' ? '.directory' : '';
       inputHtml += `<span class="field-path-label" aria-hidden="true" x-path-label${mode}="form.${dataKey}"><bdi></bdi></span>`;
-      const localBtnHtml = `<button type="button" class="btn-icon" x-show="localPickerAvailable" @click="localFilePicker('${dataKey}','${field.role}')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>`;
-      controlHtml = `<div class="field-input-wrap">${inputHtml}<div class="field-input-actions">${localBtnHtml}<button type="button" class="btn-icon" @click="builtinFilePicker('${dataKey}','${field.role}')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button></div></div>`;
+      const localBtnHtml = `<button type="button" class="btn-icon" x-show="localPickerAvailable" @click="localFilePicker('${keyJs}','${roleJs}')" :title="t('common.localPicker')" :aria-label="t('common.browseLocal')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>`;
+      controlHtml = `<div class="field-input-wrap">${inputHtml}<div class="field-input-actions">${localBtnHtml}<button type="button" class="btn-icon" @click="builtinFilePicker('${keyJs}','${roleJs}')" :title="t('common.builtinBrowser')" :aria-label="t('common.searchBuiltin')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button></div></div>`;
     } else {
       controlHtml = inputHtml;
     }
@@ -742,7 +745,7 @@ window.trainingFieldRenderer = {
     const _dotsSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>`;
     // Mount on first use, then retain x-show so closing keeps its exit animation.
     // Translate at mount time too: a language change does not traverse templates.
-    const _menuPopupHtml = `<template x-if="mounted"><div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('field-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak><button type="button" role="menuitem" tabindex="-1" @click="undoField('${dataKey}');close()">${_undoSvg}<span x-text="t('common.undoField')"></span></button><button type="button" role="menuitem" tabindex="-1" @click="resetField('${dataKey}');close()">${_resetSvg}<span x-text="t('common.resetField')"></span></button></div></template>`;
+    const _menuPopupHtml = `<template x-if="mounted"><div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('field-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak><button type="button" role="menuitem" tabindex="-1" @click="undoField('${keyJs}');close()">${_undoSvg}<span x-text="t('common.undoField')"></span></button><button type="button" role="menuitem" tabindex="-1" @click="resetField('${keyJs}');close()">${_resetSvg}<span x-text="t('common.resetField')"></span></button></div></template>`;
 
     // ── Conditional display ──
     // LyCORIS 面板字段在主表单里只对原生模块（非 lycoris.kohya）显示；
@@ -822,10 +825,10 @@ window.trainingFieldRenderer = {
     if (isFullWidth) {
       // Textarea / path: info on top, input full-width below (outside field-row)
       const toggleHtml = toggleKey
-        ? `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${toggleKey}" @change="setField('${toggleKey}', $event.target.checked)"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`
+        ? `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${toggleKey}" @change="setField('${toggleKeyJs}', $event.target.checked)"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`
         : '';
       const promptAction = ['positive_prompts', 'krea_sample_prompts'].includes(dataKey)
-        ? `<button type="button" class="btn btn-preview btn-sm" data-dialog-opens="promptWorkbenchDialog" @click="openPromptWorkbench('${dataKey}')"><span x-text="t('promptWorkbench.open')"></span></button>` : '';
+        ? `<button type="button" class="btn btn-preview btn-sm" data-dialog-opens="promptWorkbenchDialog" @click="openPromptWorkbench('${keyJs}')"><span x-text="t('promptWorkbench.open')"></span></button>` : '';
       const headerInfoHtml = inlineQuickAction
         ? `<div class="field-info-group">${infoHtml}${inlineQuickAction}</div>`
         : infoHtml;
@@ -841,10 +844,10 @@ window.trainingFieldRenderer = {
     // 绿色"已填"指示条：仅 FILLED_INDICATOR_KEYS 字段，判定非空且非 schema 原始默认值。
     // schema default 在渲染期已知，序列化为字面量拼进 Alpine 表达式（运行期无需访问 field 对象）。
     // 注意：:class 整个属性用双引号包裹，Alpine 表达式内的字符串字面量必须用单引号（双引号会截断 HTML 属性）。
-    // default 值用单引号包裹，内部单引号转义为 \x27 避免破坏表达式。
-    const _filledKey = `'${dataKey.replace(/'/g, '\\x27')}'`;
+    // default 值用 attrJs 双层转义（JS 字符串转义 + HTML 实体转义），避免破坏属性与表达式。
+    const _filledKey = `'${keyJs}'`;
     const _filledDefaultLit = field.default !== undefined
-      ? `'${String(field.default).replace(/'/g, '\\x27')}'`
+      ? `'${attrJs(String(field.default))}'`
       : 'undefined';
     const _filledExpr = `window.FILLED_INDICATOR_KEYS.has(${_filledKey}) && form.${dataKey} !== '' && form.${dataKey} !== null && form.${dataKey} !== undefined && String(form.${dataKey}) !== String(${_filledDefaultLit})`;
     const fieldMenuHtml = isStaticReadonly ? '' : `<div class="field-menu-wrap" x-data="actionMenu" x-id="['field-menu']" @keydown="key($event)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
@@ -856,7 +859,7 @@ window.trainingFieldRenderer = {
     const changedExpr = toggleKey
       ? `form.${toggleKey} && (${valueChangedExpr} || String(form.${toggleKey}) !== String(formDefaults.${toggleKey}))`
       : valueChangedExpr;
-    const hintExpr = `fieldHintText('${this.escapeAttr(dataKey)}')`;
+    const hintExpr = `fieldHintText('${keyJs}')`;
     const hintHtml = field.hintKeyBy
       ? `<div class="field-hint" x-show="${hintExpr}" x-text="${hintExpr}">${this.esc(hint)}</div>`
       : (hint ? `<div class="field-hint">${this.trainingText(this._resolveFieldHintKey(field, this.form, trainType))}</div>` : '');
@@ -871,7 +874,7 @@ window.trainingFieldRenderer = {
       ${fullWidthRow}
       ${hintHtml}
       ${kreaSampleModeHtml}
-      <template x-if="formErrors && formErrors.${dataKey}"><div class="field-error"><span x-html="fieldErrorHtml('${dataKey}')"></span></div></template>
+      <template x-if="formErrors && formErrors.${dataKey}"><div class="field-error"><span x-html="fieldErrorHtml('${keyJs}')"></span></div></template>
       ${this._getEnvHint(dataKey)}
       ${this._getOutputPathHint(dataKey)}
       ${readonlyWarnHtml}
@@ -1005,7 +1008,7 @@ window.trainingFieldRenderer = {
       case 'lycoris_kernel_backend':
       case 'convrot_int8_bwd':
       case 'automagic_use_triton': {
-        const keyLit = this.escapeJsString(dataKey);
+        const keyLit = this.esc(this.escapeJsString(dataKey));
         return `<div x-show="envHintText('${keyLit}')" x-cloak class="field-hint field-hint-warn" x-text="envHintText('${keyLit}')">${this.esc(this.envHintText(dataKey))}</div>`;
       }
     }
@@ -1032,11 +1035,7 @@ window.trainingFieldRenderer = {
     return h.join('');
   },
 
-  // esc() 定义在 utils.js（跨模块共享，monitor/environment 渲染层同样依赖）。
-  // Canonical HTML escape for '-delimited attributes (also escapes single quotes).
-  escapeAttr(s) { return window.escHtml(s); },
-  // JS string escape for embedding values into @click="func('...')" etc.
-  escapeJsString(s) { if (s == null) return ''; return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029'); },
+  // esc() / escapeAttr() / escapeJsString() 统一定义在 utils.js（utilsMixin）。
   escJson(obj) { try { return btoa(new TextEncoder().encode(JSON.stringify(obj)).reduce((s,b)=>s+String.fromCharCode(b),'')); } catch (e) { console.error('escJson failed:', e); return btoa('{"options":[]}'); } },
 
   // ── Nest level: depth of explicit/conditional layout ancestry ──
@@ -1063,3 +1062,4 @@ window.trainingFieldRenderer = {
     return level;
   },
 };
+})();

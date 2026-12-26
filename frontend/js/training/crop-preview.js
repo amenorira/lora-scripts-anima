@@ -1,4 +1,5 @@
 /* Dataset crop workbench: geometry comes from the active training core. */
+(() => {
 const cropPreviewSourceCache = new WeakMap();
 const cropPreviewStatsCache = new WeakMap();
 const cropPreviewViewCache = new WeakMap();
@@ -736,3 +737,4 @@ window.trainingCropPreviewMixin = {
     this.stepCropPreview(event.key === 'ArrowLeft' ? -1 : 1);
   },
 };
+})();

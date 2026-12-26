@@ -171,17 +171,29 @@ window.regularizationMixin = {
       negative: 'worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration',
     };
     this.regDefaults = { ...this.regMetadata.defaults, ...prompts };
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('anima-reg-settings') || '{}'); } catch (_) {}
-    Object.assign(this.regSettings, this.regDefaults, saved, { ...this.regSettings });
+    const allowedEnums = {
+      caption_candidate: ['', 'original', 'long', 'medium', 'short', 'first_line'],
+      ...Object.fromEntries(
+        Object.entries(this.regMetadata.fields || {})
+          .filter(([, meta]) => Array.isArray(meta?.enum))
+          .map(([key, meta]) => [key, meta.enum]),
+      ),
+    };
+    const safeSaved = window.readSavedSettings('anima-reg-settings', this.regDefaults, { enums: allowedEnums, allowEmptyNumber: true });
+    const merged = { ...this.regDefaults, ...safeSaved, ...this.regSettings };
+    for (const [key, allowed] of Object.entries(allowedEnums)) {
+      if (key in merged && !allowed.includes(merged[key])) merged[key] = this.regDefaults[key];
+    }
+    Object.assign(this.regSettings, merged);
     // Migrate the old empty defaults once; subsequent deliberate clearing stays empty.
     if (!localStorage.getItem('anima-reg-prompt-defaults-v1')) {
       for (const [key, value] of Object.entries(prompts)) {
-        if (!this.regSettings[key]?.trim()) this.regSettings[key] = value;
+        if (typeof this.regSettings[key] !== 'string' || !this.regSettings[key].trim()) this.regSettings[key] = value;
       }
       localStorage.setItem('anima-reg-settings', JSON.stringify(this.regSettings));
       localStorage.setItem('anima-reg-prompt-defaults-v1', '1');
     }
+    this.regNormalizeModelSettings?.();
   },
   async buildRegularizationForm() {
     const version = ++this._regBuildVersion;
@@ -255,8 +267,7 @@ window.regularizationMixin = {
     this._regScanVersion++;
     clearTimeout(this._regScanTimer); this._regScanTimer = null;
     if (this._regTimer) { clearInterval(this._regTimer); this._regTimer = null; }
-    if (this._regTopic) this.realtimeUnsubscribe(this._regTopic);
-    this._regTopic = null;
+    window.syncRealtimeTopic(this, '_regTopic', null);
     // Other route builders subscribe after this route has released hardware.
     if (!['tagger', 'ai-captioning', 'lora-resize'].includes(this.currentRoute) && !this.currentRoute.startsWith('monitor-')) this.realtimeUnsubscribe('hardware');
   },
@@ -615,11 +626,7 @@ window.regularizationMixin = {
       this.regPlan.completed = task.completed; this.regPlan.pending = task.pending;
     }
     const topic = this.currentRoute === 'regularization' && this.regRunning ? 'task:' + task.task_id : null;
-    if (topic !== this._regTopic) {
-      if (this._regTopic) this.realtimeUnsubscribe(this._regTopic);
-      this._regTopic = topic;
-      if (topic) this.realtimeSubscribe(topic);
-    }
+    window.syncRealtimeTopic(this, '_regTopic', topic);
     this.regSyncTimer();
     if (refreshResults && this.regTab === 'inspect' && (countsChanged || wasRunning && !this.regRunning)) {
       void this.regLoadResults().catch(error => { this.regReportError(error.message); });
@@ -675,8 +682,7 @@ window.regularizationMixin = {
     this._regResultRefresh = 0;
     this.regRunKey = ''; this.regTask = null; this.regItems = []; this.regItemsTotal = 0;
     this.regSelected = null; this.regLogs = []; this.regError = ''; this.regMoreError = '';
-    if (this._regTopic) this.realtimeUnsubscribe(this._regTopic);
-    this._regTopic = null; this.regSyncTimer();
+    window.syncRealtimeTopic(this, '_regTopic', null); this.regSyncTimer();
     localStorage.removeItem('anima-reg-run');
     if (outputPath && this.regPlan?.output_path === outputPath) {
       ++this._regScanVersion;
@@ -870,7 +876,12 @@ window.regularizationMixin = {
   regImportTraining() {
     if (this.regRunning || this.regBusy) return;
     if (!this._regLoaded) {
-      try { Object.assign(this.regSettings, JSON.parse(localStorage.getItem('anima-reg-settings') || '{}'), {...this.regSettings}); } catch (_) {}
+      try {
+        const parsed = JSON.parse(localStorage.getItem('anima-reg-settings') || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          Object.assign(this.regSettings, parsed, { ...this.regSettings });
+        }
+      } catch (_) {}
     }
     let form = this.form;
     if (!form?.model_train_type) {

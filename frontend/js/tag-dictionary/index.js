@@ -17,12 +17,14 @@
    标签编辑器继续提供基本编辑功能。
    ================================================================ */
 
+(() => {
 var TD_BASE = '/api/tageditor/dictionary/asset/';
 var TD_STATUS_URL = '/api/tageditor/dictionary';
 var TD_INSTALL_URL = '/api/tageditor/dictionary/install';
 var TD_POLL_INTERVAL = 700;
 
 var TD_SUGGEST_LIMIT = 20;
+window.TD_SUGGEST_LIMIT = TD_SUGGEST_LIMIT;
 var TD_LOOKUP_CACHE_MAX = 2000;
 var TD_DETAIL_CACHE_MAX = 100;
 var TD_HOVER_HIDE_DELAY = 80;
@@ -321,7 +323,7 @@ window.tagDictionaryMixin = {
 
   tagDictionarySizeText() {
     var bytes = (this.tagDictionaryServer && this.tagDictionaryServer.size_bytes) || 0;
-    return bytes ? TagDictionary.formatSize(bytes) : '';
+    return bytes ? window.formatBytes(bytes, { mode: 'dict' }) : '';
   },
 
   tagDictionaryVersionText() {
@@ -993,3 +995,4 @@ window.tagDictionaryMixin = {
     if (typeof this._teCloseSuggestions === 'function') this._teCloseSuggestions();
   }
 };
+})();

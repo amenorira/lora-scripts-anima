@@ -1,6 +1,7 @@
 /* Training section collapse, navigation and scroll tracking.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
+(() => {
 const sectionCollapseCleanups = new WeakMap();
 const sectionScrollCleanups = new WeakMap();
 const TRAIN_SCROLL_STORAGE_KEY = 'anima-train-scroll-v1';
@@ -387,3 +388,4 @@ window.trainingSections = {
     frame = requestAnimationFrame(tick);
   },
 };
+})();

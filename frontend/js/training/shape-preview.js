@@ -254,7 +254,7 @@ window.trainingShapePreviewMixin = {
     }
     return this.shapeEstimateMetricEntries()
       .map(entry => {
-        const titleAttr = entry.tooltip ? ` title="${this.escapeAttr ? this.escapeAttr(entry.tooltip) : this.esc(entry.tooltip)}"` : '';
+        const titleAttr = entry.tooltip ? ` title="${this.esc(entry.tooltip)}"` : '';
         return `<span class="shape-estimate-item"${titleAttr}><span class="shape-estimate-label">${this.esc(entry.label)}</span><span class="shape-estimate-value">${this.esc(entry.value)}</span></span>`;
       })
       .join('');

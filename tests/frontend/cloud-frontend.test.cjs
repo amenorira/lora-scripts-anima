@@ -190,3 +190,31 @@ test('currentOutputRunDir accepts canonical relative and external absolute paths
     assert.equal(app.currentOutputRunDir, '', `expected sentinel rejected: ${sentinel}`);
   }
 });
+
+test('index assets and workspace templates exist on disk', () => {
+  const html = readRepo('frontend/index.html');
+  const refs = [
+    ...html.matchAll(/<(?:link|script)\b[^>]*\b(?:href|src)=["'](anima-ui\/[^"'?#]+)["']/g),
+  ].map(match => match[1]);
+  assert.ok(refs.length > 0);
+  for (const ref of refs) {
+    const diskPath = path.join(ROOT, 'frontend', ref.slice('anima-ui/'.length));
+    assert.ok(fs.existsSync(diskPath), `Missing referenced asset: ${ref}`);
+  }
+  const templatesDir = path.join(ROOT, 'frontend/templates');
+  const templates = fs.readdirSync(templatesDir).filter(name => name.endsWith('.html'));
+  assert.ok(templates.length >= 4);
+  const jsFiles = fs.readdirSync(path.join(ROOT, 'frontend/js'), { recursive: true })
+    .filter(file => file.endsWith('.js') && !file.split(/[\\/]/).includes('vendor'));
+  const jsSources = jsFiles.map(file => fs.readFileSync(path.join(ROOT, 'frontend/js', file), 'utf8')).join('\n');
+  for (const name of templates) {
+    assert.ok(jsSources.includes(`/anima-ui/templates/${name}`), `Template not referenced in frontend/js: ${name}`);
+  }
+  const referencedTemplates = new Set(
+    [...jsSources.matchAll(/\/anima-ui\/templates\/([A-Za-z0-9_.-]+\.html)/g)].map(match => match[1]),
+  );
+  assert.ok(referencedTemplates.size >= 4);
+  for (const name of referencedTemplates) {
+    assert.ok(fs.existsSync(path.join(templatesDir, name)), `JS references missing template: ${name}`);
+  }
+});

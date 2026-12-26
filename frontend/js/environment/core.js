@@ -125,16 +125,7 @@ window.environmentCoreMixin = {
   // 字节数 → 人类可读，自适应单位（对齐后端 _human_bytes 风格，但带单位名）。
   // 自适应单位示例："239.11 MB" 和 "5.20 GB"。
   _humanBytes(b) {
-    if (!b || b < 0 || !isFinite(b)) return '0 B';
-    const units = [['B',1],['KB',1024],['MB',1048576],['GB',1073741824],['TB',1099511627776]];
-    for (let i = units.length-1; i >= 0; i--) {
-      if (b >= units[i][1]) {
-        const v = b / units[i][1];
-        const s = v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
-        return s + ' ' + units[i][0];
-      }
-    }
-    return b + ' B';
+    return window.formatBytes(b, { mode: 'adaptive' });
   },
 
   scheduleEnvironmentRender() {
@@ -162,10 +153,9 @@ window.environmentCoreMixin = {
 
 };
 
-window.composeAppMixins(window.environmentCoreMixin, { environmentTasksMixin: window.environmentTasksMixin });
-
-window.composeAppMixins(window.environmentCoreMixin, { environmentComponentsMixin: window.environmentComponentsMixin });
-
-window.composeAppMixins(window.environmentCoreMixin, { environmentModelsMixin: window.environmentModelsMixin });
-
-window.composeAppMixins(window.environmentCoreMixin, { environmentLoadingMixin: window.environmentLoadingMixin });
+window.composeAppMixins(window.environmentCoreMixin, {
+  environmentTasksMixin: window.environmentTasksMixin,
+  environmentComponentsMixin: window.environmentComponentsMixin,
+  environmentModelsMixin: window.environmentModelsMixin,
+  environmentLoadingMixin: window.environmentLoadingMixin,
+});

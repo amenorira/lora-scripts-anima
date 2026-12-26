@@ -110,10 +110,7 @@
         clearInterval(this._loraResizeTimer);
         this._loraResizeTimer = null;
       }
-      if (this._loraResizeTopic) {
-        this.realtimeUnsubscribe(this._loraResizeTopic);
-        this._loraResizeTopic = null;
-      }
+      window.syncRealtimeTopic(this, '_loraResizeTopic', null);
     },
 
     async loraResizeAnalyze() {
@@ -296,11 +293,7 @@
 
       const nowRunning = this.loraResizeRunning;
       const topic = this.currentRoute === 'lora-resize' && nowRunning ? 'task:' + task.task_id : null;
-      if (topic !== this._loraResizeTopic) {
-        if (this._loraResizeTopic) this.realtimeUnsubscribe(this._loraResizeTopic);
-        this._loraResizeTopic = topic;
-        if (topic) this.realtimeSubscribe(topic);
-      }
+      window.syncRealtimeTopic(this, '_loraResizeTopic', topic);
       this.loraResizeSyncTimer();
 
       if (task.analysis && this._loraResizeMatchesCurrentModel(task.analysis)) {
@@ -360,10 +353,7 @@
           this.loraResizeTask = null;
           this.loraResizeLogs = [];
           this._loraResizeSetTrackedTaskId('');
-          if (this._loraResizeTopic) {
-            this.realtimeUnsubscribe(this._loraResizeTopic);
-            this._loraResizeTopic = null;
-          }
+          window.syncRealtimeTopic(this, '_loraResizeTopic', null);
         } else if (recovering && this._loraResizeDetailAttempts >= MAX_DETAIL_ATTEMPTS) {
           this.toast(error.message, 'error');
         }

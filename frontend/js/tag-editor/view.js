@@ -402,7 +402,7 @@ window.tagEditorView = {
     this._teSuggestField = field;
     this._teSuggestInputEl = inputEl;
     this._teSuggestQuery = token;
-    this._teSuggestLimit = TD_SUGGEST_LIMIT;
+    this._teSuggestLimit = window.TD_SUGGEST_LIMIT;
     var seq = this._teSuggestSeq;
     var self = this;
     this._teSuggestTimer = setTimeout(function() {
@@ -456,7 +456,7 @@ window.tagEditorView = {
 
   async tagEditorMoreSuggestions() {
     if (!this.tagEditorSuggestHasMore || this.tagEditorSuggestLoading) return;
-    this._teSuggestLimit += TD_SUGGEST_LIMIT;
+    this._teSuggestLimit += window.TD_SUGGEST_LIMIT;
     await this._teFetchSuggestions(++this._teSuggestSeq);
   },
 

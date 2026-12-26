@@ -473,3 +473,10 @@ body.te-lightbox-open { overflow: hidden; }
 .te-grid::-webkit-scrollbar-thumb,
 .te-editor-inner::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 2px; }
 .te-tagcloud, .te-editor-inner { scrollbar-width: thin; scrollbar-color: var(--border-default) transparent; }
+
+.te-editor-empty { display: flex; align-items: center; justify-content: center; padding: 48px 20px; color: var(--text-tertiary); font-size: 14px; }
+.te-search-spinner { flex: none; width: 12px; height: 12px; border: 2px solid var(--border-default); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.6s linear infinite; }
+.te-grid-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.te-regex-error { position: absolute; top: 100%; left: 0; right: 0; font-size: 10px; color: var(--danger); padding: 2px 4px 0; line-height: 1.3; }
+.te-saving-box { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); font-weight: 600; background: var(--bg-surface); padding: 12px 24px; border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
+.te-saving-progress { font-size: 18px; font-variant-numeric: tabular-nums; }

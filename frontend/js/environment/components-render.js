@@ -174,7 +174,8 @@ window.environmentComponentsRenderMixin = {
     const release = meta.describe || meta.tag || meta.version;
     const branch = meta.local_branch && meta.local_branch !== 'HEAD' ? meta.local_branch : '';
     const label = release || (commit ? [branch, commit.slice(0, 7)].filter(Boolean).join(' ') : branch);
-    const repoUrl = `https://github.com/${meta.repo}`;
+    const repoPath = String(meta.repo || '').split('/').map(encodeURIComponent).join('/');
+    const repoUrl = `https://github.com/${repoPath}`;
     const url = commit ? `${repoUrl}/commit/${encodeURIComponent(commit)}`
       : meta.tag ? `${repoUrl}/releases/tag/${encodeURIComponent(meta.tag)}`
       : branch ? `${repoUrl}/tree/${encodeURIComponent(branch)}` : repoUrl;
@@ -193,14 +194,14 @@ window.environmentComponentsRenderMixin = {
 
   _renderCoreRepositoryDetails(T, meta, fallbackRepo) {
     const repo = meta?.repo || fallbackRepo;
-    const repoUrl = `https://github.com/${repo}`;
+    const safeRepoUrl = `https://github.com/${String(repo || '').split('/').map(encodeURIComponent).join('/')}`;
     const info = this._coreVersionInfo({ ...meta, repo });
     const item = (key, html) => `<div><dt>${this.esc(T(key))}</dt><dd>${html}</dd></div>`;
     const verItems = [
-      item('repositoryLabel', `<a href="${repoUrl}" target="_blank" rel="noopener" class="env-link">${this.esc(repo)} &#8599;</a>`),
+      item('repositoryLabel', `<a href="${this.escapeAttr(safeRepoUrl)}" target="_blank" rel="noopener" class="env-link">${this.esc(repo)} &#8599;</a>`),
       meta?.local_branch ? item('branchLabel', this.esc(meta.local_branch)) : '',
       meta?.describe || meta?.tag || meta?.version ? item('columnVersion', `<a href="${this.escapeAttr(info.url)}" target="_blank" rel="noopener" class="env-link"><code>${this.esc(info.label)}</code></a>`) : '',
-      meta?.local_commit ? item('commitLabel', `<a href="${repoUrl}/commit/${this.escapeAttr(meta.local_commit)}" target="_blank" rel="noopener" class="env-link"><code>${this.esc(meta.local_commit.slice(0,7))}</code></a>`) : '',
+      meta?.local_commit ? item('commitLabel', `<a href="${this.escapeAttr(`${safeRepoUrl}/commit/${encodeURIComponent(meta.local_commit)}`)}" target="_blank" rel="noopener" class="env-link"><code>${this.esc(meta.local_commit.slice(0,7))}</code></a>`) : '',
       meta?.sync_date ? item('syncLabel', this.esc(meta.sync_date)) : '',
     ];
     return `<dl class="env-repo-details">${verItems.join('')}</dl>`;

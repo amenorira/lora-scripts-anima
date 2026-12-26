@@ -91,6 +91,7 @@ function _teInputText(raw) {
 }
 
 // Selection changes replace the array. Cards and statistics can share one lookup.
+(() => {
 const teSelections = new WeakMap();
 
 window.tagEditorMixin = {
@@ -755,6 +756,7 @@ window.tagEditorMixin = {
     }
   }
 };
+})();
 
 window.composeAppMixins(window.tagEditorMixin, {
   filters: window.tagEditorFilters, actions: window.tagEditorActions, view: window.tagEditorView,
