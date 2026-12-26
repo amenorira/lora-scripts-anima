@@ -33,6 +33,7 @@ window.monitorRenderMixin = {
     // ── 1. 外壳层：仅在首次或历史模式切换时构建 ──
     if (!this._shellBuilt || this._shellHistoryMode !== isHistory || this._shellLocale !== locale) {
       el.querySelector?.('.m-tab-panel[data-tab="outputs"]')?._outputsMarqueeBinding?.destroy?.();
+      this._disconnectOverviewROs?.();
       this._disconnectDatasetDiagUI?.();
       // The old shell can still be in the DOM after a route reset has cleared
       // _shellBuilt. Its delayed close callback is lost when we replace it.
@@ -91,11 +92,7 @@ window.monitorRenderMixin = {
   },
 
   renderMonitorResourceBar() {
-    window.resourceBar.render('monitorResbar', {
-      gpu: this.gpuInfo, sys: this.sysInfo, t: (key, fallback) => this.tMonitor(key, fallback),
-      locale: this.locale, localeRevision: this.localeRevision, selectedGpuIndex: this.selectedGpuIndex,
-      onSelect: index => { this.selectedGpuIndex = index; this.renderMonitorResourceBar(); },
-    });
+    this.renderToolResourceBar('monitorResbar', () => this.renderMonitorResourceBar());
   },
 
   // ═══════════════════════════════════════════════════════════
@@ -132,6 +129,27 @@ window.monitorRenderMixin = {
   // ═══════════════════════════════════════════════════════════
   //  标签页分发
   // ═══════════════════════════════════════════════════════════
+  _replaceHtmlPreservingSearch(container, html, searchValue, { syncValue = true, restoreFocus = true, fallbackToSearch = false, onBeforeReplace } = {}) {
+    const input = container.querySelector('.ui-search input');
+    const activeId = container.contains(document.activeElement) ? document.activeElement.id : '';
+    const focused = input && document.activeElement === input;
+    const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
+    if (input) input.remove();
+    onBeforeReplace?.();
+    container.innerHTML = html;
+    const replacement = container.querySelector('.ui-search input');
+    if (input && replacement) {
+      replacement.replaceWith(input);
+      if (syncValue && input.value !== searchValue) input.value = searchValue;
+      if (focused) { input.focus({ preventScroll: true }); if (selection[0] != null && selection[1] != null) input.setSelectionRange?.(...selection); }
+    }
+    if (restoreFocus && !focused && activeId) {
+      const target = document.getElementById(activeId);
+      if (target && !target.disabled) target.focus({ preventScroll: true });
+      else if (fallbackToSearch && target?.disabled) container.querySelector('.ui-search input')?.focus({ preventScroll: true });
+    }
+  },
+
   _renderTab(tab, d, gpu, sys, t, isHistory) {
     const contentEl = document.getElementById('monitorTabContent');
     if (!contentEl) return;
@@ -190,550 +208,164 @@ window.monitorRenderMixin = {
       return;
     }
 
-    if (tab === 'logs') {
-      this._renderLogs(panel, d, t, panelEmpty, tabChanged);
-      return;
-    }
-    if (tab === 'overview') {
-      let restoreControlFocus;
-      const overviewContext = isHistory ? 'history:' + this.selectedRunDir : 'live:' + (this.liveTaskId || d.active_task?.id || d.run_dir || '');
-      const sig = 'ov:' + this._shellLocale + ':' + this._summaryStatus(d, isHistory).state + ':' + overviewContext;
-      const rebuild = panelEmpty || this._builtOverviewSig !== sig;
-      if (rebuild || panel._paramVersion !== this.trainParamsVersion || panel._paramSchema !== window.TRAIN_SECTIONS) {
-        this._builtOverviewSig = sig;
-        // Keep the raw registry on the DOM node. Alpine proxies arrays stored on the component.
-        panel._paramSchema = window.TRAIN_SECTIONS;
-        panel._paramVersion = this.trainParamsVersion;
-        if (!tabChanged) panel.classList.add('no-enter-anim');
-        const paramInput = panel.querySelector('.m-param-toolbar input');
-        const paramFocus = paramInput && document.activeElement === paramInput
-          ? { start: paramInput.selectionStart, end: paramInput.selectionEnd } : null;
-        const sameContext = panel.dataset.overviewContext === overviewContext;
-        if (sameContext && panel.contains(document.activeElement)) {
-          if (document.activeElement.hasAttribute('data-summary-toggle')) restoreControlFocus = '[data-summary-toggle]';
-          if (document.activeElement.hasAttribute('data-summary-stop')) restoreControlFocus = '[data-summary-stop]';
-        }
+    if (tab === 'logs') return this._renderLogs(panel, d, t, panelEmpty, tabChanged);
+    if (tab === 'overview') return this._renderOverviewTabPanel(panel, d, t, isHistory, panelEmpty, tabChanged);
+    if (tab === 'samples') return this._renderSamplesTabPanel(panel, d, t, panelEmpty, tabChanged);
+    if (tab === 'outputs') return this._renderOutputsTabPanel(panel, d, t, panelEmpty, tabChanged);
+    if (tab === 'dataset') return this._renderDatasetTabPanel(panel, t, isHistory, panelEmpty, tabChanged);
+  },
+
+  _renderOverviewTabPanel(panel, d, t, isHistory, panelEmpty, tabChanged) {
+    let restoreControlFocus;
+    const overviewContext = isHistory ? 'history:' + this.selectedRunDir : 'live:' + (this.liveTaskId || d.active_task?.id || d.run_dir || '');
+    const sig = 'ov:' + this._shellLocale + ':' + this._summaryStatus(d, isHistory).state + ':' + overviewContext;
+    const rebuild = panelEmpty || this._builtOverviewSig !== sig;
+    if (rebuild || panel._paramVersion !== this.trainParamsVersion || panel._paramSchema !== window.TRAIN_SECTIONS) {
+      this._builtOverviewSig = sig;
+      // Keep the raw registry on the DOM node. Alpine proxies arrays stored on the component.
+      panel._paramSchema = window.TRAIN_SECTIONS;
+      panel._paramVersion = this.trainParamsVersion;
+      if (!tabChanged) panel.classList.add('no-enter-anim');
+      const paramInput = panel.querySelector('.m-param-toolbar input');
+      const paramFocus = paramInput && document.activeElement === paramInput
+        ? { start: paramInput.selectionStart, end: paramInput.selectionEnd } : null;
+      const sameContext = panel.dataset.overviewContext === overviewContext;
+      if (sameContext && panel.contains(document.activeElement)) {
+        if (document.activeElement.hasAttribute('data-summary-toggle')) restoreControlFocus = '[data-summary-toggle]';
+        if (document.activeElement.hasAttribute('data-summary-stop')) restoreControlFocus = '[data-summary-stop]';
+      }
+      const method = panel.querySelector('.m-diagnostic-details');
+      const methodOpen = method?.open;
+      const methodFocused = method && document.activeElement === method.querySelector('summary');
+      const scrollTop = panel.scrollTop;
+      if (rebuild) {
+        this._disconnectOverviewROs?.(panel);
+        panel.innerHTML = this._renderOverviewTab(d, t, isHistory);
+        panel.dataset.overviewContext = overviewContext;
+        delete panel.dataset.diagnosticVersion;
+        delete panel.dataset.matrixVersion;
+        delete panel.dataset.telemetryVersion;
+        delete panel.dataset.motionContext;
+      } else {
+        panel.querySelector('[data-overview-params]').innerHTML = this._overviewParamsHtml(d, t, isHistory);
+      }
+      this.initMonitorParams(panel);
+      if (sameContext) {
         const method = panel.querySelector('.m-diagnostic-details');
-        const methodOpen = method?.open;
-        const methodFocused = method && document.activeElement === method.querySelector('summary');
-        const scrollTop = panel.scrollTop;
-        if (rebuild) {
-          this._disconnectOverviewROs?.(panel);
-          panel.innerHTML = this._renderOverviewTab(d, t, isHistory);
-          panel.dataset.overviewContext = overviewContext;
-          delete panel.dataset.diagnosticVersion;
-          delete panel.dataset.matrixVersion;
-          delete panel.dataset.telemetryVersion;
-          delete panel.dataset.motionContext;
-        } else {
-          panel.querySelector('[data-overview-params]').innerHTML = this._overviewParamsHtml(d, t, isHistory);
-        }
-        this.initMonitorParams(panel);
-        if (sameContext) {
-          const method = panel.querySelector('.m-diagnostic-details');
-          if (method) method.open = !!methodOpen;
-          panel.scrollTop = scrollTop;
-          if (paramFocus) {
-            const input = panel.querySelector('.m-param-toolbar input');
-            input?.focus({ preventScroll: true });
-            input?.setSelectionRange(paramFocus.start, paramFocus.end);
-          } else if (methodFocused) method?.querySelector('summary')?.focus({ preventScroll: true });
-        }
+        if (method) method.open = !!methodOpen;
+        panel.scrollTop = scrollTop;
+        if (paramFocus) {
+          const input = panel.querySelector('.m-param-toolbar input');
+          input?.focus({ preventScroll: true });
+          input?.setSelectionRange(paramFocus.start, paramFocus.end);
+        } else if (methodFocused) method?.querySelector('summary')?.focus({ preventScroll: true });
       }
-      this._patchOverviewStatus(panel, d, t, isHistory);
-      if (restoreControlFocus) panel.querySelector(restoreControlFocus + ':not([hidden])')?.focus({preventScroll:true});
-      return;
     }
-    if (tab === 'samples') {
-      let freshlyRendered = false;
-      // Loss mode/data update captions and Alpine overlays in place; rebuilding
-      // this panel would destroy the sidebar viewport and restart its image.
-      const sig = 'sm:' + this._shellLocale + ':' + this.previewsVersion + ':' + (this.weakNetworkMode ? 1 : 0) + ':' + (d.artifact_available === false ? 0 : 1) + ':' + String(d.preview_enabled);
-      if (panelEmpty || this._builtSamplesSig !== sig) {
-        // Removing a pressed card prevents the browser from dispatching click.
-        // Pointer completion retries this render after the original click.
-        if (this._sampleGridPointer && !this._sampleGridPointer.cancelled) {
-          this._sampleGridPointer.renderPending = true;
-          return;
-        }
-        this._disconnectSampleExpansionUI?.(true);
-        this._sampleLayoutAction++;
-        const grid = panel.querySelector('.preview-grid');
-        const motionContext = JSON.stringify([this.currentOutputRunDir || '', this.selectedRunDir || '', this.sampleBatchSortDir,
-          this._shellLocale, this.weakNetworkMode]);
-        const before = grid && !tabChanged && !this._sampleResetScroll && panel._sampleMotionContext === motionContext
-          ? this._captureSampleLayout(grid) : null;
-        this._cancelSampleGridMotion?.(grid);
-        const wasOverview = !!grid?.classList.contains('m-sample-batches');
-        const scrollTop = grid?.scrollTop || 0;
-        const focusedId = panel.contains(document.activeElement) ? document.activeElement.id : '';
-        let anchor = null;
-        if (grid && scrollTop > 0 && !this._sampleResetScroll) {
-          // Recompute after a resize: the same scrollTop can now show a
-          // different row when the number of grid columns changes.
-          anchor = window.AnimaSampleLayout.captureAnchor(grid, null, this._sampleScrollAnchor);
-        }
-        const mediaRoot = document.getElementById('monitorDashboard') || panel;
-        const loadedMedia = this._capturePreviewMedia(mediaRoot);
-        this._cancelPreviewMediaQueue();
-        this._builtSamplesSig = sig;
-        panel._sampleMotionContext = motionContext;
-        if (!tabChanged) panel.classList.add('no-enter-anim');
-        panel.innerHTML = this._renderSamplesTab(t);
-        freshlyRendered = true;
-        delete panel._sampleLossVersion;
-        window.AnimaSampleLayout.update(panel.querySelector('.m-samples-workspace'));
-        const nextGrid = panel.querySelector('.preview-grid');
-        this._restorePreviewMedia(mediaRoot, loadedMedia);
-        const nextIsOverview = !!nextGrid?.classList.contains('m-sample-batches');
-        const selectedBatch = nextIsOverview ? this._sampleSelectedBatch() : null;
-        const latestBatch = nextIsOverview ? this._sampleDataModel().batches.at(-1) : null;
-        const followLatest = nextIsOverview && !this.sampleLossSortKey && selectedBatch?.id === latestBatch?.id && this._sampleOverviewAtEnd !== false;
-        this._sampleScrollAnchor = null;
-        if (nextIsOverview && followLatest) {
-          nextGrid.scrollTop = this._sampleOverviewLatestScrollTop(nextGrid);
-        } else if (nextIsOverview && (!wasOverview || this._sampleResetScroll)) {
-          this._scrollOverviewToBatch?.(panel, selectedBatch);
-        } else if (nextGrid && !this._sampleResetScroll) {
-          nextGrid.scrollTop = scrollTop;
-          this._sampleScrollAnchor = window.AnimaSampleLayout.restoreAnchor(nextGrid, anchor);
-        } else this._sampleScrollAnchor = null;
-        this._sampleResetScroll = false;
-        if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
-        this._refreshSampleGroupOutline?.(panel);
-        if (before && nextGrid && Array.from(nextGrid.querySelectorAll('.m-sample-tile')).some(item => !before.has(item.dataset.sampleTileKey))) {
-          this._animateSampleLayout(nextGrid, before, '', {revealNew: true});
-        }
-      }
-      this._patchSampleBatchOrder?.(panel, freshlyRendered);
-      this._patchSampleLossCaptions?.(panel, freshlyRendered);
-      this._connectSampleExpansionUI?.(panel);
-      if (freshlyRendered || tabChanged || this._previewMediaRetryNeeded) {
-        this._previewMediaRetryNeeded = false;
-        this.schedulePreviewMediaLoads(document.getElementById('monitorDashboard') || panel);
-      }
-      return;
-    }
-    if (tab === 'outputs') {
-      if (!panel._outputsMarqueeBinding && typeof window.bindDelegatedBounceMarquee === 'function') {
-        panel._outputsMarqueeBinding = window.bindDelegatedBounceMarquee(panel, {
-          hostSelector: '.output-item',
-          targetSelector: '.output-name-text',
-        });
-      }
-      if ((this._outputFilesNeedsRefresh || (tabChanged && !this.outputFiles.length)) && !this.outputFilesLoading) this.loadOutputFiles();
-      const sig = ['out', this._shellLocale, this.outputFilesVersion, this.outputCanReveal,
-        !this.outputFiles.length && this.outputFilesLoading && !this._outputFilesLoaded ? 1 : 0,
-        this.outputSearch, this.outputFilter, this.outputModelSortKey, this.outputModelSortDir,
-        this.outputStateSortKey, this.outputStateSortDir, this.outputOtherSortKey, this.outputOtherSortDir,
-        this.outputFilesError || '', d.artifact_available === false ? 0 : 1].join(':');
-      let freshlyRendered = false;
-      if (panelEmpty || this._builtOutputsSig !== sig) {
-        // Preserve scroll position across re-renders
-        const scrollEl = panel.querySelector('.m-outputs-scroll');
-        const scrollTop = scrollEl ? scrollEl.scrollTop : 0;
-        this._builtOutputsSig = sig;
-        // 仅在切换标签时淡入；加载完成和原地更新保持工具栏稳定。
-        if (this.outputFilesLoading || (!tabChanged && !panelEmpty)) {
-          panel.classList.add('no-enter-anim');
-        } else {
-          panel.classList.remove('no-enter-anim');
-        }
-        const input = panel.querySelector('.ui-search input');
-        const activeId = panel.contains(document.activeElement) ? document.activeElement.id : '';
-        const focused = input && document.activeElement === input;
-        const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
-        if (input) input.remove();
-        panel._outputsMarqueeBinding?.clear();
-        panel.innerHTML = this._renderOutputsTab(t);
-        freshlyRendered = true;
-        const replacement = panel.querySelector('.ui-search input');
-        if (input && replacement) {
-          replacement.replaceWith(input);
-          input.value = this.outputSearch;
-          if (focused) { input.focus({ preventScroll: true }); input.setSelectionRange(...selection); }
-        }
-        if (!focused && activeId) {
-          const target = document.getElementById(activeId);
-          if (target && !target.disabled) target.focus({ preventScroll: true });
-          else if (target?.disabled) panel.querySelector('.ui-search input')?.focus({ preventScroll: true });
-        }
-        const newScrollEl = panel.querySelector('.m-outputs-scroll');
-        if (newScrollEl) newScrollEl.scrollTop = scrollTop;
-      }
-      this._patchOutputSelection?.(panel, t, freshlyRendered);
-      return;
-    }
-    if (tab === 'dataset') {
-      const source = this._datasetDiagSource();
-      if (this._datasetDiagSourceKey !== source.key
-        || (!this._datasetDiagRequest && (this._datasetDiagNeedsRefresh || !this._datasetDiagLoaded))) {
-        void this.loadDatasetDiagnostics({ renderStart: false, silent: this._datasetDiagLoaded });
-      }
-      if (!isHistory) this._syncDatasetDiagPolling?.();
-      const data = this.datasetDiagData;
-      const dataSig = this._datasetDiagSnapshotVersion;
-      if (!source.key || !data || !data.available) {
-        panel._ddWaitingSource = !isHistory && source.key && (!data || ['waiting', 'empty'].includes(data.reason)) ? source.key : '';
-        const emptySig = [
-          'ddEmpty', this._shellLocale, JSON.stringify(data?.available_runs || []), this.datasetDiagRunId,
-          !data && this.datasetDiagLoading ? 1 : 0, this.datasetDiagError || '',
-          data?.reason || '', source.key,
-          (!this.selectedRunDir && this.liveTaskId) ? 1 : 0,
-        ].join(':');
-        if (panelEmpty || panel.dataset.ddEmptySig !== emptySig) {
-          panel._ddHeroRO?.disconnect();
-          panel._ddHeroRO = null;
-          this._clearDatasetDiagImagesMarquee?.(panel.querySelector?.('[data-dd-images-body]'));
-          if (!tabChanged && !panelEmpty) panel.classList.add('no-enter-anim');
-          else panel.classList.remove('no-enter-anim');
-          panel.innerHTML = this._renderDatasetDiagTab(t);
-          panel.dataset.ddEmptySig = emptySig;
-          panel._ddHeadingSig = '';
-          panel._ddAnalysisSig = '';
-          panel._ddImagesSig = '';
-          panel._ddSavedImagesScroll = null;
-        }
+    this._patchOverviewStatus(panel, d, t, isHistory);
+    if (restoreControlFocus) panel.querySelector(restoreControlFocus + ':not([hidden])')?.focus({preventScroll:true});
+  },
+
+  _renderSamplesTabPanel(panel, d, t, panelEmpty, tabChanged) {
+    let freshlyRendered = false;
+    // Loss mode/data update captions and Alpine overlays in place; rebuilding
+    // this panel would destroy the sidebar viewport and restart its image.
+    const sig = 'sm:' + this._shellLocale + ':' + this.previewsVersion + ':' + (this.weakNetworkMode ? 1 : 0) + ':' + (d.artifact_available === false ? 0 : 1) + ':' + String(d.preview_enabled);
+    if (panelEmpty || this._builtSamplesSig !== sig) {
+      // Removing a pressed card prevents the browser from dispatching click.
+      // Pointer completion retries this render after the original click.
+      if (this._sampleGridPointer && !this._sampleGridPointer.cancelled) {
+        this._sampleGridPointer.renderPending = true;
         return;
       }
-
-      const gfKey = this.datasetDiagGroupFilter ? (this.datasetDiagGroupFilter.dim + ':' + this.datasetDiagGroupFilter.key) : '';
-      let savedScroll = null;
-      let didRebuildDom = false;
-      const captureScroll = () => {
-        if (savedScroll !== null) {
-          didRebuildDom = true;
-          return;
-        }
-        const curShell = panel.querySelector?.('[data-dd-shell="1"]');
-        const curAnalysis = curShell?.querySelector?.('[data-dd-slot="analysis"]');
-        const curImagesBody = curShell?.querySelector?.('[data-dd-slot="images"]')?.querySelector?.('[data-dd-images-body]');
-        savedScroll = {
-          panelTop: panel.scrollTop || 0,
-          analysisTop: curAnalysis?.scrollTop || 0,
-          imagesTop: curImagesBody?.scrollTop || 0,
-          imagesLeft: curImagesBody?.scrollLeft || 0,
-        };
-        didRebuildDom = true;
-      };
-      let shell = panel.querySelector('[data-dd-shell="1"]');
-      if (!shell) {
-        if (!tabChanged && !panelEmpty) panel.classList.add('no-enter-anim');
-        else panel.classList.remove('no-enter-anim');
-        panel.innerHTML = this._datasetDiagShellHtml(t);
-        shell = panel.querySelector('[data-dd-shell="1"]');
-        panel.dataset.ddEmptySig = '';
-        panel._ddHeadingSig = '';
-        panel._ddHeadingStructSig = '';
-        panel._ddAnalysisSig = '';
-        panel._ddAnalysisStructSig = '';
-        panel._ddScatterFilterSig = '';
-        panel._ddImagesSig = '';
-        panel._ddImagesNoLimitSig = '';
-        panel._ddImagesToolbarStructSig = '';
-        panel._ddImagesScrollKey = '';
-        panel._ddSavedImagesScroll = null;
-        panel._ddRenderedSearch = '';
-        panel._ddLastView = '';
-        panel._ddLastDataSig = '';
-      } else {
-        panel.classList.add('no-enter-anim');
+      this._disconnectSampleExpansionUI?.(true);
+      this._sampleLayoutAction++;
+      const grid = panel.querySelector('.preview-grid');
+      const motionContext = JSON.stringify([this.currentOutputRunDir || '', this.selectedRunDir || '', this.sampleBatchSortDir,
+        this._shellLocale, this.weakNetworkMode]);
+      const before = grid && !tabChanged && !this._sampleResetScroll && panel._sampleMotionContext === motionContext
+        ? this._captureSampleLayout(grid) : null;
+      this._cancelSampleGridMotion?.(grid);
+      const wasOverview = !!grid?.classList.contains('m-sample-batches');
+      const scrollTop = grid?.scrollTop || 0;
+      const focusedId = panel.contains(document.activeElement) ? document.activeElement.id : '';
+      let anchor = null;
+      if (grid && scrollTop > 0 && !this._sampleResetScroll) {
+        // Recompute after a resize: the same scrollTop can now show a
+        // different row when the number of grid columns changes.
+        anchor = window.AnimaSampleLayout.captureAnchor(grid, null, this._sampleScrollAnchor);
       }
-
-      const headingSlot = shell.querySelector('[data-dd-slot="heading"]');
-      const analysisSlot = shell.querySelector('[data-dd-slot="analysis"]');
-      const imagesSlot = shell.querySelector('[data-dd-slot="images"]');
-
-      const view = this._ddActiveSubTab
-        ? this._ddActiveSubTab(data)
-        : (this.datasetDiagSubTab === 'images' ? 'images' : 'overview');
-      const prevView = panel._ddLastView || '';
-      const switchedView = !!prevView && prevView !== view && !tabChanged;
-      const enterView = switchedView || (!tabChanged && panel._ddWaitingSource === source.key);
-      panel._ddWaitingSource = '';
-      panel._ddLastView = view;
-      const filteredLen = this._datasetDiagFilteredImages
-        ? this._datasetDiagFilteredImages().length
-        : 0;
-      const hasFilter = this._datasetDiagHasActiveFilter?.() || false;
-      const hasRegImages = this._datasetDiagHasRegImages ? this._datasetDiagHasRegImages(data) : Boolean(data.summary?.has_reg_images);
-      const effectiveRegMode = this._datasetDiagEffectiveRegMode ? this._datasetDiagEffectiveRegMode(data) : (this.datasetDiagRegMode || 'exclude');
-      const liveState = this._ddLiveStatusState ? this._ddLiveStatusState(t) : { visible: false, paused: false };
-      if (panel._ddLastHasSlope !== undefined && panel._ddLastHasSlope !== !!data.summary?.has_slope) {
-        this.datasetDiagScatterZoom = null;
+      const mediaRoot = document.getElementById('monitorDashboard') || panel;
+      const loadedMedia = this._capturePreviewMedia(mediaRoot);
+      this._cancelPreviewMediaQueue();
+      this._builtSamplesSig = sig;
+      panel._sampleMotionContext = motionContext;
+      if (!tabChanged) panel.classList.add('no-enter-anim');
+      panel.innerHTML = this._renderSamplesTab(t);
+      freshlyRendered = true;
+      delete panel._sampleLossVersion;
+      window.AnimaSampleLayout.update(panel.querySelector('.m-samples-workspace'));
+      const nextGrid = panel.querySelector('.preview-grid');
+      this._restorePreviewMedia(mediaRoot, loadedMedia);
+      const nextIsOverview = !!nextGrid?.classList.contains('m-sample-batches');
+      const selectedBatch = nextIsOverview ? this._sampleSelectedBatch() : null;
+      const latestBatch = nextIsOverview ? this._sampleDataModel().batches.at(-1) : null;
+      const followLatest = nextIsOverview && !this.sampleLossSortKey && selectedBatch?.id === latestBatch?.id && this._sampleOverviewAtEnd !== false;
+      this._sampleScrollAnchor = null;
+      if (nextIsOverview && followLatest) {
+        nextGrid.scrollTop = this._sampleOverviewLatestScrollTop(nextGrid);
+      } else if (nextIsOverview && (!wasOverview || this._sampleResetScroll)) {
+        this._scrollOverviewToBatch?.(panel, selectedBatch);
+      } else if (nextGrid && !this._sampleResetScroll) {
+        nextGrid.scrollTop = scrollTop;
+        this._sampleScrollAnchor = window.AnimaSampleLayout.restoreAnchor(nextGrid, anchor);
+      } else this._sampleScrollAnchor = null;
+      this._sampleResetScroll = false;
+      if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
+      this._refreshSampleGroupOutline?.(panel);
+      if (before && nextGrid && Array.from(nextGrid.querySelectorAll('.m-sample-tile')).some(item => !before.has(item.dataset.sampleTileKey))) {
+        this._animateSampleLayout(nextGrid, before, '', {revealNew: true});
       }
-      panel._ddLastHasSlope = !!data.summary?.has_slope;
-
-      const headingStructSig = JSON.stringify([
-        this._shellLocale, this.datasetDiagError,
-        this.datasetDiagMinCount, this.datasetDiagRunId || data.run_id || '',
-        data.available_runs || [], source.key,
-        hasRegImages,
-      ]);
-      const headingSig = JSON.stringify([
-        headingStructSig, dataSig, view, gfKey, filteredLen, hasFilter,
-        liveState.visible, liveState.phase, !!data.summary?.multi_gpu_partial, effectiveRegMode,
-      ]);
-      if (headingSlot && panel._ddHeadingSig !== headingSig) {
-        const canPatchHeading = !!headingSlot.querySelector?.('.m-dd-topbar')
-          && panel._ddHeadingStructSig === headingStructSig
-          && typeof this._patchDatasetDiagHeading === 'function';
-        panel._ddHeadingSig = headingSig;
-        panel._ddHeadingStructSig = headingStructSig;
-        if (canPatchHeading) {
-          this._patchDatasetDiagHeading(headingSlot, t, data);
-        } else {
-          captureScroll();
-          const activeId = (document.activeElement && headingSlot.contains(document.activeElement)) ? document.activeElement.id : '';
-          headingSlot.innerHTML = this._renderDatasetDiagHeading(t, data);
-          if (activeId) document.getElementById(activeId)?.focus({ preventScroll: true });
-        }
-      }
-
-      if (view !== 'images') {
-        // 先于 hidden = true 读取 scrollTop/scrollLeft，避免 display:none 后浏览器读出 0。
-        this._releaseDatasetDiagImagesSlot?.(panel);
-      }
-      for (const [slot, name] of [[imagesSlot, 'images'], [analysisSlot, 'overview']]) {
-        if (!slot) continue;
-        slot.hidden = view !== name;
-        // Let the active slot finish its entrance across ordinary snapshot renders.
-        if (slot.hidden || tabChanged || enterView) slot.classList?.toggle('m-dd-view-enter', enterView && !slot.hidden);
-      }
-
-      let analysisAnimated = false;
-      let analysisTouched = false;
-      let resetImagesScroll = false;
-      let currentImagesScrollKey = '';
-      if (view === 'images') {
-        if (analysisSlot) {
-          this._pauseDatasetDiagCharts(panel);
-          if (analysisSlot.innerHTML) analysisSlot.innerHTML = '';
-          panel._ddAnalysisSig = '';
-          panel._ddAnalysisStructSig = '';
-          panel._ddScatterFilterSig = '';
-        }
-        const collapsedFoldersKey = Object.keys(this.datasetDiagCollapsedFolders || {})
-          .filter(k => this.datasetDiagCollapsedFolders[k])
-          .sort()
-          .join('\u0000');
-        const canGroup = !!this._datasetDiagHasMultipleFolders?.(data);
-        const imagesToolbarStructSig = JSON.stringify([this._shellLocale, source.key, hasRegImages, canGroup]);
-        const imagesScrollKey = JSON.stringify([
-          source.key, data.run_id || this.datasetDiagRunId, this.datasetDiagMinCount,
-          this.datasetDiagPreset, gfKey, this.datasetDiagSearch, effectiveRegMode,
-          this.datasetDiagSort, this.datasetDiagViewMode, !!this.datasetDiagGroupByFolder,
-        ]);
-        currentImagesScrollKey = imagesScrollKey;
-        const imagesNoLimitSig = JSON.stringify([
-          this._shellLocale, dataSig, this.datasetDiagPreset, gfKey,
-          this.datasetDiagSearch, effectiveRegMode, this.datasetDiagSort,
-          this.datasetDiagViewMode, !!this.datasetDiagGroupByFolder, collapsedFoldersKey,
-          source.key,
-        ]);
-        const imagesSig = this._ddComputeImagesSig
-          ? this._ddComputeImagesSig(dataSig, source.key, gfKey)
-          : JSON.stringify([
-            this._shellLocale, dataSig, this.datasetDiagPreset, gfKey,
-            this.datasetDiagSearch, effectiveRegMode, this.datasetDiagSort,
-            this.datasetDiagViewMode, !!this.datasetDiagGroupByFolder, collapsedFoldersKey,
-            this.datasetDiagDisplayLimit, source.key,
-          ]);
-        if (imagesSlot && panel._ddImagesSig !== imagesSig) {
-          const hadPrevImages = !!panel._ddImagesSig;
-          const prevLimit = panel._ddLastImagesLimit;
-          const nextLimit = this.datasetDiagDisplayLimit || 120;
-          const isPaginationOnly = panel._ddLastImagesDataSig === dataSig
-            && panel._ddImagesNoLimitSig === imagesNoLimitSig
-            && prevLimit !== undefined
-            && nextLimit > prevLimit;
-          const isDataPoll = panel._ddLastImagesDataSig !== undefined && panel._ddLastImagesDataSig !== dataSig;
-          const searchChanged = panel._ddRenderedSearch !== this.datasetDiagSearch;
-          const toolbarEl = imagesSlot.querySelector?.('[data-dd-images-toolbar]');
-          const bodyEl = imagesSlot.querySelector?.('[data-dd-images-body]');
-          const canPatchSplit = Boolean(
-            toolbarEl && bodyEl
-            && panel._ddImagesToolbarStructSig === imagesToolbarStructSig
-            && typeof this._patchDatasetDiagImagesToolbar === 'function'
-            && typeof this._renderDatasetDiagImagesBodyHtml === 'function'
-          );
-
-          resetImagesScroll = Boolean(panel._ddImagesScrollKey && panel._ddImagesScrollKey !== imagesScrollKey);
-          panel._ddImagesSig = imagesSig;
-          panel._ddImagesNoLimitSig = imagesNoLimitSig;
-          panel._ddImagesToolbarStructSig = imagesToolbarStructSig;
-          panel._ddImagesScrollKey = imagesScrollKey;
-          panel._ddLastImagesLimit = nextLimit;
-          panel._ddLastImagesDataSig = dataSig;
-          panel._ddRenderedSearch = this.datasetDiagSearch;
-
-          if (canPatchSplit) {
-            let handledPagination = false;
-            if (isPaginationOnly && typeof this._appendDatasetDiagImagesPage === 'function') {
-              handledPagination = this._appendDatasetDiagImagesPage(bodyEl, t, data, prevLimit) !== false;
-            }
-            if (!handledPagination) {
-              this._patchDatasetDiagImagesToolbar(toolbarEl, t, data);
-              const input = toolbarEl.querySelector?.('.ui-search input');
-              if (input && searchChanged && document.activeElement !== input && input.value !== this.datasetDiagSearch) {
-                input.value = this.datasetDiagSearch;
-              }
-              let patchedInPlace = false;
-              if (isDataPoll && typeof this._patchDatasetDiagImagesInPlace === 'function') {
-                patchedInPlace = this._patchDatasetDiagImagesInPlace(bodyEl, t, data) === true;
-              }
-              if (!patchedInPlace) {
-                captureScroll();
-                this._clearDatasetDiagImagesMarquee?.(bodyEl);
-                const activeBodyId = (document.activeElement && bodyEl.contains(document.activeElement)) ? document.activeElement.id : '';
-                bodyEl.innerHTML = this._renderDatasetDiagImagesBodyHtml(t, data);
-                if (hadPrevImages && !switchedView && !isPaginationOnly && !isDataPoll) {
-                  bodyEl.classList?.add?.('m-dd-content-enter');
-                }
-                if (activeBodyId) {
-                  const target = document.getElementById(activeBodyId);
-                  if (target && !target.disabled) target.focus({ preventScroll: true });
-                }
-              }
-            }
-          } else {
-            captureScroll();
-            this._clearDatasetDiagImagesMarquee?.(imagesSlot.querySelector?.('[data-dd-images-body]'));
-            const input = imagesSlot.querySelector('.ui-search input');
-            const activeId = imagesSlot.contains(document.activeElement) ? document.activeElement.id : '';
-            const focused = input && document.activeElement === input;
-            const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
-            if (input) input.remove();
-            imagesSlot.innerHTML = this._renderDatasetDiagImagesCard(t, data);
-            if (hadPrevImages && !switchedView && !isPaginationOnly && !isDataPoll) {
-              imagesSlot.querySelector?.('[data-dd-images-body]')?.classList?.add?.('m-dd-content-enter');
-            }
-            const replacement = imagesSlot.querySelector('.ui-search input');
-            if (input && replacement) {
-              replacement.replaceWith(input);
-              if (searchChanged && input.value !== this.datasetDiagSearch) input.value = this.datasetDiagSearch;
-              if (focused) { input.focus({ preventScroll: true }); input.setSelectionRange(...selection); }
-            }
-            if (!focused && activeId) {
-              const target = document.getElementById(activeId);
-              if (target && !target.disabled) target.focus({ preventScroll: true });
-            }
-          }
-        }
-      } else {
-        const analysisStructSig = JSON.stringify([
-          this._shellLocale, source.key, data.run_id || '',
-          this.datasetDiagError,
-        ]);
-        const analysisSig = JSON.stringify([
-          analysisStructSig, dataSig, this.datasetDiagPreset || 'all', gfKey, hasFilter, filteredLen,
-          effectiveRegMode,
-        ]);
-        if (analysisSlot && panel._ddAnalysisSig !== analysisSig) {
-          const canPatchAnalysis = !!analysisSlot.querySelector?.('[data-dd-analysis]')
-            && panel._ddAnalysisStructSig === analysisStructSig
-            && typeof this._patchDatasetDiagDashboard === 'function';
-          const animate = !!(panel._ddLastDataSig && panel._ddLastDataSig !== dataSig)
-            && (!this.selectedRunDir || (this._datasetDiagUpdatedIds?.size > 0));
-          analysisAnimated = animate;
-          analysisTouched = true;
-          panel._ddAnalysisSig = analysisSig;
-          panel._ddAnalysisStructSig = analysisStructSig;
-          if (canPatchAnalysis) {
-            this._patchDatasetDiagDashboard(analysisSlot, t, data, animate);
-          } else {
-            captureScroll();
-            const activeAnalysisId = (document.activeElement && analysisSlot.contains(document.activeElement)) ? document.activeElement.id : '';
-            this._pauseDatasetDiagCharts(panel);
-            analysisSlot.innerHTML = this._renderDatasetDiagAnalysisCard(t, data);
-            if (activeAnalysisId) {
-              const target = document.getElementById(activeAnalysisId);
-              if (target && !target.disabled) target.focus({ preventScroll: true });
-            }
-          }
-        }
-      }
-      panel._ddLastDataSig = dataSig;
-      const restoredImagesScroll = (view === 'images' && panel._ddSavedImagesScroll
-        && panel._ddSavedImagesScroll.scrollKey === currentImagesScrollKey && !resetImagesScroll)
-        ? panel._ddSavedImagesScroll
-        : null;
-      if (view === 'images') panel._ddSavedImagesScroll = null;
-      if (didRebuildDom && savedScroll !== null) {
-        panel.scrollTop = savedScroll.panelTop;
-        if (analysisSlot && (savedScroll.analysisTop || 'scrollTop' in analysisSlot)) {
-          analysisSlot.scrollTop = savedScroll.analysisTop;
-        }
-        const nextImagesBody = imagesSlot?.querySelector?.('[data-dd-images-body]');
-        if (nextImagesBody && (resetImagesScroll || restoredImagesScroll || savedScroll.imagesTop || savedScroll.imagesLeft || 'scrollTop' in nextImagesBody)) {
-          nextImagesBody.scrollTop = resetImagesScroll ? 0 : (restoredImagesScroll ? restoredImagesScroll.top : savedScroll.imagesTop);
-          nextImagesBody.scrollLeft = resetImagesScroll ? 0 : (restoredImagesScroll ? restoredImagesScroll.left : savedScroll.imagesLeft);
-        }
-      } else if (resetImagesScroll || restoredImagesScroll) {
-        const nextImagesBody = imagesSlot?.querySelector?.('[data-dd-images-body]');
-        if (nextImagesBody) {
-          nextImagesBody.scrollTop = resetImagesScroll ? 0 : restoredImagesScroll.top;
-          nextImagesBody.scrollLeft = resetImagesScroll ? 0 : restoredImagesScroll.left;
-        }
-      }
-      if (view === 'images') {
-        const imagesBody = imagesSlot?.querySelector?.('[data-dd-images-body]');
-        if (imagesBody) {
-          const syncImagesScrolled = () => {
-            const imagesRoot = imagesBody.closest?.('.m-dd-images') || imagesSlot?.querySelector?.('.m-dd-images');
-            imagesRoot?.classList?.toggle?.('is-scrolled', (imagesBody.scrollTop || 0) > 1);
-          };
-          if (!imagesBody._ddScrollBound && typeof imagesBody.addEventListener === 'function') {
-            imagesBody._ddScrollBound = true;
-            imagesBody.addEventListener('scroll', syncImagesScrolled, { passive: true });
-          }
-          this._bindDatasetDiagImagesBodyEvents?.(imagesBody);
-          syncImagesScrolled();
-        }
-      }
-      if (view === 'overview') {
-        this._bindDatasetDiagCharts(panel);
-        const hover = this._datasetDiagHoverPreview;
-        const hoverSig = hover ? [hover.kind, hover.preset || '', hover.dim || '', hover.key || '', hover.imageId || ''].join(':') : '';
-        const scatterFilterSig = JSON.stringify([
-          dataSig, this.datasetDiagPreset || 'all', gfKey, hasFilter, hoverSig, effectiveRegMode,
-        ]);
-        const scatterWrap = analysisSlot?.querySelector?.('[data-dd-hero-wrap][data-mode="quadrant"]')
-          || analysisSlot?.querySelector?.('[data-dd-hero-wrap]');
-        const scatterAnimating = Boolean(scatterWrap?._ddZoomAnimRaf || scatterWrap?._ddDotChoreoRaf);
-        if (!scatterAnimating && (analysisTouched || switchedView || tabChanged || panel._ddScatterFilterSig !== scatterFilterSig)) {
-          panel._ddScatterFilterSig = scatterFilterSig;
-          this._syncDatasetDiagScatterFilter?.(panel, { skipReorder: !!analysisAnimated });
-        }
-      }
-      return;
+    }
+    this._patchSampleBatchOrder?.(panel, freshlyRendered);
+    this._patchSampleLossCaptions?.(panel, freshlyRendered);
+    this._connectSampleExpansionUI?.(panel);
+    if (freshlyRendered || tabChanged || this._previewMediaRetryNeeded) {
+      this._previewMediaRetryNeeded = false;
+      this.schedulePreviewMediaLoads(document.getElementById('monitorDashboard') || panel);
     }
   },
 
-  _releaseDatasetDiagImagesSlot(panel) {
-    if (!panel) return;
-    const shell = panel.querySelector?.('[data-dd-shell="1"]');
-    const imagesSlot = shell?.querySelector?.('[data-dd-slot="images"]');
-    const imagesBody = imagesSlot?.querySelector?.('[data-dd-images-body]');
-    if (imagesBody) {
-      this._clearDatasetDiagImagesMarquee?.(imagesBody);
+  _renderOutputsTabPanel(panel, d, t, panelEmpty, tabChanged) {
+    if (!panel._outputsMarqueeBinding && typeof window.bindDelegatedBounceMarquee === 'function') {
+      panel._outputsMarqueeBinding = window.bindDelegatedBounceMarquee(panel, {
+        hostSelector: '.output-item',
+        targetSelector: '.output-name-text',
+      });
     }
-    if (imagesSlot && imagesSlot.innerHTML) {
-      if (imagesBody) {
-        panel._ddSavedImagesScroll = {
-          top: imagesBody.scrollTop || 0,
-          left: imagesBody.scrollLeft || 0,
-          scrollKey: panel._ddImagesScrollKey || '',
-        };
-      }
-      imagesSlot.innerHTML = '';
+    if ((this._outputFilesNeedsRefresh || (tabChanged && !this.outputFiles.length)) && !this.outputFilesLoading) this.loadOutputFiles();
+    const sig = ['out', this._shellLocale, this.outputFilesVersion, this.outputCanReveal,
+      !this.outputFiles.length && this.outputFilesLoading && !this._outputFilesLoaded ? 1 : 0,
+      this.outputSearch, this.outputFilter, this.outputModelSortKey, this.outputModelSortDir,
+      this.outputStateSortKey, this.outputStateSortDir, this.outputOtherSortKey, this.outputOtherSortDir,
+      this.outputFilesError || '', d.artifact_available === false ? 0 : 1].join(':');
+    let freshlyRendered = false;
+    if (panelEmpty || this._builtOutputsSig !== sig) {
+      // Preserve scroll position across re-renders
+      const scrollEl = panel.querySelector('.m-outputs-scroll');
+      const scrollTop = scrollEl ? scrollEl.scrollTop : 0;
+      this._builtOutputsSig = sig;
+      // 仅在切换标签时淡入；加载完成和原地更新保持工具栏稳定。
+      if (this.outputFilesLoading || (!tabChanged && !panelEmpty)) panel.classList.add('no-enter-anim');
+      else panel.classList.remove('no-enter-anim');
+      this._replaceHtmlPreservingSearch(panel, this._renderOutputsTab(t), this.outputSearch, {
+        fallbackToSearch: true,
+        onBeforeReplace: () => panel._outputsMarqueeBinding?.clear(),
+      });
+      freshlyRendered = true;
+      const newScrollEl = panel.querySelector('.m-outputs-scroll');
+      if (newScrollEl) newScrollEl.scrollTop = scrollTop;
     }
-    panel._ddImagesSig = '';
-    panel._ddImagesNoLimitSig = '';
-    panel._ddImagesToolbarStructSig = '';
-    panel._ddLastImagesLimit = undefined;
-    panel._ddLastImagesDataSig = undefined;
-    panel._ddRenderedSearch = '';
+    this._patchOutputSelection?.(panel, t, freshlyRendered);
   },
 
   _disconnectOverviewROs(panel) {
@@ -741,22 +373,6 @@ window.monitorRenderMixin = {
     if (!target || !target._overviewROs) return;
     target._overviewROs.forEach(observer => observer.disconnect());
     target._overviewROs = [];
-  },
-
-  _disconnectDatasetDiagUI() {
-    this._disconnectOverviewROs?.();
-    const panel = document.querySelector?.('.m-tab-panel[data-tab="dataset"]');
-    this._pauseDatasetDiagCharts?.(panel);
-    this._clearDatasetDiagImagesMarquee?.(panel?.querySelector?.('[data-dd-images-body]'));
-    this._releaseDatasetDiagImagesSlot?.(panel);
-    const modal = document.getElementById('datasetDiagModalRight');
-    if (modal) {
-      (modal._ddModalROs || []).forEach(observer => observer.disconnect());
-      modal._ddModalROs = [];
-      modal._ddBindCtrl?.abort?.();
-      modal._ddBindCtrl = null;
-      delete modal._ddChartInput;
-    }
   },
 
   // 滑动指示条：跟随激活 tab 的位置与宽度（首次定位不播放动画）
@@ -791,12 +407,11 @@ window.monitorRenderMixin = {
 
 };
 
-window.composeAppMixins(window.monitorRenderMixin, { logs: window.monitorLogRenderMixin, history: window.monitorHistoryRenderMixin });
-
-window.composeAppMixins(window.monitorRenderMixin, { monitorArtifactsRenderMixin: window.monitorArtifactsRenderMixin });
-
-window.composeAppMixins(window.monitorRenderMixin, { monitorDiagnosticsMixin: window.monitorDiagnosticsMixin });
-
-window.composeAppMixins(window.monitorRenderMixin, { monitorSummaryMixin: window.monitorSummaryMixin });
-
-window.composeAppMixins(window.monitorRenderMixin, { monitorDatasetDiagRenderMixin: window.monitorDatasetDiagRenderMixin });
+window.composeAppMixins(window.monitorRenderMixin, {
+  logs: window.monitorLogRenderMixin,
+  history: window.monitorHistoryRenderMixin,
+  monitorArtifactsRenderMixin: window.monitorArtifactsRenderMixin,
+  monitorDiagnosticsMixin: window.monitorDiagnosticsMixin,
+  monitorSummaryMixin: window.monitorSummaryMixin,
+  datasetDiagnosticsRenderMixin: window.datasetDiagnosticsRenderMixin,
+});

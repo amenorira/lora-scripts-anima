@@ -162,7 +162,7 @@
   document.addEventListener('alpine:init',()=>Alpine.data('monitorFixture',()=>{
     const a=Object.defineProperties({}, {...Object.getOwnPropertyDescriptors(window.utilsMixin),...Object.getOwnPropertyDescriptors(window.monitorCoreMixin),...Object.getOwnPropertyDescriptors(window.monitorRenderMixin)});
     return Object.assign(a,{
-      escapeJsString: window.trainingCoreMixin.escapeJsString, currentRoute:'monitor-dashboard',locale:language,realtimeState:'online',liveTaskId:'fixture',fixtureConfigRefreshed:false,
+      currentRoute:'monitor-dashboard',locale:language,realtimeState:'online',liveTaskId:'fixture',fixtureConfigRefreshed:false,
       t(key,fb){return String(key||'').split('.').reduce((v,k)=>v&&v[k],translations)||fb||key;},
       toast(message){console.log(message);},finishProgress(){},navigate(){},stopMonitorRealtime(){},startMonitorRealtime(){},
       _fieldOptionLabel: window.trainingCoreMixin._fieldOptionLabel,

@@ -493,6 +493,7 @@ test('overview ResizeObservers register on panel and disconnect cleanly alongsid
   app._bindSummaryVizInteractions(summaryRoot);
   assert.equal(panel._overviewROs.length, 1);
   assert.equal(summaryRoot._overviewROs.length, 1);
+  app._disconnectOverviewROs();
   app._disconnectDatasetDiagUI();
   assert.equal(disconnected, 1);
   assert.equal(aborted, 1);
@@ -935,6 +936,108 @@ test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers a
   assert.equal(layoutInited, 1);
 });
 
+test('field-renderer, components-render and settings restore prevent template expression and attribute injection', () => {
+  const storage = {
+    getItem(key) {
+      if (key === 'anima-lora-resize-settings') return JSON.stringify({ dynamic_method: "');alert(1);//", save_precision: 'bf16', device: 'cuda:9' });
+      if (key === 'anima-reg-settings') return JSON.stringify({ model_type: "');alert(1);//", sampler: 'euler_a' });
+      if (key === 'anima-reg-prompt-defaults-v1') return '1';
+      return null;
+    },
+    setItem() {},
+  };
+  const { window: win } = loadFrontend([
+    'shared/utils',
+    'training/field-renderer',
+    'lora-resize/settings',
+    'regularization/index',
+    'environment/components-render',
+  ], {
+    btoa,
+    localStorage: storage,
+    window: {
+      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      localStorage: storage,
+    },
+  });
+  const payload = "');window.__xss=1;('";
+  const scope = Object.assign(Object.create(null), win.utilsMixin, win.trainingFieldRenderer, {
+    form: { model_train_type: 'anima-lora', test_sel: payload, test_dim: "a'\"\\b" },
+    formDefaults: { test_sel: '', test_dim: "a'\"\\b" },
+    t: k => k,
+    trainingText: k => k,
+    trainingI18nAttrs: () => '',
+    _resolveFieldHintText: () => '',
+    _resolveFieldHintKey: () => '',
+    _lycorisMainFormConditions: () => null,
+    _fieldLayoutParentKey: () => null,
+    _renderOutputNameQuickAction: () => '',
+    _renderFieldQuickActions: () => '',
+    _getEnvHint: () => '',
+    _getOutputPathHint: () => '',
+    _numberConstraints: () => ({}),
+    _optimizerAutoValueMap: () => ({}),
+    _trainingSelectConfig: () => ({ options: [{ v: '', l: 'empty' }] }),
+  });
+  const html = scope.renderField({
+    key: 'test_sel',
+    type: 'select',
+    docSlug: "a'\"b",
+    docAnchor: "c\\d'",
+    default: '',
+  });
+  const xData = html.match(/x-data="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let capturedSelectValue = null;
+  let xssRan = false;
+  const runXData = new Function('animaSelect', 'window', `return (${xData});`);
+  runXData((_cfg, value) => { capturedSelectValue = value; }, { set __xss(_) { xssRan = true; } });
+  assert.equal(xssRan, false);
+  assert.equal(capturedSelectValue, payload);
+  const docClick = html.match(/@click\.stop="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+  let capturedDocArgs = null;
+  new Function('openFieldDoc', docClick)((slug, anchor) => { capturedDocArgs = [slug, anchor]; });
+  assert.deepEqual(capturedDocArgs, ["a'\"b", "c\\d'"]);
+
+  // Verify test_dim actually renders and evaluates :class with a dangerous default payload.
+  const dimHtml = scope.renderField({ key: 'test_dim', type: 'text', default: payload });
+  assert.match(dimHtml, /data-field-row="test_dim"/);
+  const dimClassExpr = dimHtml.match(/:class="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let dimXssRan = false;
+  const dimClassResult = new Function('form', 'formDefaults', 'window', `return (${dimClassExpr});`)(
+    { test_dim: payload },
+    { test_dim: payload },
+    {
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      set __xss(_) { dimXssRan = true; },
+    },
+  );
+  assert.equal(dimXssRan, false);
+  assert.equal(typeof dimClassResult, 'object');
+  assert.equal(dimClassResult['field-filled'], false);
+  assert.equal(dimClassResult['field-changed'], false);
+
+  const lrz = composeMixins(win.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', save_precision: '', device: 'cpu', model: '', output_filename: '', output_dir: '', new_rank: 16 },
+    loraResizeSettings: {},
+  });
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }, { id: 'cuda:0' }] });
+  assert.equal(lrz.loraResizeSettings.dynamic_method, 'sv_fro');
+  assert.equal(lrz.loraResizeSettings.save_precision, 'bf16');
+  assert.equal(lrz.loraResizeSettings.device, 'cpu');
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+
+  const env = composeMixins(win.utilsMixin, win.environmentComponentsRenderMixin);
+  const details = env._renderCoreRepositoryDetails(k => k, { repo: 'org/repo" onmouseover="alert(1)', local_commit: 'abc1234' }, 'org/repo');
+  assert.doesNotMatch(details, /onmouseover="alert/);
+  assert.match(details, /https:\/\/github\.com\/org\/repo%22%20onmouseover%3D%22alert\(1\)/);
+});
+
 test('frontend validation matches backend contract for timestep, resolution, base_weights, lokr_factor and loraplus', () => {
   const { window } = loadFrontend(['training/validation'], {
     window: { TRAIN_GROUP_MAP: { 'anima-lora': 'anima', 'sdxl-lora': 'sdxl', 'moss-image-lora': 'moss', 'krea2-lora': 'krea2' } },
@@ -1152,108 +1255,6 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   assert.equal(specializedPrecedence.formErrors.muon_momentum, 'field.muonMomentumRangeError');
 });
 
-test('field-renderer, components-render and settings restore prevent template expression and attribute injection', () => {
-  const storage = {
-    getItem(key) {
-      if (key === 'anima-lora-resize-settings') return JSON.stringify({ dynamic_method: "');alert(1);//", save_precision: 'bf16', device: 'cuda:9' });
-      if (key === 'anima-reg-settings') return JSON.stringify({ model_type: "');alert(1);//", sampler: 'euler_a' });
-      if (key === 'anima-reg-prompt-defaults-v1') return '1';
-      return null;
-    },
-    setItem() {},
-  };
-  const { window: win } = loadFrontend([
-    'shared/utils',
-    'training/field-renderer',
-    'lora-resize/settings',
-    'regularization/index',
-    'environment/components-render',
-  ], {
-    btoa,
-    localStorage: storage,
-    window: {
-      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
-      DEFAULT_DIM_KEYS: new Set(['test_dim']),
-      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
-      localStorage: storage,
-    },
-  });
-  const payload = "');window.__xss=1;('";
-  const scope = Object.assign(Object.create(null), win.utilsMixin, win.trainingFieldRenderer, {
-    form: { model_train_type: 'anima-lora', test_sel: payload, test_dim: "a'\"\\b" },
-    formDefaults: { test_sel: '', test_dim: "a'\"\\b" },
-    t: k => k,
-    trainingText: k => k,
-    trainingI18nAttrs: () => '',
-    _resolveFieldHintText: () => '',
-    _resolveFieldHintKey: () => '',
-    _lycorisMainFormConditions: () => null,
-    _fieldLayoutParentKey: () => null,
-    _renderOutputNameQuickAction: () => '',
-    _renderFieldQuickActions: () => '',
-    _getEnvHint: () => '',
-    _getOutputPathHint: () => '',
-    _numberConstraints: () => ({}),
-    _optimizerAutoValueMap: () => ({}),
-    _trainingSelectConfig: () => ({ options: [{ v: '', l: 'empty' }] }),
-  });
-  const html = scope.renderField({
-    key: 'test_sel',
-    type: 'select',
-    docSlug: "a'\"b",
-    docAnchor: "c\\d'",
-    default: '',
-  });
-  const xData = html.match(/x-data="([^"]+)"/)[1]
-    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
-  let capturedSelectValue = null;
-  let xssRan = false;
-  const runXData = new Function('animaSelect', 'window', `return (${xData});`);
-  runXData((_cfg, value) => { capturedSelectValue = value; }, { set __xss(_) { xssRan = true; } });
-  assert.equal(xssRan, false);
-  assert.equal(capturedSelectValue, payload);
-  const docClick = html.match(/@click\.stop="([^"]+)"/)[1]
-    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
-  let capturedDocArgs = null;
-  new Function('openFieldDoc', docClick)((slug, anchor) => { capturedDocArgs = [slug, anchor]; });
-  assert.deepEqual(capturedDocArgs, ["a'\"b", "c\\d'"]);
-
-  // Verify test_dim actually renders and evaluates :class with a dangerous default payload.
-  const dimHtml = scope.renderField({ key: 'test_dim', type: 'text', default: payload });
-  assert.match(dimHtml, /data-field-row="test_dim"/);
-  const dimClassExpr = dimHtml.match(/:class="([^"]+)"/)[1]
-    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
-  let dimXssRan = false;
-  const dimClassResult = new Function('form', 'formDefaults', 'window', `return (${dimClassExpr});`)(
-    { test_dim: payload },
-    { test_dim: payload },
-    {
-      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
-      DEFAULT_DIM_KEYS: new Set(['test_dim']),
-      set __xss(_) { dimXssRan = true; },
-    },
-  );
-  assert.equal(dimXssRan, false);
-  assert.equal(typeof dimClassResult, 'object');
-  assert.equal(dimClassResult['field-filled'], false);
-  assert.equal(dimClassResult['field-changed'], false);
-
-  const lrz = composeMixins(win.loraResizeSettingsMixin, {
-    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', save_precision: '', device: 'cpu', model: '', output_filename: '', output_dir: '', new_rank: 16 },
-    loraResizeSettings: {},
-  });
-  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }, { id: 'cuda:0' }] });
-  assert.equal(lrz.loraResizeSettings.dynamic_method, 'sv_fro');
-  assert.equal(lrz.loraResizeSettings.save_precision, 'bf16');
-  assert.equal(lrz.loraResizeSettings.device, 'cpu');
-  assert.equal(lrz.loraResizeSettings.new_rank, 16);
-
-  const env = composeMixins(win.utilsMixin, win.environmentComponentsRenderMixin);
-  const details = env._renderCoreRepositoryDetails(k => k, { repo: 'org/repo" onmouseover="alert(1)', local_commit: 'abc1234' }, 'org/repo');
-  assert.doesNotMatch(details, /onmouseover="alert/);
-  assert.match(details, /https:\/\/github\.com\/org\/repo%22%20onmouseover%3D%22alert\(1\)/);
-});
-
 test('regularization and lora-resize settings restore enforce types, enums and reject array JSON', () => {
   const storage = createMemoryStorage();
   const { window } = loadFrontend(['shared/utils', 'regularization/index', 'lora-resize/settings'], { window: {}, localStorage: storage });
@@ -1373,4 +1374,71 @@ test('formatBytes modes, syncRealtimeTopic owner forwarding and previewSelectHtm
   const injected = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', "x');alert(1);//", 'bad(1)');
   assert.doesNotMatch(injected, /\$watch\(/);
   assert.doesNotMatch(injected, /alert\(1\)/);
+});
+
+test('logs collapse handles non-animated removal order and disconnected burst animation guard', async () => {
+  const order = [];
+  let paused = false;
+  const box = {
+    scrollHeight: 100,
+    style: {},
+    remove() { order.push('remove'); },
+  };
+  const container = {
+    scrollTop: 20,
+    clientHeight: 100,
+    get scrollHeight() { order.push('read'); return order.includes('remove') ? 100 : 220; },
+  };
+  const { window } = loadFrontend(['monitor/logs'], {
+    window: { matchMedia: () => ({ matches: true }) },
+    document: { getElementById: id => (id === 'monitorDashboardLogs' ? container : null) },
+  });
+  const app = composeMixins(window.monitorLogRenderMixin, {
+    logAutoScroll: true,
+    isLogLiveMode: () => true,
+    _setLogScrollTop: (el, v) => { el.scrollTop = v; },
+    _pauseLogFollow: () => { paused = true; },
+    _updateLogScrollFlags: () => {},
+    _refreshLogFloatVisibility: () => {},
+    tMonitor: k => k,
+  });
+  app._toggleBurstGroup({
+    isConnected: true,
+    classList: { toggle() {} },
+    offsetTop: 10,
+    offsetHeight: 140,
+    querySelector: sel => sel === '.log-burst-lines' ? box : { offsetHeight: 20, classList: { toggle() {} }, setAttribute() {}, querySelector: () => null },
+  }, { startLineNo: 1, entries: [] }, false);
+  assert.equal(order[0], 'remove');
+  assert.equal(paused, false);
+
+  let finishedCalled = false;
+  const detachedGroup = { isConnected: false, _burstAnim: null };
+  app._runBurstHeightAnim(detachedGroup, { style: {}, animate: () => ({ finished: Promise.resolve() }) }, [], {}, () => {
+    finishedCalled = true;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finishedCalled, false);
+});
+
+test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', () => {
+  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts-render'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  const renderer = composeMixins(window.utilsMixin, window.monitorArtifactsRenderMixin, {
+    outputFilesSelected: {},
+    outputCanReveal: true,
+    selectedRunDir: '/run',
+    _fileIconSvg: () => '',
+    _formatFileTime: () => '',
+    t: k => k,
+  });
+  const rowHtml = renderer._outputRowHtml(
+    { path: "a'b.safetensors", name: "a'b", size: 10, mtime: 1, category: 'state', resumable: true, ckpt_step: "1);alert(1)//" },
+    false, k => k, '',
+  );
+  assert.match(rowHtml, /data-path="a&#39;b\.safetensors"/);
+  assert.match(rowHtml, /\$el\.closest\('\.output-item'\)\.dataset\.path,null\)/);
+  assert.doesNotMatch(rowHtml, /alert\(1\)/);
 });
