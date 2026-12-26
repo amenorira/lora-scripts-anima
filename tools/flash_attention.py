@@ -14,6 +14,7 @@ from packaging.utils import parse_wheel_filename
 from packaging.version import Version
 
 from tools.ensure_runtime import package_version
+from tools.runtime_profiles import describe_torch_backend
 from tools.wheel_download import fetch_wheel, verified_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,21 +28,11 @@ def detect_environment() -> dict:
     raw_version = str(torch.__version__)
     version = Version(raw_version)
     version_ns = getattr(torch, "version", None)
-    cuda_ver = getattr(version_ns, "cuda", None) if version_ns is not None else None
+    cuda_raw = getattr(version_ns, "cuda", None) if version_ns is not None else None
     hip_raw = getattr(version_ns, "hip", None) if version_ns is not None else None
-    hip_ver = str(hip_raw).split("-", 1)[0].strip() if hip_raw else None
-
-    if hip_ver or "+rocm" in raw_version.lower():
-        backend = "rocm"
-        if not hip_ver and "+rocm" in raw_version.lower():
-            hip_ver = raw_version.lower().split("+rocm", 1)[1].split("-", 1)[0].strip() or None
-        backend_label = f"ROCm {hip_ver}" if hip_ver else "ROCm"
-    elif cuda_ver or "+cu" in raw_version.lower():
-        backend = "cuda"
-        backend_label = f"CUDA {cuda_ver}" if cuda_ver else "CUDA"
-    else:
-        backend = "cpu"
-        backend_label = "CPU"
+    backend, cuda_ver, hip_ver, backend_label = describe_torch_backend(
+        raw_version, cuda_version=cuda_raw, hip_version=hip_raw
+    )
 
     supported_gpu = (
         backend == "cuda"

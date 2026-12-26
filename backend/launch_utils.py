@@ -299,7 +299,7 @@ def torch_accelerator_info(version: str | None = None) -> tuple[str, str | None]
 
     Returns ("cuda", "13.0"), ("rocm", "7.2.1"), or ("cpu", None).
     """
-    from tools.runtime_profiles import parse_torch_wheel_tag
+    from tools.runtime_profiles import describe_torch_backend, parse_torch_wheel_tag
 
     if version is None:
         version = read_package_version("torch", allow_importlib_fallback=True)
@@ -313,13 +313,11 @@ def torch_accelerator_info(version: str | None = None) -> tuple[str, str | None]
         import torch
 
         hip = getattr(torch.version, "hip", None)
-        if hip:
-            clean_hip = str(hip).split("-", 1)[0].strip() or str(hip)
-            return "rocm", clean_hip
         cuda = getattr(torch.version, "cuda", None)
-        if cuda:
-            return "cuda", str(cuda)
-        return "cpu", None
+        resolved, cuda_ver, hip_ver, _ = describe_torch_backend(
+            version, cuda_version=cuda, hip_version=hip
+        )
+        return resolved or "cpu", (hip_ver if resolved == "rocm" else cuda_ver if resolved == "cuda" else None)
     except Exception:
         return "cpu", None
 
@@ -348,10 +346,13 @@ def setup_windows_bitsandbytes() -> None:
     cuda_dll_ok = (expected_dll in dlls) if expected_dll else bool(dlls)
 
     if not is_installed("bitsandbytes") or not cuda_dll_ok:
+        from tools.runtime_profiles import CUDA130_PROFILE
+
+        bnb_spec = CUDA130_PROFILE.package_spec("bitsandbytes") or "bitsandbytes"
         log.error("bitsandbytes install is broken (missing or CUDA dll mismatch with torch build); reinstalling / "
                   "bitsandbytes 安装异常（未安装或 CUDA dll 与 torch 构建不匹配），正在重装")
         run_pip("uninstall bitsandbytes -y", "bitsandbytes", live=True)
-        run_pip("install --no-deps bitsandbytes==0.50.2", "bitsandbytes", live=True)
+        run_pip(f"install --no-deps {bnb_spec}", "bitsandbytes", live=True)
 
 
 def _uninstall_conflicting_onnxruntime() -> None:

@@ -26,7 +26,7 @@ from backend.server import proxy
 from backend.tensorboard import assets as tb_assets
 from backend.tensorboard.service import TensorBoardService
 from backend.utils import accelerator, devices
-from backend.utils.startup_warmup import StartupWarmupManager
+from backend.server.startup_warmup import StartupWarmupManager
 
 _RTX4090_GPU = {
     "index": 0, "name": "NVIDIA GeForce RTX 4090", "pci_bus_id": 10,
@@ -318,10 +318,10 @@ class StartupWarmupManagerTests(unittest.TestCase):
             with patch.object(tb_mod.service, "start", side_effect=lambda **_: events.append("tb_start")), \
                  patch.object(tb_mod.service, "wait_ready", side_effect=fake_wait_ready), \
                  patch.object(tb_mod.service, "stop", side_effect=fake_tb_stop), \
-                 patch("backend.utils.startup_warmup.subprocess.Popen", return_value=fake_proc) as popen_mock, \
+                 patch("backend.server.startup_warmup.subprocess.Popen", return_value=fake_proc) as popen_mock, \
                  patch.object(history, "scan_history", side_effect=lambda **_: events.append("history")), \
                  patch.object(network_mirror, "warm_up_hf_endpoint", side_effect=lambda: events.append("hf")), \
-                 patch("backend.utils.startup_warmup._calibrate_git_version", side_effect=lambda: events.append("git")), \
+                 patch("backend.server.startup_warmup._calibrate_git_version", side_effect=lambda: events.append("git")), \
                  patch.object(shape_preview, "warm_up", side_effect=fake_shape_warm_up), \
                  patch.object(shape_preview, "close_preview_pool", side_effect=lambda: events.append("close_pool")):
                 mgr.start(enable_tensorboard=True, tensorboard_port=0)
@@ -363,10 +363,10 @@ class StartupWarmupManagerTests(unittest.TestCase):
             with patch.object(tb_mod.service, "start"), \
                  patch.object(tb_mod.service, "wait_ready", side_effect=noop_async), \
                  patch.object(tb_mod.service, "stop", side_effect=noop_async), \
-                 patch("backend.utils.startup_warmup.subprocess.Popen", return_value=fake_proc), \
+                 patch("backend.server.startup_warmup.subprocess.Popen", return_value=fake_proc), \
                  patch.object(history, "scan_history"), \
                  patch.object(network_mirror, "warm_up_hf_endpoint"), \
-                 patch("backend.utils.startup_warmup._calibrate_git_version"), \
+                 patch("backend.server.startup_warmup._calibrate_git_version"), \
                  patch.object(shape_preview, "warm_up", side_effect=noop_async), \
                  patch.object(shape_preview, "close_preview_pool"), \
                  patch.object(devices, "check_torch_gpu", return_value=fallback_report) as fallback_mock, \
@@ -381,7 +381,7 @@ class StartupWarmupManagerTests(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_calibrate_git_version_uses_and_updates_fastpath_cache(self) -> None:
-        from backend.utils.startup_warmup import _calibrate_git_version
+        from backend.server.startup_warmup import _calibrate_git_version
 
         with patch("tools.startup_fastpath.read_cached_git_version", return_value="v26.1.0"), \
              patch("backend.launch_utils.git_tag", side_effect=AssertionError("must hit cache")), \
@@ -396,7 +396,7 @@ class StartupWarmupManagerTests(unittest.TestCase):
             record_mock.assert_called_once_with(constants.REPO_ROOT, "v26.2.0")
 
     def test_terminate_process_absorbs_second_timeout_after_kill(self) -> None:
-        from backend.utils.startup_warmup import _terminate_process
+        from backend.server.startup_warmup import _terminate_process
 
         proc = MagicMock()
         proc.poll.return_value = None
@@ -408,7 +408,7 @@ class StartupWarmupManagerTests(unittest.TestCase):
 
     def test_terminate_process_uses_kill_proc_tree_and_cleans_real_venv_tree(self) -> None:
         import psutil
-        from backend.utils.startup_warmup import _terminate_process
+        from backend.server.startup_warmup import _terminate_process
 
         # 1) Prefers kill_proc_tree when alive and skips redundant terminate/kill.
         proc = MagicMock(pid=12345)
@@ -576,7 +576,7 @@ class TensorBoardLifecycleTests(unittest.TestCase):
         child_code = (
             "import sys, time; "
             "import backend.tensorboard.service as tb_svc; "
-            "import backend.utils.startup_warmup; "
+            "import backend.server.startup_warmup; "
             "assert 'psutil' not in sys.modules; "
             "assert tb_svc._start_parent_stdin_watcher() is None; "
             "time.sleep(0.15); "

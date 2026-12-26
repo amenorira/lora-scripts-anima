@@ -44,6 +44,8 @@ ROCM_LINUX_ACCEPTED_ORT_PACKAGES: tuple[str, ...] = (
 )
 
 _ROCM_WIN_BASE = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/"
+MIN_SUPPORTED_TORCH = "2.9.1"
+MIN_SUPPORTED_TORCHVISION = "0.24.1"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,21 @@ class RuntimeProfile:
             return self.triton_spec_win32
         if plat == "linux":
             return self.triton_spec_linux
+        return None
+
+    def triton_version_spec(self, platform_name: str | None = None) -> str | None:
+        spec = self.triton_spec(platform_name)
+        if not spec:
+            return None
+        match = re.match(r"^[A-Za-z0-9_.-]+(.*)$", spec.strip())
+        return match.group(1).strip() if match else None
+
+    def package_spec(self, package_name: str) -> str | None:
+        target = package_name.strip().lower().replace("_", "-")
+        for spec in self.backend_packages:
+            name = re.split(r"[<>=!~;\[\s]", spec.strip(), maxsplit=1)[0].lower().replace("_", "-")
+            if name == target:
+                return spec
         return None
 
     def to_dict(self, platform_name: str | None = None) -> dict[str, Any]:
@@ -268,6 +285,9 @@ def resolve_onnxruntime_spec(
 
     if norm_backend == "rocm":
         package = "onnxruntime-directml" if plat == "win32" else "onnxruntime"
+        pinned = resolved_env or resolved_arg
+    elif norm_backend == "cpu":
+        package = "onnxruntime"
         pinned = resolved_env or resolved_arg
     else:
         package = "onnxruntime-gpu"
@@ -1144,6 +1164,8 @@ def parse_torch_wheel_tag(version: str | None) -> tuple[str | None, str | None]:
         digits = cu_match.group(1)
         formatted = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
         return "cuda", formatted
+    if re.search(r"\+cu(?=$|[^a-z])", lower):
+        return "cuda", None
     rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", lower)
     if rocm_match:
         return "rocm", rocm_match.group(1)
@@ -1152,6 +1174,28 @@ def parse_torch_wheel_tag(version: str | None) -> tuple[str | None, str | None]:
     if "+cpu" in lower:
         return "cpu", None
     return None, None
+
+
+def describe_torch_backend(
+    torch_version: str | None,
+    *,
+    cuda_version: str | None = None,
+    hip_version: str | None = None,
+    default_backend: str = "cpu",
+) -> tuple[str | None, str | None, str | None, str]:
+    """Normalize torch backend info into (backend, cuda_ver, hip_ver, backend_label)."""
+    clean_hip = (str(hip_version).split("-", 1)[0].strip() or str(hip_version).strip() or None) if hip_version else None
+    clean_cuda = str(cuda_version).strip() if cuda_version else None
+    tag_backend, tag_ver = parse_torch_wheel_tag(torch_version)
+    if clean_hip or tag_backend == "rocm":
+        ver = clean_hip or (tag_ver if tag_backend == "rocm" else None)
+        return "rocm", None, ver, f"ROCm {ver}" if ver else "ROCm"
+    if clean_cuda or tag_backend == "cuda":
+        ver = clean_cuda or (tag_ver if tag_backend == "cuda" else None)
+        return "cuda", ver, None, f"CUDA {ver}" if ver else "CUDA"
+    if tag_backend == "cpu" or default_backend == "cpu":
+        return "cpu", None, None, "CPU"
+    return None, None, None, ""
 
 
 def _backend_from_torch_version(version: str | None) -> str | None:

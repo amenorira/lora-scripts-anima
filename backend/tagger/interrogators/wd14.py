@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -37,8 +38,6 @@ class WaifuDiffusionInterrogator(Interrogator):
         self.model_path = model_path
         self.tags_path = tags_path
         self.kwargs = kwargs
-        self._tag_names: List[str] | None = None
-        self._tag_names_source = None
 
     def download(self) -> Tuple[Path, Path]:
         repo_id = self.kwargs['repo_id']
@@ -51,23 +50,32 @@ class WaifuDiffusionInterrogator(Interrogator):
         return model_file, tags_file
 
     def load(self) -> None:
-        import pandas as pd
-
         model_file, tags_file = self.download()
-        self.model = create_onnx_session(model_file)
-        self.tags = pd.read_csv(tags_file)
-        self._tag_names = self.tags["name"].tolist()
-        self._tag_names_source = self.tags
+        with open(tags_file, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if "name" not in (reader.fieldnames or ()):
+                raise ValueError(f"WD14 tags CSV missing 'name' column: {tags_file}")
+            tag_names = [
+                row["name"]
+                for row in reader
+                if any((value or "").strip() for value in row.values())
+            ]
+        if len(tag_names) < _RATING_COUNT or any(not isinstance(n, str) or not n for n in tag_names):
+            raise ValueError(f"WD14 tags CSV is invalid or incomplete: {tags_file}")
+
+        session = create_onnx_session(model_file)
+        output_shape = session.get_outputs()[0].shape
+        if output_shape and isinstance(output_shape[-1], int) and output_shape[-1] > 0 and output_shape[-1] != len(tag_names):
+            raise ValueError(
+                f"WD14 output dimension {output_shape[-1]} does not match {len(tag_names)} tags"
+            )
+        self.tags = tag_names
+        self.model = session
 
         device = active_onnx_device_label(self.model)
         log.info(f'Loaded {self.name} model from {model_file} (device: {device}) / 模型加载完成')
         if device == "CPU":
             log.info('  ⚠ GPU inference not enabled, fell back to CPU. Check ONNX Runtime GPU/DirectML/ROCm provider installation to enable acceleration. / 未启用 GPU 推理，已回退 CPU。如需加速，请检查对应 GPU 后端的 ONNX Runtime 加速组件安装。')
-
-    def unload(self) -> bool:
-        self._tag_names = None
-        self._tag_names_source = None
-        return super().unload()
 
     def interrogate(
             self,
@@ -90,18 +98,11 @@ class WaifuDiffusionInterrogator(Interrogator):
         output_name = self.model.get_outputs()[0].name
         confidences = self.model.run([output_name], {input_name: tensor})[0]
 
-        if getattr(self, "_tag_names_source", None) is not self.tags:
-            self._tag_names = self.tags["name"].tolist()
-            self._tag_names_source = self.tags
-
-        tag_names = self._tag_names
+        tag_names = self.tags
         scores = confidences[0].tolist()
-        ratings = dict(zip(tag_names[:_RATING_COUNT], scores[:_RATING_COUNT], strict=True))
-        generals = dict(zip(tag_names[_RATING_COUNT:], scores[_RATING_COUNT:], strict=True))
-
         return {
-            "rating": list(ratings.items()),
-            "general": list(generals.items()),
+            "rating": list(dict(zip(tag_names[:_RATING_COUNT], scores[:_RATING_COUNT], strict=True)).items()),
+            "general": list(dict(zip(tag_names[_RATING_COUNT:], scores[_RATING_COUNT:], strict=True)).items()),
             "character": [],
             "copyright": [],
             "artist": [],

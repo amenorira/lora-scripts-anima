@@ -12,7 +12,9 @@ import threading
 from typing import Any, Callable
 import warnings
 
+from backend.log import log
 from tools.runtime_profiles import (
+    describe_torch_backend,
     is_integrated_gpu_name,
     select_profile,
     torch_version_matches_profile,
@@ -106,15 +108,6 @@ def _rocm_arch_supports_bf16(arch: str | None) -> bool:
         return False
     low = arch.strip().lower()
     return low.startswith(("gfx90a", "gfx94", "gfx95", "gfx11", "gfx12"))
-
-
-def _clean_backend_version(raw: Any) -> str | None:
-    if not raw:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    return text.split("-", 1)[0].strip() or text
 
 
 def preferred_discrete_gpu_indices(gpus: list[dict[str, Any]] | None = None) -> list[int]:
@@ -374,17 +367,21 @@ def _collect_runtime_and_capabilities() -> tuple[dict[str, Any], dict[str, Any]]
     except Exception as exc:
         torch_error = str(exc)
 
-    if gpu_available and (hip_ver or (torch_version and "+rocm" in torch_version.lower())):
+    if gpu_available:
+        backend_kind, cuda_out, hip_out, backend_label = describe_torch_backend(
+            torch_version, cuda_version=cuda_ver, hip_version=hip_ver
+        )
+    else:
+        backend_kind, cuda_out, hip_out, backend_label = "cpu", None, None, "CPU"
+    if backend_kind == "rocm":
         vendor, backend, torch_device_type, visible_devices_env = "amd", "rocm", "cuda", "HIP_VISIBLE_DEVICES"
-        backend_version = _clean_backend_version(hip_ver)
-        backend_label = f"ROCm {backend_version}" if backend_version else "ROCm"
-    elif gpu_available and (cuda_ver or (torch_version and "+cu" in torch_version.lower())):
+        backend_version = hip_out
+    elif backend_kind == "cuda":
         vendor, backend, torch_device_type, visible_devices_env = "nvidia", "cuda", "cuda", "CUDA_VISIBLE_DEVICES"
-        backend_version = _clean_backend_version(cuda_ver)
-        backend_label = f"CUDA {backend_version}" if backend_version else "CUDA"
+        backend_version = cuda_out
     else:
         vendor, backend, torch_device_type, visible_devices_env = "cpu", "cpu", "cpu", "CUDA_VISIBLE_DEVICES"
-        backend_version, backend_label = None, "CPU"
+        backend_version = None
 
     cudnn_version: int | str | None = None
     if backend == "cuda" and torch_mod is not None:
@@ -392,8 +389,8 @@ def _collect_runtime_and_capabilities() -> tuple[dict[str, Any], dict[str, Any]]
             cudnn_ns = getattr(getattr(torch_mod, "backends", None), "cudnn", None)
             if cudnn_ns is not None and cudnn_ns.is_available():
                 cudnn_version = _json_scalar(cudnn_ns.version())
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("cuDNN version probe failed: %s", exc)
 
     profile_mismatch: dict[str, str] | None = None
     if backend in {"cuda", "rocm"} and torch_version:
@@ -401,8 +398,8 @@ def _collect_runtime_and_capabilities() -> tuple[dict[str, Any], dict[str, Any]]
             expected = select_profile(requested_backend=backend, platform_name=plat)
             if expected and not torch_version_matches_profile(torch_version, expected.torchvision, expected):
                 profile_mismatch = {"installed": str(torch_version), "expected": str(expected.torch)}
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Accelerator profile mismatch check failed: %s", exc)
 
     gpus: list[dict[str, Any]] = []
     runtime_gpus: list[dict[str, Any]] = []
@@ -596,8 +593,8 @@ def wait_pending_probe(timeout: float | None = None) -> None:
     if waiter is not None:
         try:
             waiter(wait_timeout)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Pending accelerator probe failed: %s", exc)
 
 
 def apply_capabilities_snapshot(

@@ -37,6 +37,12 @@ GZIP_KWARGS = dict(
     minimum_size=1024, compresslevel=3,
     exclude_content_types=DEFAULT_EXCLUDED_CONTENT_TYPES + ("application/octet-stream", "image/jxl"),
 )
+DEV_CORS_KWARGS = dict(
+    allow_origin_regex=r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 _UNSET = object()
 _mimetypes_ready = False
 
@@ -179,9 +185,7 @@ class BootstrapASGI:
         if os.environ.get("ANIMA_DEV") == "1":
             from starlette.middleware.cors import CORSMiddleware
 
-            shell = CORSMiddleware(
-                shell, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"]
-            )
+            shell = CORSMiddleware(shell, **DEV_CORS_KWARGS)
         self._shell_app = shell
 
     def _ready_event(self) -> asyncio.Event:

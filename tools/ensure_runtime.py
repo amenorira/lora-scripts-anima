@@ -22,12 +22,14 @@ import zipfile
 from tools.runtime_profiles import (
     CUDA130_PROFILE,
     ENV_SKIP_PREPARE_ONNXRUNTIME,
+    MIN_SUPPORTED_TORCH,
     ONNX_CONFLICT_PACKAGES,
     ROCM_LINUX_ACCEPTED_ORT_PACKAGES,
     ROCM_LINUX_PROFILE,
     ROCM_WIN_PROFILE,
     RuntimeProfile,
     check_venv_hardware_mismatch,
+    describe_torch_backend,
     detect_host_gpus,
     detect_installed_backend,
     is_venv_python,
@@ -52,7 +54,7 @@ TORCH = CUDA130_PROFILE.torch
 TORCHVISION = CUDA130_PROFILE.torchvision
 PYTORCH_INDEX = CUDA130_PROFILE.pytorch_index or "https://download.pytorch.org/whl/cu130"
 XFORMERS = CUDA130_PROFILE.xformers or "0.0.35"
-MIN_SKIP_SYNC_TORCH = "2.9.1"
+MIN_SKIP_SYNC_TORCH = MIN_SUPPORTED_TORCH
 
 _ROCM_LINUX_ONNX_PACKAGES = ROCM_LINUX_ACCEPTED_ORT_PACKAGES
 _ONNX_PACKAGE_NAMES = frozenset(ONNX_CONFLICT_PACKAGES)
@@ -190,7 +192,10 @@ def _build_uv_pip_command(uv_bin: str, arguments: tuple[str, ...]) -> list[str] 
         pip_extra = os.environ.get("PIP_EXTRA_INDEX_URL", "").strip()
         if pip_extra and not os.environ.get("UV_EXTRA_INDEX_URL") and "--extra-index-url" not in rest:
             cmd.extend(["--extra-index-url", pip_extra])
-        if "--index-url" in rest and "--extra-index-url" in rest and "--index-strategy" not in rest:
+        effective = cmd + rest
+        if (("--index-url" in effective or "-i" in effective)
+                and "--extra-index-url" in effective
+                and "--index-strategy" not in effective):
             cmd.extend(["--index-strategy", "unsafe-best-match"])
     cmd.extend(rest)
     return cmd
@@ -393,21 +398,14 @@ def _probe_gpu_torch() -> tuple[str | None, str | None, str | None]:
     torch_version, cuda_version = _probe_cuda_torch()
     if not torch_version:
         return None, None, None
-    if cuda_version:
-        return torch_version, "cuda", str(cuda_version)
-
-    lower = torch_version.lower()
-    if "+cpu" in lower:
-        return torch_version, "cpu", None
-
-    hip_version = _probe_hip_version()
-    if hip_version:
-        clean_hip = str(hip_version).split("-", 1)[0].strip() or str(hip_version)
-        return torch_version, "rocm", clean_hip
-    if "+rocm" in lower:
-        rocm_ver = lower.split("+rocm", 1)[1].split("-", 1)[0].strip() or None
-        return torch_version, "rocm", rocm_ver
-    return torch_version, None, None
+    hip_version = None if cuda_version else _probe_hip_version()
+    backend, cuda_ver, hip_ver, _ = describe_torch_backend(
+        torch_version,
+        cuda_version=cuda_version,
+        hip_version=hip_version,
+        default_backend="",
+    )
+    return torch_version, backend, (cuda_ver if backend == "cuda" else hip_ver if backend == "rocm" else None)
 
 
 def has_compatible_cuda_torch(min_version: str = MIN_SKIP_SYNC_TORCH) -> tuple[bool, str | None, str | None]:
@@ -632,7 +630,7 @@ def sync_optional_packages(
 
 
 def baseline_triton_spec() -> str:
-    return ">=3.7.1,<3.8" if sys.platform == "win32" else "==3.7.1"
+    return CUDA130_PROFILE.triton_version_spec(sys.platform) or ""
 
 
 def sync_triton(profile: RuntimeProfile | None = None) -> None:

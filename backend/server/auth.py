@@ -103,7 +103,7 @@ class BasicAuthMiddleware:
 
     def _strip_ws_token_query(self, scope: Scope) -> Scope:
         raw_query = scope.get("query_string", b"")
-        if not raw_query or b"token=" not in raw_query:
+        if not raw_query:
             return scope
         params = parse_qs(raw_query.decode("latin-1"), keep_blank_values=True)
         if "token" not in params:

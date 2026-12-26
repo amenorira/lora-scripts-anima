@@ -78,6 +78,43 @@ class IsolatedBundleTests(unittest.TestCase):
         self.assertEqual(status["env"]["backend_label"], "ROCm 7.2")
         self.assertIsNone(accel.training_pythonpath())
 
+    def test_version_baselines_stay_in_sync_with_runtime_profile(self):
+        import json
+        import re
+        import sys
+        from tools import ensure_runtime, moss_acceleration
+        from tools.runtime_profiles import CUDA130_PROFILE, resolve_onnxruntime_spec
+
+        self.assertEqual(moss_acceleration.BASELINE["torch"], CUDA130_PROFILE.torch)
+        self.assertEqual(
+            ensure_runtime.baseline_triton_spec(),
+            CUDA130_PROFILE.triton_version_spec(sys.platform),
+        )
+        # Pure CPU backend must select onnxruntime rather than onnxruntime-gpu.
+        pkg, pinned, spec = resolve_onnxruntime_spec("cpu", platform_name="linux", env_version="")
+        self.assertEqual((pkg, pinned, spec), ("onnxruntime", None, "onnxruntime"))
+
+        # uv pip command appends unsafe-best-match when index/extra come from PIP_* env vars.
+        with patch.dict("os.environ", {
+            "PIP_INDEX_URL": "https://primary.example/simple",
+            "PIP_EXTRA_INDEX_URL": "https://extra.example/simple",
+            "UV_INDEX_URL": "",
+            "UV_EXTRA_INDEX_URL": "",
+        }):
+            cmd = ensure_runtime._build_uv_pip_command("uv", ("install", "demo"))
+        self.assertIn("--index-strategy", cmd)
+        self.assertIn("unsafe-best-match", cmd)
+
+        # Prebuilt wheel manifest ABI tags must stay aligned with CUDA130_PROFILE.torch major.minor.
+        torch_mm = ".".join(CUDA130_PROFILE.torch.split(".")[:2])
+        wheels = json.loads((Path(__file__).resolve().parents[2] / "tools" / "moss_acceleration_wheels.json").read_text(encoding="utf-8"))
+        abi_wheels = [entry["name"] for entry in wheels if "torch" in entry["name"]]
+        self.assertTrue(abi_wheels)
+        for name in abi_wheels:
+            match = re.search(r"torch(\d+\.\d+)", name)
+            self.assertIsNotNone(match, name)
+            self.assertEqual(match.group(1), torch_mm, name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,16 +42,27 @@ router = APIRouter()
 # main thread is not in main loop"。这里用单工作线程执行器把所有原生选择器调用
 # 串行化到固定线程，根治本地选择器"有时不生效"。单 worker 也保证同一时刻只有一个对话框。
 _tk_executor: concurrent.futures.ThreadPoolExecutor | None = None
+_tk_executor_lock = threading.Lock()
 _git_version_cache: str | None = None
+_sd_scripts_version_lock = threading.Lock()
 
 
 def _get_tk_executor() -> concurrent.futures.ThreadPoolExecutor:
     global _tk_executor
-    if _tk_executor is None:
-        _tk_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="tk-picker"
-        )
-    return _tk_executor
+    with _tk_executor_lock:
+        if _tk_executor is None:
+            _tk_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="tk-picker"
+            )
+        return _tk_executor
+
+
+def shutdown_tk_executor() -> None:
+    global _tk_executor
+    with _tk_executor_lock:
+        executor, _tk_executor = _tk_executor, None
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _git_version() -> str:
@@ -142,7 +153,7 @@ async def pick_file(
         return APIResponseFail(message="unavailable / 不可用")
     executor = _get_tk_executor()
     if picker_type == "folder":
-        coro = asyncio.get_event_loop().run_in_executor(executor, open_directory_selector, "", title)
+        coro = asyncio.get_running_loop().run_in_executor(executor, open_directory_selector, "", title)
     else:
         pattern = {
             "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
@@ -159,7 +170,7 @@ async def pick_file(
         def _pick():
             return open_file_selector("", title, file_types)
 
-        coro = asyncio.get_event_loop().run_in_executor(executor, _pick)
+        coro = asyncio.get_running_loop().run_in_executor(executor, _pick)
 
     result = await coro
     if result == "":
@@ -733,9 +744,16 @@ _sd_scripts_version_cache: dict | None = None
 def _read_sd_scripts_version() -> dict:
     """读取 vendor/sd-scripts 的本地版本信息。"""
     global _sd_scripts_version_cache
-    if _sd_scripts_version_cache is not None:
-        return _sd_scripts_version_cache
+    with _sd_scripts_version_lock:
+        if _sd_scripts_version_cache is not None:
+            return _sd_scripts_version_cache
+        info, cacheable = _probe_sd_scripts_version()
+        if cacheable:
+            _sd_scripts_version_cache = info
+        return info
 
+
+def _probe_sd_scripts_version() -> tuple[dict, bool]:
     sd_root = SD_SCRIPTS_DIR
     track_file = VENDOR_ROOT / ".sd-scripts-version"
     info: dict = {
@@ -788,9 +806,9 @@ def _read_sd_scripts_version() -> dict:
         except Exception:
             pass
 
-        _sd_scripts_version_cache = info
-        return info
+        return info, bool(info["local_commit"])
 
+    cacheable = True
     if track_file.exists():
         try:
             current_section = None
@@ -817,16 +835,14 @@ def _read_sd_scripts_version() -> dict:
                             info["tag"] = value
             if info["local_commit"]:
                 info["version_source"] = "tracking_file"
-            _sd_scripts_version_cache = info
-            return info
+            return info, True
         except Exception:
-            pass
+            cacheable = False
 
     if sd_root.is_dir() and (sd_root / "setup.py").exists():
         info["version_source"] = "inferred"
 
-    _sd_scripts_version_cache = info
-    return info
+    return info, cacheable
 
 
 @router.get("/sd-scripts/status")

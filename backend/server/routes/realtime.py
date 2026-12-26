@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import sys
 import time
@@ -18,11 +17,10 @@ from backend.core.realtime import (
     realtime_hub,
     realtime_tasks,
 )
+from backend.log import log as logger
 from backend.monitor.hardware import gpu_info, system_info
 from backend.monitor.live_snapshot import build_live_monitor_snapshot
 from backend.tasks import tm
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

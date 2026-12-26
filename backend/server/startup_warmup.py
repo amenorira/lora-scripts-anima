@@ -5,7 +5,7 @@ Wave 1 (concurrent after server binds):
   - One-shot Torch/CUDA/ROCm probe subprocess (exits immediately -> 0 MB VRAM residual)
   - IO warm-ups: training history scan, HF mirror endpoint selection, git version calibration
 Wave 2 (staggered):
-  - Shape preview CPU worker after TensorBoard settles or 1.2s elapses (whichever comes first)
+  - Shape preview CPU worker after TensorBoard settles or 3.5s elapses (whichever comes first)
 """
 from __future__ import annotations
 

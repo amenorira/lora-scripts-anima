@@ -16,6 +16,7 @@ from uuid import uuid4
 from packaging.specifiers import SpecifierSet
 
 from tools.ensure_runtime import package_version
+from tools.runtime_profiles import CUDA130_PROFILE, describe_torch_backend
 from tools.wheel_download import fetch_wheel, verified_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "cache" / "moss_acceleration"
 CATALOG = Path(__file__).with_name("moss_acceleration_wheels.json")
 VERSIONS = {"flash-linear-attention": "0.5.2", "fla-core": "0.5.2", "causal-conv1d": "1.7.0"}
-BASELINE = {"torch": "2.12.1+cu130", "transformers": "5.21.0", "einops": "0.7.0"}
+BASELINE = {"torch": CUDA130_PROFILE.torch, "transformers": "5.21.0", "einops": "0.7.0"}
 
 
 _IGNORED_SIGNATURE_KEYS = frozenset({"host", "backend", "hip", "backend_label", "cuda"})
@@ -31,21 +32,8 @@ _IGNORED_SIGNATURE_KEYS = frozenset({"host", "backend", "hip", "backend_label", 
 
 def _parse_torch_backend(torch_ver: str | None) -> tuple[str, str | None, str | None, str]:
     """Infer (backend, cuda_ver, hip_ver, backend_label) from torch metadata without importing torch."""
-    raw = (torch_ver or "").strip().lower()
-    rocm_match = re.search(r"\+rocm([0-9]+(?:\.[0-9]+)*)", raw)
-    if rocm_match:
-        hip = rocm_match.group(1)
-        return "rocm", None, hip, f"ROCm {hip}"
-    if "+rocm" in raw:
-        return "rocm", None, None, "ROCm"
-    cu_match = re.search(r"\+cu(\d+)", raw)
-    if cu_match:
-        digits = cu_match.group(1)
-        cuda = f"{digits[:-1]}.{digits[-1]}" if len(digits) > 1 else digits
-        return "cuda", cuda, None, f"CUDA {cuda}"
-    if "+cu" in raw:
-        return "cuda", None, None, "CUDA"
-    return "cpu", None, None, "CPU"
+    backend, cuda, hip, label = describe_torch_backend(torch_ver)
+    return backend or "cpu", cuda, hip, label
 
 
 def _env_backend(env: dict) -> str:
@@ -97,9 +85,9 @@ def incompatibility(env: dict) -> str | None:
     if any(env["packages"].get(name) != version for name, version in BASELINE.items()):
         return "baseline"
     name = "triton-windows" if env["platform"] == "win32" else "triton"
-    spec = ">=3.7.1,<3.8" if env["platform"] == "win32" else "==3.7.1"
+    spec = CUDA130_PROFILE.triton_version_spec(env["platform"])
     version = env["packages"].get(name)
-    if not version or not SpecifierSet(spec).contains(version):
+    if not version or not spec or not SpecifierSet(spec).contains(version):
         return "triton"
     return None
 
