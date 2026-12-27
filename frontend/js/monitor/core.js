@@ -183,10 +183,7 @@ window.monitorCoreMixin = {
     const next = taskId ? 'task:' + taskId : null;
     if (next && this.currentRoute === 'monitor-dashboard' && !this.selectedRunDir) this.realtimeSubscribe('artifacts');
     else this.realtimeUnsubscribe('artifacts');
-    if (next === this._monitorRealtimeTopic) return;
-    if (this._monitorRealtimeTopic) this.realtimeUnsubscribe(this._monitorRealtimeTopic);
-    this._monitorRealtimeTopic = next;
-    if (next) this.realtimeSubscribe(next);
+    window.syncRealtimeTopic(this, '_monitorRealtimeTopic', next);
   },
 
   // ── 训练状态所有权 ─────────────────────────────────────
@@ -872,17 +869,17 @@ window.monitorCoreMixin = {
     this.closePreviewLightbox();
     this._suspendDatasetDiagnostics?.();
     this.closeDatasetDiagModal?.();
+    this._disconnectOverviewROs?.();
     this._disconnectDatasetDiagUI?.();
   },
 
 };
 
-window.composeAppMixins(window.monitorCoreMixin, { logs: window.monitorLogCoreMixin, previews: window.monitorPreviewsMixin });
-
-window.composeAppMixins(window.monitorCoreMixin, { monitorOutputsMixin: window.monitorOutputsMixin });
-
-window.composeAppMixins(window.monitorCoreMixin, { monitorHistoryMixin: window.monitorHistoryMixin });
-
-window.composeAppMixins(window.monitorCoreMixin, { monitorMetricsMixin: window.monitorMetricsMixin });
-
-window.composeAppMixins(window.monitorCoreMixin, { monitorDatasetDiagMixin: window.monitorDatasetDiagMixin });
+window.composeAppMixins(window.monitorCoreMixin, {
+  logs: window.monitorLogCoreMixin,
+  previews: window.monitorPreviewsMixin,
+  monitorOutputsMixin: window.monitorOutputsMixin,
+  monitorHistoryMixin: window.monitorHistoryMixin,
+  monitorMetricsMixin: window.monitorMetricsMixin,
+  monitorDatasetDiagMixin: window.monitorDatasetDiagMixin,
+});

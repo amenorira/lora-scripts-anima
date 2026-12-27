@@ -250,9 +250,7 @@ window.trainingNetworkPanel = {
           return `<span class="lycoris-summary-item">${inner}</span>`;
         }
         const tip = this._lycorisEntryTooltip(entry.field);
-        const escAttr = this.escapeAttr ? this.escapeAttr(tip) : this.esc(tip);
-        const escField = this.escapeAttr ? this.escapeAttr(entry.field) : this.esc(entry.field);
-        return `<button type="button" class="lycoris-summary-item lycoris-summary-jump" data-lycoris-field="${escField}" title="${escAttr}">${inner}</button>`;
+        return `<button type="button" class="lycoris-summary-item lycoris-summary-jump" data-lycoris-field="${this.esc(entry.field)}" title="${this.esc(tip)}">${inner}</button>`;
       })
       .join('');
   },

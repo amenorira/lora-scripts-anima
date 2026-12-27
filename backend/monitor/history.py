@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import json
-import logging
 import os
 import threading
 import time
@@ -11,6 +10,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from backend.log import log
 from backend.monitor.run_registry import import_legacy_external_runs, iter_run_records, read_run_config, normalize_run_status
 from backend.training.config.config_import import infer_training_profile
 from backend.training.core_registry import PROFILES
@@ -53,7 +53,7 @@ def scan_history(*, refresh: bool = False) -> list[dict]:
             try:
                 import_legacy_external_runs()
             except (OSError, ValueError) as exc:
-                logging.getLogger(__name__).warning("Cannot import legacy runs: %s", exc)
+                log.warning("Cannot import legacy runs: %s", exc)
             invalidate_history_cache()
         return _scan_history()
 
@@ -73,7 +73,7 @@ def _scan_history() -> list[dict]:
             if item:
                 history.append(item)
         except (OSError, TypeError, ValueError) as exc:
-            logging.getLogger(__name__).warning("Skipping unreadable history %s: %s", record.get("run_dir"), exc)
+            log.warning("Skipping unreadable history %s: %s", record.get("run_dir"), exc)
 
     history.sort(key=lambda item: item.get("timestamp", 0), reverse=True)
     with _history_cache_lock:

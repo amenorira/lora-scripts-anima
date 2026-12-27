@@ -14,12 +14,21 @@ from typing import Any, Iterable
 from weakref import WeakValueDictionary
 
 from backend.constants import OUTPUT_DIR
+from backend.log import log
 from backend.monitor.run_registry import resolve_run_dir_path
 from backend.training.fields.field_registry import get_all_fields, field_applies_to_profile
 from backend.utils.file_io import is_fuse_or_network_fs
 
 
 _REGISTRY_FIELDS = get_all_fields()
+_tb_unavailable_logged = False
+
+
+def _log_tb_unavailable_once(exc: Exception) -> None:
+    global _tb_unavailable_logged
+    if not _tb_unavailable_logged:
+        _tb_unavailable_logged = True
+        log.debug("TensorBoard event_accumulator unavailable: %s", exc)
 
 # TensorBoard 的 DirectoryWatcher 会在每次读到当前 event 文件末尾时输出
 # "No path found after ..."。这是正常增量读取状态，不应污染训练控制台。
@@ -180,7 +189,8 @@ def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_o
     """获取缓存的 EventAccumulator，若 event file 未变化则复用"""
     try:
         from tensorboard.backend.event_processing import event_accumulator
-    except Exception:
+    except Exception as exc:
+        _log_tb_unavailable_once(exc)
         return None
 
     cache_kind = "live" if incremental else "epoch" if epoch_only else "full"
@@ -217,7 +227,8 @@ def _get_cached_accumulator(log_dir: Path, *, incremental: bool = False, epoch_o
                 cached_ea.Reload()
                 _store_tb_cache(cache, log_dir_str, stamp, event_dir, cached_ea, max_entries=max_entries)
                 return cached_ea
-            except Exception:
+            except Exception as exc:
+                log.debug("TensorBoard accumulator reload failed (%s): %s", log_dir_str, exc)
                 with _tb_cache_lock:
                     if cache.get(log_dir_str, (None, None, None, None))[-1] is cached_ea:
                         cache.pop(log_dir_str, None)
@@ -318,7 +329,8 @@ def read_tensorboard_loss(
     使用缓存避免高频实时采样时重复解析 event 文件。"""
     try:
         from tensorboard.backend.event_processing import event_accumulator
-    except Exception:
+    except Exception as exc:
+        _log_tb_unavailable_once(exc)
         return []
 
     # 扫描 per-run 文件夹下的 log/ 子目录

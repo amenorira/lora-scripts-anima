@@ -2,17 +2,18 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-import fastapi.middleware.cors as fastapi_cors
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
+from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend.server.api import router as api_router
 from backend.server.auth import BasicAuthMiddleware, WS_TOKEN_TTL, issue_ws_token
 from backend.server.bootstrap_asgi import (
     CachePolicyMiddleware,
+    DEV_CORS_KWARGS,
     FRONTEND_DIR,
     GZIP_KWARGS,
     UIStaticFiles,
@@ -72,7 +73,7 @@ async def _application_lifespan(app: FastAPI):
     from backend.regularization.service import recover
     await asyncio.to_thread(recover)
 
-    from backend.utils.startup_warmup import warmup_manager
+    from backend.server.startup_warmup import warmup_manager
     warmup_manager.start(
         enable_tensorboard=os.environ.get("ANIMA_DISABLE_TENSORBOARD") != "1",
         tensorboard_port=int(os.environ.get("ANIMA_TENSORBOARD_PORT", "0")),
@@ -94,7 +95,12 @@ async def _application_lifespan(app: FastAPI):
         try:
             await task_monitor.stop()
         finally:
-            await warmup_manager.stop()
+            try:
+                await warmup_manager.stop()
+            finally:
+                from backend.server.routes.system import shutdown_tk_executor
+
+                shutdown_tk_executor()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -112,13 +118,7 @@ if auth_digest is not None:
 
 # 最后注册，使开发模式的 CORS 先处理浏览器预检，实际请求继续经过认证。
 if os.environ.get("ANIMA_DEV") == "1":
-    app.add_middleware(
-        fastapi_cors.CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app.add_middleware(CORSMiddleware, **DEV_CORS_KWARGS)
 
 
 @app.get("/healthz")

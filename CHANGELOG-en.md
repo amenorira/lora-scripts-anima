@@ -4,6 +4,25 @@
 
 All notable changes to this project are documented in this file.
 
+## v26.1227.0d880 - 2026-12-27
+
+This release focuses on syncing an **upstream Automagic optimizer learning-rate fix**, alongside **faster Environment page loading and refreshes**, removing the `pandas` dependency, and improving reliability across training form validation, AI Captioning, and the Training Monitor.
+
+### Automagic Optimizer Learning-Rate Fix
+
+- **Keep group and pool learning rates in sync:** Ported the upstream AI Toolkit fix to Automagic3, Automagic4, and Automagic5 so learning rates stay aligned across groups and pools when parameter states reset or activate lazily.
+- **Apply updated learning-rate bounds immediately on resume:** Resuming from a checkpoint now immediately clamps restored group and pool learning rates to the current min/max bounds instead of carrying stale values forward.
+
+### Environment Page & Stability Improvements
+
+- **Faster Environment loading and refresh:** Loads Environment sections in parallel and keeps Refresh All from blocking on remote tag-dictionary checks; routine checks use lightweight local verification to avoid redundant background probes and state races when refreshing or switching tabs.
+- **Component status sync and lighter dependencies:** Automatically refreshes MOSS acceleration status after installing Triton, fixes the model list staying stuck on loading after a failed request, and removes the `pandas` dependency from WD14 local tagging for leaner installs.
+- **More complete live form validation:** Aligned validation rules across training engines so invalid resolution step multiples, missing LoRA+ ratios, mismatched base-weight multipliers, and H2D-only block swap without gradient checkpointing are caught directly in the form.
+- **More reliable and safer AI Captioning:** Fixed Vision API single-image concurrency locks remaining held after cancellation or errors, added automatic cleanup for expired uploaded images with better retry and error handling, and hardened custom API endpoint validation.
+- **Monitor, TensorBoard, and UI fixes:** Fixed training log fold ordering and restoring cleared numeric fields on the Regularization page, and improved artifact list rendering and TensorBoard timestep view cleanup when tabs are hidden or left open.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1226.7ee51...v26.1227.0d880)
+
 ## v26.1226.7ee51 - 2026-12-26
 
 This release shortens **routine startup wait time**, adds a **global sidebar status popover** for background tasks and GPU status, introduces a **Model Download Source** setting, and improves large-file download handling, alongside fixes for optimizer parameter resets, training log jumps, and leftover Windows background processes.

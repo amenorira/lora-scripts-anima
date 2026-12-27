@@ -36,6 +36,47 @@ def training_error(message: str, data: dict | None = None, *, code: str | None =
     return {"status": "error", "message": message, "data": data}
 
 
+def multi_gpu_capability_error(gpu_ids: object, accelerator: dict) -> dict | None:
+    if (
+        isinstance(gpu_ids, (list, tuple))
+        and len(gpu_ids) > 1
+        and accelerator.get("backend", "cpu") == "rocm"
+        and not (accelerator.get("capabilities") or {}).get("multi_gpu", True)
+    ):
+        return training_error(
+            "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
+            "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡",
+            code="multiGpuUnsupported",
+        )
+    return None
+
+
+def lycoris_kernel_capability_error(config: dict, accelerator: dict) -> dict | None:
+    if (
+        str(config.get("network_module") or "") == "lycoris.kohya"
+        and str(config.get("lycoris_kernel_backend") or "").strip().lower() == "tilelang"
+        and accelerator.get("backend", "cpu") == "rocm"
+    ):
+        return training_error(
+            "LyCORIS kernel backend 'tilelang' is not supported on AMD ROCm; "
+            "please select 'auto' or 'torch' / "
+            "AMD ROCm 后端不支持 LyCORIS tilelang 内核，请改用 auto 或 torch",
+            code="lycorisKernelUnsupported",
+        )
+    return None
+
+
+def convrot_int8_bwd_capability_error(*, triton_ok: bool) -> dict | None:
+    if triton_ok:
+        return None
+    return training_error(
+        "ConvRot INT8 backward requires Triton, which is unavailable in the current environment; "
+        "please switch convrot_int8_bwd to 'bf16' / "
+        "ConvRot INT8 反向需要 Triton，当前环境不可用，建议将 convrot_int8_bwd 改为 bf16",
+        code="int8BackwardUnavailable",
+    )
+
+
 def optimizer_capability_error(config: dict, accelerator: dict) -> dict | None:
     backend = accelerator.get("backend", "cpu")
     name = config.get("optimizer_type")
@@ -58,6 +99,55 @@ def triton_available(triton: dict) -> bool:
     return triton.get("supported") is not False and bool(triton.get("installed"))
 
 
+def automagic_triton_warning(accelerator: dict) -> str:
+    """Return the fallback warning when the active backend cannot run Automagic5 Triton."""
+    backend = accelerator.get("backend", "cpu")
+    triton_cap = (accelerator.get("capabilities") or {}).get("triton") or {}
+    if backend == "rocm":
+        return (
+            "Automagic5 use_triton is not supported on AMD ROCm; falling back to PyTorch / "
+            "AMD ROCm 后端不支持 Automagic5 Triton 内核，已自动回退为 PyTorch"
+        )
+    if backend == "cpu":
+        return (
+            "Automagic5 use_triton requires CUDA; falling back to PyTorch / "
+            "Automagic5 Triton 内核需要 CUDA 环境，已自动回退为 PyTorch"
+        )
+    if not triton_available(triton_cap):
+        return (
+            "Automagic5 use_triton requires Triton, which is not installed; falling back to PyTorch / "
+            "当前环境未安装 Triton，Automagic5 已自动回退为 PyTorch"
+        )
+    return ""
+
+
+def attention_backend_capability_error(requested: object, accelerator: dict) -> dict | None:
+    """Validate flash_attn/xformers availability for the active accelerator backend."""
+    req = str(requested or "").strip().lower()
+    if req in ("flash", "flash_attn"):
+        from backend.training.execution.supervisor import detect_attention_backend
+
+        actual, warning = detect_attention_backend("flash")
+        if actual != "flash":
+            return training_error(warning, code="attentionUnavailable", params={"backend": "flash"}, details=warning)
+    elif req == "xformers":
+        if accelerator.get("backend", "cpu") == "rocm":
+            msg = (
+                "xFormers is not supported on AMD ROCm; please select 'sdpa' / "
+                "AMD ROCm 后端不支持 xFormers，请改用内置 SDPA"
+            )
+            return training_error(msg, code="attentionUnavailable", params={"backend": "xformers"}, details=msg)
+        from tools.flash_attention import package_version
+
+        if not package_version("xformers"):
+            msg = (
+                "xFormers is not installed. Install it in Environment or select 'sdpa' / "
+                "xFormers 未安装，请前往环境管理安装或改用内置 SDPA"
+            )
+            return training_error(msg, code="attentionUnavailable", params={"backend": "xformers"}, details=msg)
+    return None
+
+
 def resolve_automagic_triton(
     optimizer_type: object,
     optimizer_args: list[str] | None,
@@ -69,38 +159,15 @@ def resolve_automagic_triton(
     parsed, errors = parse_optimizer_args({"optimizer_args": optimizer_args})
     if errors or parsed.get("use_triton") is not True:
         return optimizer_args, ""
-
-    backend = accelerator.get("backend", "cpu")
-    triton_cap = (accelerator.get("capabilities") or {}).get("triton") or {}
-    if backend == "rocm":
-        warning = (
-            "Automagic5 use_triton is not supported on AMD ROCm; falling back to PyTorch / "
-            "AMD ROCm 后端不支持 Automagic5 Triton 内核，已自动回退为 PyTorch"
-        )
-    elif backend == "cpu":
-        warning = (
-            "Automagic5 use_triton requires CUDA; falling back to PyTorch / "
-            "Automagic5 Triton 内核需要 CUDA 环境，已自动回退为 PyTorch"
-        )
-    elif not triton_available(triton_cap):
-        warning = (
-            "Automagic5 use_triton requires Triton, which is not installed; falling back to PyTorch / "
-            "当前环境未安装 Triton，Automagic5 已自动回退为 PyTorch"
-        )
-    else:
+    warning = automagic_triton_warning(accelerator)
+    if not warning:
         return optimizer_args, ""
 
-    rewritten: list[str] = []
-    replaced = False
-    for item in optimizer_args:
-        if isinstance(item, str) and item.split("=", 1)[0].strip() == "use_triton":
-            if not replaced:
-                rewritten.append("use_triton=False")
-                replaced = True
-        else:
-            rewritten.append(item)
-    if not replaced:
-        rewritten.append("use_triton=False")
+    rewritten = [
+        item for item in optimizer_args
+        if not (isinstance(item, str) and item.split("=", 1)[0].strip() == "use_triton")
+    ]
+    rewritten.append("use_triton=False")
     return rewritten, warning
 
 
@@ -248,7 +315,7 @@ def discard_preparation(task) -> None:
     generated = {
         "config.toml", "training.yaml", "dataset.toml", "sample_prompts.txt",
         "prompts.txt", "prompts.json", "cache-request.json", KREA2_PRESET_FILENAME,
-        "run_info.txt", "output_dir.txt", "preview_loras.json",
+        "run_info.txt", "output_dir.txt", "preview_loras.json", "task_meta.json",
     }
     for directory in reversed(created):
         # A unique task suffix and an exclusive mkdir are required for ownership.

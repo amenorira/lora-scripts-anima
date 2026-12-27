@@ -1,5 +1,5 @@
 """
-Training routes — POST /run, POST /run_script
+Training routes — POST /run
 """
 import asyncio
 import importlib
@@ -29,7 +29,6 @@ _LAZY_IMPORTS = {
     "run_files": ("backend.training.execution.run_files", None),
     "run_train": ("backend.training", "run_train"),
     "apply_subset_repeats": ("backend.training.datasets.dataset_repeat", "apply_subset_repeats"),
-    "launch_utils": ("backend.launch_utils", None),
 }
 
 
@@ -277,12 +276,6 @@ async def parse_training_toml(req: TrainingTomlParseRequest):
         return _config_import_error(exc)
     return APIResponseSuccess(data={"data": parsed})
 
-available_scripts = [
-    "networks/extract_lora_from_models.py",
-    "networks/merge_lora.py",
-    "tools/merge_models.py",
-]
-
 
 def _nearest_existing_parent(path: Path) -> Path | None:
     candidate = existing_ancestor(path)
@@ -426,9 +419,8 @@ async def training_cores():
     """Expose installed runtime/profile capabilities for environment and UI pages."""
     from backend.training.core_registry import profile_payload
 
-    # The first full runtime check imports torch, torchvision, and the Krea 2
-    # dependency set. On Windows that can take several seconds, so never run it
-    # on FastAPI's event-loop thread where it would stall realtime updates.
+    # Metadata and requirements parsing still perform filesystem I/O, so keep
+    # this off FastAPI's event-loop thread to avoid stalling realtime updates.
     payload = await asyncio.to_thread(profile_payload)
     return APIResponseSuccess(data=payload)
 
@@ -487,43 +479,6 @@ async def create_toml_file(request: Request):
     if error:
         return error
     return await _prepare_training(_lazy("launch").prepare_run, config)
-
-
-@router.post("/run_script")
-async def run_vendor_script(request: Request):
-    options = await request.json()
-    script_name = options.pop("script_name", None)
-    if script_name not in available_scripts:
-        return APIResponseFail(
-            message=f"Unknown script / 未登记的脚本: {script_name}",
-            data={"errorCode": "invalidConfig", "errorParams": {}},
-        )
-    script_path = _constants.SD_SCRIPTS_DIR / script_name
-    if not script_path.exists():
-        return APIResponseFail(
-            message=f"Script not found / 脚本不存在: {script_name}",
-            data={"errorCode": "invalidConfig", "errorParams": {}},
-        )
-    lu = _lazy("launch_utils")
-    cmd = [lu.python_bin, str(script_path)]
-    for key, value in options.items():
-        if value is not False:
-            cmd.append(f"--{key}")
-            if value is not True:
-                cmd.append(str(value))
-
-    async def run_claimed():
-        try:
-            await _settled_to_thread(lu.run, cmd)
-        except (OSError, RuntimeError):
-            log.exception("Vendor script failed / 工具脚本运行失败")
-        finally:
-            tm.release_external(script_name)
-
-    if not tm.claim_external(script_name):
-        return APIResponseFail(message="Another task is active / 已有任务正在运行", data={"errorCode": "taskActive"})
-    asyncio.create_task(run_claimed())
-    return APIResponseSuccess()
 
 
 @router.post("/training/te-cache/delete")

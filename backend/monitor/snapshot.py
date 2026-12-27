@@ -4,7 +4,6 @@ from pathlib import Path
 
 from backend.monitor.run_registry import (
     find_run_record_by_task_id,
-    load_run_record,
     write_run_record,
 )
 
@@ -60,26 +59,3 @@ def find_run_dir_by_task_id(task_id: str) -> str | None:
     """根据 task_id 反查内部运行目录。"""
     record = find_run_record_by_task_id(task_id)
     return str(record["run_path"]).replace("\\", "/") if record else None
-
-
-def get_config_snapshot(task_id: str) -> dict | None:
-    """获取指定任务的配置（从 task_meta.json 定位的 run 目录读取 config.toml）。"""
-    run_dir_str = find_run_dir_by_task_id(task_id)
-    if not run_dir_str:
-        return None
-    run_dir = Path(run_dir_str)
-    record = load_run_record(run_dir)
-    config_path = run_dir / "config.toml"
-    result: dict = {
-        "task_id": task_id,
-        "run_dir": record["run_dir"] if record else run_dir_str,
-        "artifact_dir": record["artifact_dir"] if record else run_dir_str,
-    }
-    if config_path.exists():
-        result["config_content"] = config_path.read_text(encoding="utf-8")
-    if record:
-        result["metadata"] = {
-            key: value for key, value in record.items()
-            if key not in {"run_path", "artifact_path"}
-        }
-    return result

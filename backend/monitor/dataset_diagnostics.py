@@ -18,46 +18,21 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from backend.constants import REPO_ROOT, with_root_path
 from backend.image_preview import IMAGE_EXTENSIONS
+from backend.monitor.dataset_diagnostic_index import (
+    PROFILE_BINS,
+    Codes,
+    DIMENSIONS,
+    LossIndex,
+    SampleRows,
+    ZONES,
+    deweight_losses,
+    epoch_metrics,
+)
 from backend.monitor.run_control import read_object
 from backend.monitor.run_registry import read_run_config
 
 if TYPE_CHECKING:
     import numpy as np
-    from backend.monitor.dataset_diagnostic_index import (
-        Codes,
-        LossIndex,
-        SampleRows,
-    )
-
-_index_imports_loaded = False
-
-
-def _ensure_index_imports() -> None:
-    global _index_imports_loaded
-    if _index_imports_loaded:
-        return
-    from backend.monitor.dataset_diagnostic_index import (
-        PROFILE_BINS,
-        Codes,
-        DIMENSIONS,
-        LossIndex,
-        SampleRows,
-        ZONES,
-        deweight_losses,
-        epoch_metrics,
-    )
-
-    globals().update(
-        PROFILE_BINS=PROFILE_BINS,
-        Codes=Codes,
-        DIMENSIONS=DIMENSIONS,
-        LossIndex=LossIndex,
-        SampleRows=SampleRows,
-        ZONES=ZONES,
-        deweight_losses=deweight_losses,
-        epoch_metrics=epoch_metrics,
-    )
-    _index_imports_loaded = True
 
 LOSS_FILE = "loss.jsonl"
 MANIFEST_FILE = "manifest.json"
@@ -378,7 +353,6 @@ def _stat_local_images_batch(
 
 class _LossFileState:
     def __init__(self, path: Path) -> None:
-        _ensure_index_imports()
         self.path = path
         self.stat_key: tuple[int, int] | None = None
         self.mtime: int | None = None
@@ -815,6 +789,13 @@ def _opt_subset_offset(*containers: dict[str, Any] | None) -> float | None:
 def _build_subset_lookup(
     manifest: dict[str, Any], record: dict[str, Any] | None = None, *, allow_config: bool = True,
 ) -> tuple[dict[tuple[int, int], dict[str, Any]], set[str]]:
+    lookup, reg_dirs, _ = _build_subset_metadata(manifest, record, allow_config=allow_config)
+    return lookup, reg_dirs
+
+
+def _build_subset_metadata(
+    manifest: dict[str, Any], record: dict[str, Any] | None = None, *, allow_config: bool = True,
+) -> tuple[dict[tuple[int, int], dict[str, Any]], set[str], set[str]]:
     metadata = manifest.get("metadata") if isinstance(manifest, dict) and isinstance(manifest.get("metadata"), dict) else {}
     lookup: dict[tuple[int, int], dict[str, Any]] = {}
     ss_datasets = metadata.get("ss_datasets")
@@ -848,14 +829,19 @@ def _build_subset_lookup(
                     entry["timestep_offset"] = offset
                 lookup[(d_idx, s_idx)] = entry
     reg_dirs: set[str] = set()
+    train_dirs: set[str] = set()
     manifest_args = manifest.get("args") if isinstance(manifest, dict) and isinstance(manifest.get("args"), dict) else {}
     if manifest_args.get("reg_data_dir"):
         reg_dirs.add(str(manifest_args["reg_data_dir"]))
+    if manifest_args.get("train_data_dir"):
+        train_dirs.add(str(manifest_args["train_data_dir"]))
     manifest_cwd = manifest.get("cwd") if isinstance(manifest, dict) else None
     if allow_config:
         config = _run_config(record)
         if config.get("reg_data_dir"):
             reg_dirs.add(str(config["reg_data_dir"]))
+        if config.get("train_data_dir"):
+            train_dirs.add(str(config["train_data_dir"]))
         dataset_config = _dataset_config(record, config, manifest_cwd=manifest_cwd)
         if isinstance(dataset_config, dict):
             general = dataset_config.get("general") if isinstance(dataset_config.get("general"), dict) else {}
@@ -867,8 +853,10 @@ def _build_subset_lookup(
                     continue
                 cfg_subsets = [sub for sub in ds_subsets if isinstance(sub, dict)]
                 for sub in cfg_subsets:
-                    if sub.get("is_reg") and sub.get("image_dir"):
-                        reg_dirs.add(str(sub["image_dir"]))
+                    is_reg = sub.get("is_reg", ds.get("is_reg", general.get("is_reg", False)))
+                    image_dir = sub.get("image_dir") or ds.get("image_dir") or general.get("image_dir")
+                    if image_dir:
+                        (reg_dirs if is_reg else train_dirs).add(str(image_dir))
                 runtime_indices = sorted(sub_idx for (ds_idx, sub_idx) in lookup if ds_idx == d_idx)
                 if runtime_indices:
                     aligned = _align_subset_cursor(lookup, d_idx, cfg_subsets, ds, general)
@@ -895,35 +883,7 @@ def _build_subset_lookup(
                         offset = _opt_subset_offset(sub, ds, general)
                         if offset is not None:
                             lookup.setdefault((d_idx, s_idx), {})["timestep_offset"] = offset
-    return lookup, reg_dirs
-
-
-def _collect_train_dirs(
-    manifest: dict[str, Any], record: dict[str, Any] | None = None, *, allow_config: bool = True,
-) -> set[str]:
-    train_dirs: set[str] = set()
-    manifest_args = manifest.get("args") if isinstance(manifest, dict) and isinstance(manifest.get("args"), dict) else {}
-    if manifest_args.get("train_data_dir"):
-        train_dirs.add(str(manifest_args["train_data_dir"]))
-    manifest_cwd = manifest.get("cwd") if isinstance(manifest, dict) else None
-    if allow_config:
-        config = _run_config(record)
-        if config.get("train_data_dir"):
-            train_dirs.add(str(config["train_data_dir"]))
-        dataset_config = _dataset_config(record, config, manifest_cwd=manifest_cwd)
-        if isinstance(dataset_config, dict):
-            general = dataset_config.get("general") if isinstance(dataset_config.get("general"), dict) else {}
-            for ds in dataset_config.get("datasets", []):
-                if not isinstance(ds, dict) or not isinstance(ds.get("subsets"), list):
-                    continue
-                for sub in ds["subsets"]:
-                    if not isinstance(sub, dict):
-                        continue
-                    is_reg = sub.get("is_reg", ds.get("is_reg", general.get("is_reg", False)))
-                    image_dir = sub.get("image_dir") or ds.get("image_dir") or general.get("image_dir")
-                    if not is_reg and image_dir:
-                        train_dirs.add(str(image_dir))
-    return train_dirs
+    return lookup, reg_dirs, train_dirs
 
 
 def _decode_json_dict(value: Any) -> dict[str, Any]:
@@ -1314,20 +1274,12 @@ def _analysis_revision(
 ):
     metadata = metadata_revision if metadata_revision is not None else _metadata_revision(state, record)
     selections = tuple((key, rows.digest.hexdigest()) for key, rows in runs.items())
-    parts = (
-        str(state.path), selections, tuple(state.runs), run_id,
-        profile, bins, min_samples, record.get("run_dir", ""), metadata,
-        reg_mode, deweight_scheme,
-    )
+    tail = (reg_mode, deweight_scheme)
+    head = (str(state.path), selections, tuple(state.runs), run_id, profile, bins, min_samples, record.get("run_dir", ""))
     data_metadata = metadata[1:] if isinstance(metadata, tuple) else metadata
-    data_parts = (
-        str(state.path), selections, tuple(state.runs), run_id,
-        profile, bins, min_samples, record.get("run_dir", ""), data_metadata,
-        reg_mode, deweight_scheme,
-    )
     return (
-        hashlib.sha256(repr(parts).encode()).hexdigest(),
-        hashlib.sha256(repr(data_parts).encode()).hexdigest(),
+        hashlib.sha256(repr((*head, metadata, *tail)).encode()).hexdigest(),
+        hashlib.sha256(repr((*head, data_metadata, *tail)).encode()).hexdigest(),
     )
 
 
@@ -1375,8 +1327,7 @@ def _structure_labels(state, revision, manifest, record, *, allow_config: bool =
     cache_key = (revision[1:] if isinstance(revision, tuple) else revision, bool(manifest), allow_config, fallback_to_key)
     if getattr(state, "metadata_revision", None) != cache_key:
         state.metadata_revision = cache_key
-        state.subset_lookup, state.reg_dirs = _build_subset_lookup(manifest, record, allow_config=allow_config)
-        state.train_dirs = _collect_train_dirs(manifest, record, allow_config=allow_config)
+        state.subset_lookup, state.reg_dirs, state.train_dirs = _build_subset_metadata(manifest, record, allow_config=allow_config)
         state.dir_lookup = _build_dir_lookup(manifest)
         state.canonical_dir_roots = _build_canonical_dir_roots(state.reg_dirs, state.train_dirs)
         state.dir_reg_cache = {}
@@ -2160,28 +2111,17 @@ def analyze_dataset_diagnostics(
             if not any(len(rows) for rows in runs.values()):
                 return _unavailable("waiting" if is_active else "empty", known_revision,
                                     profile=profile, available_runs=list(state.runs), run_id=selected)
-            if refresh_local:
-                state.local_generation += 1
-            bins = max(2, min(30, int(num_bins)))
-            min_samples = max(1, min(100, int(min_count)))
-            manifest = read_object(state.path.with_name(MANIFEST_FILE))
-            available_runs = list(state.runs)
-            manifest_matches, config_trusted, active_manifest = _match_manifest_and_trust(manifest, selected, available_runs)
-            sampling_config = _extract_sampling_config(active_manifest, record, allow_config=config_trusted, profile=profile)
-            deweight_scheme = _deweight_scheme_for(profile, sampling_config)
-            manifest_cwd = active_manifest.get("cwd") if isinstance(active_manifest, dict) else None
-            metadata_revision = _metadata_revision(state, record, manifest_cwd=manifest_cwd)
-            labels = _structure_labels(
-                state, metadata_revision, active_manifest, record,
-                allow_config=config_trusted, fallback_to_key=not config_trusted,
+            ctx = _prepare_analysis_context(
+                state, runs, selected, profile, num_bins, min_count, record, req_reg_mode,
+                refresh_local=refresh_local, need_mask=False,
             )
-            effective_reg_mode, _, train_total, reg_total, has_reg = _compute_reg_scope(
-                state, runs, labels, req_reg_mode, selected=selected, need_mask=False,
-            )
-            revision, data_revision = _analysis_revision(
-                state, runs, selected, profile, bins, min_samples, record,
-                effective_reg_mode, deweight_scheme, metadata_revision=metadata_revision,
-            )
+            bins, min_samples = ctx["bins"], ctx["min_samples"]
+            available_runs, manifest_matches = ctx["available_runs"], ctx["manifest_matches"]
+            config_trusted, active_manifest = ctx["config_trusted"], ctx["active_manifest"]
+            sampling_config, deweight_scheme = ctx["sampling_config"], ctx["deweight_scheme"]
+            manifest_cwd, labels = ctx["manifest_cwd"], ctx["labels"]
+            effective_reg_mode, _, train_total, reg_total, has_reg = ctx["reg_scope"]
+            revision, data_revision = ctx["revision"], ctx["data_revision"]
             if revision == known_revision:
                 return {"revision": revision, "unchanged": True}
             summary_key = (selected, profile, bins, min_samples, effective_reg_mode, deweight_scheme)
@@ -2413,6 +2353,58 @@ def _metadata_caption_preview(
     return result
 
 
+def _sidecar_candidates(image_path: Path, extension: str) -> list[Path]:
+    stem = os.path.splitext(str(image_path))[0]
+    parts = stem.split("_")
+    face_stem = "_".join(parts[:-4]) if len(parts) >= 5 else stem
+    return [Path(stem + extension), Path(face_stem + extension)]
+
+
+def _truncate_detail_samples(items: list, is_non_finite, sort_key) -> list:
+    if len(items) <= _MAX_DETAIL_SAMPLES:
+        return items
+    nf_items = [item for item in items if is_non_finite(item)]
+    if len(nf_items) >= _MAX_DETAIL_SAMPLES:
+        return nf_items[-_MAX_DETAIL_SAMPLES:]
+    fin_items = [item for item in items if not is_non_finite(item)]
+    trimmed = nf_items + fin_items[-(_MAX_DETAIL_SAMPLES - len(nf_items)):]
+    trimmed.sort(key=sort_key)
+    return trimmed
+
+
+def _prepare_analysis_context(
+    state, runs, selected, profile, num_bins, min_count, record, req_reg_mode, *, refresh_local: bool, need_mask: bool,
+):
+    if refresh_local:
+        state.local_generation += 1
+    bins = max(2, min(30, int(num_bins)))
+    min_samples = max(1, min(100, int(min_count)))
+    manifest = read_object(state.path.with_name(MANIFEST_FILE))
+    available_runs = list(state.runs)
+    manifest_matches, config_trusted, active_manifest = _match_manifest_and_trust(manifest, selected, available_runs)
+    sampling_config = _extract_sampling_config(active_manifest, record, allow_config=config_trusted, profile=profile)
+    deweight_scheme = _deweight_scheme_for(profile, sampling_config)
+    manifest_cwd = active_manifest.get("cwd") if isinstance(active_manifest, dict) else None
+    metadata_revision = _metadata_revision(state, record, manifest_cwd=manifest_cwd)
+    labels = _structure_labels(
+        state, metadata_revision, active_manifest, record,
+        allow_config=config_trusted, fallback_to_key=not config_trusted,
+    )
+    reg_scope = _compute_reg_scope(state, runs, labels, req_reg_mode, selected=selected, need_mask=need_mask)
+    revision, data_revision = _analysis_revision(
+        state, runs, selected, profile, bins, min_samples, record,
+        reg_scope[0], deweight_scheme, metadata_revision=metadata_revision,
+    )
+    return {
+        "bins": bins, "min_samples": min_samples, "available_runs": available_runs,
+        "manifest_matches": manifest_matches, "config_trusted": config_trusted,
+        "active_manifest": active_manifest, "sampling_config": sampling_config,
+        "deweight_scheme": deweight_scheme, "manifest_cwd": manifest_cwd,
+        "metadata_revision": metadata_revision, "labels": labels,
+        "reg_scope": reg_scope, "revision": revision, "data_revision": data_revision,
+    }
+
+
 def _read_caption_preview(
     image_path: Path | None, *, record: dict[str, Any] | None = None,
     rows: list[dict[str, Any]] | None = None,
@@ -2448,11 +2440,7 @@ def _read_caption_preview(
         extension = item.get("extension")
         class_tokens = item.get("class_tokens")
         if image_path is not None and isinstance(extension, str):
-            stem = os.path.splitext(str(image_path))[0]
-            parts = stem.split("_")
-            face_stem = "_".join(parts[:-4]) if len(parts) >= 5 else stem
-            for value in (stem, face_stem):
-                candidate = Path(value + extension)
+            for candidate in _sidecar_candidates(image_path, extension):
                 if candidate.is_file():
                     return ("sidecar", _canonical_path(candidate))
             if class_tokens:
@@ -2475,10 +2463,7 @@ def _read_caption_preview(
     extension = choice.get("extension")
     if not isinstance(extension, str):
         return empty
-    stem = os.path.splitext(str(image_path))[0]
-    tokens = stem.split("_")
-    face_stem = "_".join(tokens[:-4]) if len(tokens) >= 5 else stem
-    candidates = [Path(stem + extension), Path(face_stem + extension)]
+    candidates = _sidecar_candidates(image_path, extension)
     cap_path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
     result = {**empty, "filename": cap_path.name, "path": str(cap_path), "source": "sidecar"}
     try:
@@ -2544,30 +2529,17 @@ def read_dataset_diagnostic_image(
             entry = state.image_registry.get(image_id)
             if not entry:
                 return None
-            if refresh_local:
-                state.local_generation += 1
-            bins = max(2, min(30, int(num_bins)))
-            min_samples = max(1, min(100, int(min_count)))
+            ctx = _prepare_analysis_context(
+                state, runs, selected, profile, num_bins, min_count, record, req_reg_mode,
+                refresh_local=refresh_local, need_mask=True,
+            )
             scale = _timestep_scale(profile)
-            manifest = read_object(state.path.with_name(MANIFEST_FILE))
-            available_runs = list(state.runs)
-            manifest_matches, config_trusted, active_manifest = _match_manifest_and_trust(manifest, selected, available_runs)
-            sampling_config = _extract_sampling_config(active_manifest, record, allow_config=config_trusted, profile=profile)
-            deweight_scheme = _deweight_scheme_for(profile, sampling_config)
-            manifest_cwd = active_manifest.get("cwd") if isinstance(active_manifest, dict) else None
-            metadata_revision = _metadata_revision(state, record, manifest_cwd=manifest_cwd)
-            labels = _structure_labels(
-                state, metadata_revision, active_manifest, record,
-                allow_config=config_trusted, fallback_to_key=not config_trusted,
-            )
+            bins, min_samples = ctx["bins"], ctx["min_samples"]
+            config_trusted, sampling_config = ctx["config_trusted"], ctx["sampling_config"]
+            deweight_scheme, manifest_cwd, labels = ctx["deweight_scheme"], ctx["manifest_cwd"], ctx["labels"]
             subset_lookup = state.subset_lookup
-            effective_reg_mode, allowed_structures, _, _, _ = _compute_reg_scope(
-                state, runs, labels, req_reg_mode, selected=selected, need_mask=True,
-            )
-            revision, data_revision = _analysis_revision(
-                state, runs, selected, profile, bins, min_samples, record,
-                effective_reg_mode, deweight_scheme, metadata_revision=metadata_revision,
-            )
+            effective_reg_mode, allowed_structures, _, _, _ = ctx["reg_scope"]
+            revision, data_revision = ctx["revision"], ctx["data_revision"]
             matching = list(state.image_samples(runs, entry))
             if allowed_structures is not None:
                 matching = [row for row in matching if allowed_structures[row["structure"]]]
@@ -2710,14 +2682,7 @@ def read_dataset_diagnostic_image(
             for row in non_finite
         )
         hover_rows.sort(key=lambda item: (item[0], item[1]))
-        if len(hover_rows) > _MAX_DETAIL_SAMPLES:
-            nf_items = [item for item in hover_rows if item[2]]
-            if len(nf_items) >= _MAX_DETAIL_SAMPLES:
-                hover_rows = nf_items[-_MAX_DETAIL_SAMPLES:]
-            else:
-                fin_items = [item for item in hover_rows if not item[2]]
-                hover_rows = nf_items + fin_items[-(_MAX_DETAIL_SAMPLES - len(nf_items)):]
-                hover_rows.sort(key=lambda item: (item[0], item[1]))
+        hover_rows = _truncate_detail_samples(hover_rows, lambda item: item[2], lambda item: (item[0], item[1]))
         return {
             "revision": revision,
             "run_id": selected,
@@ -2734,16 +2699,11 @@ def read_dataset_diagnostic_image(
     samples.sort(key=lambda item: (item["step"] if item["step"] is not None else -1, item["epoch"] or 0))
     samples_total = len(samples)
     first_non_finite = next((item for item in samples if item["non_finite"]), None)
-    if samples_total > _MAX_DETAIL_SAMPLES:
-        nf_items = [item for item in samples if item["non_finite"]]
-        if len(nf_items) >= _MAX_DETAIL_SAMPLES:
-            visible_samples = nf_items[-_MAX_DETAIL_SAMPLES:]
-        else:
-            fin_items = [item for item in samples if not item["non_finite"]]
-            visible_samples = nf_items + fin_items[-(_MAX_DETAIL_SAMPLES - len(nf_items)):]
-            visible_samples.sort(key=lambda item: (item["step"] if item["step"] is not None else -1, item["epoch"] or 0))
-    else:
-        visible_samples = samples
+    visible_samples = _truncate_detail_samples(
+        samples,
+        lambda item: item["non_finite"],
+        lambda item: (item["step"] if item["step"] is not None else -1, item["epoch"] or 0),
+    )
 
     payload: dict[str, Any] = {
         "revision": revision, "run_id": selected, "reg_mode": effective_reg_mode,

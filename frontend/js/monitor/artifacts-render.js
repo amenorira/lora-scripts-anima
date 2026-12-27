@@ -19,11 +19,7 @@ window.monitorArtifactsRenderMixin = {
   },
 
   _formatFileSize(bytes) {
-    if (!bytes || bytes === 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    let i = 0; let size = bytes;
-    while (size >= 1024 && i < units.length - 1) { size /= 1024; i++; }
-    return size.toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+    return window.formatBytes(bytes, { mode: 'fixed1' });
   },
 
   _artifactLocationHtml(t, d) {
@@ -260,7 +256,7 @@ window.monitorArtifactsRenderMixin = {
         + '<div class="m-sample-loss-overall"><span class="m-sample-loss-value"' + (missing ? ' title="' + this.esc(missing) + '"' : '') + '>'
         + number(loss.values.overall) + '</span><span class="m-sample-loss-comparison"><span>'
         + (isBaseline ? '' : this.esc(comparisonLabel)) + '</span><span class="m-sample-loss-change" title="' + this.esc(comparisonTitle) + '" data-direction="'
-        + direction + '">' + change + '</span></span></div>';
+        + direction + '">' + this.esc(change) + '</span></span></div>';
     }
     const keys = ['overall', 'high', 'mid', 'low'];
     return '<div class="m-sample-loss-overlay-heading"><span title="' + this.esc(missing || 'loss/epoch') + '">loss/epoch</span><span>'
@@ -270,7 +266,7 @@ window.monitorArtifactsRenderMixin = {
         const direction = parseFloat(change) < 0 ? 'down' : parseFloat(change) > 0 ? 'up' : 'neutral';
         return '<div><span class="m-sample-loss-name">' + this.esc(this.t('monitor.sampleLoss' + key[0].toUpperCase() + key.slice(1)))
         + '</span><span class="m-sample-loss-value"' + (missing ? ' title="' + this.esc(missing) + '"' : '') + '>' + number(loss.values[key])
-        + '</span><span class="m-sample-loss-change" title="' + this.esc(comparisonTitle) + '" data-direction="' + direction + '">' + change + '</span></div>';
+        + '</span><span class="m-sample-loss-change" title="' + this.esc(comparisonTitle) + '" data-direction="' + direction + '">' + this.esc(change) + '</span></div>';
       }).join('') + '</div>';
   },
 
@@ -1804,53 +1800,21 @@ window.monitorArtifactsRenderMixin = {
     this.syncPreviewPromptBar();
   },
 
-  startPreviewPromptBarDrag(event) {
-    this._startPreviewRailDrag(event, '_previewPromptBar');
-  },
-
-  movePreviewPromptBarDrag(event) {
-    this._movePreviewRailDrag(event, '_previewPromptBar');
-    this.syncPreviewPromptBar();
-  },
-
-  endPreviewPromptBarDrag(event) {
-    this._endPreviewRailDrag(event, '_previewPromptBar');
-  },
-
-  leavePreviewPromptBarDrag(event) {
-    this._leavePreviewRailDrag(event, '_previewPromptBar');
-  },
-
-  suppressPreviewPromptBarClick(event) {
-    this._suppressPreviewRailClick(event, '_previewPromptBar');
-  },
-
-  cancelPreviewPromptBarDrag() {
-    this._cancelPreviewRailDrag('_previewPromptBar');
-  },
+  startPreviewPromptBarDrag(event) { this._startPreviewRailDrag(event, '_previewPromptBar'); },
+  movePreviewPromptBarDrag(event) { this._movePreviewRailDrag(event, '_previewPromptBar'); this.syncPreviewPromptBar(); },
+  endPreviewPromptBarDrag(event) { this._endPreviewRailDrag(event, '_previewPromptBar'); },
+  leavePreviewPromptBarDrag(event) { this._leavePreviewRailDrag(event, '_previewPromptBar'); },
+  suppressPreviewPromptBarClick(event) { this._suppressPreviewRailClick(event, '_previewPromptBar'); },
+  cancelPreviewPromptBarDrag() { this._cancelPreviewRailDrag('_previewPromptBar'); },
 
   _previewViewTimelineDrag: null,
   _previewViewTimelineSuppressClick: false,
 
-  startPreviewViewTimelineDrag(event) {
-    this._startPreviewRailDrag(event, '_previewViewTimeline');
-  },
-
-  movePreviewViewTimelineDrag(event) {
-    this._movePreviewRailDrag(event, '_previewViewTimeline');
-  },
-
-  endPreviewViewTimelineDrag(event) {
-    this._endPreviewRailDrag(event, '_previewViewTimeline');
-  },
-
-  leavePreviewViewTimeline(event) {
-    this._leavePreviewRailDrag(event, '_previewViewTimeline');
-  },
-
-  suppressPreviewViewTimelineClick(event) {
-    this._suppressPreviewRailClick(event, '_previewViewTimeline');
-  },
+  startPreviewViewTimelineDrag(event) { this._startPreviewRailDrag(event, '_previewViewTimeline'); },
+  movePreviewViewTimelineDrag(event) { this._movePreviewRailDrag(event, '_previewViewTimeline'); },
+  endPreviewViewTimelineDrag(event) { this._endPreviewRailDrag(event, '_previewViewTimeline'); },
+  leavePreviewViewTimeline(event) { this._leavePreviewRailDrag(event, '_previewViewTimeline'); },
+  suppressPreviewViewTimelineClick(event) { this._suppressPreviewRailClick(event, '_previewViewTimeline'); },
 
   _startPreviewRailDrag(event, prefix) {
     if (event.button !== 0 || event.isPrimary === false) return;
@@ -3422,6 +3386,32 @@ window.monitorArtifactsRenderMixin = {
   // ═══════════════════════════════════════════════════════════
   //  输出标签
   // ═══════════════════════════════════════════════════════════
+  _renderOutputSectionHtml(t, { title, count, tableClass, headHtml, items, renderRow, emptyText }) {
+    let html = '<div class="m-ckpt-section"><div class="m-section-title"><span>'
+      + this.esc(title) + ' <span class="m-logs-count">' + count + '</span></span></div>';
+    if (!items.length) {
+      return html + '<div class="dashboard-empty" style="padding:24px"><p>' + this.esc(emptyText) + '</p></div></div>';
+    }
+    html += '<div class="output-list output-table' + (tableClass ? ' ' + tableClass : '') + '"><div class="output-table-head">' + headHtml + '</div>';
+    items.forEach(f => {
+      const isSelected = !!this.outputFilesSelected[f.path];
+      html += renderRow(f, isSelected);
+    });
+    return html + '</div></div>';
+  },
+
+  _outputRowHtml(f, isSelected, t, middleHtml, { extraClass = '', nameExtra = '' } = {}) {
+    return '<div class="output-item loop-marquee-host' + (isSelected ? ' selected' : '') + extraClass + '" data-path="' + this.esc(f.path) + '" @click="toggleOutputFile($el.dataset.path)">'
+      + '<input type="checkbox" id="outputSelect-' + this.esc(encodeURIComponent(f.path)) + '" aria-label="' + this.esc(t('selectOutputFile').replace('{name}', f.name)) + '" ' + (isSelected ? 'checked' : '') + ' @click.stop="toggleOutputFile($el.closest(\'.output-item\').dataset.path)">'
+      + this._fileIconSvg(f)
+      + '<span class="output-name" title="' + this.esc(f.name) + '"><span class="output-name-text"><span>' + this.esc(f.name) + '</span></span>' + nameExtra + '</span>'
+      + middleHtml
+      + '<span class="output-size">' + this._formatFileSize(f.size) + '</span>'
+      + '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>'
+      + this._outputRowActionsHtml(f, t)
+      + '</div>';
+  },
+
   _renderOutputsTab(t) {
     const isHistory = !!this.selectedRunDir;
     const d = this.currentArtifactData();
@@ -3500,105 +3490,64 @@ window.monitorArtifactsRenderMixin = {
 
     // ── 模型存档区（带 loss + 排序）──
     if (activeFilter === 'all' || activeFilter === 'models') {
-      html += '<div class="m-ckpt-section">';
-      html += '<div class="m-section-title"><span>' + this.esc(t('modelCheckpoints')) + ' <span class="m-logs-count">' + models.length + '</span></span></div>';
-
-      if (models.length) {
-        const bestPath = this._bestCheckpointPath(this.outputFiles.filter(file => file.category === 'model'));
-        html += '<div class="output-list output-table"><div class="output-table-head"><span></span><span></span>' + this._outputSortHeadHtml('models', 'name', t('fileName')) + '<span>' + this.esc(t('checkpoint')) + '</span>' + this._outputSortHeadHtml('models', 'loss', t('loss')) + this._outputSortHeadHtml('models', 'size', t('sortSize')) + this._outputSortHeadHtml('models', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span></div>';
-        models.forEach(f => {
-          const isSelected = !!this.outputFilesSelected[f.path];
-          const fpJs = this.esc(this.escapeJsString(f.path));
+      const bestPath = models.length ? this._bestCheckpointPath(this.outputFiles.filter(file => file.category === 'model')) : null;
+      html += this._renderOutputSectionHtml(t, {
+        title: t('modelCheckpoints'), count: models.length, tableClass: '', emptyText: t('noModelFiles'),
+        headHtml: '<span></span><span></span>' + this._outputSortHeadHtml('models', 'name', t('fileName')) + '<span>' + this.esc(t('checkpoint')) + '</span>' + this._outputSortHeadHtml('models', 'loss', t('loss')) + this._outputSortHeadHtml('models', 'size', t('sortSize')) + this._outputSortHeadHtml('models', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span>',
+        items: models,
+        renderRow: (f, isSelected) => {
           const isBest = f.path === bestPath;
-          html += '<div class="output-item loop-marquee-host' + (isSelected ? ' selected' : '') + (isBest ? ' m-ckpt-best' : '') + '" @click="toggleOutputFile(\'' + fpJs + '\')">';
-          html += '<input type="checkbox" id="outputSelect-' + this.esc(encodeURIComponent(f.path)) + '" aria-label="' + this.esc(t('selectOutputFile').replace('{name}', f.name)) + '" ' + (isSelected ? 'checked' : '') + ' @click.stop="toggleOutputFile(\'' + fpJs + '\')">';
-          html += this._fileIconSvg(f);
-          html += '<span class="output-name" title="' + this.esc(f.name) + '"><span class="output-name-text"><span>' + this.esc(f.name) + '</span></span>' + (isBest ? '<small class="m-best-label">' + this.esc(t('lowestLoss')) + '</small>' : '') + '</span>';
-          const badge = this._ckptBadgeHtml(f, t);
-          if (badge) html += badge;
-          else if (f.is_lora) html += '<span class="badge output-lora-badge">LoRA</span>';
-          else html += '<span class="m-ckpt-badge m-muted">—</span>';
+          const badge = this._ckptBadgeHtml(f, t) || (f.is_lora ? '<span class="badge output-lora-badge">LoRA</span>' : '<span class="m-ckpt-badge m-muted">—</span>');
           const numericLoss = Number(f.ckpt_loss);
           const hasLoss = f.ckpt_loss != null && Number.isFinite(numericLoss);
           const lossTxt = hasLoss ? (f.loss_approximate ? '≈ ' : '') + numericLoss.toFixed(4) : '--';
-          const lossTitle = f.loss_source
-            ? (f.loss_step != null ? f.loss_source + ' (step ' + f.loss_step + ')' : f.loss_source)
-            : (f.loss_step != null ? 'step ' + f.loss_step : '');
-          html += '<span title="' + this.esc(lossTitle) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>';
-          html += '<span class="output-size">' + this._formatFileSize(f.size) + '</span>';
-          html += '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>';
-          html += this._outputRowActionsHtml(f, fpJs, t);
-          html += '</div>';
-        });
-        html += '</div>';
-      } else {
-        html += '<div class="dashboard-empty" style="padding:24px"><p>' + this.esc(t('noModelFiles')) + '</p></div>';
-      }
-      html += '</div>';
+          const lossTitle = f.loss_source ? (f.loss_step != null ? f.loss_source + ' (step ' + f.loss_step + ')' : f.loss_source) : (f.loss_step != null ? 'step ' + f.loss_step : '');
+          return this._outputRowHtml(f, isSelected, t,
+            badge + '<span title="' + this.esc(lossTitle) + '" class="m-ckpt-loss' + (hasLoss ? '' : ' m-muted') + '"><b>' + this.esc(lossTxt) + '</b></span>',
+            { extraClass: isBest ? ' m-ckpt-best' : '', nameExtra: isBest ? '<small class="m-best-label">' + this.esc(t('lowestLoss')) + '</small>' : '' });
+        },
+      });
     }
 
     // ── 续训状态区（文件夹目录）──
     if ((activeFilter === 'all' || activeFilter === 'states') && states.length) {
-      html += '<div class="m-ckpt-section">';
-      html += '<div class="m-section-title"><span>' + this.esc(t('stateCheckpoints')) + ' <span class="m-logs-count">' + states.length + '</span></span></div>';
-      html += '<div class="output-list output-table output-table-state' + (isHistory ? ' is-history' : '') + '"><div class="output-table-head"><span></span><span></span>' + this._outputSortHeadHtml('states', 'name', t('folderName')) + this._outputSortHeadHtml('states', 'step', t('checkpoint')) + this._outputSortHeadHtml('states', 'size', t('sortSize')) + this._outputSortHeadHtml('states', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span></div>';
-      states.forEach(f => {
-        const isSelected = !!this.outputFilesSelected[f.path];
-        const fpJs = this.esc(this.escapeJsString(f.path));
-        const badge = this._ckptBadgeHtml(f, t);
-        html += '<div class="output-item loop-marquee-host' + (isSelected ? ' selected' : '') + '" @click="toggleOutputFile(\'' + fpJs + '\')">';
-        html += '<input type="checkbox" id="outputSelect-' + this.esc(encodeURIComponent(f.path)) + '" aria-label="' + this.esc(t('selectOutputFile').replace('{name}', f.name)) + '" ' + (isSelected ? 'checked' : '') + ' @click.stop="toggleOutputFile(\'' + fpJs + '\')">';
-        html += this._fileIconSvg(f);
-        html += '<span class="output-name" title="' + this.esc(f.name) + '"><span class="output-name-text"><span>' + this.esc(f.name) + '</span></span></span>';
-        html += badge || '<span class="m-ckpt-badge m-muted">—</span>';
-        html += '<span class="output-size">' + this._formatFileSize(f.size) + '</span>';
-        html += '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>';
-        html += this._outputRowActionsHtml(f, fpJs, t);
-        html += '</div>';
+      html += this._renderOutputSectionHtml(t, {
+        title: t('stateCheckpoints'), count: states.length, tableClass: 'output-table-state' + (isHistory ? ' is-history' : ''),
+        headHtml: '<span></span><span></span>' + this._outputSortHeadHtml('states', 'name', t('folderName')) + this._outputSortHeadHtml('states', 'step', t('checkpoint')) + this._outputSortHeadHtml('states', 'size', t('sortSize')) + this._outputSortHeadHtml('states', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span>',
+        items: states,
+        renderRow: (f, isSelected) => this._outputRowHtml(f, isSelected, t,
+          this._ckptBadgeHtml(f, t) || '<span class="m-ckpt-badge m-muted">—</span>'),
       });
-      html += '</div>';
-      html += '</div>';
     }
 
     // ── 其他文件区 ──
     if ((activeFilter === 'all' || activeFilter === 'others') && others.length) {
-      html += '<div class="m-ckpt-section">';
-      html += '<div class="m-section-title"><span>' + this.esc(t('otherFiles')) + ' <span class="m-logs-count">' + others.length + '</span></span></div>';
-      html += '<div class="output-list output-table output-table-other"><div class="output-table-head"><span></span><span></span>' + this._outputSortHeadHtml('others', 'name', t('fileName')) + this._outputSortHeadHtml('others', 'type', t('fileType')) + this._outputSortHeadHtml('others', 'size', t('sortSize')) + this._outputSortHeadHtml('others', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span></div>';
-      others.forEach(f => {
-        const isSelected = !!this.outputFilesSelected[f.path];
-        const fpJs = this.esc(this.escapeJsString(f.path));
-        const fileType = this._outputFileTypeLabel(f, t);
-        html += '<div class="output-item loop-marquee-host' + (isSelected ? ' selected' : '') + '" @click="toggleOutputFile(\'' + fpJs + '\')">';
-        html += '<input type="checkbox" id="outputSelect-' + this.esc(encodeURIComponent(f.path)) + '" aria-label="' + this.esc(t('selectOutputFile').replace('{name}', f.name)) + '" ' + (isSelected ? 'checked' : '') + ' @click.stop="toggleOutputFile(\'' + fpJs + '\')">';
-        html += this._fileIconSvg(f);
-        html += '<span class="output-name" title="' + this.esc(f.name) + '"><span class="output-name-text"><span>' + this.esc(f.name) + '</span></span></span>';
-        html += '<span class="output-kind">' + this.esc(fileType) + '</span>';
-        html += '<span class="output-size">' + this._formatFileSize(f.size) + '</span>';
-        html += '<span class="output-time">' + this._formatFileTime(f.mtime) + '</span>';
-        html += this._outputRowActionsHtml(f, fpJs, t);
-        html += '</div>';
+      html += this._renderOutputSectionHtml(t, {
+        title: t('otherFiles'), count: others.length, tableClass: 'output-table-other',
+        headHtml: '<span></span><span></span>' + this._outputSortHeadHtml('others', 'name', t('fileName')) + this._outputSortHeadHtml('others', 'type', t('fileType')) + this._outputSortHeadHtml('others', 'size', t('sortSize')) + this._outputSortHeadHtml('others', 'time', t('modifiedTime')) + '<span>' + this.esc(t('actions')) + '</span>',
+        items: others,
+        renderRow: (f, isSelected) => this._outputRowHtml(f, isSelected, t,
+          '<span class="output-kind">' + this.esc(this._outputFileTypeLabel(f, t)) + '</span>'),
       });
-      html += '</div>';
-      html += '</div>';
     }
     html += '</div>'; // m-outputs-scroll
     html += '</div>'; // m-section
     return html;
   },
 
-  _outputRowActionsHtml(file, fpJs, t) {
+  _outputRowActionsHtml(file, t) {
     const state = file.category === 'state';
+    const stepArg = Number.isInteger(file.ckpt_step) ? file.ckpt_step : 'null';
     let html = '<span class="output-row-actions">';
     if (state && this.selectedRunDir && file.resumable) {
-      html += '<button type="button" class="btn btn-sm btn-secondary output-resume-btn" :disabled="!!historyReuseBusy" @click.stop="resumeFromOutputState(\'' + fpJs + '\',' + (file.ckpt_step ?? 'null') + ')">' + this.esc(this.t('control.resumeFromShort')) + '</button>';
+      html += '<button type="button" class="btn btn-sm btn-secondary output-resume-btn" :disabled="!!historyReuseBusy" @click.stop="resumeFromOutputState($el.closest(\'.output-item\').dataset.path,' + stepArg + ')">' + this.esc(this.t('control.resumeFromShort')) + '</button>';
     }
     if (this.outputCanReveal) {
       const label = t('openOutputLocation');
       html += '<button type="button" class="btn btn-sm btn-secondary output-reveal-btn" data-path="' + this.esc(file.path) + '" @click.stop="revealOutputFile($el.dataset.path)" aria-label="' + this.esc(label + ': ' + file.name) + '" title="' + this.esc(label) + '"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v1M3 19l3-8h16l-3 9H5a2 2 0 0 1-2-1z"/></svg></button>';
     }
     const download = t(state ? 'downloadZip' : 'common.download');
-    html += '<button type="button" class="btn btn-sm btn-secondary output-dl-btn" @click.stop="downloadSingleOutput(\'' + fpJs + '\')" aria-label="' + this.esc(download + ': ' + file.name) + '" title="' + this.esc(download) + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>';
+    html += '<button type="button" class="btn btn-sm btn-secondary output-dl-btn" @click.stop="downloadSingleOutput($el.closest(\'.output-item\').dataset.path)" aria-label="' + this.esc(download + ': ' + file.name) + '" title="' + this.esc(download) + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>';
     return html + '</span>';
   },
 

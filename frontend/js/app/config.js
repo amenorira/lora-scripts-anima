@@ -4,6 +4,7 @@
    Training routes and monitor parameters share the backend field registry.
    ================================================================ */
 
+(() => {
 let trainingFieldsRequest;
 window.loadTrainingFields = function() {
   if (window.TRAIN_SECTIONS) return Promise.resolve(window.TRAIN_SECTIONS);
@@ -77,3 +78,4 @@ window.ROUTE_CONFIG = {
   'docs': { titleKey: 'docs.title' },
   'tensorboard': { title: 'TensorBoard' },
 };
+})();

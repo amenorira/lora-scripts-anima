@@ -216,13 +216,13 @@ def validate_krea2_network(config: dict) -> list[str]:
         if config["lycoris_kernel_backend"] not in ("auto", "torch", "triton", "tilelang", "compile"):
             errors.append("lycoris_kernel_backend: unsupported value / 不支持的内核后端")
         if config["lycoris_algo"] == "lokr":
-            try:
-                value = float(config["lokr_factor"])
-                if isinstance(config["lokr_factor"], bool) or not value.is_integer() or (value != -1 and value < 1):
-                    raise ValueError()
-                config["lokr_factor"] = int(value)
-            except (ValueError, TypeError, OverflowError):
-                errors.append("lokr_factor: use -1 or a positive integer / 必须为 -1 或正整数")
+            from backend.training.config.option_contracts import validate_lokr_factor
+
+            factor_value, factor_error = validate_lokr_factor(config["lokr_factor"])
+            if factor_error:
+                errors.append(factor_error)
+            else:
+                config["lokr_factor"] = -1 if factor_value is None else factor_value
         if config.get("fp8_base") or config.get("convrot_int8"):
             config["bypass_mode"] = True
             if config.get("dora_wd"):

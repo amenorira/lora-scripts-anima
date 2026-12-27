@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import math
 import os
 import time
@@ -21,6 +20,7 @@ from typing import Any
 
 from backend.constants import OUTPUT_DIR
 from backend.core.realtime import realtime_hub, realtime_tasks, task_topic
+from backend.log import log as logger
 from backend.utils.file_io import is_fuse_or_network_fs
 from backend.monitor.hardware import gpu_info, system_info
 from backend.monitor.training import (
@@ -34,8 +34,6 @@ from backend.monitor.artifacts import newest_previews, read_output_summary
 from backend.monitor.log_files import LiveRunLog, extract_log_meta, find_train_log_path, read_log_slice
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
 from backend.tasks import tm
-
-logger = logging.getLogger(__name__)
 
 def _preview_signature_item(preview: dict) -> tuple:
     sample = preview.get("sample") or {}
@@ -228,7 +226,7 @@ class TaskMonitor:
             asyncio.create_task(self._monitor_loop(self._poll_tracked_tasks)),
             asyncio.create_task(self._monitor_loop(self._collect_hardware)),
         ]
-        logger.info("任务监控器已启动")
+        logger.debug("任务监控器已启动")
 
     async def stop(self) -> None:
         """停止监控器"""
@@ -238,7 +236,7 @@ class TaskMonitor:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
         self._stop_console_progress()
-        logger.info("任务监控器已停止")
+        logger.debug("任务监控器已停止")
 
     def _stop_console_progress(self) -> None:
         """停止并清除动态进度行，开始/结束日志由 supervisor 单独保留。"""

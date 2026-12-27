@@ -828,21 +828,6 @@ async def delete_output_artifacts(request: Request):
         )
 
 
-@router.get("/monitor/snapshot")
-async def get_snapshot(task_id: str = Query("")):
-    """Get training config snapshot for a task."""
-    from backend.monitor.snapshot import get_config_snapshot
-    
-    if not task_id:
-        return {"status": "error", "message": "task_id required", "error_code": "monitorConfigNotFound"}
-    
-    snapshot = get_config_snapshot(task_id)
-    if snapshot:
-        return {"status": "success", "data": snapshot}
-    else:
-        return {"status": "error", "message": "Snapshot not found", "error_code": "monitorConfigNotFound"}
-
-
 @router.get("/monitor/config-from-run")
 async def get_config_from_run(run_dir: str = Query("")):
     """Get training config content from a run directory."""

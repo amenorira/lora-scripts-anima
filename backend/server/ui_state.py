@@ -24,15 +24,13 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 import json
-import logging
 import threading
 from pathlib import Path
 from typing import Any
 
 from backend import constants
+from backend.log import log
 from backend.utils.file_io import atomic_write_text, read_text
-
-log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 STATE_FILENAME = "ui_state.json"

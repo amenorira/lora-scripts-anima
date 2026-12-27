@@ -947,46 +947,42 @@ window.monitorLogCoreMixin = {
       const liveStart = this.logFullOffset || 0;
       const liveLen = curLines.length;
 
+      const trimLogWindow = (lines, nums, baseOffset, trimFront) => {
+        let nextOffset = baseOffset;
+        if (lines.length > maxWin) {
+          if (trimFront) {
+            const drop = lines.length - maxWin;
+            lines.splice(0, drop);
+            if (nums) nums.splice(0, drop);
+            nextOffset += drop;
+          } else {
+            lines.length = maxWin;
+            if (nums) nums.length = maxWin;
+          }
+        }
+        return nextOffset;
+      };
+
       if (isUp) {
         if (d.offset >= liveStart || (d.offset + incoming.length) < liveStart) return;
         if (!preserveFollow) this._pauseLogFollow();
         const take = liveStart - d.offset;
         const merged = incoming.slice(0, take).concat(curLines);
-        let mergedNums = (curNums || incomingNums)
+        const mergedNums = (curNums || incomingNums)
           ? (incomingNums || []).slice(0, take).concat(curNums || [])
           : null;
-        let nextOffset = d.offset;
-        if (merged.length > maxWin) {
-          if (keepTailFollow) {
-            const drop = merged.length - maxWin;
-            merged.splice(0, drop);
-            if (mergedNums) mergedNums.splice(0, drop);
-            nextOffset += drop;
-          } else {
-            merged.length = maxWin;
-            if (mergedNums) mergedNums.length = maxWin;
-          }
-        }
-        this.logFullOffset = nextOffset;
+        this.logFullOffset = trimLogWindow(merged, mergedNums, d.offset, keepTailFollow);
         this.logFullLines = merged;
         this.logLineNumbers = mergedNums;
       } else {
         const liveEnd = liveStart + liveLen;
         if (d.offset > liveEnd || (d.offset + incoming.length) <= liveEnd) return;
         const skip = liveEnd - d.offset;
-        const suffix = incoming.slice(skip);
-        const merged = curLines.concat(suffix);
-        let mergedNums = (curNums || incomingNums)
+        const merged = curLines.concat(incoming.slice(skip));
+        const mergedNums = (curNums || incomingNums)
           ? (curNums || []).concat((incomingNums || []).slice(skip))
           : null;
-        let nextOffset = liveStart;
-        if (merged.length > maxWin) {
-          const drop = merged.length - maxWin;
-          merged.splice(0, drop);
-          if (mergedNums) mergedNums.splice(0, drop);
-          nextOffset += drop;
-        }
-        this.logFullOffset = nextOffset;
+        this.logFullOffset = trimLogWindow(merged, mergedNums, liveStart, true);
         this.logFullLines = merged;
         this.logLineNumbers = mergedNums;
       }
@@ -1715,19 +1711,8 @@ window.monitorLogRenderMixin = {
 
       const sev = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
       prevSeverity = sev;
-      let matched = false;
-      if (matchSet) {
-        for (const sub of entry.items) {
-          if (matchSet.has(sub.lineNo - 1)) { matched = true; break; }
-        }
-      }
-      const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
-      const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
-      const shownLineNo = entry.displayLineNo || entry.lineNo;
-      const node = this._buildLogLineDom(
-        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo, entry.endLineNo),
-        shownLineNo, entry.count, entry, entry.record,
-      );
+      const matched = !!(matchSet && entry.items?.some(sub => matchSet.has(sub.lineNo - 1)));
+      const { node, isTarget } = this._renderLogEntryNode(entry, search, { matchSet, activeMatchLine, scrollTargetLine, matched }, sev);
       if (isTarget) activeNode = node;
       targetParent.appendChild(node);
     };
@@ -1812,30 +1797,47 @@ window.monitorLogRenderMixin = {
     return cls.join(' ');
   },
 
+  _renderLogEntryNode(entry, search, ctx, sev) {
+    const matchSet = ctx?.matchSet || null;
+    const activeMatchLine = ctx?.activeMatchLine ?? null;
+    const scrollTargetLine = ctx?.scrollTargetLine ?? null;
+    const matched = ctx?.matched !== undefined ? ctx.matched : !!(matchSet && matchSet.has(entry.lineNo - 1));
+    const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
+    const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
+    const node = this._buildLogLineDom(
+      entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo, entry.endLineNo),
+      entry.displayLineNo || entry.lineNo, entry.count, entry, entry.record,
+    );
+    return { node, isTarget };
+  },
+
+  _runBurstHeightAnim(group, linesBox, keyframes, options, onFinish) {
+    linesBox.style.contain = 'layout style paint';
+    linesBox.style.overflow = 'hidden';
+    const anim = linesBox.animate(keyframes, options);
+    const token = { anim, linesBox };
+    group._burstAnim = token;
+    anim.finished.catch(() => {}).finally(() => {
+      if (group._burstAnim !== token) return;
+      group._burstAnim = null;
+      if (!group.isConnected) return;
+      onFinish(anim);
+    });
+  },
+
   _appendBurstEntries(linesBox, burst, ctx, startIdx, endIdx) {
     const entries = burst.entries || [];
     const from = Math.max(0, startIdx || 0);
     const to = Math.min(entries.length, endIdx == null ? entries.length : endIdx);
     if (from >= to) return;
     const search = ctx?.search || '';
-    const activeMatchLine = ctx?.activeMatchLine ?? null;
-    const scrollTargetLine = ctx?.scrollTargetLine ?? null;
-    const matchSet = ctx?.matchSet || null;
     let prevSeverity = linesBox._lastSeverity || 'normal';
     const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
     const target = frag || linesBox;
     for (let i = from; i < to; i++) {
       const entry = entries[i];
-      const sev = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
-      prevSeverity = sev;
-      const matched = !!(matchSet && matchSet.has(entry.lineNo - 1));
-      const isCurrentMatch = activeMatchLine != null && activeMatchLine >= entry.lineNo - 1 && activeMatchLine <= entry.endLineNo - 1;
-      const isTarget = scrollTargetLine != null && scrollTargetLine >= entry.lineNo - 1 && scrollTargetLine <= entry.endLineNo - 1;
-      const shownLineNo = entry.displayLineNo || entry.lineNo;
-      const node = this._buildLogLineDom(
-        entry.text, search, this._lineClass(sev, matched, isCurrentMatch, entry.lineNo, entry.endLineNo),
-        shownLineNo, entry.count, entry, entry.record,
-      );
+      prevSeverity = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
+      const { node, isTarget } = this._renderLogEntryNode(entry, search, ctx, prevSeverity);
       if (isTarget && ctx) ctx.activeNode = node;
       target.appendChild(node);
     }
@@ -1925,20 +1927,10 @@ window.monitorLogRenderMixin = {
         const capH = Math.max(24, Math.min(fullH, viewH));
         const fromH = interruptedH != null ? Math.min(interruptedH, capH) : 0;
         const fromOpacity = interruptedH != null && capH > 0 ? Math.min(1, fromH / capH) : 0;
-        linesBox.style.contain = 'layout style paint';
-        linesBox.style.overflow = 'hidden';
-        const anim = linesBox.animate(
-          [
-            { height: `${fromH}px`, paddingTop: fromH > 0 ? '2px' : '0px', paddingBottom: fromH > 0 ? '2px' : '0px', opacity: fromOpacity },
-            { height: `${capH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: 1 },
-          ],
-          { duration: 180, easing: 'cubic-bezier(.1, .78, .21, 1)' },
-        );
-        const token = { anim, linesBox };
-        group._burstAnim = token;
-        anim.finished.catch(() => {}).finally(() => {
-          if (group._burstAnim !== token) return;
-          group._burstAnim = null;
+        this._runBurstHeightAnim(group, linesBox, [
+          { height: `${fromH}px`, paddingTop: fromH > 0 ? '2px' : '0px', paddingBottom: fromH > 0 ? '2px' : '0px', opacity: fromOpacity },
+          { height: `${capH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: 1 },
+        ], { duration: 180, easing: 'cubic-bezier(.1, .78, .21, 1)' }, () => {
           linesBox.style.overflow = '';
           linesBox.style.height = '';
           linesBox.style.contain = '';
@@ -1980,11 +1972,11 @@ window.monitorLogRenderMixin = {
       startH = Math.max(32, Math.min(fullH, viewH, remainingVisible));
     }
 
-    const anchorStickyTop = () => {
+    const anchorStickyTop = (deductHeight = 0) => {
       if (!wasSticky || !container) return;
       this._setLogScrollTop(container, groupTop);
       if (this.isLogLiveMode() && this.logAutoScroll
-        && (container.scrollHeight - container.scrollTop - container.clientHeight) >= 24) {
+        && (container.scrollHeight - deductHeight - container.scrollTop - container.clientHeight) >= 24) {
         this._pauseLogFollow();
       }
     };
@@ -1992,23 +1984,16 @@ window.monitorLogRenderMixin = {
     if (canAnimate && startH > 0) {
       const keepCount = Math.max(24, Math.ceil(startH / 18) + 6);
       this._trimBurstLinesForCollapse(existingBox, keepCount);
+      // Clip before anchorStickyTop reads scrollHeight so the buffered rows below startH cannot pause live follow.
       existingBox.style.contain = 'layout style paint';
       existingBox.style.overflow = 'hidden';
       existingBox.style.height = `${startH}px`;
-      anchorStickyTop();
+      anchorStickyTop(startH);
       const fromOpacity = interruptedH != null ? Math.max(0.25, Math.min(1, startH / Math.max(24, Math.min(fullH, viewH)))) : 1;
-      const anim = existingBox.animate(
-        [
-          { height: `${startH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: fromOpacity },
-          { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
-        ],
-        { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
-      );
-      const token = { anim, linesBox: existingBox };
-      group._burstAnim = token;
-      anim.finished.catch(() => {}).finally(() => {
-        if (group._burstAnim !== token) return;
-        group._burstAnim = null;
+      this._runBurstHeightAnim(group, existingBox, [
+        { height: `${startH}px`, paddingTop: '2px', paddingBottom: '2px', opacity: fromOpacity },
+        { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
+      ], { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }, anim => {
         anim.cancel();
         existingBox.remove();
         if (container) {
@@ -2017,8 +2002,8 @@ window.monitorLogRenderMixin = {
         }
       });
     } else {
-      anchorStickyTop();
       existingBox.remove();
+      anchorStickyTop(0);
       if (container) {
         this._updateLogScrollFlags(container);
         this._refreshLogFloatVisibility();

@@ -159,8 +159,7 @@ def _merge_custom_args(source: dict, custom_key: str, target_key: str) -> None:
 
 def _set_key_value_arg(values: list[str], key: str, value: Any) -> None:
     """Set one key=value item with last-write-wins ordering."""
-    prefix = f"{key}="
-    values[:] = [item for item in values if not item.strip().startswith(prefix)]
+    values[:] = [item for item in values if item.split("=", 1)[0].strip() != key]
     if isinstance(value, bool):
         value = "True" if value else "False"
     values.append(f"{key}={value}")
@@ -240,6 +239,146 @@ def _write_lycoris_scope_preset_file(preset_name: str, exclude_name: list[str]) 
     return str(path)
 
 
+def _normalize_field_str(key: str, value: str) -> str:
+    return (
+        normalize_training_path(value, posix=True)
+        if key in TRAINING_PATH_FIELDS
+        else _normalize_path(value)
+    )
+
+
+def _adapt_network_args(source: dict[str, Any], *, is_moss: bool) -> None:
+    _merge_custom_args(source, "network_args_custom", "network_args")
+    train_text_embedder = source.pop("train_text_embedder", None)
+    merged_network_args: list[str] = []
+    if isinstance(source.get("network_args"), list):
+        merged_network_args.extend(source["network_args"])
+
+    normalized_network_args = _remove_key_value_args(
+        _normalize_network_args(merged_network_args), LORAPLUS_RATIO_KEYS
+    )
+    if is_moss and train_text_embedder is not None:
+        normalized_network_args = _remove_key_value_args(
+            normalized_network_args, ("train_llm_adapter", "train_text_embedder")
+        )
+        if train_text_embedder is True:
+            argument = ("train_text_embedder" if source.get("network_module") == "networks.lora_generic"
+                        else "train_llm_adapter")
+            _set_key_value_arg(normalized_network_args, argument, True)
+    if normalized_network_args:
+        source["network_args"] = normalized_network_args
+    elif "network_args" in source:
+        source.pop("network_args", None)
+
+    loraplus_enabled = source.pop("enable_loraplus", False) is True
+    if loraplus_enabled and loraplus_applies(
+        source.get("network_module"), source.get("lycoris_algo")
+    ):
+        network_args = list(source.get("network_args") or [])
+        for arg_key in LORAPLUS_RATIO_KEYS:
+            value = source.pop(arg_key, None)
+            if is_moss and arg_key == "loraplus_text_encoder_lr_ratio":
+                continue
+            if not _is_empty_value(value):
+                _set_key_value_arg(network_args, arg_key, value)
+        normalized_network_args = _normalize_network_args(network_args)
+        if normalized_network_args:
+            source["network_args"] = normalized_network_args
+    else:
+        for arg_key in LORAPLUS_RATIO_KEYS:
+            source.pop(arg_key, None)
+
+    train_mlp = source.pop("train_mlp", True) is not False
+    if not train_mlp and source.get("network_module") in MLP_EXCLUDE_MODULES:
+        mlp_pattern = MLP_EXCLUDE_PATTERNS.get(str(source.get("model_train_type") or ""))
+        if mlp_pattern:
+            remaining, patterns = _extract_keyed_patterns(
+                list(source.get("network_args") or []), "exclude_patterns", [mlp_pattern]
+            )
+            source["network_args"] = [*remaining, f"exclude_patterns={patterns!r}"]
+
+    train_adaln = source.pop("train_adaln", False) is True
+    if train_adaln and not is_moss and source.get("network_module") in ADALN_INCLUDE_MODULES:
+        remaining, patterns = _extract_keyed_patterns(
+            list(source.get("network_args") or []), "include_patterns", [ADALN_INCLUDE_PATTERN]
+        )
+        source["network_args"] = [*remaining, f"include_patterns={patterns!r}"]
+
+    if source.get("network_module") in NATIVE_NETWORK_ARG_MAP:
+        network_args = list(source.get("network_args") or [])
+        excluded = {"train_llm_adapter"} if source.get("model_train_type") != "anima-lora" else set()
+        _merge_network_fields(source, network_args, NATIVE_NETWORK_ARG_MAP[source["network_module"]], excluded)
+        if network_args:
+            source["network_args"] = network_args
+
+    if source.get("network_module") == "lycoris.kohya":
+        algo = (source.get("lycoris_algo") or "lora").lower()
+        dora_enabled = source.get("dora_wd") is True
+        network_args = list(source.get("network_args") or [])
+        scope_excludes: list[str] | None = None
+        scope_preset_name: str | None = None
+        sd_default = source.pop("lycoris_anima_sd_default", False) is True
+        add_adaln = source.pop("lycoris_anima_train_adaln", False) is True
+        if source.get("model_train_type") == "anima-lora":
+            custom_presets = [
+                item.partition("=")[2].strip()
+                for item in network_args
+                if isinstance(item, str) and item.partition("=")[0].strip() == "preset"
+            ]
+            effective_preset = str(
+                source.get("lycoris_preset")
+                or (custom_presets[-1] if custom_presets else "full")
+            )
+            excludes: list[str] = []
+            if sd_default and effective_preset == "attn-mlp":
+                excludes.extend(
+                    LYCORIS_ANIMA_BASE_EXCLUDES if add_adaln else LYCORIS_ANIMA_DEFAULT_EXCLUDES
+                )
+            if not train_mlp and effective_preset in LYCORIS_ANIMA_MLP_PRESETS:
+                excludes.append(LYCORIS_ANIMA_MLP_EXCLUDE)
+            if excludes:
+                scope_preset_name = effective_preset
+                network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
+        excluded = set()
+        if algo != "lokr":
+            excluded.update({"lokr_factor", "unbalanced_factorization", "decompose_both", "full_matrix"})
+        if algo not in {"lora", "loha", "lokr"}:
+            excluded.update({"use_tucker", "use_scalar", "rs_lora", "dora_wd", "wd_on_output"})
+        if not dora_enabled:
+            excluded.add("wd_on_output")
+        if source.get("model_train_type") != "anima-lora":
+            excluded.add("train_llm_adapter")
+        for arg_map in (LYCORIS_KOHYA_SPECIFIC_ARG_MAP, LYCORIS_COMMON_ARG_MAP, LYCORIS_KOHYA_ONLY_ARG_MAP):
+            _merge_network_fields(source, network_args, arg_map, excluded)
+        if scope_excludes:
+            _set_key_value_arg(
+                network_args, "preset",
+                _write_lycoris_scope_preset_file(scope_preset_name, scope_excludes),
+            )
+        # LyCORIS forwards decompose_both without parsing strings: "false" is truthy.
+        network_args = [item for item in _normalize_network_args(network_args)
+                        if item.lower() != "decompose_both=false"]
+        if network_args:
+            source["network_args"] = network_args
+        else:
+            source.pop("network_args", None)
+    else:
+        for key in ("lycoris_anima_sd_default", "lycoris_anima_train_adaln"):
+            source.pop(key, None)
+
+
+def _finalize_scheduler(source: dict[str, Any]) -> None:
+    from backend.training.config.scheduler_config import SCHEDULER_PARAMETER_MODES
+
+    scheduler = source.get("lr_scheduler", "constant")
+    for key in ("lr_scheduler_timescale", "lr_scheduler_min_lr_ratio", "lr_decay_steps"):
+        if scheduler not in SCHEDULER_PARAMETER_MODES[key]:
+            source.pop(key, None)
+    if scheduler == "cosine_with_min_lr" and _is_empty_value(source.get("lr_scheduler_min_lr_ratio")):
+        source["lr_scheduler_min_lr_ratio"] = 0
+    normalize_scheduler_config(source)
+
+
 def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str, Any], list[str]]:
     """
     将 UI JSON 配置转换为 sd-scripts TOML 配置。
@@ -251,7 +390,10 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
     if prompt_file:
         source["sample_prompts"] = prompt_file
     from backend.training.config.option_contracts import (
-        effective_training_scope, normalize_sd_options, validate_sd_option_dependencies,
+        effective_training_scope,
+        normalize_sd_options,
+        parse_base_weights_multiplier,
+        validate_sd_option_dependencies,
     )
 
     option_errors = validate_sd_option_dependencies(source)
@@ -303,155 +445,8 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
             )
         source["persistent_data_loader_workers"] = False
 
-    # ── 1. 合并自定义参数 ──────────────────────────────────
-    _merge_custom_args(source, "network_args_custom", "network_args")
-
-    # ── 2. 规范化 network_args ─────────────────────────────
-    train_text_embedder = source.pop("train_text_embedder", None)
-    if is_moss and train_text_embedder is not None:
-        network_args = _remove_key_value_args(list(source.get("network_args") or []),
-                                              {"train_llm_adapter", "train_text_embedder"})
-        # Omit the disabled default after removing both aliases so stale custom
-        # arguments cannot override the switch. LoHa/LoKr still require the alias.
-        if train_text_embedder is True:
-            argument = ("train_text_embedder" if source.get("network_module") == "networks.lora_generic"
-                        else "train_llm_adapter")
-            _set_key_value_arg(network_args, argument, True)
-        source["network_args"] = network_args
-    merged_network_args: list[str] = []
-    if isinstance(source.get("network_args"), list):
-        merged_network_args.extend(source["network_args"])
-
-    normalized_network_args = _normalize_network_args(merged_network_args)
-    # LoRA+ ratios are product-managed fields. Always remove advanced/raw copies first,
-    # then add back only the values controlled by the enabled UI switch below.
-    normalized_network_args = _remove_key_value_args(
-        normalized_network_args, LORAPLUS_RATIO_KEYS
-    )
-    if normalized_network_args:
-        source["network_args"] = normalized_network_args
-    elif "network_args" in source:
-        source.pop("network_args", None)
-
-    # ── 2.5. LoRA+ UI 字段 → sd-scripts 原生 network_args ──────
-    # enable_loraplus 仅是产品开关，不传给 sd-scripts。真正训练参数严格使用
-    # loraplus_lr_ratio / loraplus_unet_lr_ratio /
-    # loraplus_text_encoder_lr_ratio，并只对已实现 LoRA+ 的模块启用
-    # （lycoris.kohya 仅 algo=lora 命中上游 "lora_up" 分组，见 loraplus_applies）。
-    loraplus_enabled = source.pop("enable_loraplus", False) is True
-    if loraplus_enabled and loraplus_applies(
-        source.get("network_module"), source.get("lycoris_algo")
-    ):
-        network_args = list(source.get("network_args") or [])
-        for arg_key in LORAPLUS_RATIO_KEYS:
-            value = source.pop(arg_key, None)
-            if not _is_empty_value(value):
-                _set_key_value_arg(network_args, arg_key, value)
-        normalized_network_args = _normalize_network_args(network_args)
-        if normalized_network_args:
-            source["network_args"] = normalized_network_args
-    else:
-        for arg_key in LORAPLUS_RATIO_KEYS:
-            source.pop(arg_key, None)
-
-    # ── 2.55. MLP / FFN 层 UI 开关（默认开启）→ exclude_patterns ──
-    # train_mlp 仅是产品开关，不传给 sd-scripts。关闭时按架构把主干 Block 的 MLP/FFN
-    # 排除正则并入 network_args（不影响 AdaLN 调制层、LLM Adapter 或文本编码器）。
-    # lycoris.kohya 在下方 4.5 节走动态 preset 的 exclude_name。
-    train_mlp = source.pop("train_mlp", True) is not False
-    if not train_mlp and source.get("network_module") in MLP_EXCLUDE_MODULES:
-        mlp_pattern = MLP_EXCLUDE_PATTERNS.get(str(source.get("model_train_type") or ""))
-        if mlp_pattern:
-            remaining, patterns = _extract_keyed_patterns(
-                list(source.get("network_args") or []), "exclude_patterns", [mlp_pattern]
-            )
-            source["network_args"] = [*remaining, f"exclude_patterns={patterns!r}"]
-
-    # ── 2.6. AdaLN 调制层 UI 开关 → include_patterns ─────────────
-    # train_adaln 仅是产品开关，不传给 sd-scripts。开启时把三条调制分支的 include
-    # 正则并入 network_args（豁免上游默认排除）；模块不在支持集合内（或 SDXL 配置
-    # 残留了该字段）时只剥离不注入——对无 adaln_modulation 模块的架构正则本也不命中。
-    train_adaln = source.pop("train_adaln", False) is True
-    if train_adaln and not is_moss and source.get("network_module") in ADALN_INCLUDE_MODULES:
-        remaining, patterns = _extract_keyed_patterns(
-            list(source.get("network_args") or []), "include_patterns", [ADALN_INCLUDE_PATTERN]
-        )
-        source["network_args"] = [*remaining, f"include_patterns={patterns!r}"]
-
-    # ── 3. 原生模块字段 → network_args（按各模块实际支持的参数透传）──
-    # sd-scripts 各 create_network 的真实消费面（已逐行核对）：
-    #   - networks.lora：conv_dim/conv_alpha（LoCon：3x3 Conv2d 专属 rank，lora.py:435/939-957）、
-    #     rank_dropout/module_dropout（lora.py:469-474）。不读 use_tucker/factor。
-    #   - networks.lora_anima：rank_dropout/module_dropout 与 train_llm_adapter。
-    #     不读 conv_dim/conv_alpha（create_modules 无 conv_lora_dim 分支，Linear 与 Conv2d 共用 lora_dim）。
-    #   - networks.loha / networks.lokr：全支持（含 use_tucker；lokr 额外 factor）。
-    # train_llm_adapter 表单字段仅用于 Anima；MOSS 使用上方独立的 train_text_embedder 映射。
-    if source.get("network_module") in NATIVE_NETWORK_ARG_MAP:
-        network_args = list(source.get("network_args") or [])
-        excluded = {"train_llm_adapter"} if source.get("model_train_type") != "anima-lora" else set()
-        _merge_network_fields(source, network_args, NATIVE_NETWORK_ARG_MAP[source["network_module"]], excluded)
-        if network_args:
-            source["network_args"] = network_args
-
-    # ── 4.5. lycoris.kohya 字段 → network_args（通用 + kohya特有 + kohya专有）───
-    # 按 algo 过滤：避免传无效参数给忽略它的模块（与 field_registry show_if/show_if_any 对齐）。
-    if source.get("network_module") == "lycoris.kohya":
-        algo = (source.get("lycoris_algo") or "lora").lower()
-        dora_enabled = source.get("dora_wd") is True
-        network_args = list(source.get("network_args") or [])
-        scope_excludes: list[str] | None = None
-        scope_preset_name: str | None = None
-        # Anima 范围细化：
-        # - sd_default（仅 attn-mlp 预设）对齐 sd-scripts 原生默认，排除 _modulation/_embedder/final_layer；
-        # - add_adaln 豁免 AdaLN 调制分支（等价主界面 train_adaln 开关的 include 语义）；
-        # - train_mlp=False 排除主干 DiT Block 的 MLP，适用于全部 Anima 内置预设。
-        sd_default = source.pop("lycoris_anima_sd_default", False) is True
-        add_adaln = source.pop("lycoris_anima_train_adaln", False) is True
-        if source.get("model_train_type") == "anima-lora":
-            custom_presets = [
-                item.partition("=")[2].strip()
-                for item in network_args
-                if isinstance(item, str) and item.partition("=")[0].strip() == "preset"
-            ]
-            effective_preset = str(
-                source.get("lycoris_preset")
-                or (custom_presets[-1] if custom_presets else "full")
-            )
-            excludes: list[str] = []
-            if sd_default and effective_preset == "attn-mlp":
-                excludes.extend(
-                    LYCORIS_ANIMA_BASE_EXCLUDES if add_adaln else LYCORIS_ANIMA_DEFAULT_EXCLUDES
-                )
-            if not train_mlp and effective_preset in LYCORIS_ANIMA_MLP_PRESETS:
-                excludes.append(LYCORIS_ANIMA_MLP_EXCLUDE)
-            if excludes:
-                scope_preset_name = effective_preset
-                # 上游只从预设文件读 exclude_name，先与用户手写规则合并，再随预设落盘。
-                network_args, scope_excludes = _extract_keyed_patterns(network_args, "exclude_name", excludes)
-        excluded = set()
-        if algo != "lokr":
-            excluded.update({"lokr_factor", "unbalanced_factorization", "decompose_both", "full_matrix"})
-        if algo not in {"lora", "loha", "lokr"}:
-            excluded.update({"use_tucker", "use_scalar", "rs_lora", "dora_wd", "wd_on_output"})
-        if not dora_enabled:
-            excluded.add("wd_on_output")
-        if source.get("model_train_type") != "anima-lora":
-            excluded.add("train_llm_adapter")
-        for arg_map in (LYCORIS_KOHYA_SPECIFIC_ARG_MAP, LYCORIS_COMMON_ARG_MAP, LYCORIS_KOHYA_ONLY_ARG_MAP):
-            _merge_network_fields(source, network_args, arg_map, excluded)
-        if scope_excludes:
-            _set_key_value_arg(
-                network_args, "preset",
-                _write_lycoris_scope_preset_file(scope_preset_name, scope_excludes),
-            )
-        # LyCORIS forwards decompose_both without parsing strings: "false" is truthy.
-        # Omit the disabled argument to use its False default, for training and preview.
-        network_args = [item for item in _normalize_network_args(network_args)
-                        if item.lower() != "decompose_both=false"]
-        if network_args:
-            source["network_args"] = network_args
-        else:
-            source.pop("network_args", None)
+    # ── 1–4. 合并与规范化 network_args ─────────────────────
+    _adapt_network_args(source, is_moss=is_moss)
 
     validate_network_preset(source)
 
@@ -561,17 +556,7 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         _filter_model_fields(source)
 
     # Filter after optimizer normalization, which may force a constant scheduler.
-    scheduler = source.get("lr_scheduler", "constant")
-    for key, schedulers in {
-        "lr_scheduler_timescale": {"inverse_sqrt"},
-        "lr_scheduler_min_lr_ratio": {"cosine_with_min_lr", "warmup_stable_decay"},
-        "lr_decay_steps": {"warmup_stable_decay"},
-    }.items():
-        if scheduler not in schedulers:
-            source.pop(key, None)
-    if scheduler == "cosine_with_min_lr" and _is_empty_value(source.get("lr_scheduler_min_lr_ratio")):
-        source["lr_scheduler_min_lr_ratio"] = 0
-    normalize_scheduler_config(source)
+    _finalize_scheduler(source)
 
     # Older forms omitted the UI default, but upstream defaults to SNR, which
     # flow-matching schedulers do not support. Preserve explicit user choices.
@@ -608,37 +593,32 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
                 except (TypeError, ValueError):
                     pass
             # base_weights / base_weights_multiplier：sd-scripts argparse nargs="*"，期望 list。
-            # 前端传逗号分隔字符串，这里转成 list（weights→str list，multiplier→float list）。
-            if key in ("base_weights", "base_weights_multiplier") and isinstance(value, str):
-                parts = [p.strip() for p in value.split(",") if p.strip()]
-                if not parts:
-                    continue
+            # 统一兼容逗号分隔字符串与 list（weights→str list，multiplier→有限 float list）。
+            if key in ("base_weights", "base_weights_multiplier") and isinstance(value, (str, list)):
                 if key == "base_weights_multiplier":
-                    try:
-                        value = [float(p) for p in parts]
-                    except ValueError:
+                    parsed_multipliers, invalid_multiplier = parse_base_weights_multiplier(value)
+                    if invalid_multiplier:
                         warnings.append(
                             f"[Invalid] base_weights_multiplier contains non-numeric value: {value} / "
-                            f"base_weights_multiplier 含非数字值: {value}"
+                            f"base_weights_multiplier 含非数字或非有限值: {value}"
                         )
                         continue
+                    if not parsed_multipliers:
+                        continue
+                    adapted[key] = parsed_multipliers
                 else:
-                    value = [normalize_training_path(p, posix=True) for p in parts]
-                adapted[key] = value
-                continue
-            if key == "base_weights" and isinstance(value, list):
-                value = [
-                    normalize_training_path(p, posix=True) if isinstance(p, str) else p
-                    for p in value
-                ]
-                adapted[key] = value
+                    raw_items = value.split(",") if isinstance(value, str) else value
+                    parts = [
+                        normalize_training_path(p.strip(), posix=True)
+                        for p in raw_items
+                        if isinstance(p, str) and p.strip()
+                    ]
+                    if not parts:
+                        continue
+                    adapted[key] = parts
                 continue
             if isinstance(value, str):
-                value = (
-                    normalize_training_path(value, posix=True)
-                    if key in TRAINING_PATH_FIELDS
-                    else _normalize_path(value)
-                )
+                value = _normalize_field_str(key, value)
             adapted[key] = value
             continue
         # 未知 Anima 前缀字段
@@ -648,11 +628,7 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         # 未知字段：警告但透传
         warnings.append(f"[Unknown field passed through / 未知字段已透传] {key}")
         if isinstance(value, str):
-            value = (
-                normalize_training_path(value, posix=True)
-                if key in TRAINING_PATH_FIELDS
-                else _normalize_path(value)
-            )
+            value = _normalize_field_str(key, value)
         adapted[key] = value
 
     return adapted, warnings

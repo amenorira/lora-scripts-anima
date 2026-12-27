@@ -171,6 +171,33 @@ class OptimizerValidationTests(unittest.TestCase):
             timescale_field = next(field for field in registry if field["key"] == "lr_scheduler_timescale")
             self.assertEqual(timescale_field["default"], INVERSE_SQRT_TIMESCALE_DEFAULT)
 
+    def test_prodigy_safeguard_warmup_behavior_by_engine(self):
+        adapted, _ = adapt_config({
+            "model_train_type": "anima-lora",
+            "optimizer_type": "Prodigy",
+            "lr_scheduler": "cosine",
+            "lr_warmup_steps": 50,
+            "optimizer_args_custom": "safeguard_warmup=False",
+        })
+        parsed, _ = parse_optimizer_args(adapted)
+        self.assertIs(parsed["safeguard_warmup"], True)
+
+        krea_args, _ = parse_optimizer_args({
+            "optimizer_args": _build_krea2_optimizer_args({
+                "optimizer_type": "prodigyopt.Prodigy",
+                "lr_warmup_steps": 50,
+                "optimizer_args_custom": "safeguard_warmup=False",
+            }),
+        })
+        self.assertIs(krea_args["safeguard_warmup"], False)
+
+    def test_training_package_lazy_exports(self):
+        import backend.training as training
+
+        self.assertTrue(callable(training.get_automagic_fused_conflicts))
+        self.assertTrue(callable(training.get_emosens_conflicts))
+        self.assertTrue(callable(training.validate_training_config))
+
 
 if __name__ == "__main__":
     unittest.main()

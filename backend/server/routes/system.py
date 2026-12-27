@@ -42,16 +42,27 @@ router = APIRouter()
 # main thread is not in main loop"。这里用单工作线程执行器把所有原生选择器调用
 # 串行化到固定线程，根治本地选择器"有时不生效"。单 worker 也保证同一时刻只有一个对话框。
 _tk_executor: concurrent.futures.ThreadPoolExecutor | None = None
+_tk_executor_lock = threading.Lock()
 _git_version_cache: str | None = None
+_sd_scripts_version_lock = threading.Lock()
 
 
 def _get_tk_executor() -> concurrent.futures.ThreadPoolExecutor:
     global _tk_executor
-    if _tk_executor is None:
-        _tk_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="tk-picker"
-        )
-    return _tk_executor
+    with _tk_executor_lock:
+        if _tk_executor is None:
+            _tk_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="tk-picker"
+            )
+        return _tk_executor
+
+
+def shutdown_tk_executor() -> None:
+    global _tk_executor
+    with _tk_executor_lock:
+        executor, _tk_executor = _tk_executor, None
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _git_version() -> str:
@@ -142,7 +153,7 @@ async def pick_file(
         return APIResponseFail(message="unavailable / 不可用")
     executor = _get_tk_executor()
     if picker_type == "folder":
-        coro = asyncio.get_event_loop().run_in_executor(executor, open_directory_selector, "", title)
+        coro = asyncio.get_running_loop().run_in_executor(executor, open_directory_selector, "", title)
     else:
         pattern = {
             "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
@@ -159,7 +170,7 @@ async def pick_file(
         def _pick():
             return open_file_selector("", title, file_types)
 
-        coro = asyncio.get_event_loop().run_in_executor(executor, _pick)
+        coro = asyncio.get_running_loop().run_in_executor(executor, _pick)
 
     result = await coro
     if result == "":
@@ -720,11 +731,13 @@ async def list_available_cards() -> APIResponse:
 
 
 @router.get("/system/capabilities")
-async def system_capabilities(force_refresh: bool = False) -> dict:
+async def system_capabilities(force_refresh: bool = False, refresh_packages: bool = False) -> dict:
     """返回当前加速后端（CUDA / ROCm / CPU）、显卡列表与运行时能力快照。"""
     from backend.utils.accelerator import get_accelerator_capabilities
 
-    return await asyncio.to_thread(get_accelerator_capabilities, force_refresh=force_refresh)
+    return await asyncio.to_thread(
+        get_accelerator_capabilities, force_refresh=force_refresh, refresh_packages=refresh_packages
+    )
 
 
 _sd_scripts_version_cache: dict | None = None
@@ -733,9 +746,16 @@ _sd_scripts_version_cache: dict | None = None
 def _read_sd_scripts_version() -> dict:
     """读取 vendor/sd-scripts 的本地版本信息。"""
     global _sd_scripts_version_cache
-    if _sd_scripts_version_cache is not None:
-        return _sd_scripts_version_cache
+    with _sd_scripts_version_lock:
+        if _sd_scripts_version_cache is not None:
+            return _sd_scripts_version_cache
+        info, cacheable = _probe_sd_scripts_version()
+        if cacheable:
+            _sd_scripts_version_cache = info
+        return info
 
+
+def _probe_sd_scripts_version() -> tuple[dict, bool]:
     sd_root = SD_SCRIPTS_DIR
     track_file = VENDOR_ROOT / ".sd-scripts-version"
     info: dict = {
@@ -750,90 +770,62 @@ def _read_sd_scripts_version() -> dict:
     if (sd_root / ".git").exists():
         from backend import launch_utils
 
-        try:
-            result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "rev-parse", "--short", "HEAD"], timeout=5)
-            if result.returncode == 0 and result.stdout.strip():
-                info["local_commit"] = result.stdout.strip()
-                info["version_source"] = "git"
-        except Exception:
-            pass
-        try:
-            result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "rev-parse", "--abbrev-ref", "HEAD"], timeout=5)
-            if result.returncode == 0:
-                branch = result.stdout.strip()
-                if branch and branch != "HEAD":
-                    info["local_branch"] = branch
-        except Exception:
-            pass
-        try:
-            result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "describe", "--tags", "--always"], timeout=5)
-            if result.returncode == 0 and result.stdout.strip():
-                tag_desc = result.stdout.strip()
-                if tag_desc and not tag_desc.startswith(info["local_commit"] or ""):
-                    info["tag"] = tag_desc.split("-")[0] if "-" in tag_desc else tag_desc
-        except Exception:
-            pass
-        try:
-            result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "log", "-1", "--format=%ci"], timeout=5)
-            if result.returncode == 0 and result.stdout.strip():
-                info["sync_date"] = result.stdout.strip()
-        except Exception:
-            pass
-        try:
-            result = launch_utils.run_capture_text(["git", "-C", str(sd_root), "remote", "get-url", "origin"], timeout=5)
-            if result.returncode == 0:
-                match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", result.stdout.strip())
-                if match:
-                    info["repo"] = match.group(1)
-        except Exception:
-            pass
+        def _git(*args: str) -> str:
+            try:
+                res = launch_utils.run_capture_text(["git", "-C", str(sd_root), *args], timeout=5)
+                return res.stdout.strip() if res.returncode == 0 else ""
+            except Exception:
+                return ""
 
-        _sd_scripts_version_cache = info
-        return info
+        if commit := _git("rev-parse", "--short", "HEAD"):
+            info["local_commit"], info["version_source"] = commit, "git"
+        if (branch := _git("rev-parse", "--abbrev-ref", "HEAD")) and branch != "HEAD":
+            info["local_branch"] = branch
+        if (tag_desc := _git("describe", "--tags", "--always")) and (not info["local_commit"] or not tag_desc.startswith(info["local_commit"])):
+            info["tag"] = tag_desc.split("-", 1)[0]
+        if sync_date := _git("log", "-1", "--format=%ci"):
+            info["sync_date"] = sync_date
+        if match := re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", _git("remote", "get-url", "origin")):
+            info["repo"] = match.group(1)
+        return info, bool(info["local_commit"])
 
+    cacheable = True
     if track_file.exists():
+        import datetime
+        import tomllib
+
         try:
-            current_section = None
-            with open(track_file, "r", encoding="utf-8") as file:
-                for line in file:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
+            upstream = tomllib.loads(track_file.read_text(encoding="utf-8-sig")).get("upstream", {})
+            if isinstance(upstream, dict):
+                for src, dst in (("repo", "repo"), ("branch", "local_branch"), ("commit", "local_commit"),
+                                 ("sync_date", "sync_date"), ("tag", "tag")):
+                    val = upstream.get(src)
+                    if src == "sync_date" and isinstance(val, (datetime.date, datetime.datetime)):
+                        val = val.isoformat()
+                    if not isinstance(val, str) or not val or (src == "commit" and val == "UNKNOWN"):
                         continue
-                    if line.startswith("[") and line.endswith("]"):
-                        current_section = line[1:-1]
+                    if src == "repo" and (len(parts := val.split("/")) != 2 or not all(parts)):
                         continue
-                    if current_section == "upstream" and "=" in line:
-                        key, _, value = line.partition("=")
-                        value = value.strip().strip('"').strip("'")
-                        if key.strip() == "repo":
-                            info["repo"] = value
-                        elif key.strip() == "branch":
-                            info["local_branch"] = value
-                        elif key.strip() == "commit" and value and value != "UNKNOWN":
-                            info["local_commit"] = value
-                        elif key.strip() == "sync_date":
-                            info["sync_date"] = value
-                        elif key.strip() == "tag":
-                            info["tag"] = value
+                    info[dst] = val
             if info["local_commit"]:
                 info["version_source"] = "tracking_file"
-            _sd_scripts_version_cache = info
-            return info
+                return info, True
         except Exception:
-            pass
+            cacheable = False
 
     if sd_root.is_dir() and (sd_root / "setup.py").exists():
         info["version_source"] = "inferred"
 
-    _sd_scripts_version_cache = info
-    return info
+    return info, cacheable
 
 
 @router.get("/sd-scripts/status")
 async def sd_scripts_status() -> dict:
     """返回 sd-scripts 训练核心的本地版本信息（仅本地，不查询上游）。"""
     info = await asyncio.to_thread(_read_sd_scripts_version)
-    owner, repo_name = info["repo"].split("/") if "/" in info["repo"] else ("kohya-ss", "sd-scripts")
+    repo = info.get("repo") if isinstance(info.get("repo"), str) else ""
+    parts = repo.split("/")
+    owner, repo_name = parts if len(parts) == 2 and all(parts) else ("kohya-ss", "sd-scripts")
     return {"local": info, "repo_url": f"https://github.com/{owner}/{repo_name}"}
 
 

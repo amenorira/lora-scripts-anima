@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import json
 import math
 import os
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -73,11 +75,92 @@ def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, number))
 
 
-def validate_config(payload: dict[str, Any]) -> ApiConfig:
-    base_url = str(payload.get("base_url") or "").strip().rstrip("/")
-    if not base_url.lower().startswith(("http://", "https://")):
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+_BLOCKED_METADATA_IPS = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _parse_nonstandard_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """Parse decimal/hex/octal/short-form IPv4 literals accepted by getaddrinfo."""
+    if not host or not host.isascii():
+        return None
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if ip.is_link_local or ip in _BLOCKED_METADATA_IPS:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None and _is_blocked_ip(ip.ipv4_mapped):
+            return True
+        if ip.sixtofour is not None and _is_blocked_ip(ip.sixtofour):
+            return True
+        if ip in _NAT64_PREFIX:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if _is_blocked_ip(embedded):
+                return True
+    return False
+
+
+def _parse_api_url(raw_url: str):
+    import httpx
+
+    url = str(raw_url or "").strip()
+    if not url:
+        raise ValueError("API base URL must include a valid host / API 地址缺少有效主机名")
+    if "\\" in url or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url):
+        raise ValueError("API base URL contains invalid characters / API 地址包含非法字符")
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError("API base URL is invalid / API 地址格式无效") from exc
+    if parsed.scheme.lower() not in {"http", "https"}:
         raise ValueError("API base URL must start with http(s):// / API 地址必须以 http(s):// 开头")
-    api_key = str(payload.get("api_key") or os.environ.get("OPENAI_API_KEY") or "none").strip()
+    if parsed.userinfo or parsed.query or parsed.fragment:
+        raise ValueError("API base URL must not contain userinfo, query or fragment / API 地址不能包含认证信息、查询参数或片段")
+    return parsed
+
+
+def redact_secret(text: Any, secret: str | None) -> str:
+    value = str(text or "")
+    key = str(secret or "").strip()
+    if key and key != "none":
+        value = value.replace(key, "[redacted]")
+    return value
+
+
+def validate_base_url(base_url: str) -> str:
+    """Validate API base URL with httpx.URL and block cloud metadata / link-local addresses."""
+    parsed = _parse_api_url(base_url)
+    host = (parsed.host or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("API base URL must include a valid host / API 地址缺少有效主机名")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("Metadata service address is not allowed / 不允许访问云元数据服务地址")
+    bare_host = host.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(bare_host)
+    except ValueError:
+        ip = _parse_nonstandard_ipv4(bare_host)
+    if ip is not None and _is_blocked_ip(ip):
+        raise ValueError("Link-local or metadata address is not allowed / 不允许访问链路本地或元数据地址")
+    return str(parsed).rstrip("/")
+
+
+def resolve_api_key(explicit_key: Any, base_url: str = "") -> str:
+    """Use explicit key, or fall back to OPENAI_API_KEY."""
+    return str(explicit_key or "").strip() or str(os.environ.get("OPENAI_API_KEY") or "").strip() or "none"
+
+
+def validate_config(payload: dict[str, Any]) -> ApiConfig:
+    base_url = validate_base_url(payload.get("base_url") or "")
+    api_key = resolve_api_key(payload.get("api_key"), base_url)
     model = str(payload.get("model") or "").strip()
     if not model:
         raise ValueError("Model name is required / 请填写模型名称")
@@ -88,7 +171,16 @@ def validate_config(payload: dict[str, Any]) -> ApiConfig:
     if protocol not in PROTOCOLS:
         raise ValueError("Invalid API protocol / 无效的接口协议")
     def number(key, default, low, high):
-        value = float(payload.get(key, default))
+        raw = payload.get(key)
+        if raw in (None, ""):
+            value = float(default)
+        elif isinstance(raw, bool):
+            raise ValueError(f"Invalid {key} / 参数 {key} 无效")
+        else:
+            try:
+                value = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid {key} / 参数 {key} 无效") from exc
         if not math.isfinite(value) or not low <= value <= high:
             raise ValueError(f"Invalid {key} / 参数 {key} 超出范围")
         return value
@@ -99,6 +191,7 @@ def validate_config(payload: dict[str, Any]) -> ApiConfig:
     if not isinstance(extra, dict):
         raise ValueError("Extra body must be a JSON object / 附加请求参数必须是 JSON 对象")
     jpeg = payload.get("jpeg_quality")
+    top_p_raw = payload.get("top_p")
     return ApiConfig(
         base_url=base_url,
         api_key=api_key,
@@ -110,7 +203,7 @@ def validate_config(payload: dict[str, Any]) -> ApiConfig:
         max_tokens=_clamp_int(payload.get("max_tokens"), DEFAULT_MAX_TOKENS, 1, 1048576),
         temperature=number("temperature", DEFAULT_TEMPERATURE, 0, 2),
         timeout=number("timeout", DEFAULT_TIMEOUT, .1, 86400),
-        top_p=number("top_p", .95, 0, 1) if payload.get("top_p") is not None else None,
+        top_p=None if top_p_raw in (None, "") else number("top_p", .95, 0, 1),
         max_retries=_clamp_int(payload.get("max_retries"), MAX_RETRIES, 0, 100),
         jpeg_quality=None if jpeg in {None, ""} else int(number("jpeg_quality", 90, 1, 100)),
         extra_body=extra,
@@ -211,10 +304,7 @@ def create_client(config: ApiConfig) -> httpx.Client:
 
 
 def _error_text(response, key: str, limit: int = 300) -> str:
-    text = response.text
-    if key and key != "none":
-        text = text.replace(key, "[redacted]")
-    return text[:limit]
+    return redact_secret(response.text, key)[:limit]
 
 
 def encode_image(image: Image.Image, max_edge: int, jpeg_quality: int | None = 90) -> str:
@@ -273,14 +363,34 @@ def _extract_content(body: dict[str, Any], protocol: str = PROTOCOL_CHAT) -> str
             return "".join(parts).strip()
         raise ApiTransientError("Response has no output text / 响应中没有输出文本")
     choices = body.get("choices") or []
-    if not choices:
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ApiTransientError("Response has no choices / 响应中没有 choices")
-    content = (choices[0].get("message") or {}).get("content")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
         content = "".join(
             str(block.get("text") or "") for block in content if isinstance(block, dict)
         )
     return str(content or "").strip()
+
+
+def _retry_delay(attempt: int, retry_after: str = "") -> float:
+    if retry_after:
+        try:
+            wait = float(retry_after)
+            if math.isfinite(wait) and wait >= 0:
+                return min(wait, 60.0)
+        except ValueError:
+            pass
+    return min(2.0 * (2 ** attempt), 30.0)
+
+
+def _sleep_with_cancel(delay: float, cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None:
+        if cancel_event.wait(delay):
+            raise InterruptedError("cancelled")
+    else:
+        time.sleep(delay)
 
 
 def interrogate(
@@ -312,19 +422,9 @@ def interrogate(
                 if status in (401, 403):
                     raise ApiAuthError(f"HTTP {status}: {_error_text(response, config.api_key)}")
                 if status == 429 or status >= 500:
-                    wait: float | None = None
-                    retry_after = response.headers.get("Retry-After", "")
-                    try:
-                        wait = min(float(retry_after), 60.0)
-                    except ValueError:
-                        pass
                     last_error = ApiTransientError(f"HTTP {status}: {_error_text(response, config.api_key)}")
                     if attempt < config.max_retries:
-                        delay = wait if wait is not None else min(2.0 * (2 ** attempt), 30.0)
-                        if cancel_event is not None:
-                            if cancel_event.wait(max(0, delay)): raise InterruptedError("cancelled")
-                        else:
-                            time.sleep(max(0, delay))
+                        _sleep_with_cancel(_retry_delay(attempt, response.headers.get("Retry-After", "")), cancel_event)
                     continue
                 if status >= 400:
                     raise ApiBadRequestError(f"HTTP {status}: {_error_text(response, config.api_key)}")
@@ -333,20 +433,21 @@ def interrogate(
                     raw = _extract_content(body, config.protocol)
                     parsed = parse_response_text(raw)
                 except Exception as exc:
-                    last_error = ApiTransientError(f"Malformed response / 响应格式无效: {str(exc)[:200]}")
+                    last_error = ApiTransientError(f"Malformed response / 响应格式无效: {redact_secret(str(exc), config.api_key)[:200]}")
                 else:
                     if raw and parsed:
                         if metadata is not None:
-                            choices = body.get("choices") or [{}]
-                            metadata.update(usage=body.get("usage"), finish_reason=choices[0].get("finish_reason") or body.get("stop_reason"), attempts=attempt + 1)
+                            choices = body.get("choices")
+                            first_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                            metadata.update(
+                                usage=body.get("usage"),
+                                finish_reason=first_choice.get("finish_reason") or body.get("stop_reason"),
+                                attempts=attempt + 1,
+                            )
                         return parsed, raw
                     last_error = ApiTransientError("Empty response from model / 模型返回为空")
             if attempt < config.max_retries:
-                delay = min(2.0 * (2 ** attempt), 30.0)
-                if cancel_event is not None:
-                    if cancel_event.wait(delay): raise InterruptedError("cancelled")
-                else:
-                    time.sleep(delay)
+                _sleep_with_cancel(_retry_delay(attempt), cancel_event)
         raise last_error
     finally:
         if own_client:
@@ -364,9 +465,7 @@ def list_models(
     Anthropic's /v1/models answers with the same {"data": [{"id": ...}]}
     shape, so one parser covers all protocols.
     """
-    base = base_url.strip().rstrip("/")
-    if not base.lower().startswith(("http://", "https://")):
-        raise ValueError("API base URL must start with http(s):// / API 地址必须以 http(s):// 开头")
+    base = validate_base_url(base_url)
     key = api_key.strip()
     if not key:
         raise ValueError("API key is required / 请填写 API 密钥")

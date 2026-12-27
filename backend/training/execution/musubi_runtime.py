@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
+import re
 import sys
 import warnings
 from typing import Any
@@ -55,7 +56,9 @@ def runtime_requirements(requirements_path: Path | None = None) -> dict[str, str
     missing = [name for name in _SHARED_RUNTIME_PACKAGES if name not in requirements]
     if missing:
         raise ValueError("Missing runtime dependencies in requirements.txt / 依赖清单缺少运行时依赖: " + ", ".join(missing))
-    return {**requirements, "torch": ">=2.9.1", "torchvision": ">=0.24.1"}
+    from tools.runtime_profiles import MIN_SUPPORTED_TORCH, MIN_SUPPORTED_TORCHVISION
+
+    return {**requirements, "torch": f">={MIN_SUPPORTED_TORCH}", "torchvision": f">={MIN_SUPPORTED_TORCHVISION}"}
 
 
 # Metadata alone can say that a wheel is installed even when a native module
@@ -89,7 +92,7 @@ def version_error(package_name: str, expected: str | None, installed: str) -> st
     if not expected:
         return None
     try:
-        if Version(installed) in SpecifierSet(expected):
+        if Version(installed) in SpecifierSet(expected, prereleases=True):
             return None
     except InvalidVersion:
         pass
@@ -106,8 +109,8 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
     check can also run on GUI hosts without a visible GPU or compatible driver.
 
     ``verify_imports=False`` reads only package metadata and the CUDA wheel tag
-    for a faster GUI launch. A full import check runs after a
-    dependency repair, in the Environment page, and before Krea 2 work.
+    for a faster GUI launch and Environment page load. A full import check runs
+    after a dependency repair and before Krea 2 work (``krea2_preflight``).
     """
 
     try:
@@ -119,6 +122,8 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
             "versions": {}, "python": sys.executable, "torch_path": None,
             "torch_cuda": None, "torch_hip": None, "imports_verified": False,
         }
+    if not verify_imports:
+        importlib.invalidate_caches()
     versions = installed_versions(packages)
     errors: list[str] = []
     for package_name, expected in packages.items():
@@ -183,13 +188,28 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
                 f"当前 transformers 无法提供 Krea 2 所需的 Qwen3-VL: {exc}"
             )
     else:
+        from tools.ensure_runtime import package_file
+        from tools.runtime_profiles import parse_torch_wheel_tag
+
         for package_name in ("torch", "torchvision"):
-            installed = (versions.get(package_name) or "").lower()
-            if "+cu" not in installed and "+rocm" not in installed:
-                errors.append(
-                    f"{package_name} must be a CUDA or ROCm wheel for Krea 2, but package metadata has no GPU tag / "
-                    f"Krea 2 需要 CUDA 或 ROCm 版 {package_name}，但当前包元数据未包含 GPU 标记"
-                )
+            ver = versions.get(package_name)
+            if not ver:
+                continue
+            backend, _ = parse_torch_wheel_tag(ver)
+            if backend in {"cuda", "rocm"} or (package_name == "torchvision" and backend is None):
+                continue
+            if package_name == "torch" and backend is None:
+                version_file = package_file("torch", "torch/version.py")
+                try:
+                    content = version_file.read_text(encoding="utf-8", errors="ignore") if version_file else ""
+                except OSError:
+                    content = ""
+                if re.search(r"^(?:cuda|hip)\s*(?::[^=]+)?=\s*['\"][^'\"]+['\"]", content, re.M):
+                    continue
+            errors.append(
+                f"{package_name} must be a CUDA or ROCm wheel for Krea 2, but package metadata has no GPU tag / "
+                f"Krea 2 需要 CUDA 或 ROCm 版 {package_name}，但当前包元数据未包含 GPU 标记"
+            )
 
     return {
         "ok": not errors,

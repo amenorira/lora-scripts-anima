@@ -289,7 +289,7 @@ RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**
 <a name="automagic-lr"></a>
 ### Automagic3 / Automagic4 のパラメータ
 
-AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/c2864bba48a6f94ab1171d9df47b1335f8306355/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。Automagic4 は学習率が不安定になりやすいため上流の UI から削除されています。新規学習では [`Automagic5`](#automagic5-options) を推奨します（既存設定との互換性のため Automagic4 も保持しています）。
+AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic3.py) / [Automagic4](https://github.com/ostris/ai-toolkit/blob/534d462ff622e334e1a65b42884d96d98315d75a/toolkit/optimizers/automagic4.py)）。直近の更新方向が揃えばグループ学習率を上げ、反転が続けば下げます。Automagic4 はさらに二乗勾配から要素ごとの感度を推定して高感度要素の更新を抑えます（1 ステップ目は統計測定のみ、2 ステップ目から重みを更新）。Automagic4 は学習率が不安定になりやすいため上流の UI から削除されています。新規学習では [`Automagic5`](#automagic5-options) を推奨します（既存設定との互換性のため Automagic4 も保持しています）。
 
 | パラメータ | 初期値 | 許容範囲 | 役割と調整の目安 |
 | --- | ---: | --- | --- |
@@ -308,7 +308,7 @@ AI Toolkit 由来の適応オプティマイザです（[Automagic3](https://git
 <a name="automagic5-options"></a>
 ### Automagic5 のパラメータ
 
-AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://github.com/ostris/ai-toolkit/blob/e933fafb58cd88407dd244fbd0adcbbc84b21781/toolkit/optimizers/automagic5.py)）。各ステップは次の 2 段階で処理します。
+AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://github.com/ostris/ai-toolkit/blob/92cbba637b44e4bb162b1c5b15f4ad5efe16417c/toolkit/optimizers/automagic5.py)）。各ステップは次の 2 段階で処理します。
 
 1. **更新の計算**：`beta1` で 8-bit 一次モメンタムを、`beta2` で勾配の大きさのスケーリングを維持します。2 次元以上の重み行列ではさらに `dir_decay` で最も強い共通の勾配方向を追跡し、Householder 回転によってその方向を単独で正規化することで、要素別スケーリングによる過度な増幅と過大更新を防ぎます。
 2. **学習率の調整**：毎ステップ現在の勾配と直近の更新方向をコサイン比較し、`snr_decay` で複数ステップの一致性を平滑化したうえで、`lr_rate` の範囲内で `[min_lr, max_lr]` のグループ学習率を増減します（方向が一致すれば上げ、反転が続けば下げ、終盤で信号が弱まると自然に減衰します）。

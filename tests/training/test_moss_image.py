@@ -243,7 +243,7 @@ class MossImageLaunchTests(unittest.IsolatedAsyncioTestCase):
                 stack.callback(lambda: sys.path.__setitem__(slice(None), orig_path))
                 stack.enter_context(patch.object(constants, "SD_SCRIPTS_DIR", fake_sd_scripts))
                 stack.enter_context(patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=_spy_to_thread))
-                stack.enter_context(patch.object(sd_scripts_preflight.train_utils, "validate_model", return_value=(True, "")))
+                stack.enter_context(patch.object(sd_scripts_preflight, "validate_model", return_value=(True, "")))
                 stack.enter_context(patch("backend.training.config.moss_image.validate_model_files", return_value=[]))
                 stack.enter_context(patch.object(
                     sd_scripts_preflight,

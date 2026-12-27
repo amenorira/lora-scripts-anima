@@ -1,6 +1,7 @@
 /* Training step estimates, output path inspection and Krea model format checks.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
+(() => {
 function trainingPreflightFields(form, keys) {
   const payload = {};
   for (const key of keys) {
@@ -662,3 +663,4 @@ window.trainingPreflight = {
     }
   },
 };
+})();

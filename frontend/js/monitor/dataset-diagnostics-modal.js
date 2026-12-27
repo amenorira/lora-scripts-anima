@@ -647,6 +647,23 @@
         + (grid && !isCollapsed ? '<div class="m-dd-grid">' + rows + '</div>' : rows) + '</div></div></' + tag + '>';
     },
 
+    _ddRenderImageItemsHtml(t, items, viewMode, maxAbs) {
+      return items.map(img => viewMode === 'grid'
+        ? this._ddImageCardHtml(t, img)
+        : this._ddImageTableRowHtml(t, img, maxAbs)).join('');
+    },
+
+    _ddImagesTableHeadHtml(t) {
+      return '<div class="output-table-head">'
+        + this._ddSortColHtml(t, 'name', 'name_desc', 'name_asc', t('ddColImage'))
+        + '<span>' + this.esc(t('ddDimResolution')) + '</span>'
+        + this._ddSortColHtml(t, 'count', 'count_desc', 'count_asc', t('ddColCountEpochs'), true)
+        + this._ddSortColHtml(t, 'loss', 'loss_desc', 'loss_asc', t('ddColMeanLoss'), true)
+        + '<span class="m-dd-res-head">' + this._ddSortColHtml(t, 'residual', 'residual_desc', 'residual_asc', t('ddColRelative'), true) + '</span>'
+        + this._ddSortColHtml(t, 'slope', 'slope_desc', 'slope_asc', t('ddColSlope'), true)
+        + '<span>' + this.esc(t('ddColStatus')) + '</span></div>';
+    },
+
     _renderDatasetDiagImagesBodyHtml(t, data) {
       const filtered = this._datasetDiagFilteredImages();
       if (!filtered.length) {
@@ -667,49 +684,22 @@
       let hasMore = false;
       let remaining = 0;
 
+      const isTable = viewMode === 'table';
       if (groupByFolder) {
         const grouped = this._ddComputeGroupedSlices(filtered, limit);
-        const slices = grouped.slices;
         hasMore = grouped.hasMore;
         remaining = grouped.remaining;
-
-        if (viewMode === 'grid') {
-          html += '<div class="m-dd-folder-groups">';
-          html += slices.map(slice => this._ddFolderSectionHtml(t, slice, viewMode, maxAbs)).join('');
-          html += '</div>';
-        } else {
-          html += '<div class="m-dd-table-wrap"><div class="output-list output-table m-dd-table" data-dd-max-abs="' + maxAbs + '">';
-          html += '<div class="output-table-head">'
-            + this._ddSortColHtml(t, 'name', 'name_desc', 'name_asc', t('ddColImage'))
-            + '<span>' + this.esc(t('ddDimResolution')) + '</span>'
-            + this._ddSortColHtml(t, 'count', 'count_desc', 'count_asc', t('ddColCountEpochs'), true)
-            + this._ddSortColHtml(t, 'loss', 'loss_desc', 'loss_asc', t('ddColMeanLoss'), true)
-            + '<span class="m-dd-res-head">' + this._ddSortColHtml(t, 'residual', 'residual_desc', 'residual_asc', t('ddColRelative'), true) + '</span>'
-            + this._ddSortColHtml(t, 'slope', 'slope_desc', 'slope_asc', t('ddColSlope'), true)
-            + '<span>' + this.esc(t('ddColStatus')) + '</span></div>';
-          html += slices.map(slice => this._ddFolderSectionHtml(t, slice, viewMode, maxAbs)).join('');
-          html += '</div></div>';
-        }
+        const inner = grouped.slices.map(slice => this._ddFolderSectionHtml(t, slice, viewMode, maxAbs)).join('');
+        html += isTable
+          ? '<div class="m-dd-table-wrap"><div class="output-list output-table m-dd-table" data-dd-max-abs="' + maxAbs + '">' + this._ddImagesTableHeadHtml(t) + inner + '</div></div>'
+          : '<div class="m-dd-folder-groups">' + inner + '</div>';
       } else {
         const visible = filtered.slice(0, limit);
         hasMore = filtered.length > visible.length;
         remaining = filtered.length - visible.length;
-
-        if (viewMode === 'grid') {
-          html += '<div class="m-dd-grid">' + visible.map(img => this._ddImageCardHtml(t, img)).join('') + '</div>';
-        } else {
-          html += '<div class="m-dd-table-wrap"><div class="output-list output-table m-dd-table" data-dd-max-abs="' + maxAbs + '">';
-          html += '<div class="output-table-head">'
-            + this._ddSortColHtml(t, 'name', 'name_desc', 'name_asc', t('ddColImage'))
-            + '<span>' + this.esc(t('ddDimResolution')) + '</span>'
-            + this._ddSortColHtml(t, 'count', 'count_desc', 'count_asc', t('ddColCountEpochs'), true)
-            + this._ddSortColHtml(t, 'loss', 'loss_desc', 'loss_asc', t('ddColMeanLoss'), true)
-            + '<span class="m-dd-res-head">' + this._ddSortColHtml(t, 'residual', 'residual_desc', 'residual_asc', t('ddColRelative'), true) + '</span>'
-            + this._ddSortColHtml(t, 'slope', 'slope_desc', 'slope_asc', t('ddColSlope'), true)
-            + '<span>' + this.esc(t('ddColStatus')) + '</span></div>';
-          html += visible.map(img => this._ddImageTableRowHtml(t, img, maxAbs)).join('');
-          html += '</div></div>';
-        }
+        html += isTable
+          ? '<div class="m-dd-table-wrap"><div class="output-list output-table m-dd-table" data-dd-max-abs="' + maxAbs + '">' + this._ddImagesTableHeadHtml(t) + this._ddRenderImageItemsHtml(t, visible, viewMode, maxAbs) + '</div></div>'
+          : '<div class="m-dd-grid">' + this._ddRenderImageItemsHtml(t, visible, viewMode, maxAbs) + '</div>';
       }
 
       html += '<div class="m-dd-more-row" data-dd-more-row' + (hasMore ? '' : ' hidden') + '><button type="button" class="btn btn-sm btn-secondary" @click="showMoreDatasetDiagImages()">'
@@ -775,15 +765,11 @@
           if (existingNodes.length >= s.visibleItems.length) continue;
           const added = s.visibleItems.slice(existingNodes.length);
           if (existingNodes.length === 0) {
-            inner.innerHTML = viewMode === 'grid'
-              ? '<div class="m-dd-grid">' + added.map(img => this._ddImageCardHtml(t, img)).join('') + '</div>'
-              : added.map(img => this._ddImageTableRowHtml(t, img, maxAbs)).join('');
+            const addedHtml = this._ddRenderImageItemsHtml(t, added, viewMode, maxAbs);
+            inner.innerHTML = viewMode === 'grid' ? '<div class="m-dd-grid">' + addedHtml + '</div>' : addedHtml;
           } else {
             const container = viewMode === 'grid' ? inner.querySelector?.('.m-dd-grid') : inner;
-            const markup = added.map(img => viewMode === 'grid'
-              ? this._ddImageCardHtml(t, img)
-              : this._ddImageTableRowHtml(t, img, maxAbs)).join('');
-            if (!appendMarkup(container, markup)) return false;
+            if (!appendMarkup(container, this._ddRenderImageItemsHtml(t, added, viewMode, maxAbs))) return false;
           }
         }
       } else {
@@ -793,10 +779,7 @@
         if (added.length) {
           const container = bodyEl.querySelector?.(viewMode === 'grid' ? '.m-dd-grid' : '.m-dd-table');
           if (!container) return false;
-          const markup = added.map(img => viewMode === 'grid'
-            ? this._ddImageCardHtml(t, img)
-            : this._ddImageTableRowHtml(t, img, maxAbs)).join('');
-          if (!appendMarkup(container, markup)) return false;
+          if (!appendMarkup(container, this._ddRenderImageItemsHtml(t, added, viewMode, maxAbs))) return false;
         }
       }
 
@@ -2247,49 +2230,87 @@
         }, evOpts);
       }
 
-      if (epStage && epSvg) {
-        let animateEpoch = !!opts.animate;
-        if (opts.dataChanged) epStage._ddLastW = 0;
-        let epRaf = 0;
-        let epMoveRaf = 0;
-        let epPendingEv = null;
-        let epLastCoord = null;
-        const renderEp = () => {
-          epRaf = 0;
-          const nextW = Math.round(epStage.clientWidth || 0);
-          const nextH = Math.round(epStage.clientHeight || 0);
-          if (nextW > 60 && (Math.abs(nextW - (epStage._ddLastW || 0)) >= 2 || Math.abs(nextH - (epStage._ddLastH || 0)) >= 2)) {
-            epStage._ddLastW = nextW;
-            epStage._ddLastH = nextH;
-            epLastCoord = null;
-            this._renderDatasetDiagModalEpochSvg(epStage, epSvg, epTip, detail, t, animateEpoch);
-            animateEpoch = false;
-            if (epStage._ddState) {
-              epStage._ddState.stageW = nextW;
-              epStage._ddState.stageH = nextH;
+      const updateCrosshair = (ch, x, moving) => {
+        if (!ch) return;
+        const wasHidden = ch.getAttribute?.('display') === 'none' || ch.attrs?.display === 'none';
+        if (ch.style) {
+          ch.classList?.toggle?.('is-moving', !wasHidden && moving);
+          ch.style.transform = `translateX(${x.toFixed(1)}px)`;
+          ch.setAttribute('x1', '0');
+          ch.setAttribute('x2', '0');
+        } else {
+          ch.setAttribute('x1', x.toFixed(1));
+          ch.setAttribute('x2', x.toFixed(1));
+        }
+        ch.removeAttribute('display');
+      };
+
+      const bindChartStage = (stage, renderFn, onMove, onLeave, onResizeReset) => {
+        let shouldAnimate = !!opts.animate;
+        if (opts.dataChanged) stage._ddLastW = 0;
+        let raf = 0;
+        let moveRaf = 0;
+        let pendingEv = null;
+        const render = () => {
+          raf = 0;
+          const nextW = Math.round(stage.clientWidth || 0);
+          const nextH = Math.round(stage.clientHeight || 0);
+          if (nextW > 60 && (Math.abs(nextW - (stage._ddLastW || 0)) >= 2 || Math.abs(nextH - (stage._ddLastH || 0)) >= 2)) {
+            stage._ddLastW = nextW;
+            stage._ddLastH = nextH;
+            onResizeReset();
+            renderFn(shouldAnimate);
+            shouldAnimate = false;
+            if (stage._ddState) {
+              stage._ddState.stageW = nextW;
+              stage._ddState.stageH = nextH;
             }
           }
         };
-        if (opts.immediate || (epStage.clientWidth || 0) > 60) renderEp();
-        else epRaf = requestAnimationFrame(renderEp);
-        const roEp = typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => { if (!epRaf) epRaf = requestAnimationFrame(renderEp); })
+        if (opts.immediate || (stage.clientWidth || 0) > 60) render();
+        else raf = requestAnimationFrame(render);
+        const ro = typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => { if (!raf) raf = requestAnimationFrame(render); })
           : null;
-        roEp?.observe(epStage);
+        ro?.observe(stage);
         rightEl._ddModalROs.push({
           disconnect() {
-            roEp?.disconnect();
-            epStage._ddRefreshHover = null;
-            if (epStage._ddLiveFrame) {
-              cancelAnimationFrame(epStage._ddLiveFrame);
-              epStage._ddLiveFrame = 0;
-            }
-            if (epRaf) { cancelAnimationFrame(epRaf); epRaf = 0; }
-            if (epMoveRaf) { cancelAnimationFrame(epMoveRaf); epMoveRaf = 0; }
-            epPendingEv = null;
+            ro?.disconnect();
+            stage._ddRefreshHover = null;
+            if (stage._ddLiveFrame) { cancelAnimationFrame(stage._ddLiveFrame); stage._ddLiveFrame = 0; }
+            if (raf) { cancelAnimationFrame(raf); raf = 0; }
+            if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+            pendingEv = null;
           },
         });
+        const cancelMove = () => {
+          if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+          pendingEv = null;
+        };
+        stage.addEventListener('pointermove', event => {
+          stage._ddPointer = { clientX: event.clientX, clientY: event.clientY };
+          pendingEv = event;
+          if (typeof requestAnimationFrame !== 'function') { onMove(event, false); return; }
+          if (!moveRaf) {
+            moveRaf = requestAnimationFrame(() => {
+              moveRaf = 0;
+              const ev = pendingEv;
+              pendingEv = null;
+              if (ev) onMove(ev, false);
+            });
+          }
+        }, evOpts);
+        stage.addEventListener('pointerleave', () => {
+          stage._ddPointer = null;
+          cancelMove();
+          onLeave();
+        }, evOpts);
+        stage._ddRefreshHover = () => { if (stage._ddPointer) onMove(stage._ddPointer, true); };
+        return cancelMove;
+      };
 
+      if (epStage && epSvg) {
+        let epLastCoord = null;
         const handleEpMove = (event, follow = false) => {
           const st = epStage._ddState;
           const pool = st?.allCoords?.length ? st.allCoords : st?.coords;
@@ -2307,20 +2328,7 @@
           if (!follow && epLastCoord === best && !epTip?.hidden) return;
           epStage._ddHoverEpoch = best.epoch;
           epLastCoord = best;
-          const ch = epSvg.querySelector('[data-dd-ep-ch]');
-          if (ch) {
-            const wasHidden = ch.getAttribute?.('display') === 'none' || ch.attrs?.display === 'none';
-            if (ch.style) {
-              ch.classList?.toggle?.('is-moving', !wasHidden && !follow);
-              ch.style.transform = `translateX(${best.x.toFixed(1)}px)`;
-              ch.setAttribute('x1', '0');
-              ch.setAttribute('x2', '0');
-            } else {
-              ch.setAttribute('x1', best.x.toFixed(1));
-              ch.setAttribute('x2', best.x.toFixed(1));
-            }
-            ch.removeAttribute('display');
-          }
+          updateCrosshair(epSvg.querySelector('[data-dd-ep-ch]'), best.x, !follow);
           const dot = epSvg.querySelector('[data-dd-ep-focus]');
           if (dot) {
             if (best.y != null) {
@@ -2334,37 +2342,20 @@
           showEpochTooltip(best);
           syncLinkedEpoch(best.epoch, 'epoch');
         };
-        epStage.addEventListener('pointermove', event => {
-          epStage._ddPointer = { clientX: event.clientX, clientY: event.clientY };
-          epPendingEv = event;
-          if (typeof requestAnimationFrame !== 'function') {
-            handleEpMove(event);
-            return;
-          }
-          if (!epMoveRaf) {
-            epMoveRaf = requestAnimationFrame(() => {
-              epMoveRaf = 0;
-              const ev = epPendingEv;
-              epPendingEv = null;
-              if (ev) handleEpMove(ev);
-            });
-          }
-        }, evOpts);
-        epStage.addEventListener('pointerleave', () => {
-          epStage._ddPointer = null;
-          if (epMoveRaf) { cancelAnimationFrame(epMoveRaf); epMoveRaf = 0; }
-          epPendingEv = null;
-          epLastCoord = null;
-          const epCh = epSvg.querySelector('[data-dd-ep-ch]');
-          if (epCh) {
-            epCh.setAttribute('display', 'none');
-            epCh.classList?.remove?.('is-moving');
-          }
-          epSvg.querySelector('[data-dd-ep-focus]')?.setAttribute('display', 'none');
-          if (epTip) epTip.hidden = true;
-          syncLinkedEpoch(null, 'epoch');
-        }, evOpts);
-        epStage._ddRefreshHover = () => { if (epStage._ddPointer) handleEpMove(epStage._ddPointer, true); };
+        bindChartStage(
+          epStage,
+          animate => this._renderDatasetDiagModalEpochSvg(epStage, epSvg, epTip, detail, t, animate),
+          handleEpMove,
+          () => {
+            epLastCoord = null;
+            const epCh = epSvg.querySelector('[data-dd-ep-ch]');
+            if (epCh) { epCh.setAttribute('display', 'none'); epCh.classList?.remove?.('is-moving'); }
+            epSvg.querySelector('[data-dd-ep-focus]')?.setAttribute('display', 'none');
+            if (epTip) epTip.hidden = true;
+            syncLinkedEpoch(null, 'epoch');
+          },
+          () => { epLastCoord = null; },
+        );
       }
 
       rightEl.querySelectorAll('.m-dd-modal-zone[data-dd-zone-key]').forEach(cell => {
@@ -2372,57 +2363,14 @@
         cell.addEventListener('pointerleave', () => setActiveZone('', 'header'), evOpts);
       });
       if (tsStage && tsSvg) {
-        let animateSamples = !!opts.animate;
-        if (opts.dataChanged) tsStage._ddLastW = 0;
-        let tsRaf = 0;
-        let tsMoveRaf = 0;
-        let tsPendingEv = null;
         let tsLastCluster = null;
-        const renderTs = () => {
-          tsRaf = 0;
-          const nextW = Math.round(tsStage.clientWidth || 0);
-          const nextH = Math.round(tsStage.clientHeight || 0);
-          if (nextW > 60 && (Math.abs(nextW - (tsStage._ddLastW || 0)) >= 2 || Math.abs(nextH - (tsStage._ddLastH || 0)) >= 2)) {
-            tsStage._ddLastW = nextW;
-            tsStage._ddLastH = nextH;
-            tsLastCluster = null;
-            this._renderDatasetDiagModalTimestepSvg(tsStage, tsSvg, detail, t, animateSamples);
-            animateSamples = false;
-            if (tsStage._ddState) {
-              tsStage._ddState.stageW = nextW;
-              tsStage._ddState.stageH = nextH;
-            }
-          }
-        };
-        if (opts.immediate || (tsStage.clientWidth || 0) > 60) renderTs();
-        else tsRaf = requestAnimationFrame(renderTs);
-        const roTs = typeof ResizeObserver !== 'undefined'
-          ? new ResizeObserver(() => { if (!tsRaf) tsRaf = requestAnimationFrame(renderTs); })
-          : null;
-        roTs?.observe(tsStage);
-        rightEl._ddModalROs.push({
-          disconnect() {
-            roTs?.disconnect();
-            tsStage._ddRefreshHover = null;
-            if (tsStage._ddLiveFrame) {
-              cancelAnimationFrame(tsStage._ddLiveFrame);
-              tsStage._ddLiveFrame = 0;
-            }
-            if (tsRaf) { cancelAnimationFrame(tsRaf); tsRaf = 0; }
-            if (tsMoveRaf) { cancelAnimationFrame(tsMoveRaf); tsMoveRaf = 0; }
-            tsPendingEv = null;
-          },
-        });
+        let cancelTsMove = () => {};
         const clearTsHover = () => {
-          if (tsMoveRaf) { cancelAnimationFrame(tsMoveRaf); tsMoveRaf = 0; }
-          tsPendingEv = null;
+          cancelTsMove();
           tsLastCluster = null;
           tsSvg.querySelector('[data-dd-ts-focus]')?.setAttribute('display', 'none');
           const tsCh = tsSvg.querySelector('[data-dd-ts-ch]');
-          if (tsCh) {
-            tsCh.setAttribute('display', 'none');
-            tsCh.classList?.remove?.('is-moving');
-          }
+          if (tsCh) { tsCh.setAttribute('display', 'none'); tsCh.classList?.remove?.('is-moving'); }
           tsSvg.querySelectorAll?.('[data-dd-modal-bin]').forEach(b => b.classList?.remove?.('is-hovered'));
           if (tsTip) tsTip.hidden = true;
           setActiveZone('', 'chart');
@@ -2453,20 +2401,7 @@
           tsLastCluster = best;
           const zKey = best.t1000 >= 2000 / 3 ? 'high' : (best.t1000 >= 1000 / 3 ? 'mid' : 'low');
           setActiveZone(zKey, 'chart');
-          const tsCh = tsSvg.querySelector('[data-dd-ts-ch]');
-          if (tsCh) {
-            const wasHidden = tsCh.getAttribute?.('display') === 'none' || tsCh.attrs?.display === 'none';
-            if (tsCh.style) {
-              tsCh.classList?.toggle?.('is-moving', !wasHidden && !follow);
-              tsCh.style.transform = `translateX(${best.cx.toFixed(1)}px)`;
-              tsCh.setAttribute('x1', '0');
-              tsCh.setAttribute('x2', '0');
-            } else {
-              tsCh.setAttribute('x1', best.cx.toFixed(1));
-              tsCh.setAttribute('x2', best.cx.toFixed(1));
-            }
-            tsCh.removeAttribute('display');
-          }
+          updateCrosshair(tsSvg.querySelector('[data-dd-ts-ch]'), best.cx, !follow);
           const binIdx = (st.barBins || []).findIndex(b =>
             best.t1000 >= b.tFrom && (best.t1000 < b.tTo || (b.tTo >= 999.9 && best.t1000 <= 1000)),
           );
@@ -2486,27 +2421,13 @@
           ));
           syncLinkedEpoch(linkedEpochs.length ? linkedEpochs : null, 'timestep');
         };
-        tsStage.addEventListener('pointermove', event => {
-          tsStage._ddPointer = {clientX: event.clientX, clientY: event.clientY};
-          tsPendingEv = event;
-          if (typeof requestAnimationFrame !== 'function') {
-            handleTsMove(event);
-            return;
-          }
-          if (!tsMoveRaf) {
-            tsMoveRaf = requestAnimationFrame(() => {
-              tsMoveRaf = 0;
-              const ev = tsPendingEv;
-              tsPendingEv = null;
-              if (ev) handleTsMove(ev);
-            });
-          }
-        }, evOpts);
-        tsStage.addEventListener('pointerleave', () => {
-          tsStage._ddPointer = null;
-          clearTsHover();
-        }, evOpts);
-        tsStage._ddRefreshHover = () => { if (tsStage._ddPointer) handleTsMove(tsStage._ddPointer, true); };
+        cancelTsMove = bindChartStage(
+          tsStage,
+          animate => this._renderDatasetDiagModalTimestepSvg(tsStage, tsSvg, detail, t, animate),
+          handleTsMove,
+          clearTsHover,
+          () => { tsLastCluster = null; },
+        );
       }
       epStage?._ddRefreshHover?.();
       tsStage?._ddRefreshHover?.();

@@ -16,19 +16,18 @@
 from __future__ import annotations
 
 import datetime
-import hashlib
 import importlib
 import json
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-from tools.dev.build_tag_dictionary import (
+from .dictionary_builder import (
     CATEGORY_FILES,
-    LEGACY_ASSET_DIR,
     SOURCE_REPO,
     SOURCE_URL,
     SCHEMA_VERSION,
@@ -36,9 +35,16 @@ from tools.dev.build_tag_dictionary import (
     category_stats,
     default_asset_dir,
     default_source_dir,
+    file_fingerprints,
+    legacy_asset_dir,
     reuse_legacy_sources,
 )
 
+_DYNAMIC_PATHS = {
+    "SOURCE_DIR": default_source_dir,
+    "ASSET_DIR": default_asset_dir,
+    "LEGACY_ASSET_DIR": legacy_asset_dir,
+}
 _LAZY_IMPORTS = {
     "HfApi": ("huggingface_hub", "HfApi"),
     "invalidate_hf_cache": ("tools.network_mirror", "invalidate_hf_cache"),
@@ -47,6 +53,8 @@ _LAZY_IMPORTS = {
 
 
 def __getattr__(name: str):
+    if getter := _DYNAMIC_PATHS.get(name):
+        return getter()
     spec = _LAZY_IMPORTS.get(name)
     if spec is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -56,13 +64,9 @@ def __getattr__(name: str):
     return value
 
 
-def _lazy(name: str):
-    g = globals()
-    return g[name] if name in g else __getattr__(name)
+def _mod_attr(name: str):
+    return getattr(sys.modules[__name__], name)
 
-# 下载来的 CSV 与构建产物都放 HF_HOME（huggingface/）下，与其他 HF 数据一致
-SOURCE_DIR = default_source_dir()
-ASSET_DIR = default_asset_dir()
 MANIFEST_NAME = "manifest.json"
 
 # HF 仓库里 CSV 放在 tags/ 下，本地平铺保存
@@ -91,11 +95,13 @@ def read_manifest() -> dict | None:
 
 def _installed_assets() -> tuple[Path, dict | None]:
     """新目录优先，旧版完整资源直接读取；所有静态文件使用同一份 manifest。"""
-    for directory in (ASSET_DIR, LEGACY_ASSET_DIR):
+    asset_dir = _mod_attr("ASSET_DIR")
+    legacy_dir = _mod_attr("LEGACY_ASSET_DIR")
+    for directory in (asset_dir, legacy_dir):
         manifest = _read_manifest(directory)
         if manifest is not None:
             return directory, manifest
-    return ASSET_DIR, None
+    return asset_dir, None
 
 
 def _read_manifest(directory: Path) -> dict | None:
@@ -126,7 +132,7 @@ def asset_path(name: str) -> Path | None:
     # 构建器只保留当前和上一版；允许旧页面继续加载同一版的说明文件。
     if name != MANIFEST_NAME and not re.fullmatch(r"tags-(?:core|detail)\.[0-9a-f]{8}\.json", name):
         return None
-    directories = (directory,) if name == MANIFEST_NAME else (ASSET_DIR, LEGACY_ASSET_DIR)
+    directories = (directory,) if name == MANIFEST_NAME else (_mod_attr("ASSET_DIR"), _mod_attr("LEGACY_ASSET_DIR"))
     for root in directories:
         path = root / name
         if path.is_file():
@@ -177,8 +183,8 @@ class DictionarySourceError(RuntimeError):
 
 def _remote_info():
     """按自动选路候选端点获取提交和五份 CSV 的指纹，官方不可达时自动回退镜像。"""
-    endpoints = _lazy("resolve_hf_endpoints")()
-    hf_api = _lazy("HfApi")
+    endpoints = _mod_attr("resolve_hf_endpoints")()
+    hf_api = _mod_attr("HfApi")
     last_error: Exception | None = None
     for endpoint in endpoints:
         try:
@@ -199,7 +205,7 @@ def _remote_info():
             return info.sha, hashes
         except Exception as error:
             last_error = error
-            _lazy("invalidate_hf_cache")()
+            _mod_attr("invalidate_hf_cache")()
             continue
     raise DictionarySourceError(f"Could not retrieve the official dictionary version / 无法获取官方词典版本：{last_error}") from last_error
 
@@ -329,13 +335,13 @@ def _install(force: bool) -> None:
         _download_sources(force)
         _set_state(_BUILDING, "")
         _log("Building dictionary assets / 构建词典资源")
-        manifest = build(SOURCE_DIR, ASSET_DIR, datetime.date.today().isoformat(),
+        manifest = build(_mod_attr("SOURCE_DIR"), _mod_attr("ASSET_DIR"), datetime.date.today().isoformat(),
                          SOURCE_URL, on_report=_report_sink)
         _log(f"Complete / 完成：{manifest['tag_count']} tags / 个标签")
         with _check_lock:
             _update_check.clear()
         _set_state(_READY, "")
-    except (Exception, SystemExit) as error:  # 构建器的 CSV 校验通过 SystemExit 报错
+    except Exception as error:
         from backend.utils.downloader import IntegrityError
 
         with _lock:
@@ -352,28 +358,26 @@ def _report_sink(report: str) -> None:
 
 
 def _download_sources(force: bool) -> None:
+    source_dir = _mod_attr("SOURCE_DIR")
     if not force:
-        reuse_legacy_sources(SOURCE_DIR)
-    SOURCE_DIR.mkdir(parents=True, exist_ok=True)
-    needs_download = force or any(not (SOURCE_DIR / name).is_file()
-                                 or (SOURCE_DIR / name).stat().st_size == 0 for _, name in HF_FILES)
+        reuse_legacy_sources(source_dir)
+    source_dir.mkdir(parents=True, exist_ok=True)
+    needs_download = force or any(not (source_dir / name).is_file()
+                                 or (source_dir / name).stat().st_size == 0 for _, name in HF_FILES)
     revision, remote = _remote_info() if needs_download else (None, {})
 
     def matches(target: Path, fingerprint: tuple[str, str]) -> bool:
         if not target.is_file():
             return False
-        data = target.read_bytes()
         kind, expected = fingerprint
-        digest = (hashlib.sha256(data).hexdigest() if kind == "sha256" else
-                  hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest())
-        return digest == expected
+        return file_fingerprints(target.read_bytes())[kind] == expected
 
     total = len(HF_FILES)
     with _lock:
         _progress["files"] = {name: {"filename": name, "phase": "queued", "done": False}
                               for _, name in HF_FILES}
     def download(index: int, hf_path: str, local_name: str) -> None:
-        target = SOURCE_DIR / local_name
+        target = source_dir / local_name
         progress = _progress["files"][local_name]
         if not force and target.is_file() and target.stat().st_size > 0 and (
                 revision is None or matches(target, remote[hf_path])):

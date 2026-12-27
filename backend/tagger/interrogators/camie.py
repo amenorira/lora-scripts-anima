@@ -91,10 +91,12 @@ class CamieTaggerInterrogator(Interrogator):
         self.img_size = model_info.get("img_size", 512)
 
         total_tags = dataset_info.get("total_tags", len(self.idx_to_tag))
-        print(f"  Tags: {total_tags}, "
-              f"Categories: {len(set(self.tag_to_category.values()))}, "
-              f"Image size: {self.img_size} / 标签 {total_tags} 个，"
-              f"分类 {len(set(self.tag_to_category.values()))} 类，图像尺寸 {self.img_size}")
+        print(
+            f"  Tags: {total_tags}, "
+            f"Categories: {len(set(self.tag_to_category.values()))}, "
+            f"Image size: {self.img_size} / 标签 {total_tags} 个，"
+            f"分类 {len(set(self.tag_to_category.values()))} 类，图像尺寸 {self.img_size}"
+        )
 
     def _build_category_entries(self) -> dict[str, tuple[Any, list[str]]]:
         import numpy as np

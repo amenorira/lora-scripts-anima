@@ -5,41 +5,20 @@ Wave 1 (concurrent after server binds):
   - One-shot Torch/CUDA/ROCm probe subprocess (exits immediately -> 0 MB VRAM residual)
   - IO warm-ups: training history scan, HF mirror endpoint selection, git version calibration
 Wave 2 (staggered):
-  - Shape preview CPU worker after TensorBoard settles or 1.2s elapses (whichever comes first)
+  - Shape preview CPU worker after TensorBoard settles or 3.5s elapses (whichever comes first)
 """
 from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-import json
 import os
 import subprocess
-import sys
 import threading
 from typing import Any
 
 _PROBE_SUBPROCESS_TIMEOUT = 30.0
-_PROBE_COALESCE_TIMEOUT = 15.0
+_PROBE_COALESCE_TIMEOUT = 32.0
 _WAVE2_MAX_DELAY = 3.5
-
-
-def _parse_probe_json(stdout_bytes: bytes) -> dict[str, Any]:
-    text = stdout_bytes.decode("utf-8", errors="replace").strip()
-    if not text:
-        raise ValueError("Empty probe output")
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        for line in reversed(text.splitlines()):
-            line = line.strip()
-            if line.startswith("{") and line.endswith("}"):
-                data = json.loads(line)
-                break
-        else:
-            raise
-    if not isinstance(data, dict):
-        raise ValueError("Probe output is not a JSON object")
-    return data
 
 
 def _terminate_process(proc: subprocess.Popen[bytes] | None) -> None:
@@ -88,6 +67,8 @@ class StartupWarmupManager:
         self._probe_task: asyncio.Task[None] | None = None
         self._io_task: asyncio.Task[None] | None = None
         self._wave2_task: asyncio.Task[None] | None = None
+        self._probe_lock = threading.Lock()
+        self._probe_cancel: threading.Event | None = None
         self._probe_process: subprocess.Popen[bytes] | None = None
         self._probe_done = threading.Event()
         self._probe_waiter = None
@@ -101,7 +82,10 @@ class StartupWarmupManager:
 
         self._started = True
         self._stopping = False
-        self._probe_process = None
+        cancelled = threading.Event()
+        with self._probe_lock:
+            self._probe_cancel = cancelled
+            self._probe_process = None
         self._probe_done = threading.Event()
         loop = asyncio.get_running_loop()
         done_event = self._probe_done
@@ -118,53 +102,54 @@ class StartupWarmupManager:
         probe_gen = accelerator.register_pending_probe(_waiter, timeout=_PROBE_COALESCE_TIMEOUT)
 
         tensorboard.start(enabled=enable_tensorboard, port=tensorboard_port)
-        self._probe_task = asyncio.create_task(self._run_torch_probe(_waiter, probe_gen))
+        self._probe_task = asyncio.create_task(self._run_torch_probe(_waiter, probe_gen, cancelled))
         self._io_task = asyncio.create_task(self._run_io_warmup())
         self._wave2_task = asyncio.create_task(self._run_wave2_shape_preview(bool(enable_tensorboard)))
 
-    async def _run_torch_probe(self, waiter: Any, probe_gen: int) -> None:
-        from backend.constants import REPO_ROOT
+    def _take_probe_process(self, *, cancel: bool = False, expected: threading.Event | None = None) -> subprocess.Popen[bytes] | None:
+        with self._probe_lock:
+            if cancel and self._probe_cancel is not None:
+                self._probe_cancel.set()
+            if expected is not None and expected.is_set():
+                return None
+            proc = self._probe_process
+            self._probe_process = None
+            return proc
+
+    async def _run_torch_probe(self, waiter: Any, probe_gen: int, cancelled: threading.Event) -> None:
         from backend.log import log
         from backend.utils import accelerator, devices
 
-        proc: subprocess.Popen[bytes] | None = None
+        def _track(proc: subprocess.Popen[bytes] | None) -> None:
+            kill_now: subprocess.Popen[bytes] | None = None
+            with self._probe_lock:
+                if cancelled.is_set():
+                    kill_now = proc
+                else:
+                    self._probe_process = proc
+            if kill_now is not None:
+                _terminate_process(kill_now)
+
         try:
-            env = {**os.environ, "PYTHONUTF8": "1", "BITSANDBYTES_NOWELCOME": "1"}
-            env.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-            kwargs: dict[str, Any] = {
-                "cwd": REPO_ROOT, "env": env,
-                "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
-            }
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.Popen(
-                [sys.executable, "-B", "-m", "backend.utils.accelerator", "--probe-json"],
-                **kwargs,
+            runtime_report, capabilities, hw_fp = await asyncio.to_thread(
+                accelerator.run_probe_subprocess,
+                popen=subprocess.Popen,
+                on_spawn=_track,
+                timeout=_PROBE_SUBPROCESS_TIMEOUT,
             )
-            self._probe_process = proc
-            stdout_bytes, stderr_bytes = await asyncio.to_thread(
-                proc.communicate, timeout=_PROBE_SUBPROCESS_TIMEOUT
-            )
-            if proc.returncode != 0:
-                detail = stderr_bytes.decode("utf-8", errors="replace").strip()[-500:]
-                raise RuntimeError(f"probe exited {proc.returncode}" + (f": {detail}" if detail else ""))
-
-            payload = _parse_probe_json(stdout_bytes)
-            runtime_report, capabilities = payload.get("runtime_report"), payload.get("capabilities")
-            if not isinstance(runtime_report, dict) or not isinstance(capabilities, dict):
-                raise ValueError("Probe JSON missing runtime_report or capabilities")
-            if self._stopping:
+            if self._stopping or cancelled.is_set():
                 return
-
-            # Publish both before setting _probe_done so waiters observe consistent state.
-            devices.apply_torch_gpu_report(runtime_report)
-            accelerator.apply_capabilities_snapshot(capabilities, expected_generation=probe_gen)
+            # Commit capabilities first so devices never accepts a stale generation report.
+            if accelerator.apply_capabilities_snapshot(
+                capabilities, expected_generation=probe_gen, hw_fp=hw_fp
+            ):
+                devices.apply_torch_gpu_report(runtime_report, generation=probe_gen)
         except asyncio.CancelledError:
-            await asyncio.to_thread(_terminate_process, proc)
+            await asyncio.to_thread(_terminate_process, self._take_probe_process(cancel=True))
             raise
         except Exception as exc:
-            await asyncio.to_thread(_terminate_process, proc)
-            if self._stopping:
+            await asyncio.to_thread(_terminate_process, self._take_probe_process())
+            if self._stopping or cancelled.is_set():
                 return
             log.warning(
                 "Background Torch/GPU probe failed, falling back to local detection / "
@@ -174,7 +159,9 @@ class StartupWarmupManager:
             with suppress(Exception):
                 await asyncio.to_thread(devices.check_torch_gpu)
         finally:
-            self._probe_process = None
+            with self._probe_lock:
+                if self._probe_cancel is cancelled:
+                    self._probe_process = None
             accelerator.unregister_pending_probe(waiter)
             self._probe_done.set()
 
@@ -211,7 +198,7 @@ class StartupWarmupManager:
         self._stopping = True
         tasks = [t for t in (self._wave2_task, self._probe_task, self._io_task) if t is not None]
         waiter = self._probe_waiter
-        probe_proc = self._probe_process
+        probe_proc = self._take_probe_process(cancel=True)
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -221,10 +208,9 @@ class StartupWarmupManager:
         finally:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            probe_proc = self._probe_process or probe_proc
+            probe_proc = self._take_probe_process(cancel=True) or probe_proc
             if probe_proc is not None:
                 await asyncio.to_thread(_terminate_process, probe_proc)
-                self._probe_process = None
             if waiter is not None:
                 accelerator.unregister_pending_probe(waiter)
             self._probe_done.set()

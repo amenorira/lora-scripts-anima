@@ -16,8 +16,17 @@ import time as _time
 from pathlib import Path
 from typing import Any, Callable
 
+from backend.log import log
 from backend.utils import devices
 from tools.runtime_profiles import classify_gpu_vendor, is_integrated_gpu_name
+
+_logged_hw_errors: set[str] = set()
+
+
+def _log_hw_error_once(key: str, exc: Exception) -> None:
+    if key not in _logged_hw_errors:
+        _logged_hw_errors.add(key)
+        log.debug("Hardware telemetry error (%s): %s", key, exc)
 
 _nvml_ready = False
 
@@ -1517,7 +1526,8 @@ def _select_gpu_provider() -> _GpuProvider | None:
                     if provider.is_available():
                         _active_gpu_provider = provider
                         return provider
-                except Exception:
+                except Exception as exc:
+                    _log_hw_error_once(f"probe:{type(provider).__name__}", exc)
                     continue
         # Only check TorchCudaMemProvider if torch is already loaded in sys.modules
         torch_fallback = TorchCudaMemProvider(allow_import=False)
@@ -1552,7 +1562,8 @@ def _gpu_info_raw() -> dict | None:
     try:
         gpus = provider.read()
         return _format_gpu_payload(gpus)
-    except Exception:
+    except Exception as exc:
+        _log_hw_error_once("gpu_info_raw", exc)
         return None
 
 
@@ -1647,7 +1658,8 @@ def _sys_info_raw() -> dict | None:
             "ram_total_gb": ram_total_gb,
             "ram_pct": ram_pct,
         }
-    except Exception:
+    except Exception as exc:
+        _log_hw_error_once("sys_info_raw", exc)
         return None
 
 

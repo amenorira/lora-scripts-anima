@@ -7,6 +7,40 @@ def _present(value: Any) -> bool:
     return value is not None and value != ""
 
 
+def validate_lokr_factor(value: Any) -> tuple[int | None, str | None]:
+    """Validate lokr_factor across engines: empty -> (None, None), else -1 or positive int."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None, None
+    if isinstance(value, bool):
+        return None, "lokr_factor: must be -1 or a positive integer / 必须为 -1 或正整数"
+    try:
+        number = float(str(value).strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        return None, "lokr_factor: must be -1 or a positive integer / 必须为 -1 或正整数"
+    if not math.isfinite(number) or not number.is_integer() or number == 0 or number < -1:
+        return None, "lokr_factor: must be -1 or a positive integer / 必须为 -1 或正整数"
+    return int(number), None
+
+
+def parse_base_weights_multiplier(raw: Any) -> tuple[list[float], bool]:
+    """Parse base_weights_multiplier from comma-separated text or list into finite floats."""
+    items = raw.split(",") if isinstance(raw, str) else list(raw) if isinstance(raw, list) else [raw]
+    values: list[float] = []
+    for item in items:
+        if isinstance(item, str) and not item.strip():
+            continue
+        if isinstance(item, bool):
+            return [], True
+        try:
+            number = float(item.strip() if isinstance(item, str) else item)
+        except (TypeError, ValueError):
+            return [], True
+        if not math.isfinite(number):
+            return [], True
+        values.append(number)
+    return values, False
+
+
 def effective_training_scope(config: dict) -> tuple[bool, bool]:
     """Resolve the adapter's legacy scope conflicts for execution and LR checks."""
     unet_only = config.get("network_train_unet_only") is True
@@ -51,15 +85,16 @@ def normalize_sd_options(config: dict) -> None:
 
 def validate_sd_option_dependencies(config: dict) -> list[str]:
     errors = []
-    if (config.get("model_train_type") == "sdxl-lora"
+    if (config.get("model_train_type") in ("sdxl-lora", "moss-image-lora")
             and (config.get("cache_text_encoder_outputs") is True
                  or config.get("cache_text_encoder_outputs_to_disk") is True)
             and (config.get("network_train_unet_only") is not True
                  or config.get("network_train_text_encoder_only") is True)):
+        label = "MOSS-Image" if config.get("model_train_type") == "moss-image-lora" else "SDXL"
         errors.append(
-            "cache_text_encoder_outputs: SDXL Text Encoder caching requires training only the backbone; "
+            f"cache_text_encoder_outputs: {label} Text Encoder caching requires training only the backbone; "
             "disable both Text Encoder caches to train text encoders / "
-            "SDXL 文本编码器缓存要求仅训练主干；训练文本编码器时请关闭内存和磁盘文本缓存"
+            f"{label} 文本编码器缓存要求仅训练主干；训练文本编码器时请关闭内存和磁盘文本缓存"
         )
     if config.get("block_swap_h2d_only") and config.get("model_train_type") not in ("anima-lora", "moss-image-lora"):
         errors.append("block_swap_h2d_only: supported only for Anima / MOSS LoRA profiles / 仅支持 Anima / MOSS 适配器训练")

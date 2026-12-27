@@ -275,7 +275,14 @@ function start() {
     const empty=document.querySelector('metrics-empty-tag-match-component');
     if (empty) empty.style.display=visible?'none':'';
   }
+  let rafId=0;
+  let active=false;
+  let observer=null;
+  let resizeObserver=null;
+  let listenCtrl=null;
+  let timer=0;
   function mount() {
+    rafId=0;
     scheduled=false;
     const main=document.querySelector('metrics-main-view-component');
     const groups=main?.querySelector('metrics-card-groups');
@@ -290,16 +297,51 @@ function start() {
     host.style.setProperty('--tip-fg',dark?'#eee':'#222');
     filterCards();
   }
-  const schedule=()=>{ if (!scheduled) { scheduled=true; requestAnimationFrame(mount); } };
-  new MutationObserver(schedule).observe(document.body,{childList:true,subtree:true});
-  window.addEventListener('hashchange',schedule);
-  document.addEventListener('change',()=>{ schedule(); refresh(); });
-  document.addEventListener('input',schedule);
-  document.addEventListener('click',schedule);
-  document.addEventListener('visibilitychange',()=>refresh(true));
-  document.addEventListener('click',event=>{ if (event.target.closest('tb-header button')) refresh(true); },true);
-  setInterval(()=>refresh(),5000);
-  mount();
+  const schedule=()=>{ if (!scheduled && active) { scheduled=true; rafId=requestAnimationFrame(mount); } };
+  const onChange=()=>{ schedule(); refresh(); };
+  const onVisibility=()=>{ if (!document.hidden) { mount(); refresh(true); } };
+  const onHeaderClick=event=>{ if (event.target.closest('tb-header button')) refresh(true); };
+  const onTimer=()=>{
+    if (document.hidden) return;
+    const main=document.querySelector('metrics-main-view-component');
+    if (!main?.getClientRects().length) return;
+    if (!host.isConnected) { mount(); return; }
+    refresh();
+  };
+  function deactivate() {
+    if (!active) return;
+    active=false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId=0; }
+    scheduled=false;
+    if (observer) { observer.disconnect(); observer=null; }
+    if (resizeObserver) { resizeObserver.disconnect(); resizeObserver=null; }
+    if (listenCtrl) { listenCtrl.abort(); listenCtrl=null; }
+    if (timer) { clearInterval(timer); timer=0; }
+  }
+  function activate() {
+    if (active) return;
+    active=true;
+    observer=new MutationObserver(schedule);
+    observer.observe(document.body,{childList:true,subtree:true});
+    if (typeof ResizeObserver==='function') {
+      resizeObserver=new ResizeObserver(schedule);
+      resizeObserver.observe(document.documentElement);
+    }
+    listenCtrl=new AbortController();
+    const {signal}=listenCtrl;
+    window.addEventListener('hashchange',schedule,{signal});
+    window.addEventListener('resize',schedule,{signal});
+    document.addEventListener('change',onChange,{signal});
+    document.addEventListener('input',schedule,{signal});
+    document.addEventListener('click',schedule,{signal});
+    document.addEventListener('visibilitychange',onVisibility,{signal});
+    document.addEventListener('click',onHeaderClick,{capture:true,signal});
+    timer=setInterval(onTimer,5000);
+    mount();
+  }
+  window.addEventListener('pagehide',deactivate);
+  window.addEventListener('pageshow',event=>{ if (event.persisted) { activate(); refresh(true); } });
+  activate();
 }
 
 if (typeof document!=='undefined') start();

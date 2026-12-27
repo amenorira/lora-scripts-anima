@@ -267,7 +267,7 @@ class UiStateBackendTests(unittest.TestCase):
         from fastapi import FastAPI
         from backend.monitor import history
         from backend.training import shape_preview
-        from backend.utils import startup_warmup
+        from backend.server import startup_warmup
 
         (self.config_dir / "ui_state.json").write_text(
             json.dumps({"version": 1, "entries": {"anima-ui-settings": {"downloadSource": "hf-mirror"}}}),

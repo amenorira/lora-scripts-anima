@@ -21,42 +21,23 @@ from tests.helpers import valid_training_config
 
 def _rocm_win_caps(*, multi_gpu: bool = False, bnb_avail: bool = False, triton_installed: bool = False) -> dict:
     return {
-        "vendor": "amd",
-        "backend": "rocm",
-        "backend_version": "7.2.1",
-        "backend_label": "ROCm 7.2.1",
-        "platform": "win32",
-        "torch_version": "2.9.1+rocm7.2.1",
-        "torch_device_type": "cuda",
+        "vendor": "amd", "backend": "rocm", "backend_version": "7.2.1", "backend_label": "ROCm 7.2.1",
+        "platform": "win32", "torch_version": "2.9.1+rocm7.2.1", "torch_device_type": "cuda",
         "visible_devices_env": "HIP_VISIBLE_DEVICES",
         "gpus": [
             {"index": 0, "name": "AMD Radeon RX 7900 XTX", "memory_gb": 24, "arch": "gfx1100", "is_integrated": False},
             {"index": 1, "name": "AMD Radeon(TM) Graphics", "memory_gb": 1, "arch": "gfx1036", "is_integrated": True},
         ],
         "capabilities": {
-            "bf16": True,
-            "tf32": False,
-            "fp8_software_dequant": True,
-            "fp8_scaled_mm_dtype": None,
-            "sdpa": True,
+            "bf16": True, "tf32": False, "fp8_software_dequant": True, "fp8_scaled_mm_dtype": None, "sdpa": True,
             "flash_attn": {"supported": False, "installed": False, "can_install": False, "reason": "rocm_use_sdpa"},
             "xformers": {"supported": False, "installed": False, "can_install": False, "reason": "rocm_unsupported"},
-            "triton": {
-                "supported": False,
-                "installed": triton_installed,
-                "can_install": False,
-                "package": None,
-                "version": None,
-                "reason": "rocm_windows_unsupported",
-            },
+            "triton": {"supported": False, "installed": triton_installed, "can_install": False,
+                       "package": None, "version": None, "reason": "rocm_windows_unsupported"},
             "moss_accel": {"supported": False, "can_install": False, "reason": "rocm_unsupported"},
-            "bitsandbytes_8bit": {
-                "supported": bnb_avail,
-                "available": bnb_avail,
-                "reason": None if bnb_avail else "rocm_windows_unsupported",
-            },
-            "lycoris_kernel_backend": "torch",
-            "multi_gpu": multi_gpu,
+            "bitsandbytes_8bit": {"supported": bnb_avail, "available": bnb_avail,
+                                  "reason": None if bnb_avail else "rocm_windows_unsupported"},
+            "lycoris_kernel_backend": "torch", "multi_gpu": multi_gpu,
             "onnx_providers": ["DmlExecutionProvider", "CPUExecutionProvider"],
         },
     }
@@ -64,17 +45,11 @@ def _rocm_win_caps(*, multi_gpu: bool = False, bnb_avail: bool = False, triton_i
 
 def _rocm_linux_caps(*, triton_installed: bool = True) -> dict:
     caps = _rocm_win_caps(multi_gpu=True, bnb_avail=True, triton_installed=triton_installed)
-    caps["platform"] = "linux"
-    caps["backend_version"] = "7.2"
-    caps["backend_label"] = "ROCm 7.2"
-    caps["torch_version"] = "2.12.1+rocm7.2"
+    caps.update(platform="linux", backend_version="7.2", backend_label="ROCm 7.2", torch_version="2.12.1+rocm7.2")
     caps["capabilities"]["triton"] = {
-        "supported": True,
-        "installed": triton_installed,
-        "can_install": False,
+        "supported": True, "installed": triton_installed, "can_install": False,
         "package": "pytorch-triton-rocm" if triton_installed else None,
-        "version": "3.7.0" if triton_installed else None,
-        "reason": "bundled_with_rocm",
+        "version": "3.7.0" if triton_installed else None, "reason": "bundled_with_rocm",
     }
     caps["capabilities"]["onnx_providers"] = ["MIGraphXExecutionProvider", "ROCMExecutionProvider", "CPUExecutionProvider"]
     return caps
@@ -82,37 +57,19 @@ def _rocm_linux_caps(*, triton_installed: bool = True) -> dict:
 
 def _cuda_caps() -> dict:
     return {
-        "vendor": "nvidia",
-        "backend": "cuda",
-        "backend_version": "13.0",
-        "backend_label": "CUDA 13.0",
-        "platform": "win32",
-        "torch_version": "2.12.1+cu130",
-        "torch_device_type": "cuda",
+        "vendor": "nvidia", "backend": "cuda", "backend_version": "13.0", "backend_label": "CUDA 13.0",
+        "platform": "win32", "torch_version": "2.12.1+cu130", "torch_device_type": "cuda",
         "visible_devices_env": "CUDA_VISIBLE_DEVICES",
-        "gpus": [
-            {"index": 0, "name": "NVIDIA GeForce RTX 4090", "memory_gb": 24, "arch": "sm_89", "is_integrated": False},
-        ],
+        "gpus": [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "memory_gb": 24, "arch": "sm_89", "is_integrated": False}],
         "capabilities": {
-            "bf16": True,
-            "tf32": True,
-            "fp8_software_dequant": True,
-            "fp8_scaled_mm_dtype": "e4m3fn",
-            "sdpa": True,
+            "bf16": True, "tf32": True, "fp8_software_dequant": True, "fp8_scaled_mm_dtype": "e4m3fn", "sdpa": True,
             "flash_attn": {"supported": True, "installed": False, "can_install": True, "reason": None},
             "xformers": {"supported": True, "installed": False, "can_install": True, "reason": None},
-            "triton": {
-                "supported": True,
-                "installed": True,
-                "can_install": True,
-                "package": "triton-windows",
-                "version": "3.7.1",
-                "reason": None,
-            },
+            "triton": {"supported": True, "installed": True, "can_install": True,
+                       "package": "triton-windows", "version": "3.7.1", "reason": None},
             "moss_accel": {"supported": True, "can_install": True, "reason": None},
             "bitsandbytes_8bit": {"supported": True, "available": True, "reason": None},
-            "lycoris_kernel_backend": "auto",
-            "multi_gpu": True,
+            "lycoris_kernel_backend": "auto", "multi_gpu": True,
             "onnx_providers": ["CUDAExecutionProvider", "CPUExecutionProvider"],
         },
     }
@@ -134,6 +91,26 @@ class SystemAndEnvironmentApiTests(unittest.TestCase):
             self.assertEqual(self.client.get(url + "?force_refresh=true").json()["platform"], "linux")
             self.assertEqual(self.client.get(url).json()["platform"], "linux")
             probe.assert_called_once()
+
+    def test_refresh_packages_and_training_cores_stay_lightweight(self) -> None:
+        from backend.training import core_registry
+
+        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=_rocm_linux_caps()) as get_caps:
+            resp = self.client.get("/api/system/capabilities?refresh_packages=true")
+        self.assertEqual((resp.status_code, resp.json()["platform"]), (200, "linux"))
+        get_caps.assert_called_once_with(force_refresh=False, refresh_packages=True)
+
+        with patch.object(musubi_runtime, "shared_runtime_status", return_value={"ok": True, "errors": [], "versions": {}}) as status_mock:
+            self.assertTrue(core_registry.profile_payload()["engines"])
+        status_mock.assert_called_once_with(verify_imports=False)
+
+        # Untagged CUDA wheel (e.g. PyPI Linux torch 2.12.1) keeps --index-url on xformers_install.
+        fake_status = {"can_install": True, "env": {"cuda_ver": "13.0"}}
+        with patch.object(env_routes, "_xformers_status_sync", return_value=fake_status), \
+             patch.object(env_routes, "package_version", return_value="2.12.1"), \
+             patch.object(env_routes._xformers_jobs, "start", new_callable=AsyncMock, return_value={"success": True}) as start_mock:
+            self.assertTrue(asyncio.run(env_routes.xformers_install())["success"])
+        self.assertIn("https://download.pytorch.org/whl/cu130", start_mock.call_args.kwargs["cmd"])
 
     def test_xformers_and_triton_routes_block_install_on_rocm(self) -> None:
         win_rocm = _rocm_win_caps()
@@ -197,6 +174,15 @@ class MusubiRuntimeRocmTests(unittest.TestCase):
             with patch.object(musubi_runtime, "installed_versions", return_value={"torch": "2.12.1+cpu", "torchvision": "0.27.1+cpu"}):
                 status = musubi_runtime.shared_runtime_status(verify_imports=False)
                 self.assertFalse(status["ok"])
+            with tempfile.TemporaryDirectory() as tmp:
+                ver_py = Path(tmp) / "version.py"
+                ver_py.write_text("cuda: str | None = '12.4'\nhip = None\n", encoding="utf-8")
+                with patch.object(musubi_runtime, "installed_versions", return_value={"torch": "2.10.0", "torchvision": "0.25.0"}), \
+                     patch("tools.ensure_runtime.package_file", return_value=ver_py):
+                    self.assertTrue(musubi_runtime.shared_runtime_status(verify_imports=False)["ok"])
+            with patch.object(musubi_runtime, "installed_versions", return_value={"torch": None, "torchvision": None}):
+                errs = musubi_runtime.shared_runtime_status(verify_imports=False)["errors"]
+                self.assertEqual(len(errs), 2)
 
 
 class SupervisorRocmGuardsTests(unittest.TestCase):
@@ -240,7 +226,7 @@ class SupervisorRocmGuardsTests(unittest.TestCase):
             for index, gpu in enumerate(win_rocm["gpus"]):
                 gpu["index"] = index
 
-            async def run_default():
+            async def _run(gpu_ids, *, env_overrides=None):
                 loop = asyncio.get_running_loop()
                 with patch.object(supervisor, "_get_trainer_script", return_value=Path(__file__)), \
                      patch.object(supervisor, "get_engine", return_value=fake_engine), \
@@ -250,40 +236,21 @@ class SupervisorRocmGuardsTests(unittest.TestCase):
                      patch.object(supervisor, "_read_run_meta", return_value={}), \
                      patch.object(supervisor, "_log_run_start"), \
                      patch.object(loop, "run_in_executor", return_value=MagicMock()), \
-                     patch.dict(os.environ, {}, clear=False):
-                    os.environ.pop("HIP_VISIBLE_DEVICES", None)
-                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-                    return supervisor.run_train(str(toml_path), gpu_ids=None, run_dir=td, artifact_dir=td, reserved_task=captured_task)
+                     patch("torch.cuda.device_count", return_value=2), \
+                     patch.dict(os.environ, env_overrides or {}, clear=False):
+                    if env_overrides is None:
+                        os.environ.pop("HIP_VISIBLE_DEVICES", None)
+                        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                    return supervisor.run_train(str(toml_path), gpu_ids=gpu_ids, run_dir=td, artifact_dir=td, reserved_task=captured_task)
 
-            res2 = asyncio.run(run_default())
-            self.assertEqual(res2["status"], "success")
-            self.assertEqual(captured_task.environ["HIP_VISIBLE_DEVICES"], "1")
-            self.assertEqual(captured_task.environ["CUDA_VISIBLE_DEVICES"], "1")
+            self.assertEqual(asyncio.run(_run(None))["status"], "success")
+            self.assertEqual((captured_task.environ["HIP_VISIBLE_DEVICES"], captured_task.environ["CUDA_VISIBLE_DEVICES"]), ("1", "1"))
 
             # 3. Explicit gpu_ids=[0] mirrors HIP_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES
-            async def run_explicit():
-                loop = asyncio.get_running_loop()
-                with patch.object(supervisor, "_get_trainer_script", return_value=Path(__file__)), \
-                     patch.object(supervisor, "get_engine", return_value=fake_engine), \
-                     patch.object(supervisor, "get_accelerator_capabilities", return_value=win_rocm), \
-                     patch.object(supervisor, "is_rocm_backend", return_value=True), \
-                     patch.object(supervisor, "save_config_snapshot"), \
-                     patch.object(supervisor, "_read_run_meta", return_value={}), \
-                     patch.object(supervisor, "_log_run_start"), \
-                     patch.object(loop, "run_in_executor", return_value=MagicMock()), \
-                     patch("torch.cuda.device_count", return_value=2):
-                    return supervisor.run_train(str(toml_path), gpu_ids=[0], run_dir=td, artifact_dir=td, reserved_task=captured_task)
-
-            with patch.dict(os.environ, {"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": ""}):
-                res3 = asyncio.run(run_explicit())
-            self.assertEqual(res3["status"], "success")
-            self.assertEqual(captured_task.environ["HIP_VISIBLE_DEVICES"], "0")
-            self.assertEqual(captured_task.environ["CUDA_VISIBLE_DEVICES"], "0")
-
-            with patch.dict(os.environ, {"HIP_VISIBLE_DEVICES": "1"}):
-                self.assertEqual(asyncio.run(run_explicit())["status"], "success")
-            self.assertEqual(captured_task.environ["HIP_VISIBLE_DEVICES"], "1")
-            self.assertEqual(captured_task.environ["CUDA_VISIBLE_DEVICES"], "1")
+            self.assertEqual(asyncio.run(_run([0], env_overrides={"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": ""}))["status"], "success")
+            self.assertEqual((captured_task.environ["HIP_VISIBLE_DEVICES"], captured_task.environ["CUDA_VISIBLE_DEVICES"]), ("0", "0"))
+            self.assertEqual(asyncio.run(_run([0], env_overrides={"HIP_VISIBLE_DEVICES": "1"}))["status"], "success")
+            self.assertEqual((captured_task.environ["HIP_VISIBLE_DEVICES"], captured_task.environ["CUDA_VISIBLE_DEVICES"]), ("1", "1"))
 
 
 class PreflightRocmGuardsTests(unittest.TestCase):
@@ -292,6 +259,30 @@ class PreflightRocmGuardsTests(unittest.TestCase):
             patch.object(sd_scripts_preflight, "_registered_dataset_subsets", return_value=[{"is_reg": False, "image_count": 4, "image_paths": []}]),
             patch.object(sd_scripts_preflight, "estimate_training_steps", return_value={"total_steps": 100, "gpu_processes": 1}),
         )
+
+    @staticmethod
+    async def _inline_to_thread(func, /, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    @staticmethod
+    def _run_inline(coro):
+        try:
+            coro.send(None)
+        except StopIteration as stop:
+            return stop.value
+        finally:
+            coro.close()
+        raise AssertionError("Unexpected suspension")
+
+    @staticmethod
+    def _krea2_base_cfg(root: Path, **overrides) -> dict:
+        for name in ("dit.safetensors", "vae.safetensors", "te.safetensors"):
+            (root / name).write_bytes(b"ok")
+        return {
+            "dit": str(root / "dit.safetensors"), "vae": str(root / "vae.safetensors"),
+            "text_encoder": str(root / "te.safetensors"), "train_data_dir": str(root),
+            "dataset_cache_dir": str(root / ".cache"), **overrides,
+        }
 
     def test_sd_scripts_preflight_blocks_bnb_tilelang_multigpu_and_downgrades_sdxl_xformers(self) -> None:
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
@@ -346,24 +337,11 @@ class PreflightRocmGuardsTests(unittest.TestCase):
     def test_krea2_preflight_rocm_guards_and_fp8_allowed(self) -> None:
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            for name in ("dit.safetensors", "vae.safetensors", "te.safetensors"):
-                (root / name).write_bytes(b"ok")
-            base_cfg = {
-                "dit": str(root / "dit.safetensors"),
-                "vae": str(root / "vae.safetensors"),
-                "text_encoder": str(root / "te.safetensors"),
-                "train_data_dir": str(root),
-                "dataset_cache_dir": str(root / ".cache"),
-                "optimizer_type": "bitsandbytes.optim.AdamW8bit",
-                "gpu_ids": [0, 1],
-                "network_module": "lycoris.kohya",
-                "lycoris_kernel_backend": "tilelang",
-                "convrot_int8": True,
-                "convrot_int8_bwd": "int8",
-                "fp8_base": True,
-                "fp8_scaled": True,
-            }
+            base_cfg = self._krea2_base_cfg(
+                Path(td), optimizer_type="bitsandbytes.optim.AdamW8bit", gpu_ids=[0, 1],
+                network_module="lycoris.kohya", lycoris_kernel_backend="tilelang",
+                convrot_int8=True, convrot_int8_bwd="int8", fp8_base=True, fp8_scaled=True,
+            )
             fake_cache = {"image_count": 2, "ready": True, "conflicts": []}
             with patch.object(krea2_preflight, "shared_runtime_status", return_value={"ok": True, "errors": []}), \
                  patch.object(krea2_preflight, "get_accelerator_capabilities", return_value=win_rocm), \
@@ -402,36 +380,13 @@ class PreflightRocmGuardsTests(unittest.TestCase):
 
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
 
-        async def _inline_to_thread(func, /, *args, **kwargs):
-            return func(*args, **kwargs)
-
-        def _run_inline(coro):
-            try:
-                coro.send(None)
-            except StopIteration as stop:
-                return stop.value
-            finally:
-                coro.close()
-            raise AssertionError("Unexpected suspension")
-
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            for name in ("dit.safetensors", "vae.safetensors", "te.safetensors"):
-                (root / name).write_bytes(b"ok")
-            cfg = {
-                "model_train_type": "krea2-lora",
-                "dit": str(root / "dit.safetensors"),
-                "vae": str(root / "vae.safetensors"),
-                "text_encoder": str(root / "te.safetensors"),
-                "train_data_dir": str(root),
-                "dataset_cache_dir": str(root / ".cache"),
-                "output_name": "krea2_test",
-                "optimizer_type": "AdamW",
-                "gpu_ids": [0, 1],
-                "_cache_action": "rebuild",
-            }
+            cfg = self._krea2_base_cfg(
+                Path(td), model_train_type="krea2-lora", output_name="krea2_test",
+                optimizer_type="AdamW", gpu_ids=[0, 1], _cache_action="rebuild",
+            )
             fake_cache = {"image_count": 2, "ready": False, "conflicts": []}
-            with patch.object(launch_krea2, "_settled_to_thread", side_effect=_inline_to_thread), \
+            with patch.object(launch_krea2, "_settled_to_thread", side_effect=self._inline_to_thread), \
                  patch.object(launch_krea2, "validate_krea2_config", return_value=[]), \
                  patch.object(krea2_preflight, "shared_runtime_status", return_value={"ok": True, "errors": []}), \
                  patch.object(krea2_preflight, "get_accelerator_capabilities", return_value=win_rocm), \
@@ -439,7 +394,7 @@ class PreflightRocmGuardsTests(unittest.TestCase):
                  patch.object(krea2_preflight, "get_krea2_cache_status", return_value=fake_cache), \
                  patch.object(launch_krea2, "prepare_cache_choice", side_effect=AssertionError("must not touch cache")) as choice_mock, \
                  patch.object(launch_krea2, "clear_cache_files", side_effect=AssertionError("must not clear cache")) as clear_mock:
-                res = _run_inline(launch_krea2.prepare_cache(cfg, MagicMock()))
+                res = self._run_inline(launch_krea2.prepare_cache(cfg, MagicMock()))
             self.assertEqual(res["status"], "error")
             self.assertIn("Windows ROCm", res["message"])
             choice_mock.assert_not_called()
@@ -457,63 +412,51 @@ class PreflightRocmGuardsTests(unittest.TestCase):
         self.assertIsNotNone(settings)
 
     def test_compile_preflight_blocks_inductor_without_triton(self) -> None:
-        def _run_inline(coro):
-            try:
-                coro.send(None)
-            except StopIteration as stop:
-                return stop.value
-            finally:
-                coro.close()
-            raise AssertionError("Unexpected suspension")
-
-        async def _inline_to_thread(func, /, *args, **kwargs):
-            return func(*args, **kwargs)
-
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
         linux_rocm = _rocm_linux_caps(triton_installed=True)
         residual = _rocm_win_caps(triton_installed=True)
         cuda_no_triton = _cuda_caps()
         cuda_no_triton["capabilities"]["triton"]["installed"] = False
 
-        # 1. Windows ROCm: Anima compile (inductor) and SDXL torch_compile (inductor) blocked with compileTritonUnsupported.
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
-            cfg_anima = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
-            settings, err = _run_inline(sd_scripts_preflight.prepare_settings(cfg_anima, [0], get_profile("anima-lora")))
-            self.assertIsNone(settings)
-            self.assertIsNotNone(err)
-            self.assertEqual(err["data"]["errorCode"], "compileTritonUnsupported")
+        with patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=self._inline_to_thread):
+            # 1. Windows ROCm: Anima compile (inductor) and SDXL torch_compile (inductor) blocked with compileTritonUnsupported.
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
+                cfg_anima = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
+                settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_anima, [0], get_profile("anima-lora")))
+                self.assertIsNone(settings)
+                self.assertIsNotNone(err)
+                self.assertEqual(err["data"]["errorCode"], "compileTritonUnsupported")
 
-            cfg_sdxl = valid_training_config("sdxl-lora", optimizer_type="AdamW", sdpa=True, xformers=False, torch_compile=True, dynamo_backend="inductor")
-            settings_sdxl, err_sdxl = _run_inline(sd_scripts_preflight.prepare_settings(cfg_sdxl, [0], get_profile("sdxl-lora")))
-            self.assertIsNone(settings_sdxl)
-            self.assertIsNotNone(err_sdxl)
-            self.assertEqual(err_sdxl["data"]["errorCode"], "compileTritonUnsupported")
+                cfg_sdxl = valid_training_config("sdxl-lora", optimizer_type="AdamW", sdpa=True, xformers=False, torch_compile=True, dynamo_backend="inductor")
+                settings_sdxl, err_sdxl = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_sdxl, [0], get_profile("sdxl-lora")))
+                self.assertIsNone(settings_sdxl)
+                self.assertIsNotNone(err_sdxl)
+                self.assertEqual(err_sdxl["data"]["errorCode"], "compileTritonUnsupported")
 
-        for caps, code in [(residual, "compileTritonUnsupported"),
-                           (_rocm_linux_caps(triton_installed=False), "compileTritonMissingBundled")]:
-            with self.subTest(code=code), patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
-                cfg = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True)
-                _, error = _run_inline(sd_scripts_preflight.prepare_settings(cfg, [0], get_profile("anima-lora")))
-                self.assertEqual(error["data"]["errorCode"], code)
+            for caps, code in [(residual, "compileTritonUnsupported"),
+                               (_rocm_linux_caps(triton_installed=False), "compileTritonMissingBundled")]:
+                with self.subTest(code=code), patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
+                    cfg = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True)
+                    _, error = self._run_inline(sd_scripts_preflight.prepare_settings(cfg, [0], get_profile("anima-lora")))
+                    self.assertEqual(error["data"]["errorCode"], code)
 
-        # 2. NVIDIA CUDA without Triton installed: blocked with compileTritonNotInstalled.
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=cuda_no_triton):
-            cfg_cuda = valid_training_config("anima-lora", optimizer_type="AdamW8bit", compile=True, compile_backend="inductor")
-            settings_cuda, err_cuda = _run_inline(sd_scripts_preflight.prepare_settings(cfg_cuda, [0], get_profile("anima-lora")))
-            self.assertIsNone(settings_cuda)
-            self.assertIsNotNone(err_cuda)
-            self.assertEqual(err_cuda["data"]["errorCode"], "compileTritonNotInstalled")
+            # 2. NVIDIA CUDA without Triton installed: blocked with compileTritonNotInstalled.
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=cuda_no_triton):
+                cfg_cuda = valid_training_config("anima-lora", optimizer_type="AdamW8bit", compile=True, compile_backend="inductor")
+                settings_cuda, err_cuda = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_cuda, [0], get_profile("anima-lora")))
+                self.assertIsNone(settings_cuda)
+                self.assertIsNotNone(err_cuda)
+                self.assertEqual(err_cuda["data"]["errorCode"], "compileTritonNotInstalled")
 
-        # 3. Linux ROCm with bundled Triton installed: compile passes preflight.
-        p_sub, p_est = self._mock_step_estimator()
-        with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=linux_rocm), \
-             patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=_inline_to_thread), \
-             patch.object(supervisor, "is_rocm_backend", return_value=True), \
-             p_sub, p_est:
-            cfg_linux = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
-            settings_linux, err_linux = _run_inline(sd_scripts_preflight.prepare_settings(cfg_linux, [0], get_profile("anima-lora")))
-            self.assertIsNone(err_linux)
-            self.assertIsNotNone(settings_linux)
+            # 3. Linux ROCm with bundled Triton installed: compile passes preflight.
+            p_sub, p_est = self._mock_step_estimator()
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=linux_rocm), \
+                 patch.object(supervisor, "is_rocm_backend", return_value=True), \
+                 p_sub, p_est:
+                cfg_linux = valid_training_config("anima-lora", optimizer_type="AdamW", compile=True, compile_backend="inductor")
+                settings_linux, err_linux = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_linux, [0], get_profile("anima-lora")))
+                self.assertIsNone(err_linux)
+                self.assertIsNotNone(settings_linux)
 
         # 4. Krea 2 compile (inductor) blocked on Windows ROCm without Triton, allowed on Linux ROCm with Triton.
         with tempfile.TemporaryDirectory() as td:

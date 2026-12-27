@@ -711,6 +711,33 @@
       return refs;
     },
 
+    _ddScanDotMaps(dotsGroup) {
+      const dotMap = new Map();
+      const ringMap = new Map();
+      for (const child of Array.from(dotsGroup.children || [])) {
+        const id = child.dataset?.ddImageId;
+        if (!id) continue;
+        if (child.classList?.contains?.('m-dd-dot')) dotMap.set(id, child);
+        else if (child.classList?.contains?.('m-dd-dot-nan-ring')) ringMap.set(id, child);
+      }
+      return { dotMap, ringMap };
+    },
+
+    _ddBuildDotEntries(coords, dotMap, ringMap) {
+      const entries = [];
+      for (const d of coords) {
+        const dotEl = dotMap.get(d.image_id) || null;
+        const ringEl = ringMap.get(d.image_id) || null;
+        if (dotEl || ringEl) {
+          entries.push({
+            id: d.image_id, x: d.mean_residual, y: d.slope,
+            cy: d.cy, prevCy: d.prevCy ?? d.cy, nextCy: d.cy, dotEl, ringEl,
+          });
+        }
+      }
+      return entries;
+    },
+
     _ddEnsureDotBindings(svg, wrap, dotsGroup, coords, isEarly = false, data = null) {
       if (!dotsGroup) return [];
       const cached = wrap?._ddDotBindings;
@@ -730,78 +757,24 @@
         }
         return cached.entries;
       }
-      let dotMap = cached?.group === dotsGroup ? cached.dotMap : null;
-      let ringMap = cached?.group === dotsGroup ? cached.ringMap : null;
-      if (!dotMap || !ringMap) {
-        dotMap = new Map();
-        ringMap = new Map();
-        for (const child of Array.from(dotsGroup.children || [])) {
-          const id = child.dataset?.ddImageId;
-          if (!id) continue;
-          if (child.classList?.contains?.('m-dd-dot')) dotMap.set(id, child);
-          else if (child.classList?.contains?.('m-dd-dot-nan-ring')) ringMap.set(id, child);
-        }
-      }
-      const entries = [];
-      for (const d of coords) {
-        const dotEl = dotMap.get(d.image_id) || null;
-        const ringEl = ringMap.get(d.image_id) || null;
-        if (dotEl || ringEl) {
-          entries.push({
-            id: d.image_id,
-            x: d.mean_residual,
-            y: d.slope,
-            cy: d.cy,
-            prevCy: d.prevCy ?? d.cy,
-            nextCy: d.cy,
-            dotEl,
-            ringEl,
-          });
-        }
-      }
-      if (wrap) {
-        wrap._ddDotBindings = { group: dotsGroup, dotMap, ringMap, entries, data: targetData };
-      }
+      const { dotMap, ringMap } = (cached?.group === dotsGroup && cached.dotMap && cached.ringMap)
+        ? cached
+        : this._ddScanDotMaps(dotsGroup);
+      const entries = this._ddBuildDotEntries(coords, dotMap, ringMap);
+      if (wrap) wrap._ddDotBindings = { group: dotsGroup, dotMap, ringMap, entries, data: targetData };
       return entries;
     },
 
     _ddGetDotMaps(svg, wrap, dotsGroup) {
       if (!dotsGroup) return null;
       const cached = wrap?._ddDotBindings;
-      if (cached && cached.group === dotsGroup && cached.dotMap && cached.ringMap) {
-        return cached;
-      }
-      const children = dotsGroup.children;
-      if (!children || !children.length) return null;
-      const dotMap = new Map();
-      const ringMap = new Map();
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i];
-        const id = child.dataset?.ddImageId;
-        if (!id) continue;
-        if (child.classList?.contains?.('m-dd-dot')) dotMap.set(id, child);
-        else if (child.classList?.contains?.('m-dd-dot-nan-ring')) ringMap.set(id, child);
-      }
+      if (cached && cached.group === dotsGroup && cached.dotMap && cached.ringMap) return cached;
+      if (!dotsGroup.children?.length) return null;
+      const { dotMap, ringMap } = this._ddScanDotMaps(dotsGroup);
       if (!dotMap.size && !ringMap.size) return null;
       const coords = wrap?._ddChartState?.coords;
       if (wrap && Array.isArray(coords)) {
-        const entries = [];
-        for (const d of coords) {
-          const dotEl = dotMap.get(d.image_id) || null;
-          const ringEl = ringMap.get(d.image_id) || null;
-          if (dotEl || ringEl) {
-            entries.push({
-              id: d.image_id,
-              x: d.mean_residual,
-              y: d.slope,
-              cy: d.cy,
-              prevCy: d.prevCy ?? d.cy,
-              nextCy: d.cy,
-              dotEl,
-              ringEl,
-            });
-          }
-        }
+        const entries = this._ddBuildDotEntries(coords, dotMap, ringMap);
         wrap._ddDotBindings = { group: dotsGroup, dotMap, ringMap, entries, data: wrap._ddRenderedData || null };
         return wrap._ddDotBindings;
       }
@@ -1456,31 +1429,8 @@
         }
         wrap._ddTrajActiveEls = null;
         wrap._ddPrevDotCoords = new Map(coords.map(d => [d.image_id, { cx: d.cx, cy: d.cy }]));
-        const dotMap = new Map();
-        const ringMap = new Map();
-        const entries = [];
-        for (const child of Array.from(dotsGroup.children || [])) {
-          const id = child.dataset?.ddImageId;
-          if (!id) continue;
-          if (child.classList?.contains?.('m-dd-dot')) dotMap.set(id, child);
-          else if (child.classList?.contains?.('m-dd-dot-nan-ring')) ringMap.set(id, child);
-        }
-        for (const d of coords) {
-          const dotEl = dotMap.get(d.image_id) || null;
-          const ringEl = ringMap.get(d.image_id) || null;
-          if (dotEl || ringEl) {
-            entries.push({
-              id: d.image_id,
-              x: d.mean_residual,
-              y: d.slope,
-              cy: d.cy,
-              prevCy: d.prevCy ?? d.cy,
-              nextCy: d.cy,
-              dotEl,
-              ringEl,
-            });
-          }
-        }
+        const { dotMap, ringMap } = this._ddScanDotMaps(dotsGroup);
+        const entries = this._ddBuildDotEntries(coords, dotMap, ringMap);
         wrap._ddDotBindings = { group: dotsGroup, dotMap, ringMap, entries, data: options?.data || wrap._ddRenderedData || null };
       }
       this._ddSpawnScatterPulses(svg.querySelector('.m-dd-pulses'), wrap, coords, { ...options, newIds });
@@ -2292,44 +2242,27 @@
         pool.push(line);
       }
       let idx = 0;
-      const y1Str = String(padT);
-      const y2Str = String(padT + plotH);
-      for (let i = 0; i < xGridSrc.length; i++) {
-        const tk = xGridSrc[i];
-        const el = pool[idx++];
-        el.classList?.toggle?.('is-compressed', Boolean(tk.compressed));
-        const px = toX(tk.v);
-        const vis = px >= padL + 1 && px <= padL + plotW - 1;
-        el.style.display = vis ? '' : 'none';
-        if (vis) {
-          const pxStr = px.toFixed(1);
-          el.setAttribute('x1', pxStr);
-          el.setAttribute('x2', pxStr);
-          el.setAttribute('y1', y1Str);
-          el.setAttribute('y2', y2Str);
-          el.style.opacity = opacityStr;
+      const syncAxis = (src, out, fn, minPx, maxPx, fixedA1, fixedV1, fixedA2, fixedV2, varA1, varA2) => {
+        for (let i = 0; i < src.length; i++) {
+          const tk = src[i];
+          const el = pool[idx++];
+          el.classList?.toggle?.('is-compressed', Boolean(tk.compressed));
+          const px = fn(tk.v);
+          const vis = px >= minPx && px <= maxPx;
+          el.style.display = vis ? '' : 'none';
+          if (vis) {
+            const pxStr = px.toFixed(1);
+            el.setAttribute(varA1, pxStr);
+            el.setAttribute(varA2, pxStr);
+            el.setAttribute(fixedA1, fixedV1);
+            el.setAttribute(fixedA2, fixedV2);
+            el.style.opacity = opacityStr;
+          }
+          out.push({ el, v: tk.v });
         }
-        xGridNodes.push({ el, v: tk.v });
-      }
-      const x1Str = String(padL);
-      const x2Str = String(padL + plotW);
-      for (let i = 0; i < yGridSrc.length; i++) {
-        const tk = yGridSrc[i];
-        const el = pool[idx++];
-        el.classList?.toggle?.('is-compressed', Boolean(tk.compressed));
-        const px = toY(tk.v);
-        const vis = px >= padT + 1 && px <= padT + plotH - 1;
-        el.style.display = vis ? '' : 'none';
-        if (vis) {
-          const pxStr = px.toFixed(1);
-          el.setAttribute('x1', x1Str);
-          el.setAttribute('x2', x2Str);
-          el.setAttribute('y1', pxStr);
-          el.setAttribute('y2', pxStr);
-          el.style.opacity = opacityStr;
-        }
-        yGridNodes.push({ el, v: tk.v });
-      }
+      };
+      syncAxis(xGridSrc, xGridNodes, toX, padL + 1, padL + plotW - 1, 'y1', String(padT), 'y2', String(padT + plotH), 'x1', 'x2');
+      syncAxis(yGridSrc, yGridNodes, toY, padT + 1, padT + plotH - 1, 'x1', String(padL), 'x2', String(padL + plotW), 'y1', 'y2');
       for (let k = idx; k < pool.length; k++) {
         pool[k].style.display = 'none';
       }
@@ -2688,7 +2621,7 @@
           },
           target: {
             xMin: targetCam.xMin,
-            xMax: targetCameraSafe(targetCam.xMax),
+            xMax: targetCam.xMax,
             symW_X: targetCam.symW_X,
             yMin: targetCam.yMin,
             yMax: targetCam.yMax,
@@ -2715,7 +2648,6 @@
         initToX = animX(0).toPx;
         initToY = animY ? animY(0).toPx : null;
       }
-      function targetCameraSafe(v) { return v; }
       if (wrap._ddChartState) {
         const initCyProg = (wheelState && kind === 'early') ? 1 : 0;
         if (!wrap._ddChartState.liveScale) {
@@ -2835,27 +2767,20 @@
         const activePinned = curPinned
           ? (pinnedSpec && pinnedSpec.image_id === curPinned.image_id ? pinnedSpec : curPinned)
           : null;
-        if (activePinned) {
-          const pCx = curToX(activePinned.mean_residual);
-          const pCy = curToY
-            ? curToY(activePinned.slope)
-            : (freezeY ? (activePinned.cy ?? activePinned.prevCy) : ((activePinned.prevCy ?? activePinned.cy) + (activePinned.cy - (activePinned.prevCy ?? activePinned.cy)) * cyProgress));
-          this._ddSyncScatterFocusVisuals?.(wrap, svg, activePinned, pCx, pCy, { focusRing, ch, chVx, chHy });
+        const focusDot = activePinned || wrap?._ddHoverDot || null;
+        if (focusDot) {
+          const fCx = curToX(focusDot.mean_residual);
+          const fCy = curToY
+            ? curToY(focusDot.slope)
+            : (freezeY ? (focusDot.cy ?? focusDot.prevCy) : ((focusDot.prevCy ?? focusDot.cy) + (focusDot.cy - (focusDot.prevCy ?? focusDot.cy)) * cyProgress));
+          this._ddSyncScatterFocusVisuals?.(wrap, svg, focusDot, fCx, fCy, { focusRing, ch, chVx, chHy });
           if (kind === 'quadrant' && !this._ddUpdateScatterTrajectoryInPlace(wrap, curToX, curToY)) {
             this._syncDatasetDiagScatterTrajectory?.(wrap, { toX: curToX, toY: curToY, skipDomScan: true });
           }
-          wrap._ddPopDetached = true;
-          if (wrap._ddPopHovered) wrap._ddPopRepositionPending = true;
-          this._updateDatasetDiagPinTether?.(wrap, pCx, pCy, tether);
-        } else if (wrap?._ddHoverDot) {
-          const hDot = wrap._ddHoverDot;
-          const hCx = curToX(hDot.mean_residual);
-          const hCy = curToY
-            ? curToY(hDot.slope)
-            : (freezeY ? (hDot.cy ?? hDot.prevCy) : ((hDot.prevCy ?? hDot.cy) + (hDot.cy - (hDot.prevCy ?? hDot.cy)) * cyProgress));
-          this._ddSyncScatterFocusVisuals?.(wrap, svg, hDot, hCx, hCy, { focusRing, ch, chVx, chHy });
-          if (kind === 'quadrant' && !this._ddUpdateScatterTrajectoryInPlace(wrap, curToX, curToY)) {
-            this._syncDatasetDiagScatterTrajectory?.(wrap, { toX: curToX, toY: curToY, skipDomScan: true });
+          if (activePinned) {
+            wrap._ddPopDetached = true;
+            if (wrap._ddPopHovered) wrap._ddPopRepositionPending = true;
+            this._updateDatasetDiagPinTether?.(wrap, fCx, fCy, tether);
           }
         }
 
@@ -2982,80 +2907,55 @@
         const yGNodes = wheelState ? wheelState.yGridNodes : gridInit.yGridNodes;
         const xTNodes = wheelState ? wheelState.xTickNodes : xTickNodesInit;
         const yTNodes = wheelState ? wheelState.yTickNodes : yTickNodesInit;
-        const curXTicks = curSpec.xTicks;
-        const curYTicks = curSpec.yTicks;
-
-        for (let i = 0; i < xGNodes.length; i++) {
-          const { el, v } = xGNodes[i];
-          const px = curToX(v);
-          const vis = px >= padL + 1 && px <= padL + plotW - 1;
-          el.style.display = vis ? '' : 'none';
-          if (vis) {
-            const pxStr = px.toFixed(1);
-            el.setAttribute('x1', pxStr);
-            el.setAttribute('x2', pxStr);
-            el.style.opacity = fadeAlpha;
-          }
-        }
-        for (let i = 0; i < yGNodes.length; i++) {
-          const { el, v } = yGNodes[i];
-          const px = curToY(v);
-          const vis = px >= padT + 1 && px <= padT + plotH - 1;
-          el.style.display = vis ? '' : 'none';
-          if (vis) {
-            const pxStr = px.toFixed(1);
-            el.setAttribute('y1', pxStr);
-            el.setAttribute('y2', pxStr);
-            el.style.opacity = fadeAlpha;
-          }
-        }
-        for (let i = 0; i < curXTicks.length; i++) {
-          const node = xTNodes[i];
-          if (!node) continue;
-          const px = curToX(curXTicks[i].v);
-          const vis = px >= layout.xTickMinPx && px <= layout.xTickMaxPx;
-          const pxStr = vis ? px.toFixed(1) : '';
-          if (node.line) {
-            node.line.style.display = vis ? '' : 'none';
-            if (vis) {
-              node.line.setAttribute('x1', pxStr);
-              node.line.setAttribute('x2', pxStr);
-              node.line.style.opacity = fadeAlpha;
-            }
-          }
-          if (node.text) {
-            node.text.style.display = vis ? '' : 'none';
-            if (vis) {
-              node.text.setAttribute('x', pxStr);
-              if (kind === 'quadrant') node.text.setAttribute('y', String(layout.xTickY));
-              node.text.style.opacity = fadeAlpha;
-            }
-          }
-        }
-        for (let i = 0; i < curYTicks.length; i++) {
-          const node = yTNodes[i];
-          if (!node) continue;
-          const px = curToY(curYTicks[i].v);
-          const vis = px >= layout.yTickMinPx && px <= layout.yTickMaxPx;
-          if (node.line) {
-            node.line.style.display = vis ? '' : 'none';
+        const syncGridNodes = (nodes, fn, minPx, maxPx, a1, a2) => {
+          for (let i = 0; i < nodes.length; i++) {
+            const { el, v } = nodes[i];
+            const px = fn(v);
+            const vis = px >= minPx && px <= maxPx;
+            el.style.display = vis ? '' : 'none';
             if (vis) {
               const pxStr = px.toFixed(1);
-              node.line.setAttribute('y1', pxStr);
-              node.line.setAttribute('y2', pxStr);
-              node.line.style.opacity = fadeAlpha;
+              el.setAttribute(a1, pxStr);
+              el.setAttribute(a2, pxStr);
+              el.style.opacity = fadeAlpha;
             }
           }
-          if (node.text) {
-            node.text.style.display = vis ? '' : 'none';
-            if (vis) {
-              node.text.setAttribute('x', String(layout.yTickX));
-              node.text.setAttribute('y', (px + 3.5).toFixed(1));
-              node.text.setAttribute('text-anchor', layout.yTickAnchor);
-              node.text.style.opacity = fadeAlpha;
+        };
+        const syncTickNodes = (ticks, nodes, fn, minPx, maxPx, isY) => {
+          for (let i = 0; i < ticks.length; i++) {
+            const node = nodes[i];
+            if (!node) continue;
+            const px = fn(ticks[i].v);
+            const vis = px >= minPx && px <= maxPx;
+            const pxStr = vis ? px.toFixed(1) : '';
+            if (node.line) {
+              node.line.style.display = vis ? '' : 'none';
+              if (vis) {
+                node.line.setAttribute(isY ? 'y1' : 'x1', pxStr);
+                node.line.setAttribute(isY ? 'y2' : 'x2', pxStr);
+                node.line.style.opacity = fadeAlpha;
+              }
+            }
+            if (node.text) {
+              node.text.style.display = vis ? '' : 'none';
+              if (vis) {
+                if (isY) {
+                  node.text.setAttribute('x', String(layout.yTickX));
+                  node.text.setAttribute('y', (px + 3.5).toFixed(1));
+                  node.text.setAttribute('text-anchor', layout.yTickAnchor);
+                } else {
+                  node.text.setAttribute('x', pxStr);
+                  if (kind === 'quadrant') node.text.setAttribute('y', String(layout.xTickY));
+                }
+                node.text.style.opacity = fadeAlpha;
+              }
             }
           }
-        }
+        };
+        syncGridNodes(xGNodes, curToX, padL + 1, padL + plotW - 1, 'x1', 'x2');
+        syncGridNodes(yGNodes, curToY, padT + 1, padT + plotH - 1, 'y1', 'y2');
+        syncTickNodes(curSpec.xTicks, xTNodes, curToX, layout.xTickMinPx, layout.xTickMaxPx, false);
+        syncTickNodes(curSpec.yTicks, yTNodes, curToY, layout.yTickMinPx, layout.yTickMaxPx, true);
       };
 
       const stepAxisDamp = (curMin, curMax, curSym, tgtMin, tgtMax, tgtSym, alpha, pxSpan) => {
@@ -3647,15 +3547,7 @@
       const meta = this._ddBuildScatterMetaSpec(kind, t, ptSet, data, padL, padT, plotW, plotH, hasZoom, layout, xHigh, toY, axisY, earlyTickY);
       const targetCamera = { kind, xMin, xMax, symW_X: symWX, yMin, yMax, symW_Y: symWY };
 
-      const zones = [];
-      if (isQuadrant) {
-        const attOk = meta.attW > 4 && meta.attH > 4;
-        const lrnOk = meta.attW > 4 && meta.lrnH > 4;
-        if (attOk) zones.push({ preset: 'attention', x1: meta.attX, x2: padL + plotW, y1: padT, y2: padT + meta.attH, exclusiveBottom: true });
-        if (lrnOk) zones.push({ preset: 'learning', x1: meta.attX, x2: padL + plotW, y1: meta.lrnY, y2: padT + plotH });
-      } else if (meta.attW > 4) {
-        zones.push({ preset: 'attention', x1: meta.attX, x2: padL + plotW, y1: padT, y2: padT + plotH });
-      }
+      const zones = this._ddBuildChartZones(kind, padL, padT, plotW, plotH, meta);
 
       const refs = this._ddGetSvgRefs(svg, wrap);
 
@@ -3753,17 +3645,7 @@
           }
         }
 
-        if (isQuadrant) {
-          const attOk = meta.attW > 4 && meta.attH > 4;
-          const lrnOk = meta.attW > 4 && meta.lrnH > 4;
-          if (refs.zoneAttEl) this._ddSetZoneRectGeom(refs.zoneAttEl, meta.attX, padT, meta.attW, meta.attH, attOk);
-          else this._ddReconcileZoneRect(refs.zonesGroup, 'attention', meta.attX, padT, meta.attW, meta.attH, attOk);
-          if (refs.zoneLrnEl) this._ddSetZoneRectGeom(refs.zoneLrnEl, meta.attX, meta.lrnY, meta.attW, meta.lrnH, lrnOk);
-          else this._ddReconcileZoneRect(refs.zonesGroup, 'learning', meta.attX, meta.lrnY, meta.attW, meta.lrnH, lrnOk);
-        } else {
-          if (refs.zoneAttEl) this._ddSetZoneRectGeom(refs.zoneAttEl, meta.attX, padT, meta.attW, plotH, meta.attW > 4);
-          else this._ddReconcileZoneRect(refs.zonesGroup, 'attention', meta.attX, padT, meta.attW, plotH, meta.attW > 4);
-        }
+        this._ddSyncZoneElements(refs.zonesGroup, refs.zoneAttEl, refs.zoneLrnEl, kind, padT, plotH, meta);
 
         if (isQuadrant && refs.axisXGroup) refs.axisXGroup.style.transform = `translateY(${axisY.toFixed(1)}px)`;
         if (refs.axisYGroup) refs.axisYGroup.style.transform = `translateX(${axisX.toFixed(1)}px)`;
@@ -3791,17 +3673,8 @@
         }
         this._ddSyncLabelsPool(refs.labelsGroup, kind, meta.labelSpec);
 
-        wrap._ddCamera = targetCamera;
-        wrap._ddCurrentCamera = targetCamera;
-        wrap._ddTargetCamera = targetCamera;
-        wrap._ddChartState = {
-          kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY,
-          coords, zones, toX, toY, fromX, fromY,
-          liveScale: null,
-          liveZones: null,
-          matchedIds: prevChart?.matchedIds || null,
-          filterActive: !!prevChart?.filterActive,
-        };
+        this._ddCommitScatterState(wrap, targetCamera,
+          { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY });
 
         if (wrap._ddPinnedDot?.image_id) {
           if (isPanFrame) {
@@ -3909,6 +3782,111 @@
       commitCameraFrame(!isQuadrant, null);
     },
 
+    _ddSyncZoneElements(zonesGroup, zoneAttEl, zoneLrnEl, kind, padT, plotH, meta) {
+      if (kind === 'quadrant') {
+        const attOk = meta.attW > 4 && meta.attH > 4;
+        const lrnOk = meta.attW > 4 && meta.lrnH > 4;
+        if (zoneAttEl) this._ddSetZoneRectGeom(zoneAttEl, meta.attX, padT, meta.attW, meta.attH, attOk);
+        else this._ddReconcileZoneRect(zonesGroup, 'attention', meta.attX, padT, meta.attW, meta.attH, attOk);
+        if (zoneLrnEl) this._ddSetZoneRectGeom(zoneLrnEl, meta.attX, meta.lrnY, meta.attW, meta.lrnH, lrnOk);
+        else this._ddReconcileZoneRect(zonesGroup, 'learning', meta.attX, meta.lrnY, meta.attW, meta.lrnH, lrnOk);
+        return { attOk, lrnOk };
+      }
+      const attOk = meta.attW > 4;
+      if (zoneAttEl) this._ddSetZoneRectGeom(zoneAttEl, meta.attX, padT, meta.attW, plotH, attOk);
+      else this._ddReconcileZoneRect(zonesGroup, 'attention', meta.attX, padT, meta.attW, plotH, attOk);
+      return { attOk, lrnOk: false };
+    },
+
+    _ddCommitScatterState(wrap, targetCamera, chartGeom, data = null) {
+      if (wrap) {
+        const prevChart = wrap._ddChartState;
+        if (targetCamera) {
+          wrap._ddCamera = targetCamera;
+          wrap._ddCurrentCamera = targetCamera;
+          wrap._ddTargetCamera = targetCamera;
+        }
+        if (data !== null) {
+          wrap._ddRenderedData = data;
+          if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
+        }
+        wrap._ddChartState = {
+          ...chartGeom,
+          liveScale: null,
+          liveZones: null,
+          matchedIds: prevChart?.matchedIds || null,
+          filterActive: !!prevChart?.filterActive,
+        };
+      }
+    },
+
+    _ddBuildChartZones(kind, padL, padT, plotW, plotH, meta) {
+      const zones = [];
+      if (kind === 'quadrant') {
+        if (meta.attW > 4 && meta.attH > 4) zones.push({ preset: 'attention', x1: meta.attX, x2: padL + plotW, y1: padT, y2: padT + meta.attH, exclusiveBottom: true });
+        if (meta.attW > 4 && meta.lrnH > 4) zones.push({ preset: 'learning', x1: meta.attX, x2: padL + plotW, y1: meta.lrnY, y2: padT + plotH });
+      } else if (meta.attW > 4) {
+        zones.push({ preset: 'attention', x1: meta.attX, x2: padL + plotW, y1: padT, y2: padT + plotH });
+      }
+      return zones;
+    },
+
+    _ddResetEmptyScatterSvg(wrap, stageEl, svg, width, height, t, emptyKey, imagesCount) {
+      this._ddSyncZoomUi(wrap, stageEl, false);
+      this._ddSetChartCoverage(wrap, t, 0, 0, imagesCount);
+      ['data-dd-svg-kind', 'data-dd-svg-width', 'data-dd-svg-height', 'data-dd-svg-zoom'].forEach(a => svg.removeAttribute?.(a));
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      svg.setAttribute('width', '100%');
+      svg.setAttribute('height', String(height));
+      svg.innerHTML = `<text class="is-sans" x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-tertiary)" font-size="12">${this.esc(t(emptyKey))}</text>`;
+      if (wrap) {
+        Object.assign(wrap, {
+          _ddSvgRefs: null, _ddDotBindings: null, _ddFilterMatchedIds: null, _ddFilterGroup: null,
+          _ddTrajActiveEls: null, _ddRenderedData: null, _ddPendingDataRefresh: false,
+          _ddPrevDotCoords: null, _ddLastBoundsSig: '', _ddCamera: null, _ddCurrentCamera: null,
+          _ddTargetCamera: null, _ddChartState: null,
+        });
+      }
+    },
+
+    _ddToggleScatterMotion(svg, wantLiveMotion) {
+      if (wantLiveMotion && svg.classList && typeof svg.classList.add === 'function' && !svg.classList.contains?.('is-live-motion')) {
+        svg.classList.add('is-live-motion');
+        void svg.getBoundingClientRect?.();
+      } else {
+        svg.classList?.toggle?.('is-live-motion', wantLiveMotion);
+      }
+    },
+
+    _ddScatterDotsHtml(coords) {
+      return coords.map(d =>
+        `<circle class="${d.cls}" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="${this.esc(d.status)}" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${d.r.toFixed(1)}" style="fill:${d.fill}"/>`
+        + (d.status === 'non_finite'
+          ? `<circle class="m-dd-dot-nan-ring" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="non_finite" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${(d.r + 3.2).toFixed(1)}"/>`
+          : '')
+      ).join('');
+    },
+
+    _ddFinalizeNewScatterSvg(wrap, svg, data, coords, targetCamera, chartState, options, dotOpts) {
+      const prevMap = wrap?._ddPrevDotCoords || null;
+      if (wrap) {
+        Object.assign(wrap, {
+          _ddSvgRefs: null, _ddDotBindings: null, _ddFilterMatchedIds: null, _ddFilterGroup: null,
+          _ddTrajActiveEls: null, _ddRenderedData: data,
+          _ddCamera: targetCamera, _ddCurrentCamera: targetCamera, _ddTargetCamera: targetCamera,
+          _ddPrevDotCoords: new Map(coords.map(d => [d.image_id, { cx: d.cx, cy: d.cy }])),
+        });
+        if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
+      }
+      if (typeof svg.querySelector === 'function' && typeof globalThis.document?.createElementNS === 'function') {
+        const newIds = prevMap ? new Set(coords.filter(d => !prevMap.has(d.image_id)).map(d => d.image_id)) : null;
+        this._ddSpawnScatterPulses(svg.querySelector('.m-dd-pulses'), wrap, coords, newIds ? { ...dotOpts, newIds } : dotOpts);
+      }
+      wrap._ddChartState = chartState;
+      this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: !!options.animate, skipPopReposition: true });
+      this._refreshDatasetDiagActiveHover?.(wrap);
+    },
+
     _renderDatasetDiagQuadrantSvg(wrap, svg, data, width, t, options = {}) {
       const measuredH = Math.round(options.stageHeight || wrap?.querySelector?.('[data-dd-hero-stage]')?.clientHeight || 0);
       const height = this._ddResolveScatterHeight(measuredH);
@@ -3928,31 +3906,7 @@
 
       const stageEl = wrap?.querySelector?.('[data-dd-hero-stage]');
       if (!points.length) {
-        this._ddSyncZoomUi(wrap, stageEl, false);
-        this._ddSetChartCoverage(wrap, t, 0, 0, ptSet.imagesCount);
-        svg.removeAttribute?.('data-dd-svg-kind');
-        svg.removeAttribute?.('data-dd-svg-width');
-        svg.removeAttribute?.('data-dd-svg-height');
-        svg.removeAttribute?.('data-dd-svg-zoom');
-        svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-        svg.setAttribute('width', '100%');
-        svg.setAttribute('height', String(height));
-        svg.innerHTML = `<text class="is-sans" x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-tertiary)" font-size="12">${this.esc(t('ddNoQuadrantPoints'))}</text>`;
-        if (wrap) {
-          wrap._ddSvgRefs = null;
-          wrap._ddDotBindings = null;
-          wrap._ddFilterMatchedIds = null;
-          wrap._ddFilterGroup = null;
-          wrap._ddTrajActiveEls = null;
-          wrap._ddRenderedData = null;
-          wrap._ddPendingDataRefresh = false;
-          wrap._ddPrevDotCoords = null;
-          wrap._ddLastBoundsSig = '';
-          wrap._ddCamera = null;
-          wrap._ddCurrentCamera = null;
-          wrap._ddTargetCamera = null;
-        }
-        wrap._ddChartState = null;
+        this._ddResetEmptyScatterSvg(wrap, stageEl, svg, width, height, t, 'ddNoQuadrantPoints', ptSet.imagesCount);
         return;
       }
 
@@ -4112,12 +4066,7 @@
             && options.cameraMode !== 'wheel'
             && !wrap?._ddPan?.active
           );
-          if (wantLiveMotion && svg.classList && typeof svg.classList.add === 'function' && !svg.classList.contains?.('is-live-motion')) {
-            svg.classList.add('is-live-motion');
-            void svg.getBoundingClientRect?.();
-          } else {
-            svg.classList?.toggle?.('is-live-motion', wantLiveMotion);
-          }
+          this._ddToggleScatterMotion(svg, wantLiveMotion);
           this._ddSyncGridPool(gridGroup, xTicks, yTicks, padL, padT, plotW, plotH, toX, toY);
           this._ddPatchBandSlots(this._ddEnsureBandSlots(bandsGroup, t), padL, padT, plotW, plotH,
             xMin, xMax, yMin, yMax, symWX, symWY, toX, toY, layout, xCfg.linThresh, yCfg.linThresh, true, attShow);
@@ -4140,23 +4089,9 @@
             }
           }
           this._ddSyncLabelsPool(labelsGroup, 'quadrant', meta.labelSpec);
-          if (wrap) {
-            wrap._ddRenderedData = data;
-            if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-          }
           this._ddReconcileScatterDots(svg, wrap, coords, skipDotAnim ? { ...dotOpts, animate: false, data } : { ...dotOpts, data });
-          if (wrap) {
-            wrap._ddCamera = targetCamera;
-            wrap._ddCurrentCamera = targetCamera;
-            wrap._ddTargetCamera = targetCamera;
-          }
-          const prevChart = wrap._ddChartState;
-          wrap._ddChartState = {
-            kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY,
-            liveScale: null,
-            liveZones: null,
-            matchedIds: prevChart?.matchedIds || null, filterActive: !!prevChart?.filterActive,
-          };
+          this._ddCommitScatterState(wrap, targetCamera,
+            { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY }, data);
           this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: !!options.animate, skipPopReposition: true });
           const effectiveRefreshOpts = refreshOpts || (scaleChanged && !wrap?._ddPan?.active && wrap?._ddPinnedDot ? { settleAfterViewport: true } : undefined);
           this._refreshDatasetDiagActiveHover?.(wrap, effectiveRefreshOpts);
@@ -4178,18 +4113,9 @@
           const fx0 = animX(0);
           const fy0 = animY(0);
           const startCoords = coords.map(d => ({ ...d, cx: fx0.toPx(d.mean_residual), cy: fy0.toPx(d.slope) }));
-          if (wrap) {
-            wrap._ddRenderedData = data;
-            if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-          }
           this._ddReconcileScatterDots(svg, wrap, startCoords, { ...dotOpts, data });
-          const prevChart = wrap._ddChartState;
-          wrap._ddChartState = {
-            kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY,
-            liveScale: null,
-            liveZones: null,
-            matchedIds: prevChart?.matchedIds || null, filterActive: !!prevChart?.filterActive,
-          };
+          this._ddCommitScatterState(wrap, null,
+            { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY }, data);
           this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: true, skipPopReposition: true });
           this._ddStartScatterCameraAnim(svg, wrap, {
             kind: 'quadrant',
@@ -4208,12 +4134,7 @@
         return;
       }
 
-      const dotsHtml = coords.map(d =>
-        `<circle class="${d.cls}" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="${this.esc(d.status)}" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${d.r.toFixed(1)}" style="fill:${d.fill}"/>`
-        + (d.status === 'non_finite'
-          ? `<circle class="m-dd-dot-nan-ring" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="non_finite" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${(d.r + 3.2).toFixed(1)}"/>`
-          : '')
-      ).join('');
+      const dotsHtml = this._ddScatterDotsHtml(coords);
 
       svg.setAttribute('data-dd-svg-kind', 'quadrant');
       svg.setAttribute('data-dd-svg-width', String(width));
@@ -4249,35 +4170,9 @@
         <g class="m-dd-pulses" clip-path="url(#${clipId})"></g>
         <line class="m-dd-pin-tether" data-dd-pin-tether display="none"/>
         <circle class="m-dd-dot-focus" data-dd-dot-focus r="7" display="none"/>`;
-      const prevRebuildMap = wrap?._ddPrevDotCoords || null;
-      if (wrap) {
-        wrap._ddSvgRefs = null;
-        wrap._ddDotBindings = null;
-        wrap._ddFilterMatchedIds = null;
-        wrap._ddFilterGroup = null;
-        wrap._ddTrajActiveEls = null;
-        wrap._ddRenderedData = data;
-        if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-        wrap._ddCamera = targetCamera;
-        wrap._ddCurrentCamera = targetCamera;
-        wrap._ddTargetCamera = targetCamera;
-        wrap._ddPrevDotCoords = new Map(coords.map(d => [d.image_id, { cx: d.cx, cy: d.cy }]));
-      }
-      if (typeof svg.querySelector === 'function' && typeof globalThis.document?.createElementNS === 'function') {
-        const initNewIds = prevRebuildMap
-          ? new Set(coords.filter(d => !prevRebuildMap.has(d.image_id)).map(d => d.image_id))
-          : null;
-        this._ddSpawnScatterPulses(
-          svg.querySelector('.m-dd-pulses'),
-          wrap,
-          coords,
-          initNewIds ? { ...dotOpts, newIds: initNewIds } : dotOpts
-        );
-      }
-
-      wrap._ddChartState = { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY, liveScale: null };
-      this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: !!options.animate, skipPopReposition: true });
-      this._refreshDatasetDiagActiveHover?.(wrap);
+      this._ddFinalizeNewScatterSvg(wrap, svg, data, coords, targetCamera,
+        { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY, coords, zones, toX, toY, fromX, fromY, liveScale: null },
+        options, dotOpts);
     },
 
     _renderDatasetDiagEarlySvg(wrap, svg, data, width, t, options = {}) {
@@ -4298,31 +4193,7 @@
 
       const stageEl = wrap?.querySelector?.('[data-dd-hero-stage]');
       if (!points.length) {
-        this._ddSyncZoomUi(wrap, stageEl, false);
-        this._ddSetChartCoverage(wrap, t, 0, 0, ptSet.imagesCount);
-        svg.removeAttribute?.('data-dd-svg-kind');
-        svg.removeAttribute?.('data-dd-svg-width');
-        svg.removeAttribute?.('data-dd-svg-height');
-        svg.removeAttribute?.('data-dd-svg-zoom');
-        svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-        svg.setAttribute('width', '100%');
-        svg.setAttribute('height', String(height));
-        svg.innerHTML = `<text class="is-sans" x="${width / 2}" y="${height / 2}" text-anchor="middle" fill="var(--text-tertiary)" font-size="12">${this.esc(t('ddNoReferencePoints'))}</text>`;
-        if (wrap) {
-          wrap._ddSvgRefs = null;
-          wrap._ddDotBindings = null;
-          wrap._ddFilterMatchedIds = null;
-          wrap._ddFilterGroup = null;
-          wrap._ddTrajActiveEls = null;
-          wrap._ddRenderedData = null;
-          wrap._ddPendingDataRefresh = false;
-          wrap._ddPrevDotCoords = null;
-          wrap._ddLastBoundsSig = '';
-          wrap._ddCamera = null;
-          wrap._ddCurrentCamera = null;
-          wrap._ddTargetCamera = null;
-        }
-        wrap._ddChartState = null;
+        this._ddResetEmptyScatterSvg(wrap, stageEl, svg, width, height, t, 'ddNoReferencePoints', ptSet.imagesCount);
         return;
       }
 
@@ -4452,12 +4323,7 @@
             && options.cameraMode !== 'wheel'
             && !wrap?._ddPan?.active
           );
-          if (wantLiveMotion && svg.classList && typeof svg.classList.add === 'function' && !svg.classList.contains?.('is-live-motion')) {
-            svg.classList.add('is-live-motion');
-            void svg.getBoundingClientRect?.();
-          } else {
-            svg.classList?.toggle?.('is-live-motion', wantLiveMotion);
-          }
+          this._ddToggleScatterMotion(svg, wantLiveMotion);
           this._ddSyncGridPool(gridGroup, xTicks, [], padL, padT, plotW, plotH, toX, null);
           this._ddPatchBandSlots(this._ddEnsureBandSlots(bandsGroup, t), padL, padT, plotW, plotH,
             xMin, xMax, -1, 1, symWX, 0, toX, null, null, xCfg.linThresh, 1, false, zoneShow);
@@ -4470,23 +4336,9 @@
           this._ddSyncLabelsPool(labelsGroup, 'early', meta.labelSpec);
           this._ddSyncAxisTicksPool(axesGroup, 'early', 'x', xTicks, meta.xDirItems,
             { minPx: padL + 18, maxPx: padL + plotW - 18, earlyTickY });
-          if (wrap) {
-            wrap._ddRenderedData = data;
-            if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-          }
           this._ddReconcileScatterDots(svg, wrap, coords, skipDotAnim ? { ...dotOpts, animate: false, data } : { ...dotOpts, data });
-          if (wrap) {
-            wrap._ddCamera = targetCamera;
-            wrap._ddCurrentCamera = targetCamera;
-            wrap._ddTargetCamera = targetCamera;
-          }
-          const prevChart = wrap._ddChartState;
-          wrap._ddChartState = {
-            kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX,
-            liveScale: null,
-            liveZones: null,
-            matchedIds: prevChart?.matchedIds || null, filterActive: !!prevChart?.filterActive,
-          };
+          this._ddCommitScatterState(wrap, targetCamera,
+            { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX }, data);
           this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: !!options.animate, skipPopReposition: true });
           const effectiveRefreshOpts = refreshOpts || (scaleChanged && !wrap?._ddPan?.active && wrap?._ddPinnedDot ? { settleAfterViewport: true } : undefined);
           this._refreshDatasetDiagActiveHover?.(wrap, effectiveRefreshOpts);
@@ -4506,18 +4358,9 @@
           const animX = this._ddMakeAxisAnimator(prevCam.xMin, prevCam.xMax, prevCam.symW_X, xMin, xMax, symWX, xCfg.linThresh, xCfg.k, padL, plotW, false);
           const fx0 = animX(0);
           const startCoords = coords.map(d => ({ ...d, cx: fx0.toPx(d.mean_residual), cy: d.prevCy }));
-          if (wrap) {
-            wrap._ddRenderedData = data;
-            if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-          }
           this._ddReconcileScatterDots(svg, wrap, startCoords, { ...dotOpts, data });
-          const prevChart = wrap._ddChartState;
-          wrap._ddChartState = {
-            kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX,
-            liveScale: null,
-            liveZones: null,
-            matchedIds: prevChart?.matchedIds || null, filterActive: !!prevChart?.filterActive,
-          };
+          this._ddCommitScatterState(wrap, null,
+            { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX }, data);
           this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: true, skipPopReposition: true });
           this._ddStartScatterCameraAnim(svg, wrap, {
             kind: 'early',
@@ -4539,12 +4382,7 @@
         return;
       }
 
-      const dotsHtml = coords.map(d =>
-        `<circle class="${d.cls}" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="${this.esc(d.status)}" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${d.r.toFixed(1)}" style="fill:${d.fill}"/>`
-        + (d.status === 'non_finite'
-          ? `<circle class="m-dd-dot-nan-ring" data-dd-image-id="${this.esc(d.image_id)}" data-dd-status="non_finite" cx="${d.cx.toFixed(1)}" cy="${d.cy.toFixed(1)}" r="${(d.r + 3.2).toFixed(1)}"/>`
-          : '')
-      ).join('');
+      const dotsHtml = this._ddScatterDotsHtml(coords);
 
       svg.setAttribute('data-dd-svg-kind', 'early');
       svg.setAttribute('data-dd-svg-width', String(width));
@@ -4576,35 +4414,9 @@
         <line class="m-dd-pin-tether" data-dd-pin-tether display="none"/>
         <circle class="m-dd-dot-focus" data-dd-dot-focus r="7" display="none"/>
         <g class="m-chart-axes m-dd-axis-group">${xTicksHtml}</g>`;
-      const prevEarlyMap = wrap?._ddPrevDotCoords || null;
-      if (wrap) {
-        wrap._ddSvgRefs = null;
-        wrap._ddDotBindings = null;
-        wrap._ddFilterMatchedIds = null;
-        wrap._ddFilterGroup = null;
-        wrap._ddTrajActiveEls = null;
-        wrap._ddRenderedData = data;
-        if (this.datasetDiagData === data) wrap._ddPendingDataRefresh = false;
-        wrap._ddCamera = targetCamera;
-        wrap._ddCurrentCamera = targetCamera;
-        wrap._ddTargetCamera = targetCamera;
-        wrap._ddPrevDotCoords = new Map(coords.map(d => [d.image_id, { cx: d.cx, cy: d.cy }]));
-      }
-      if (typeof svg.querySelector === 'function' && typeof globalThis.document?.createElementNS === 'function') {
-        const initEarlyNewIds = prevEarlyMap
-          ? new Set(coords.filter(d => !prevEarlyMap.has(d.image_id)).map(d => d.image_id))
-          : null;
-        this._ddSpawnScatterPulses(
-          svg.querySelector('.m-dd-pulses'),
-          wrap,
-          coords,
-          initEarlyNewIds ? { ...dotOpts, newIds: initEarlyNewIds } : dotOpts
-        );
-      }
-
-      wrap._ddChartState = { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX, liveScale: null, liveZones: null };
-      this._syncDatasetDiagScatterFilter?.(wrap, { skipReorder: !!options.animate, skipPopReposition: true });
-      this._refreshDatasetDiagActiveHover?.(wrap);
+      this._ddFinalizeNewScatterSvg(wrap, svg, data, coords, targetCamera,
+        { kind: 'scatter', width, height, padL, padR, padT, plotW, plotH, axisX, axisY: midY, coords, zones, toX, fromX, liveScale: null, liveZones: null },
+        options, dotOpts);
     },
 
     _ddPositionDatasetDiagPopover(pop, anchor, opts = {}) {
@@ -4840,6 +4652,9 @@
         }
       }
 
+      const pickSide = (a, b, occA, occB, roomA, roomB) => (
+        occA !== occB ? (occA < occB ? a : b) : (roomA > roomB ? a : b)
+      );
       if (!resolved) {
         if (rightFits && !leftFits) {
           placement = 'right';
@@ -4848,46 +4663,26 @@
           placement = 'left';
           left = leftX;
         } else if (rightFits && leftFits) {
-          if (prevSide === 'left' || prevSide === 'right') {
-            placement = prevSide;
-          } else {
-            const occRight = countOccluded(rightX, horizTop, popW, popH);
-            const occLeft = countOccluded(leftX, horizTop, popW, popH);
-            if (occRight !== occLeft) {
-              placement = occLeft < occRight ? 'left' : 'right';
-            } else {
-              const roomRight = maxRight - (rightX + popW);
-              const roomLeft = leftX - minLeft;
-              placement = roomLeft > roomRight ? 'left' : 'right';
-            }
-          }
+          placement = (prevSide === 'left' || prevSide === 'right') ? prevSide : pickSide(
+            'left', 'right',
+            countOccluded(leftX, horizTop, popW, popH), countOccluded(rightX, horizTop, popW, popH),
+            leftX - minLeft, maxRight - (rightX + popW),
+          );
           left = placement === 'left' ? leftX : rightX;
         } else {
-          if (topFits && !botFits) {
-            placement = 'top';
-          } else if (botFits && !topFits) {
-            placement = 'bottom';
-          } else if (topFits && botFits) {
-            if (prevSide === 'top' || prevSide === 'bottom') {
-              placement = prevSide;
-            } else {
-              const occTop = countOccluded(centerX, topY, popW, popH);
-              const occBot = countOccluded(centerX, botY, popW, popH);
-              if (occTop !== occBot) {
-                placement = occTop < occBot ? 'top' : 'bottom';
-              } else {
-                const roomTop = topY - minTop;
-                const roomBot = maxBottom - (botY + popH);
-                placement = roomTop > roomBot ? 'top' : 'bottom';
-              }
-            }
+          if (topFits && !botFits) placement = 'top';
+          else if (botFits && !topFits) placement = 'bottom';
+          else if (topFits && botFits) {
+            placement = (prevSide === 'top' || prevSide === 'bottom') ? prevSide : pickSide(
+              'top', 'bottom',
+              countOccluded(centerX, topY, popW, popH), countOccluded(centerX, botY, popW, popH),
+              topY - minTop, maxBottom - (botY + popH),
+            );
           } else if (prevSide) {
             placement = prevSide;
             vAlign = prevVAlign;
           } else {
-            const roomTop = anchor.y - minTop;
-            const roomBot = maxBottom - anchor.y;
-            placement = roomTop > roomBot ? 'top' : 'bottom';
+            placement = (anchor.y - minTop) > (maxBottom - anchor.y) ? 'top' : 'bottom';
           }
           left = (placement === 'left') ? leftX : (placement === 'right' ? rightX : centerX);
           const rawTop = placement === 'top' ? topY : (placement === 'bottom' ? botY : resolveVertical(vAlign));

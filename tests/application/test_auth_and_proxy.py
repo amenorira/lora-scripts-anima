@@ -345,7 +345,7 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         import asyncio
         from fastapi import FastAPI
         from backend.training import shape_preview
-        from backend.utils.startup_warmup import warmup_manager
+        from backend.server.startup_warmup import warmup_manager
 
         events: list[str] = []
         cache_started = asyncio.Event()
@@ -409,7 +409,7 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
         import asyncio
         from fastapi import FastAPI
         from backend.training import shape_preview
-        from backend.utils.startup_warmup import warmup_manager
+        from backend.server.startup_warmup import warmup_manager
 
         closed = []
 

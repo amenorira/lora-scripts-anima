@@ -144,30 +144,110 @@ window.escHtml = function escHtml(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 };
 
-window.formatBytes = function formatBytes(bytes) {
-  if (bytes === null || bytes === undefined || bytes === '') return '—';
-  const n = Number(bytes);
-  if (!Number.isFinite(n) || n < 0) return '—';
-  if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
-  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-  return Math.round(n) + ' B';
+window.escapeJsString = function escapeJsString(s) {
+  if (s == null) return '';
+  return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+};
+
+window.formatBytes = (() => {
+  const MODES = {
+    fixed1: {
+      empty: '0 B',
+      units: ['B', 'KB', 'MB', 'GB'],
+      format: (v, i) => v.toFixed(i > 0 ? 1 : 0),
+    },
+    adaptive: {
+      empty: '0 B',
+      units: ['B', 'KB', 'MB', 'GB', 'TB'],
+      format: v => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)),
+    },
+    compact: {
+      empty: '',
+      units: ['KB', 'MB', 'GB'],
+      startExp: 1,
+      format: (v, i, n) => i === 0 ? String(Math.max(1, Math.round(n / 1024))) : String(Math.round(v * 10) / 10),
+    },
+    dict: {
+      empty: '',
+      units: ['B', 'KB', 'MB'],
+      format: (v, i) => i >= 2 ? v.toFixed(1) : String(i === 1 ? Math.round(v) : v),
+    },
+    default: {
+      empty: '—',
+      units: ['B', 'KB', 'MB', 'GB', 'TB'],
+      allowZero: true,
+      format: (v, i) => i >= 3 ? v.toFixed(2) : i >= 1 ? v.toFixed(1) : String(Math.round(v)),
+    },
+  };
+  return function formatBytes(bytes, options) {
+    const spec = MODES[options && options.mode] || MODES.default;
+    const missing = bytes === null || bytes === undefined || bytes === '';
+    const n = Number(bytes);
+    if (missing || !Number.isFinite(n) || (spec.allowZero ? n < 0 : n <= 0)) return spec.empty;
+    const startExp = spec.startExp || 0;
+    let idx = 0;
+    for (let i = spec.units.length - 1; i >= 0; i--) {
+      if (n >= 1024 ** (startExp + i)) { idx = i; break; }
+    }
+    return spec.format(n / (1024 ** (startExp + idx)), idx, n) + ' ' + spec.units[idx];
+  };
+})();
+
+window.readSavedSettings = (storageKey, defaults, { enums = {}, exclude = [], allowEmptyNumber = false } = {}) => {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+  const excluded = new Set(exclude);
+  const result = {};
+  for (const [key, value] of Object.entries(saved)) {
+    if (!Object.hasOwn(defaults, key) || excluded.has(key) || value == null) continue;
+    const defaultVal = defaults[key];
+    const compatible = typeof defaultVal === 'string' ? typeof value === 'string'
+      : typeof defaultVal === 'boolean' ? typeof value === 'boolean'
+        : typeof defaultVal === 'number'
+          ? (allowEmptyNumber && value === '') || (typeof value !== 'boolean' && value !== '' && Number.isFinite(Number(value)))
+          : true;
+    if (!compatible) continue;
+    if (Object.hasOwn(enums, key) && !enums[key].includes(value)) continue;
+    result[key] = value;
+  }
+  return result;
 };
 
 // Static fields resolve these keys per locale. Dynamic menus resolve them on display.
 window.selectBadge = (key, tone = '') => ({ textKey: `selectBadge.${key}`, tone });
 
+// 按字段（或映射表 slot）切换实时主题订阅，可选透传 owner。
+window.syncRealtimeTopic = function syncRealtimeTopic(ctx, key, nextTopic, slot = null, owner = undefined) {
+  const target = slot == null ? ctx : (ctx[key] ||= {});
+  const prop = slot == null ? key : slot;
+  const normalized = nextTopic || null;
+  const previous = target[prop] || null;
+  if (previous === normalized) return;
+  if (previous) {
+    if (owner !== undefined) ctx.realtimeUnsubscribe(previous, owner);
+    else ctx.realtimeUnsubscribe(previous);
+  }
+  target[prop] = normalized;
+  if (normalized) {
+    if (owner !== undefined) ctx.realtimeSubscribe(normalized, owner);
+    else ctx.realtimeSubscribe(normalized);
+  }
+};
+
 window.utilsMixin = {
   // Canonical HTML escape for text and quoted attributes.
   // Handles null/undefined/0 correctly.
   esc(s) { return window.escHtml(s); },
+  escapeAttr(s) { return window.escHtml(s); },
+  escapeJsString(s) { return window.escapeJsString(s); },
 
-  formatBytes(bytes) { return window.formatBytes(bytes); },
+  formatBytes(bytes, options) { return window.formatBytes(bytes, options); },
 
   renderToolResourceBar(elementId, onUpdate) {
     if (!window.resourceBar || !elementId) return;
-    const translate = (key, fallback) => this.t('monitor.' + key, fallback) || fallback || key;
+    const translate = (key, fallback) => this.tMonitor(key, fallback);
     window.resourceBar.render(elementId, {
       gpu: this.gpuInfo,
       sys: this.sysInfo,

@@ -729,8 +729,8 @@ window.environmentRenderMixin = {
 
 };
 
-window.composeAppMixins(window.environmentRenderMixin, { environmentModelsRenderMixin: window.environmentModelsRenderMixin });
-
-window.composeAppMixins(window.environmentRenderMixin, { environmentComponentsRenderMixin: window.environmentComponentsRenderMixin });
-
-window.composeAppMixins(window.environmentRenderMixin, { environmentDictionaryRenderMixin: window.environmentDictionaryRenderMixin });
+window.composeAppMixins(window.environmentRenderMixin, {
+  environmentModelsRenderMixin: window.environmentModelsRenderMixin,
+  environmentComponentsRenderMixin: window.environmentComponentsRenderMixin,
+  environmentDictionaryRenderMixin: window.environmentDictionaryRenderMixin,
+});

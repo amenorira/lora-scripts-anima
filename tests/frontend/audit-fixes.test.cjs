@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, createMemoryStorage } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, createMemoryStorage, trainingFieldSections } = require('./helpers.cjs');
 
 test('numeric fields defer min clamping until commit while still enforcing max', () => {
   const { window } = loadFrontend(['training/field-relations']);
@@ -493,6 +493,7 @@ test('overview ResizeObservers register on panel and disconnect cleanly alongsid
   app._bindSummaryVizInteractions(summaryRoot);
   assert.equal(panel._overviewROs.length, 1);
   assert.equal(summaryRoot._overviewROs.length, 1);
+  app._disconnectOverviewROs();
   app._disconnectDatasetDiagUI();
   assert.equal(disconnected, 1);
   assert.equal(aborted, 1);
@@ -933,4 +934,511 @@ test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers a
   assert.ok(teCleared.includes(99));
   await teApp.tagEditorLoad('');
   assert.equal(layoutInited, 1);
+});
+
+test('field-renderer, components-render and settings restore prevent template expression and attribute injection', () => {
+  const storage = {
+    getItem(key) {
+      if (key === 'anima-lora-resize-settings') return JSON.stringify({ dynamic_method: "');alert(1);//", save_precision: 'bf16', device: 'cuda:9' });
+      if (key === 'anima-reg-settings') return JSON.stringify({ model_type: "');alert(1);//", sampler: 'euler_a' });
+      if (key === 'anima-reg-prompt-defaults-v1') return '1';
+      return null;
+    },
+    setItem() {},
+  };
+  const { window: win } = loadFrontend([
+    'shared/utils',
+    'training/field-renderer',
+    'lora-resize/settings',
+    'regularization/index',
+    'environment/components-render',
+  ], {
+    btoa,
+    localStorage: storage,
+    window: {
+      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      localStorage: storage,
+    },
+  });
+  const payload = "');window.__xss=1;('";
+  const scope = Object.assign(Object.create(null), win.utilsMixin, win.trainingFieldRenderer, {
+    form: { model_train_type: 'anima-lora', test_sel: payload, test_dim: "a'\"\\b" },
+    formDefaults: { test_sel: '', test_dim: "a'\"\\b" },
+    t: k => k,
+    trainingText: k => k,
+    trainingI18nAttrs: () => '',
+    _resolveFieldHintText: () => '',
+    _resolveFieldHintKey: () => '',
+    _lycorisMainFormConditions: () => null,
+    _fieldLayoutParentKey: () => null,
+    _renderOutputNameQuickAction: () => '',
+    _renderFieldQuickActions: () => '',
+    _getEnvHint: () => '',
+    _getOutputPathHint: () => '',
+    _numberConstraints: () => ({}),
+    _optimizerAutoValueMap: () => ({}),
+    _trainingSelectConfig: () => ({ options: [{ v: '', l: 'empty' }] }),
+  });
+  const html = scope.renderField({
+    key: 'test_sel',
+    type: 'select',
+    docSlug: "a'\"b",
+    docAnchor: "c\\d'",
+    default: '',
+  });
+  const xData = html.match(/x-data="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let capturedSelectValue = null;
+  let xssRan = false;
+  const runXData = new Function('animaSelect', 'window', `return (${xData});`);
+  runXData((_cfg, value) => { capturedSelectValue = value; }, { set __xss(_) { xssRan = true; } });
+  assert.equal(xssRan, false);
+  assert.equal(capturedSelectValue, payload);
+  const docClick = html.match(/@click\.stop="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+  let capturedDocArgs = null;
+  new Function('openFieldDoc', docClick)((slug, anchor) => { capturedDocArgs = [slug, anchor]; });
+  assert.deepEqual(capturedDocArgs, ["a'\"b", "c\\d'"]);
+
+  // Verify test_dim actually renders and evaluates :class with a dangerous default payload.
+  const dimHtml = scope.renderField({ key: 'test_dim', type: 'text', default: payload });
+  assert.match(dimHtml, /data-field-row="test_dim"/);
+  const dimClassExpr = dimHtml.match(/:class="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let dimXssRan = false;
+  const dimClassResult = new Function('form', 'formDefaults', 'window', `return (${dimClassExpr});`)(
+    { test_dim: payload },
+    { test_dim: payload },
+    {
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      set __xss(_) { dimXssRan = true; },
+    },
+  );
+  assert.equal(dimXssRan, false);
+  assert.equal(typeof dimClassResult, 'object');
+  assert.equal(dimClassResult['field-filled'], false);
+  assert.equal(dimClassResult['field-changed'], false);
+
+  const lrz = composeMixins(win.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', save_precision: '', device: 'cpu', model: '', output_filename: '', output_dir: '', new_rank: 16 },
+    loraResizeSettings: {},
+  });
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }, { id: 'cuda:0' }] });
+  assert.equal(lrz.loraResizeSettings.dynamic_method, 'sv_fro');
+  assert.equal(lrz.loraResizeSettings.save_precision, 'bf16');
+  assert.equal(lrz.loraResizeSettings.device, 'cpu');
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+
+  const env = composeMixins(win.utilsMixin, win.environmentComponentsRenderMixin);
+  const details = env._renderCoreRepositoryDetails(k => k, { repo: 'org/repo" onmouseover="alert(1)', local_commit: 'abc1234' }, 'org/repo');
+  assert.doesNotMatch(details, /onmouseover="alert/);
+  assert.match(details, /https:\/\/github\.com\/org\/repo%22%20onmouseover%3D%22alert\(1\)/);
+});
+
+test('frontend validation matches backend contract for timestep, resolution, base_weights, lokr_factor and loraplus', () => {
+  const { window } = loadFrontend(['training/validation'], {
+    window: { TRAIN_GROUP_MAP: { 'anima-lora': 'anima', 'sdxl-lora': 'sdxl', 'moss-image-lora': 'moss', 'krea2-lora': 'krea2' } },
+  });
+  const makeApp = form => composeMixins(window.trainingValidation, {
+    form: { vae: 'v.safetensors', qwen3: 'q.safetensors', ...form },
+    formErrors: {},
+    _allSections: () => [],
+    t: k => (k === 'common.resolutionStepError' ? 'step:{step}' : k),
+    $nextTick: () => {},
+    focusTrainingField: () => {},
+  });
+
+  // SDXL min_timestep >= max_timestep blocked; empty string and min < max allowed.
+  let app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: 500, max_timestep: 500 });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.min_timestep, 'common.minTimestepError');
+  app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: '', max_timestep: 500 });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', min_timestep: 200, max_timestep: 600 });
+  assert.equal(app.validateForm(), true);
+
+  // Resolution step: 16 for Anima/MOSS/Krea2, 32 for SDXL.
+  app = makeApp({ model_train_type: 'anima-lora', resolution: '1000,1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'moss-image-lora', resolution: '1008,1024' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024,1024' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', resolution: '1008,1024' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.resolution, 'step:32');
+
+  // base_weights_multiplier alignment and finite numeric check.
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.baseWeightsMultiplierError');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5, nan' });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.invalidNumericValue');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: '', base_weights_multiplier: 'abc' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: 'a.safetensors, b.safetensors', base_weights_multiplier: '0.5, 0.8' });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: ['a.safetensors', 'b.safetensors'], base_weights_multiplier: [0.5] });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.base_weights_multiplier, 'common.baseWeightsMultiplierError');
+  app = makeApp({ model_train_type: 'sdxl-lora', base_weights: ['a.safetensors', 'b.safetensors'], base_weights_multiplier: [0.5, 1.0] });
+  assert.equal(app.validateForm(), true);
+
+  // LoKr factor rejects 0/-2/1.5/bool across native and LyCORIS modules.
+  for (const modCfg of [
+    { network_module: 'networks.lokr' },
+    { network_module: 'lycoris.kohya', lycoris_algo: 'lokr' },
+  ]) {
+    for (const bad of [0, -2, '1.5', true]) {
+      app = makeApp({ model_train_type: 'sdxl-lora', ...modCfg, lokr_factor: bad });
+      assert.equal(app.validateForm(), false);
+      assert.equal(app.formErrors.lokr_factor, 'field.krea_factorRangeError');
+    }
+    app = makeApp({ model_train_type: 'sdxl-lora', ...modCfg, lokr_factor: -1 });
+    assert.equal(app.validateForm(), true);
+  }
+
+  // LoRA+: applicable module without ratio is blocked; MOSS ignores hidden TE ratio; Krea 2 checks enable_loraplus.
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'networks.lora_anima', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'moss-image-lora', network_module: 'networks.lora_generic', enable_loraplus: true, loraplus_text_encoder_lr_ratio: 4 });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'loha', enable_loraplus: true });
+  assert.equal(app.validateForm(), true);
+  app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'lora', enable_loraplus: true });
+  assert.equal(app.validateForm(), false);
+  assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+
+  // Verify 4 profiles against real backend schema exported by trainingFieldSections() with real _fieldShowIfMet.
+  const realSections = trainingFieldSections();
+  const realCtx = loadFrontend(['app/config', 'training/conditions', 'training/validation'], {
+    window: {
+      TRAIN_SECTIONS: realSections,
+      TRAIN_GROUP_MAP: { 'sdxl-lora': 'sdxl', 'anima-lora': 'anima', 'moss-image-lora': 'moss_image', 'krea2-lora': 'krea2' },
+    },
+  });
+  const realApp = form => composeMixins(realCtx.window.trainingConditions, realCtx.window.trainingValidation, {
+    form: {
+      pretrained_model_name_or_path: 'm.safetensors',
+      dit: 'd.safetensors',
+      vae: 'v.safetensors',
+      qwen3: 'q.safetensors',
+      text_encoder: 'te.safetensors',
+      train_data_dir: 'train',
+      dataset_cache_dir: './cache',
+      caption_extension: '.txt',
+      network_module: form.model_train_type === 'krea2-lora' ? 'networks.lora_krea2' : 'networks.lora',
+      learning_rate: '1e-4',
+      output_name: 'test',
+      output_dir: './output',
+      ...form,
+    },
+    formErrors: {},
+    _allSections: () => realCtx.window.getVisibleSections(form.model_train_type),
+    _numberConstraints: field => field,
+    t: k => (k === 'common.resolutionStepError' ? 'step:{step}' : k),
+    $nextTick: () => {},
+    focusTrainingField: () => {},
+  });
+  for (const [profile, badRes, okRes] of [
+    ['sdxl-lora', '1008,1024', '1024,1024'],
+    ['anima-lora', '1000,1024', '1008,1024'],
+    ['moss-image-lora', '1000,1024', '1008,1024'],
+    ['krea2-lora', '1024', '1024,1024'],
+  ]) {
+    let ra = realApp({ model_train_type: profile, resolution: badRes });
+    assert.equal(ra.validateForm(), false, profile);
+    assert.ok(ra.formErrors.resolution, profile);
+    ra = realApp({ model_train_type: profile, resolution: okRes });
+    assert.equal(ra.validateForm(), true, profile);
+  }
+  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  assert.equal(realKreaLoraPlus.validateForm(), false);
+  assert.equal(realKreaLoraPlus.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
+  const realKreaRatioMin = realApp({
+    model_train_type: 'krea2-lora',
+    network_module: 'networks.lora_krea2',
+    enable_loraplus: true,
+    loraplus_lr_ratio: 0,
+  });
+  assert.equal(realKreaRatioMin.validateForm(), false);
+  assert.equal(realKreaRatioMin.formErrors.loraplus_lr_ratio, 'common.invalidNumericValue');
+
+  // block_swap_h2d_only requires gradient checkpointing on Anima/MOSS; Muon filters use_scalar by algo/profile.
+  const h2dMissingCp = realApp({
+    model_train_type: 'anima-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: false,
+  });
+  assert.equal(h2dMissingCp.validateForm(), false);
+  assert.equal(h2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
+  const h2dWithCp = realApp({
+    model_train_type: 'anima-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: true,
+  });
+  assert.equal(Boolean(h2dWithCp.formErrors.block_swap_h2d_only), false);
+  const muonIgnoredScalar = makeApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'boft',
+    use_scalar: true,
+  });
+  assert.equal(Object.keys(muonIgnoredScalar._muonOptionErrors()).length, 0);
+  const muonCheckedScalar = makeApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+  });
+  assert.equal(muonCheckedScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
+  const muonSdxl = makeApp({
+    model_train_type: 'sdxl-lora',
+    optimizer_type: 'Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+    train_norm: true,
+  });
+  assert.equal(Object.keys(muonSdxl._muonOptionErrors()).length, 0);
+
+  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing and skips hidden train_norm under Muon.
+  const kreaH2dMissingCp = realApp({
+    model_train_type: 'krea2-lora',
+    blocks_to_swap: 4,
+    block_swap_h2d_only: true,
+    gradient_checkpointing: false,
+  });
+  assert.equal(kreaH2dMissingCp.validateForm(), false);
+  assert.equal(kreaH2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
+  const kreaMuonHiddenNorm = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'torch.optim.Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    train_norm: true,
+  });
+  assert.equal(Object.keys(kreaMuonHiddenNorm._muonOptionErrors()).length, 0);
+  const kreaMuonScalar = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'torch.optim.Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    use_scalar: true,
+  });
+  assert.equal(kreaMuonScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
+
+  // Specialized semantic error takes precedence over generic numeric validation.
+  const specializedPrecedence = realApp({
+    model_train_type: 'anima-lora',
+    optimizer_type: 'Muon',
+    muon_momentum: 1.5,
+  });
+  assert.equal(specializedPrecedence.validateForm(), false);
+  assert.equal(specializedPrecedence.formErrors.muon_momentum, 'field.muonMomentumRangeError');
+});
+
+test('regularization and lora-resize settings restore enforce types, enums and reject array JSON', () => {
+  const storage = createMemoryStorage();
+  const { window } = loadFrontend(['shared/utils', 'regularization/index', 'lora-resize/settings'], { window: {}, localStorage: storage });
+  const initWith = raw => {
+    storage.clear();
+    storage.setItem('anima-reg-prompt-defaults-v1', '1');
+    if (raw !== undefined) storage.setItem('anima-reg-settings', raw);
+    const app = composeMixins(window.regularizationMixin, {
+      regMetadata: {
+        defaults: { model_type: 'anima', sampler: 'euler', caption_candidate: '', extra_positive: '', steps: 20 },
+        fields: { model_type: { enum: ['anima', 'sdxl'] }, sampler: { enum: ['euler', 'euler_a'] } },
+      },
+      regSettings: {},
+    });
+    app.regInitSettings();
+    return app.regSettings;
+  };
+  const valid = initWith('{"model_type":"sdxl","sampler":"euler_a","caption_candidate":"long","steps":28}');
+  assert.deepEqual(
+    { model_type: valid.model_type, sampler: valid.sampler, caption_candidate: valid.caption_candidate, steps: valid.steps },
+    { model_type: 'sdxl', sampler: 'euler_a', caption_candidate: 'long', steps: 28 },
+  );
+  const badTypes = initWith('{"extra_positive":123,"steps":true,"unknown":"x"}');
+  assert.equal(badTypes.extra_positive, 'masterpiece, best quality, score_7');
+  assert.equal(badTypes.steps, 20);
+  assert.equal('unknown' in badTypes, false);
+  const emptyNumber = initWith('{"steps":""}');
+  assert.equal(emptyNumber.steps, '');
+  const badEnum = initWith('{"model_type":"invalid","sampler":"bad","caption_candidate":"nope"}');
+  assert.equal(badEnum.model_type, 'anima');
+  assert.equal(badEnum.sampler, 'euler');
+  assert.equal(badEnum.caption_candidate, '');
+  const arrayJson = initWith('["not","an","object"]');
+  assert.equal(arrayJson.model_type, 'anima');
+  assert.equal(arrayJson.sampler, 'euler');
+  const corrupt = initWith('{broken json');
+  assert.equal(corrupt.model_type, 'anima');
+  assert.equal(corrupt.sampler, 'euler');
+
+  storage.clear();
+  storage.setItem('anima-lora-resize-settings', '["bad"]');
+  const lrz = composeMixins(window.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', new_rank: 16, device: 'cpu', model: '', output_filename: '', output_dir: '' },
+    loraResizeSettings: {},
+  });
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+  storage.setItem('anima-lora-resize-settings', '{"new_rank":"oops"}');
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+});
+
+test('tag-dictionary lib builds index, searches exact/prefix/alias/contains and formats counts', () => {
+  const { window } = loadFrontend(['tag-dictionary/lib']);
+  const dict = window.TagDictionary;
+  const records = [
+    ['long_hair', '长发', 0, 3600000, 'longhair|flowing_hair'],
+    ['long_sleeves', '长袖', 0, 580000, ''],
+    ['silver_hair', '银发', 0, 187000, 'white-ish_hair'],
+    ['foo_artist', '某画师', 1, 12000, ''],
+  ];
+  const index = dict.createIndex(records);
+
+  const exact = dict.search(index, 'long hair', 5);
+  assert.equal(exact[0].canonical, 'long_hair');
+  assert.equal(exact[0].match, 'canonical');
+  assert.equal(exact[0].animaTag, 'long hair');
+
+  const prefix = dict.search(index, 'long_', 5);
+  assert.deepEqual(Array.from(prefix.map(r => r.canonical)), ['long_hair', 'long_sleeves']);
+
+  const alias = dict.search(index, 'flowing hair', 5);
+  assert.equal(alias[0].canonical, 'long_hair');
+  assert.equal(alias[0].match, 'alias');
+
+  const contains = dict.search(index, 'lver', 5);
+  assert.equal(contains[0].canonical, 'silver_hair');
+  assert.equal(contains[0].match, 'contains');
+
+  const artist = dict.search(index, '@foo_artist', 5);
+  assert.equal(artist[0].animaTag, '@foo artist');
+
+  assert.equal(dict.formatCount(3600000), '3.6M');
+  assert.equal(dict.formatCount(580000), '580K');
+  assert.equal(dict.formatCount(12500), '12.5K');
+  assert.equal(dict.formatCount(187), '187');
+  assert.equal(dict.formatCount(0), '');
+});
+
+test('formatBytes modes, syncRealtimeTopic owner forwarding and previewSelectHtml bindings', () => {
+  const { window } = loadFrontend(['shared/utils', 'shared/anima-select'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  assert.equal(window.formatBytes(-5, { mode: 'fixed1' }), '0 B');
+  assert.equal(window.formatBytes(1536, { mode: 'fixed1' }), '1.5 KB');
+  assert.equal(window.formatBytes(5, { mode: 'adaptive' }), '5.00 B');
+  assert.equal(window.formatBytes(512.4, { mode: 'adaptive' }), '512 B');
+  assert.equal(window.formatBytes(0, { mode: 'compact' }), '');
+  assert.equal(window.formatBytes(100, { mode: 'compact' }), '1 KB');
+  assert.equal(window.formatBytes(1048576, { mode: 'dict' }), '1.0 MB');
+  assert.equal(window.formatBytes(0), '0 B');
+  assert.equal(window.formatBytes(-1), '—');
+
+  const events = [];
+  const ctx = {
+    realtimeSubscribe: (...args) => events.push(['sub', ...args]),
+    realtimeUnsubscribe: (...args) => events.push(['unsub', ...args]),
+  };
+  window.syncRealtimeTopic(ctx, '_topic', 'task:1');
+  window.syncRealtimeTopic(ctx, '_topic', 'task:2', null, 'ownerA');
+  assert.deepEqual(events, [['sub', 'task:1'], ['unsub', 'task:1', 'ownerA'], ['sub', 'task:2', 'ownerA']]);
+
+  const validZeroArg = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', 'mode', '_sampleLossOptions()');
+  assert.match(validZeroArg, /\$watch\('mode'/);
+  assert.match(validZeroArg, /\$watch\('_sampleLossOptions\(\)'/);
+  const injected = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', "x');alert(1);//", 'bad(1)');
+  assert.doesNotMatch(injected, /\$watch\(/);
+  assert.doesNotMatch(injected, /alert\(1\)/);
+});
+
+test('logs collapse handles non-animated removal order and disconnected burst animation guard', async () => {
+  const order = [];
+  let paused = false;
+  const box = {
+    scrollHeight: 100,
+    style: {},
+    remove() { order.push('remove'); },
+  };
+  const container = {
+    scrollTop: 20,
+    clientHeight: 100,
+    get scrollHeight() { order.push('read'); return order.includes('remove') ? 100 : 220; },
+  };
+  const { window } = loadFrontend(['monitor/logs'], {
+    window: { matchMedia: () => ({ matches: true }) },
+    document: { getElementById: id => (id === 'monitorDashboardLogs' ? container : null) },
+  });
+  const app = composeMixins(window.monitorLogRenderMixin, {
+    logAutoScroll: true,
+    isLogLiveMode: () => true,
+    _setLogScrollTop: (el, v) => { el.scrollTop = v; },
+    _pauseLogFollow: () => { paused = true; },
+    _updateLogScrollFlags: () => {},
+    _refreshLogFloatVisibility: () => {},
+    tMonitor: k => k,
+  });
+  app._toggleBurstGroup({
+    isConnected: true,
+    classList: { toggle() {} },
+    offsetTop: 10,
+    offsetHeight: 140,
+    querySelector: sel => sel === '.log-burst-lines' ? box : { offsetHeight: 20, classList: { toggle() {} }, setAttribute() {}, querySelector: () => null },
+  }, { startLineNo: 1, entries: [] }, false);
+  assert.equal(order[0], 'remove');
+  assert.equal(paused, false);
+
+  let finishedCalled = false;
+  const detachedGroup = { isConnected: false, _burstAnim: null };
+  app._runBurstHeightAnim(detachedGroup, { style: {}, animate: () => ({ finished: Promise.resolve() }) }, [], {}, () => {
+    finishedCalled = true;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finishedCalled, false);
+});
+
+test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', () => {
+  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts-render'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  const renderer = composeMixins(window.utilsMixin, window.monitorArtifactsRenderMixin, {
+    outputFilesSelected: {},
+    outputCanReveal: true,
+    selectedRunDir: '/run',
+    _fileIconSvg: () => '',
+    _formatFileTime: () => '',
+    t: k => k,
+  });
+  const rowHtml = renderer._outputRowHtml(
+    { path: "a'b.safetensors", name: "a'b", size: 10, mtime: 1, category: 'state', resumable: true, ckpt_step: "1);alert(1)//" },
+    false, k => k, '',
+  );
+  assert.match(rowHtml, /data-path="a&#39;b\.safetensors"/);
+  assert.match(rowHtml, /\$el\.closest\('\.output-item'\)\.dataset\.path,null\)/);
+  assert.doesNotMatch(rowHtml, /alert\(1\)/);
 });

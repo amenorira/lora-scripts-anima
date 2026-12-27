@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import shutil
 import tomllib
@@ -19,11 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.constants import AUTOSAVE_DIR, CONFIG_DIR, OUTPUT_DIR, REPO_ROOT
+from backend.log import log
 from backend.training.checkpoint_state import state_resume_status
 from backend.utils.file_io import atomic_write_json
-
-
-log = logging.getLogger(__name__)
 
 RUN_META_NAME = "task_meta.json"
 RUN_SCHEMA_VERSION = 2

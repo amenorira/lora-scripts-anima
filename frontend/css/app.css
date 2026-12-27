@@ -2610,3 +2610,34 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
     animation-duration: 180ms;
   }
 }
+
+#trainFormContent { min-height: 400px; contain: style; }
+
+/* ── Accessibility ─────────────────────────────────────── */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 14px;
+  z-index: 10001;
+  background: var(--accent-solid);
+  color: #fff;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.skip-link:focus {
+  left: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-content.route-transitioning > div { opacity: 1; }
+}
+
+@media (forced-colors: active) {
+  input[type="checkbox"] {
+    appearance: auto;
+    -webkit-appearance: auto;
+  }
+}

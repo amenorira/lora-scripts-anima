@@ -1,5 +1,6 @@
 """Optional MOSS encoder kernels, isolated from the managed venv."""
 import asyncio
+import importlib
 
 from fastapi import APIRouter, Request
 
@@ -13,7 +14,11 @@ install_jobs = InstallJobs("moss-acceleration")
 async def status() -> dict:
     from tools import moss_acceleration
 
-    return await asyncio.to_thread(moss_acceleration.current_status)
+    def _run():
+        importlib.invalidate_caches()
+        return moss_acceleration.current_status()
+
+    return await asyncio.to_thread(_run)
 
 
 @router.post("/moss-acceleration/enabled")
@@ -30,8 +35,6 @@ async def enabled(request: Request) -> dict:
                 "error_code": "environmentInvalidToggleRequest",
             }
         result = await asyncio.to_thread(moss_acceleration.set_enabled, value)
-        from backend.utils.accelerator import clear_accelerator_cache
-        clear_accelerator_cache()
         return {"success": True, "data": result}
     except RuntimeError as exc:
         return {"success": False, "message": str(exc), "error_code": "environmentMossVerifyRequired"}

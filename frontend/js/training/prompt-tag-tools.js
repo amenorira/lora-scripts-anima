@@ -1,4 +1,5 @@
 /* Prompt-local tag tools reuse the Tag Editor dictionary, completion rows and chips. */
+(() => {
 const promptTagFrequencyCache = new WeakMap();
 const promptTagDrags = new WeakMap();
 
@@ -327,3 +328,4 @@ window.trainingPromptTagToolsMixin = {
     try { list.setPointerCapture(event.pointerId); } catch { /* Window events still track this pointer. */ }
   },
 };
+})();

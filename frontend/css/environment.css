@@ -5,6 +5,7 @@
    ================================================================ */
 
 /* ── 页面加载指示：并入 Hero 标题行（类名为测试契约）──────── */
+#environmentPage { min-width: 0; min-height: 300px; contain: style; container-type: inline-size; }
 .env-load-status { display: inline-flex; align-items: center; }
 .env-load-spinner {
   width: 15px; height: 15px; flex: 0 0 15px;
@@ -445,4 +446,56 @@
 .env-link code {
   font-family: var(--font-mono, monospace); font-size: inherit;
   background: transparent; padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .env-load-spinner,
+  .env-install-spinner,
+  .env-progress-indeterminate > div,
+  .env-file-active { animation: none; }
+  .env-tab-indicator, .env-progress-bar > div { transition: none; }
+}
+
+/* 使用实际内容宽度：侧栏、窗口缩放均影响断点；超宽屏不无限拉伸。 */
+@container (min-width: 1180px) {
+  .env-env-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* 仅并排时把训练核心空出的操作列空间让给组件名，纵向排列时两表对齐。 */
+  .env-col[data-env-anchor-target="core"] { --env-action-width: 76px; }
+}
+@container (min-width: 1060px) {
+  .env-models-grid { --env-model-columns: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container env-card (min-width: 560px) {
+  .env-column-head, .env-component-head {
+    display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1.05fr) minmax(82px, .65fr) var(--env-action-width, 152px);
+    column-gap: 16px;
+  }
+  .env-column-head {
+    padding: 9px 18px; background: transparent;
+    border-bottom: 1px solid var(--border-default); color: var(--text-tertiary); font-size: 11px;
+  }
+  .env-column-head > :last-child { text-align: right; }
+  .env-component-head > .env-flow-main { grid-column: auto; }
+}
+@container env-card (min-width: 780px) {
+  .env-file-main { grid-template-columns: minmax(0, 1fr) 80px 110px auto; }
+  .env-file-name { grid-column: auto; }
+}
+@container env-card (max-width: 779px) {
+  [data-env-row="dictionary"] > .env-summary-head { grid-template-columns: minmax(0, 1fr); }
+  [data-env-row="dictionary"] > .env-summary-head > .env-row-ops {
+    grid-column: 1; grid-row: 3; justify-content: flex-start; margin-top: 6px;
+  }
+}
+@container env-card (max-width: 559px) {
+  .env-summary-head > .env-row-ops { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; margin-top: 6px; }
+  .env-summary-head { grid-template-columns: minmax(0, 1fr); }
+  .env-component-head { gap: 10px; }
+  .env-row-head { padding: 14px; }
+  .env-row-body-inner { margin: 0 14px 14px; padding: 12px; }
+}
+@container env-card (max-width: 400px) {
+  .env-component-head { grid-template-columns: minmax(0, 1fr) auto; }
+  .env-component-head > .env-row-ops { grid-column: 1 / -1; justify-content: flex-start; }
+  .env-repo-details { grid-template-columns: minmax(0, 1fr); }
 }

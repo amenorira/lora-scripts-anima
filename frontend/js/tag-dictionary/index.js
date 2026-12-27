@@ -17,12 +17,14 @@
    标签编辑器继续提供基本编辑功能。
    ================================================================ */
 
+(() => {
 var TD_BASE = '/api/tageditor/dictionary/asset/';
 var TD_STATUS_URL = '/api/tageditor/dictionary';
 var TD_INSTALL_URL = '/api/tageditor/dictionary/install';
 var TD_POLL_INTERVAL = 700;
 
 var TD_SUGGEST_LIMIT = 20;
+window.TD_SUGGEST_LIMIT = TD_SUGGEST_LIMIT;
 var TD_LOOKUP_CACHE_MAX = 2000;
 var TD_DETAIL_CACHE_MAX = 100;
 var TD_HOVER_HIDE_DELAY = 80;
@@ -284,10 +286,7 @@ window.tagDictionaryMixin = {
 
   tagDictionaryDataAction() {
     if (!this.tagDictionaryServer || this.tagDictionaryStatusError) {
-      return this.tagDictionaryRefreshStatus().then(status => {
-        this.tagDictionaryFailed = !status;
-        this._tdRefreshPanelRow();
-      });
+      return this.tagDictionaryInit();
     }
     if (this.tagDictionaryDataState() === 'installed'
       && this.tagDictionaryServer.update?.state !== 'available') {
@@ -321,7 +320,7 @@ window.tagDictionaryMixin = {
 
   tagDictionarySizeText() {
     var bytes = (this.tagDictionaryServer && this.tagDictionaryServer.size_bytes) || 0;
-    return bytes ? TagDictionary.formatSize(bytes) : '';
+    return bytes ? window.formatBytes(bytes, { mode: 'dict' }) : '';
   },
 
   tagDictionaryVersionText() {
@@ -373,7 +372,7 @@ window.tagDictionaryMixin = {
     if (!state.initStarted) this.tagDictionaryShowTranslation = this._tdReadTranslationPref();
     state.initStarted = true;
     var self = this;
-    this.tagDictionaryRefreshStatus().then(function (status) {
+    return this.tagDictionaryRefreshStatus().then(function (status) {
       if (!status) {
         // 状态都问不到（后端不通）：当作词典不可用，标签编辑器照常工作
         self.tagDictionaryFailed = true;
@@ -398,25 +397,34 @@ window.tagDictionaryMixin = {
     var self = this;
     var state = _td();
     if (state.statusRequest) return state.statusRequest;
-    state.statusRequest = fetch(window.animaUrl(TD_STATUS_URL), { signal: AbortSignal.timeout(10000) })
+    var request = fetch(window.animaUrl(TD_STATUS_URL), { signal: AbortSignal.timeout(10000) })
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (payload) {
         if (!payload || payload.status !== 'success') throw new Error('dictionary status unavailable');
+        if (state.statusRequest !== request) return null;
         self.tagDictionaryStatusError = false;
         self.tagDictionaryServer = payload.data;
+        self.tagDictionaryFailed = state.status === 'failed';
+        if (payload.data.installed) self.tagDictionaryInstallError = '';
         if (payload.data.status === 'downloading' || payload.data.status === 'building') {
           self.tagDictionaryInstalling = true;
+        } else if (!state.pollTimer && !state.installPending) {
+          self.tagDictionaryInstalling = false;
         }
         self._tdRefreshPanelRow();
         return payload.data;
       })
       .catch(function () {
+        if (state.statusRequest !== request) return null;
         self.tagDictionaryStatusError = true;
         self._tdRefreshPanelRow();
         return null;
       })
-      .finally(function () { state.statusRequest = null; });
-    return state.statusRequest;
+      .finally(function () {
+        if (state.statusRequest === request) state.statusRequest = null;
+      });
+    state.statusRequest = request;
+    return request;
   },
 
   tagDictionaryCheckUpdate(force) {
@@ -444,6 +452,9 @@ window.tagDictionaryMixin = {
   tagDictionaryInstall(force) {
     if (this.tagDictionaryInstalling) return;
     var self = this;
+    var state = _td();
+    state.installPending = true;
+    state.statusRequest = null;
     this.tagDictionaryInstallError = '';
     this.tagDictionaryInstalling = true;
     this.tagDictionaryReconnecting = false;
@@ -462,10 +473,14 @@ window.tagDictionaryMixin = {
         if (!payload || payload.status !== 'success') {
           throw new Error((payload && payload.message) || self.t('environment.installFailed'));
         }
+        state.installPending = false;
+        self.tagDictionaryInstalling = true;
         if (payload.data && payload.data.status) self.tagDictionaryServer = payload.data.status;
+        self._tdRefreshPanelRow();
         self._tdPollInstall();
       })
       .catch(function (error) {
+        state.installPending = false;
         self.tagDictionaryInstalling = false;
         self.tagDictionaryInstallError = String((error && error.message) || error);
         self._tdRefreshPanelRow();
@@ -993,3 +1008,4 @@ window.tagDictionaryMixin = {
     if (typeof this._teCloseSuggestions === 'function') this._teCloseSuggestions();
   }
 };
+})();

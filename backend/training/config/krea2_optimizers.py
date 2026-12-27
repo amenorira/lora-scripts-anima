@@ -3,13 +3,11 @@ from copy import deepcopy
 
 from backend.training.config.optimizer_contracts import (
     FORM_ARGUMENTS, FormArgument, AUTOMAGIC_OPTIMIZERS, AUTOMAGIC_V34_OPTIMIZERS,
-    AUTOMAGIC5_OPTIMIZER_TYPE, AUTOMAGIC5_BETA1_DEFAULT, EMOSENS_OPTIMIZER_TYPE,
-    AUTOMAGIC_BETA2_DEFAULT, AUTOMAGIC_MAX_LR_DEFAULT,
-    PROJECT_BETAS_OVERRIDES, PROJECT_WEIGHT_DECAY_OVERRIDES,
-    SOAP_MAX_PRECONDITION_DIM_DEFAULT, SOAP_OPTIMIZER_TYPE,
+    EMOSENS_OPTIMIZER_TYPE, AUTOMAGIC_MAX_LR_DEFAULT,
     LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE,
-    collect_optimizer_args, validate_optimizer_contract, parse_optimizer_args,
-    _numeric_value,
+    apply_optimizer_arg_defaults, collect_optimizer_args, numeric_value,
+    parse_optimizer_args, validate_automagic, validate_emosens,
+    validate_optimizer_contract,
 )
 from backend.training.fields.optimizer_metadata import KREA2_OPTIMIZER_SELECTORS
 
@@ -87,14 +85,13 @@ def extend_fields(fields):
 
 
 def validate_optimizer(config, arguments, gpu_ids=None):
-    from backend.training.config.validation import _validate_automagic, _validate_emosens
     from backend.training.fields.field_registry import LORAPLUS_INCOMPATIBLE_OPTIMIZERS
     reverse = {value: key for key, value in KREA2_OPTIMIZER_SELECTORS.items() if key != 'Lion'}
     canonical = {**config, 'model_train_type': 'krea2-lora',
                  'optimizer_type': reverse.get(config['optimizer_type'], config['optimizer_type'])}
     errors = validate_optimizer_contract(canonical, arguments)
-    errors += _validate_automagic(canonical, arguments, gpu_ids)
-    errors += _validate_emosens(canonical, gpu_ids)
+    errors += validate_automagic(canonical, arguments, gpu_ids)
+    errors += validate_emosens(canonical, gpu_ids)
     optimizer = canonical['optimizer_type']
     is_lycoris = config.get('network_module') == 'lycoris.kohya'
     if optimizer in PAIRED_OPTIMIZERS and is_lycoris:
@@ -141,34 +138,14 @@ def collect_arguments(config, defaults, mappings, *, warnings=None, strip_reserv
     if values['optimizer_type'] == 'pytorch_optimizer.CAME' and arguments.get('weight_decouple') is False:
         arguments.pop('fixed_decay', None)
     canonical_optimizer = canonical['optimizer_type']
-    if canonical_optimizer in PROJECT_WEIGHT_DECAY_OVERRIDES:
-        arguments.setdefault('weight_decay', PROJECT_WEIGHT_DECAY_OVERRIDES[canonical_optimizer])
-    if canonical_optimizer in PROJECT_BETAS_OVERRIDES:
-        arguments.setdefault('betas', PROJECT_BETAS_OVERRIDES[canonical_optimizer])
-    if canonical_optimizer == SOAP_OPTIMIZER_TYPE:
-        arguments.setdefault('max_precondition_dim', SOAP_MAX_PRECONDITION_DIM_DEFAULT)
-    if canonical_optimizer in AUTOMAGIC_OPTIMIZERS:
-        if strip_reserved and 'fused_guard' in arguments:
-            del arguments['fused_guard']
-            if warnings is not None:
-                name = canonical_optimizer.rsplit('.', 1)[-1]
-                warnings.append(
-                    f'[Conflict] {name} fused_guard is reserved and was removed / '
-                    f'{name} fused_guard 是内部参数，已移除'
-                )
-        arguments.setdefault('max_lr', AUTOMAGIC_MAX_LR_DEFAULT)
-        arguments.setdefault('beta2', AUTOMAGIC_BETA2_DEFAULT)
-        arguments.setdefault('fused', False)
-        if canonical_optimizer == AUTOMAGIC5_OPTIMIZER_TYPE:
-            arguments.setdefault('use_triton', False)
-            if arguments.get('beta1', AUTOMAGIC5_BETA1_DEFAULT) != 0 and 'move_decay' not in parsed:
-                arguments.pop('move_decay', None)
-    if values['optimizer_type'] == 'prodigyopt.Prodigy' and _numeric_value(values.get('lr_warmup_steps'), 0.0) > 0:
-        if 'safeguard_warmup' not in parsed and arguments.get('safeguard_warmup') is not True:
-            arguments['safeguard_warmup'] = True
-            if warnings is not None:
-                warnings.append(
-                    'Prodigy: safeguard_warmup=True enabled for external warmup / '
-                    '检测到预热，已启用 safeguard_warmup'
-                )
+    apply_optimizer_arg_defaults(
+        canonical_optimizer,
+        arguments,
+        warmup_steps=numeric_value(values.get('lr_warmup_steps'), 0.0),
+        parsed=parsed,
+        strip_reserved=strip_reserved,
+        set_automagic_fused_default=True,
+        respect_explicit_safeguard_warmup=True,
+        warnings=warnings,
+    )
     return arguments

@@ -9,14 +9,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import logging
 import time
 import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
-logger = logging.getLogger(__name__)
+from backend.log import log as logger
 
 PROTOCOL_VERSION = 1
 SERVER_INSTANCE_ID = uuid.uuid4().hex

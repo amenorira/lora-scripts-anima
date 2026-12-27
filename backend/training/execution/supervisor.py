@@ -186,6 +186,130 @@ def _get_trainer_script(trainer_file: str) -> Path:
     return script
 
 
+def _resolve_gpu_selection(gpu_ids: Optional[list]) -> tuple[list[int], dict[str, str], dict | None]:
+    from backend.training.execution.preparation import multi_gpu_capability_error
+
+    try:
+        accel_caps = get_accelerator_capabilities()
+    except Exception:
+        accel_caps = {}
+    detected_gpus = accel_caps.get("gpus") or []
+
+    validated_ids: list[int] = []
+    if gpu_ids:
+        try:
+            if detected_gpus:
+                device_count = len(detected_gpus)
+            else:
+                import torch
+                device_count = torch.cuda.device_count()
+            validated_ids = [int(g) for g in gpu_ids]
+            if not all(0 <= g < device_count for g in validated_ids):
+                raise ValueError(f"GPU ID out of range (available: 0-{device_count - 1})")
+        except (ValueError, TypeError, ImportError) as e:
+            log.error(f"Invalid GPU IDs / GPU ID 无效: {gpu_ids} — {e}")
+            return [], {}, {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
+
+    is_rocm = accel_caps.get("backend") == "rocm"
+    if error := multi_gpu_capability_error(validated_ids, accel_caps):
+        return [], {}, {"status": "error", "message": error["message"]}
+
+    if not validated_ids and is_rocm:
+        if len(detected_gpus) > 1 and any(g.get("is_integrated") for g in detected_gpus):
+            validated_ids = preferred_discrete_gpu_indices(detected_gpus)[:1]
+
+    env_extra: dict[str, str] = {}
+    if validated_ids:
+        mask = (os.environ.get("HIP_VISIBLE_DEVICES") if is_rocm else None) or os.environ.get("CUDA_VISIBLE_DEVICES")
+        visible = [token.strip() for token in mask.split(",")] if mask else []
+        if visible and any(g >= len(visible) or not visible[g] for g in validated_ids):
+            return [], {}, {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
+        vis = ",".join(visible[g] if visible else str(g) for g in validated_ids)
+        env_extra = {"CUDA_VISIBLE_DEVICES": vis}
+        if is_rocm:
+            env_extra["HIP_VISIBLE_DEVICES"] = vis
+        if len(validated_ids) > 1 and sys.platform == "win32":
+            env_extra["USE_LIBUV"] = "0"
+    return validated_ids, env_extra, None
+
+
+def _build_train_command(
+    engine, script, toml_path: str, validated_ids: list[int],
+    *, cpu_threads: int, use_accelerate: bool, config_argument: str | None,
+    extra_args: Optional[list], control_root: str | None,
+) -> list[str]:
+    args = [str(engine.python_executable or Path(sys.executable))]
+    if use_accelerate:
+        args.extend([
+            "-m", "accelerate.commands.launch",
+            "--num_cpu_threads_per_process", str(cpu_threads),
+            "--quiet",
+        ])
+    if use_accelerate and len(validated_ids) > 1:
+        args.extend(["--multi_gpu", "--num_processes", str(len(validated_ids))])
+        if sys.platform == "win32":
+            args.extend(["--rdzv_backend", "c10d"])
+    if control_root:
+        args.append(str(Path(__file__).with_name("sd_scripts_entry.py")))
+    args.append(str(script))
+    if config_argument:
+        args.extend([config_argument, toml_path])
+    if extra_args:
+        args.extend(extra_args)
+    return args
+
+
+def _settle_train_worker(
+    task: Task, run_path: Path, log_file: Path, run_meta: dict,
+    *, task_id: str, task_id_short: str, status: str, exit_code: int, error_msg: str,
+    start_time: float, finalize_result, on_complete,
+) -> None:
+    validation_failed = False
+    try:
+        if finalize_result is not None:
+            try:
+                finalization_error = finalize_result(status)
+            except Exception as exc:
+                finalization_error = f"Task result finalization failed / 任务结果校验或结算失败: {exc}"
+                log.exception("Failed to finalize task result / 无法结算任务结果")
+            if finalization_error and status == "completed":
+                status = "failed"
+                validation_failed = True
+                error_msg = finalization_error[:500]
+                log.error("Task result validation failed / 任务结果校验失败 (task=%s): %s", task_id_short, error_msg)
+                try:
+                    with log_file.open("a", encoding="utf-8", errors="backslashreplace") as lf:
+                        lf.write(f"\n{error_msg}\n")
+                except OSError:
+                    log.exception("Failed to append validation error / 无法追加校验错误日志")
+        duration = time.time() - start_time
+        try:
+            _write_result_json(run_path, task_id, status, exit_code, error_msg, duration)
+        except Exception:
+            log.exception("Failed to record training result / 无法记录训练结果")
+        if status not in ("completed", "stopped"):
+            try:
+                _write_error_tail(log_file, run_path, task_id_short)
+            except Exception:
+                log.exception("Failed to record training error tail / 无法记录训练错误日志")
+        if on_complete:
+            try:
+                on_complete(status)
+            except Exception as exc:
+                log.warning("Training completion callback failed / 训练完成回调失败: %s", exc)
+        _log_run_end(status, run_meta, duration, exit_code, task_id_short)
+    finally:
+        if task.control:
+            task.control.close()
+        lock_file = task.environ.get("ANIMA_TRAIN_LOG_LOCK")
+        if lock_file:
+            try:
+                Path(lock_file).unlink(missing_ok=True)
+            except OSError:
+                pass
+        task.complete_work(failed=validation_failed)
+
+
 def run_train(
     toml_path: str,
     trainer_file: str = "./vendor/sd-scripts/sdxl_train_network.py",
@@ -230,77 +354,16 @@ def run_train(
     control_dir = run_dir or output_dir or str(Path(toml_path).parent.parent / "output")
     artifacts_dir = artifact_dir or output_dir or control_dir
 
-    # ── 1. GPU 校验（在创建任务之前，避免无效 GPU 产生孤儿任务）──
-    validated_ids: list[int] = []
-    env_extra: dict = {}
-    if gpu_ids:
-        try:
-            import torch
-            device_count = torch.cuda.device_count()
-            validated_ids = [int(g) for g in gpu_ids]
-            if not all(0 <= g < device_count for g in validated_ids):
-                raise ValueError(f"GPU ID out of range (available: 0-{device_count - 1})")
-        except (ValueError, TypeError, ImportError) as e:
-            log.error(f"Invalid GPU IDs / GPU ID 无效: {gpu_ids} — {e}")
-            return {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
-
-    try:
-        accel_caps = get_accelerator_capabilities()
-    except Exception:
-        accel_caps = {}
-    is_rocm = accel_caps.get("backend") == "rocm"
-
-    if len(validated_ids) > 1 and is_rocm and not accel_caps.get("capabilities", {}).get("multi_gpu", True):
-        return {
-            "status": "error",
-            "message": (
-                "Multi-GPU training is not supported on Windows ROCm; please select a single GPU / "
-                "当前 Windows ROCm 仅支持单卡训练，请选择单张显卡"
-            ),
-        }
-
-    if not validated_ids and is_rocm:
-        # 核显与独显共存时默认隔离首选独显，和手动选卡使用同一套逻辑编号。
-        detected_gpus = accel_caps.get("gpus") or []
-        if len(detected_gpus) > 1 and any(g.get("is_integrated") for g in detected_gpus):
-            validated_ids = preferred_discrete_gpu_indices(detected_gpus)[:1]
-
-    if validated_ids:
-        # 子进程会重新解析可见设备列表，需把 PyTorch 逻辑编号映射回父进程列表中的设备。
-        mask = (os.environ.get("HIP_VISIBLE_DEVICES") if is_rocm else None) or os.environ.get("CUDA_VISIBLE_DEVICES")
-        visible = [token.strip() for token in mask.split(",")] if mask else []
-        if visible and any(g >= len(visible) or not visible[g] for g in validated_ids):
-            return {"status": "error", "message": f"Invalid GPU IDs: {gpu_ids}"}
-        vis = ",".join(visible[g] if visible else str(g) for g in validated_ids)
-        env_extra = {"CUDA_VISIBLE_DEVICES": vis}
-        if is_rocm:
-            env_extra["HIP_VISIBLE_DEVICES"] = vis
-        if len(validated_ids) > 1 and sys.platform == "win32":
-            env_extra["USE_LIBUV"] = "0"
-
-    # ── 2. 构建命令行参数 ──────────────────────────────
-    args = [str(engine.python_executable or Path(sys.executable))]
-    if use_accelerate:
-        args.extend([
-            "-m", "accelerate.commands.launch",
-            "--num_cpu_threads_per_process", str(cpu_threads),
-            "--quiet",
-        ])
-    # 多 GPU 参数
-    if use_accelerate and len(validated_ids) > 1:
-        args.extend(["--multi_gpu", "--num_processes", str(len(validated_ids))])
-        if sys.platform == "win32":
-            args.extend(["--rdzv_backend", "c10d"])
-    # Add the script and its config flag. Krea caching takes a dataset TOML.
+    # ── 1. GPU 校验 & 构建命令 ──────────────────────────
+    validated_ids, env_extra, gpu_error = _resolve_gpu_selection(gpu_ids)
+    if gpu_error:
+        return gpu_error
     control_root = (extra_env or {}).get("ANIMA_RUN_CONTROL_DIR")
-    if control_root:
-        args.append(str(Path(__file__).with_name("sd_scripts_entry.py")))
-    args.append(str(script))
-    if config_argument:
-        args.extend([config_argument, toml_path])
-
-    if extra_args:
-        args.extend(extra_args)
+    args = _build_train_command(
+        engine, script, toml_path, validated_ids,
+        cpu_threads=cpu_threads, use_accelerate=use_accelerate,
+        config_argument=config_argument, extra_args=extra_args, control_root=control_root,
+    )
 
     # The route owns the reservation until the worker is successfully scheduled.
     try:
@@ -315,32 +378,10 @@ def run_train(
     task_id = task.task_id
     task_id_short = task_id[:8]
 
-    # Save task metadata into run directory (task_id ↔ run_dir mapping)
-    try:
-        metadata = {
-            "trainer_file": trainer_file,
-            "gpu_ids": gpu_ids,
-            "output_dir": artifacts_dir,
-            "preview_enabled": preview_enabled,
-            "log_timestep_loss": (extra_env or {}).get("ANIMA_TRAIN_METRICS_TIMESTEP_LOSS") == "1",
-            "engine_id": engine_id,
-        }
-        if run_metadata:
-            metadata.update(run_metadata)
-        save_config_snapshot(
-            task_id,
-            toml_path,
-            run_dir=control_dir,
-            artifact_dir=artifacts_dir,
-            output_base_dir=output_base_dir or str(Path(artifacts_dir).parent),
-            extra_info=metadata,
-        )
-    except Exception as e:
-        log.error(f"Failed to save task metadata / 保存任务元数据失败: {e}")
-        return {
-            "status": "error",
-            "message": f"Failed to initialize training monitoring / 初始化训练监控失败: {e}",
-        }
+    def _cleanup_control() -> None:
+        if task.control:
+            task.control.close()
+            task.control = None
 
     try:
         env = _build_train_env(
@@ -362,15 +403,43 @@ def run_train(
         log_file = run_path / f"train_{task_id_short}.log"
         run_meta = _read_run_meta(run_path, trainer_file)
     except Exception as exc:
+        _cleanup_control()
         log.exception("Failed to prepare training launcher / 训练启动器准备失败")
         return {"status": "error", "message": f"Failed to prepare training launcher / 训练启动器准备失败: {exc}"}
+
+    # Save task metadata into run directory (task_id ↔ run_dir mapping) after env setup succeeds.
+    try:
+        metadata = {
+            "trainer_file": trainer_file,
+            "gpu_ids": gpu_ids,
+            "output_dir": artifacts_dir,
+            "preview_enabled": preview_enabled,
+            "log_timestep_loss": (extra_env or {}).get("ANIMA_TRAIN_METRICS_TIMESTEP_LOSS") == "1",
+            "engine_id": engine_id,
+        }
+        if run_metadata:
+            metadata.update(run_metadata)
+        save_config_snapshot(
+            task_id,
+            toml_path,
+            run_dir=control_dir,
+            artifact_dir=artifacts_dir,
+            output_base_dir=output_base_dir or str(Path(artifacts_dir).parent),
+            extra_info=metadata,
+        )
+    except Exception as e:
+        _cleanup_control()
+        log.error(f"Failed to save task metadata / 保存任务元数据失败: {e}")
+        return {
+            "status": "error",
+            "message": f"Failed to initialize training monitoring / 初始化训练监控失败: {e}",
+        }
 
     def _run():
         start_time = time.time()
         exit_code = -1
         status = "error"
         error_msg = ""
-        validation_failed = False
 
         try:
             if not explicit_hf_endpoint:
@@ -409,58 +478,17 @@ def run_train(
                     "Training exception / 训练异常 (task=%s): %s",
                     task_id_short, e, exc_info=True,
                 )
-        try:
-            if finalize_result is not None:
-                try:
-                    finalization_error = finalize_result(status)
-                except Exception as exc:
-                    finalization_error = f"Task result finalization failed / 任务结果校验或结算失败: {exc}"
-                    log.exception("Failed to finalize task result / 无法结算任务结果")
-                if finalization_error and status == "completed":
-                    status = "failed"
-                    validation_failed = True
-                    error_msg = finalization_error[:500]
-                    log.error("Task result validation failed / 任务结果校验失败 (task=%s): %s", task_id_short, error_msg)
-                    try:
-                        with log_file.open("a", encoding="utf-8", errors="backslashreplace") as lf:
-                            lf.write(f"\n{error_msg}\n")
-                    except OSError:
-                        log.exception("Failed to append validation error / 无法追加校验错误日志")
-            duration = time.time() - start_time
-            # ── B: 写入结构化训练结果 ────────────────────────
-            try:
-                _write_result_json(run_path, task_id, status, exit_code, error_msg, duration)
-            except Exception:
-                log.exception("Failed to record training result / 无法记录训练结果")
-            # ── C: 失败时提取尾部错误日志 ─────────────────────
-            if status not in ("completed", "stopped"):
-                try:
-                    _write_error_tail(log_file, run_path, task_id_short)
-                except Exception:
-                    log.exception("Failed to record training error tail / 无法记录训练错误日志")
-            if on_complete:
-                try:
-                    on_complete(status)
-                except Exception as exc:
-                    log.warning("Training completion callback failed / 训练完成回调失败: %s", exc)
-
-            # ── D: 控制台结束简短信息（带 run 元信息 + 时长）──
-            _log_run_end(status, run_meta, duration, exit_code, task_id_short)
-        finally:
-            if task.control:
-                task.control.close()
-            lock_file = task.environ.get("ANIMA_TRAIN_LOG_LOCK")
-            if lock_file:
-                try:
-                    Path(lock_file).unlink(missing_ok=True)
-                except OSError:
-                    pass
-            # The worker owns the slot through results, callbacks, and log settlement.
-            task.complete_work(failed=validation_failed)
+        _settle_train_worker(
+            task, run_path, log_file, run_meta,
+            task_id=task_id, task_id_short=task_id_short,
+            status=status, exit_code=exit_code, error_msg=error_msg,
+            start_time=start_time, finalize_result=finalize_result, on_complete=on_complete,
+        )
 
     try:
         task_handle = asyncio.get_running_loop().run_in_executor(None, _run)
     except Exception as exc:
+        _cleanup_control()
         return {"status": "error", "message": f"Failed to schedule training / 无法调度训练: {exc}"}
     def _report_launcher_failure(future):
         if future.cancelled():

@@ -72,6 +72,8 @@ def _finish_task(task: dict, status: str, error: str = "") -> None:
             task["items_version"] += 1
         task.update(status=status, phase={"done": "completed", "cancelled": "cancelled", "error": "error"}[status],
                     error_detail=error or None)
+        if not task.get("failed"):
+            task["api_payload"] = None
         level = ("error" if status == "error" or task["failed"] == task["total"] else
                  "warning" if task["failed"] or status == "cancelled" else "success")
         _task_log(task, status, level, elapsed=f"{max(0.0, time.time() - task['started_at']):.1f}",

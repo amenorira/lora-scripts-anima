@@ -91,6 +91,28 @@ class GuiAuthTests(unittest.TestCase):
             self.assertEqual(allowed.headers["access-control-allow-origin"], origin)
             self.assertEqual(allowed.headers["access-control-allow-credentials"], "true")
 
+            evil = {"Origin": "https://evil.example"}
+            evil_preflight = client.options(path, headers={
+                **evil,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            })
+            self.assertNotIn("access-control-allow-origin", evil_preflight.headers)
+            evil_get = client.get(path, headers=evil, auth=("user", "secret"))
+            self.assertNotIn("access-control-allow-origin", evil_get.headers)
+
+            from backend.server.auth import BasicAuthMiddleware, issue_ws_token
+            token = issue_ws_token(args.auth_digest)
+            middleware = BasicAuthMiddleware(app, digest=args.auth_digest)
+            scope = {
+                "type": "websocket",
+                "path": "/ws/realtime",
+                "query_string": f"%74oken={token}&keep=1".encode("ascii"),
+                "headers": [],
+            }
+            self.assertTrue(middleware._authorized_ws_token(scope))
+            self.assertEqual(middleware._strip_ws_token_query(scope)["query_string"], b"keep=1")
+
     def test_auth_protects_the_application_and_realtime_handshake(self):
         credential = "训练员:páss:word"
         args = gui.build_parser().parse_args(["--auth", credential])

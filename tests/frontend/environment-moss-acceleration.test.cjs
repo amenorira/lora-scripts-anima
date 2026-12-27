@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, deferred } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, deferred } = require('./helpers.cjs');
 
 function application(fetch = async () => { throw new Error('Unexpected request'); }) {
   const context = loadFrontend(['environment/core', 'environment/render'], { window: {}, fetch });
@@ -66,4 +66,43 @@ test('reconnect applies the tracked job completion and ignores an older job in t
   assert.equal(app.mossAccelStatus.enabled, true);
   assert.equal(app.mossAccelError, null);
   assert.deepEqual(unsubscribed, ['task:job']);
+});
+
+test('environment load runs in parallel, refreshes without waiting on dict update, and prevents reentry', async () => {
+  const requested = [], pending = new Map();
+  let immediate = false;
+  const bodyFor = url => url.endsWith('/training/cores') ? { status: 'success', data: { engines: [] } }
+    : url.endsWith('/anima-model/status') ? { files: [], dest_dir: 'models/' }
+    : url.endsWith('/storage/space') ? { volumes: [] } : { installed: true, supported: true };
+  const ctx = loadFrontend(['environment/loading', 'environment/core'], {
+    window: { animaUrl: p => p }, document: { getElementById: () => ({}) },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    fetch: url => {
+      requested.push(url);
+      if (immediate) return Promise.resolve({ ok: true, json: async () => bodyFor(url) });
+      const d = deferred(); pending.set(url, d); return d.promise;
+    },
+  });
+  const app = Object.assign(composeMixins(ctx.window.environmentCoreMixin), {
+    currentRoute: 'environment', t: k => k, toast() {}, tagDictionaryInit() {},
+    renderEnvironment() {}, scheduleEnvironmentRender() {}, finishProgress() {},
+    loadSystemCapabilities: async () => ({ backend: 'cuda', capabilities: {} }),
+    xfRefresh: async () => {}, faRefresh: async () => {}, tritonRefresh: async () => {}, mossAccelRefresh: async () => {},
+  });
+  const build = app.buildEnvironmentPage();
+  assert.equal(requested.length, 8);
+  await app._envRefreshAll(); // blocked while build is in flight
+  for (const [url, d] of pending) d.resolve({ ok: true, json: async () => bodyFor(url) });
+  await build;
+  assert.equal(app.environmentLoading, false);
+
+  immediate = true;
+  const dictCheck = deferred();
+  app.animaModelProgress = { phase: 'done' };
+  app.tagDictionaryRefreshStatus = async () => ({ installed: true, status: 'ready' });
+  app.tagDictionaryCheckUpdate = () => dictCheck.promise;
+  await app._envRefreshAll();
+  assert.equal(app.environmentLoading, false);
+  assert.equal(app.animaModelProgress, null);
+  dictCheck.resolve();
 });

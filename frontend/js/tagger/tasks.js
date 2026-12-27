@@ -147,11 +147,7 @@ window.taggerTasksMixin = {
   },
 
   _setTaggerRealtimeTask(taskId) {
-    const next = taskId ? 'task:' + taskId : null;
-    if (next === this._taggerRealtimeTopic) return;
-    if (this._taggerRealtimeTopic) this.realtimeUnsubscribe(this._taggerRealtimeTopic);
-    this._taggerRealtimeTopic = next;
-    if (next) this.realtimeSubscribe(next);
+    window.syncRealtimeTopic(this, '_taggerRealtimeTopic', taskId ? 'task:' + taskId : null);
   },
 
   handleRealtimeTaggerEvent(event) {

@@ -242,7 +242,7 @@ def _caption_one(task: dict, config, path: Path, runtime: dict) -> dict:
     except Exception as exc:
         if runtime["options"].get("verbose"):
             log.exception("MOSS caption failed / MOSS 描述生成失败")
-        return {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:2000]}"}
+        return {"status": "failed", "error": f"{type(exc).__name__}: {api_engine.redact_secret(str(exc), config.api_key)[:2000]}"}
 
 
 def _run_api_task(task: dict, paths: list[Path], options: dict, config) -> None:
@@ -287,7 +287,7 @@ def _run_api_task(task: dict, paths: list[Path], options: dict, config) -> None:
                     try:
                         outcome = future.result()
                     except api_engine.ApiAuthError as exc:
-                        error = f"API authentication failed / API 鉴权失败: {str(exc)[:500]}"
+                        error = f"API authentication failed / API 鉴权失败: {api_engine.redact_secret(str(exc), config.api_key)[:500]}"
                         _record_task_item(task, index, {"status": "failed", "error": error})
                         task["cancel_event"].set()
                         continue
@@ -296,7 +296,7 @@ def _run_api_task(task: dict, paths: list[Path], options: dict, config) -> None:
                 fill_pending()
     except Exception as exc:
         log.exception("MOSS task failed / MOSS 任务失败")
-        error = str(exc)[:2000]
+        error = api_engine.redact_secret(str(exc), config.api_key)[:2000]
     finally:
         with task["lock"]:
             cancelled = task["cancel_event"].is_set() or task["current"] < task["total"]
