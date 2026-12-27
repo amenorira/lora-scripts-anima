@@ -65,3 +65,43 @@ class FlashAttentionRocmTests(unittest.TestCase):
         self.assertEqual(status["env"]["backend_label"], "ROCm 7.2.53150")
         with self.assertRaisesRegex(RuntimeError, "SDPA"):
             flash_attention.resolve_wheel(env)
+
+
+class FlashAttentionCachedEnvironmentTests(unittest.TestCase):
+    def test_cached_env_mapping_and_routes_skip_torch_detect(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from backend.server.routes import flash_attention as fa_route
+
+        cases = [
+            ({"backend": "cuda", "backend_version": "13.0", "torch_version": "2.12.1+cu130",
+              "gpus": [{"index": 0, "arch": "sm_89"}, {"index": 1, "arch": "sm_75", "is_integrated": True}]}, True, "13.0", None),
+            ({"backend": "cuda", "backend_version": "13.0", "torch_version": "2.12.1+cu130",
+              "gpus": [{"index": 0, "arch": "sm_75"}]}, False, "13.0", None),
+            ({"backend": "rocm", "backend_version": "7.2", "torch_version": "2.9.1+rocm7.2",
+              "gpus": [{"index": 0, "arch": "gfx1100"}]}, False, None, "7.2"),
+            ({"backend": "cpu", "backend_version": None, "torch_version": None, "gpus": []}, False, None, None),
+        ]
+        for caps, ok_gpu, cuda, hip in cases:
+            env = flash_attention.environment_from_capabilities(caps)
+            self.assertEqual((env["supported_gpu"], env["cuda"], env["hip"]), (ok_gpu, cuda, hip))
+
+        async def _fake_start(fn):
+            fn(lambda **_: None)
+            return {"success": True}
+
+        app = FastAPI()
+        app.include_router(fa_route.router, prefix="/api")
+        fake_caps = cases[0][0]
+        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=fake_caps), \
+             patch.object(flash_attention, "detect_environment", side_effect=AssertionError("must not import torch")), \
+             patch.object(flash_attention, "package_version", return_value=None), \
+             patch.object(flash_attention, "bundled_wheel", return_value={"name": "flash_attn-2.8.0.whl"}), \
+             patch.object(fa_route.install_jobs, "start", side_effect=_fake_start), \
+             patch.object(flash_attention, "install") as inst, \
+             TestClient(app) as client:
+            resp = client.get("/api/flash-attn/status")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["can_install"])
+            self.assertTrue(client.post("/api/flash-attn/install").json()["success"])
+            self.assertTrue(inst.call_args.kwargs["env"]["supported_gpu"])

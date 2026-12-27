@@ -371,8 +371,9 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(jobs.snapshot(job_id)["done"])
 
-            # Without passing force_refresh, cached snapshot must have been cleared by InstallJobs.
-            after = accel.get_accelerator_capabilities()
+            # Without passing force_refresh, cached snapshot must be updated via fast package refresh.
+            with patch.object(accel, "_probe_capabilities", side_effect=AssertionError("must not full-probe")):
+                after = accel.get_accelerator_capabilities()
             self.assertTrue(after["capabilities"]["triton"]["installed"])
 
     def test_probe_all_runtime_info_returns_runtime_report_and_capabilities(self):
@@ -502,6 +503,70 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
         self.assertEqual(first["backend"], "stale")
         self.assertEqual(second["backend"], "fresh")
         self.assertEqual(calls[0], 2)
+
+    def test_package_refresh_guards_aba_reprobes_on_torch_change_and_skips_rocm_bnb_import(self):
+        snap = {
+            "vendor": "nvidia", "backend": "cuda", "backend_version": "13.0", "backend_label": "CUDA 13.0",
+            "platform": "win32", "torch_version": "2.12.1+cu130", "torch_device_type": "cuda",
+            "visible_devices_env": "CUDA_VISIBLE_DEVICES", "capabilities": {"triton": {"installed": False}},
+            "gpus": [{"index": 0, "name": "RTX 4090", "memory_gb": 24, "arch": "sm_89", "is_integrated": False}],
+        }
+        # 1. ABA / clear during refresh cannot overwrite cached state with stale result.
+        pkgs = {"torch": "2.12.1+cu130", "bitsandbytes": "0.50.2"}
+        calls = [0]
+
+        def clearing_ver(name):
+            if name == "xformers":
+                calls[0] += 1
+                if calls[0] == 1:
+                    accel.clear_accelerator_cache(packages_only=True)
+            return pkgs.get(name)
+
+        with patch.object(accel, "_package_version", side_effect=clearing_ver):
+            accel.apply_capabilities_snapshot(snap, hw_fp=("2.12.1+cu130", None, True))
+            accel.get_accelerator_capabilities(refresh_packages=True)
+            self.assertFalse(accel._cache_meta[1])
+
+        # 2. Torch change or probe_ok=False with torch absent uses subprocess probe & guards devices.
+        new_report = {"torch_version": "2.13.0+cu130", "cuda_available": True, "backend": "CUDA 13.0", "backend_type": "cuda", "vendor": "nvidia", "gpus": []}
+        new_caps = {**snap, "torch_version": "2.13.0+cu130"}
+        sys.modules.pop("torch", None)
+        with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "run_probe_subprocess", return_value=(new_report, new_caps, ("2.13.0+cu130", None, True))) as sub, \
+             patch("backend.utils.devices.apply_torch_gpu_report") as apply_dev:
+            accel.apply_capabilities_snapshot(snap, hw_fp=("2.12.1+cu130", None, True))
+            pkgs["torch"] = "2.13.0+cu130"
+            self.assertEqual(accel.get_accelerator_capabilities(refresh_packages=True)["torch_version"], "2.13.0+cu130")
+            sub.assert_called_once()
+            apply_dev.assert_called_once()
+        # Subprocess failure degrades to CPU without importing torch.
+        with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+             patch.object(accel, "run_probe_subprocess", side_effect=RuntimeError("boom")):
+            accel.clear_accelerator_cache()
+            fallback = accel.get_accelerator_capabilities()
+            self.assertEqual(fallback["backend"], "cpu")
+            self.assertNotIn("torch", sys.modules)
+            self.assertFalse(accel._cache_meta[2][2])
+            self.assertIsNone(accel._pending_probe_waiter)
+
+        # 3. Linux ROCm fast refresh skips native bnb import when .so signature is unchanged.
+        rocm_snap = {**snap, "vendor": "amd", "backend": "rocm", "backend_version": "7.2", "platform": "linux",
+                     "torch_version": "2.12.1+rocm7.2", "capabilities": {"bitsandbytes_8bit": {"supported": True, "available": True, "reason": None}}}
+        sig = ("0.50.2", (("libbitsandbytes_rocm72.so", 10, 100),))
+        with patch.object(accel, "_package_version", return_value="2.12.1+rocm7.2"), \
+             patch.object(accel, "_rocm_bnb_signature", return_value=sig), \
+             patch.object(accel, "_verify_bnb_rocm_native_library", side_effect=AssertionError("must not import bnb")):
+            accel.apply_capabilities_snapshot(rocm_snap, hw_fp=("2.12.1+rocm7.2", sig, True))
+            refreshed = accel.get_accelerator_capabilities(refresh_packages=True)
+            self.assertTrue(refreshed["capabilities"]["bitsandbytes_8bit"]["available"])
+
+        # 4. wait_pending_probe honors registered timeout override.
+        seen_t = []
+        w = lambda t=None: seen_t.append(t)
+        accel.register_pending_probe(w, timeout=2.5)
+        accel.wait_pending_probe()
+        accel.unregister_pending_probe(w)
+        self.assertEqual(seen_t, [2.5])
 
 
 if __name__ == "__main__":

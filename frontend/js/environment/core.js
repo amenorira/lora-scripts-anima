@@ -46,7 +46,6 @@ window.environmentCoreMixin = {
   _envRealtimeTopics: null,
   environmentLoading: false,
   _environmentLoadPromise: null,
-  _environmentCommitChain: null,
   _environmentRenderFrame: null,
   _envRefreshInFlight: null,
 

@@ -285,7 +285,7 @@ def profile_payload() -> dict[str, Any]:
             # enough if a manual sd-scripts install restored transformers 4.54.
             from backend.training.execution.musubi_runtime import shared_runtime_status
 
-            runtime = shared_runtime_status()
+            runtime = shared_runtime_status(verify_imports=False)
             item["python_executable"] = None
             item["runtime_ready"] = runtime["ok"]
             item["runtime_errors"] = runtime["errors"]

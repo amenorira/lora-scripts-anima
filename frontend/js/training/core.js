@@ -42,25 +42,39 @@ window.trainingCoreMixin = {
   _systemCapabilitiesPromise: null,
   _systemCapabilitiesSeq: 0,
 
+  _latestCapabilitiesRequest: null,
+  _capabilitiesAppliedSeq: 0,
+
   async loadSystemCapabilities(force = false) {
     if (!force && this._systemCapabilitiesPromise) return (await this._systemCapabilitiesPromise) || this.systemCapabilities;
     if (!force && this.systemCapabilities) return this.systemCapabilities;
     if (typeof fetch !== 'function') return null;
-    const url = window.animaUrl('/api/system/capabilities' + (force ? '?force_refresh=true' : ''));
+    const url = window.animaUrl('/api/system/capabilities' + (force ? '?refresh_packages=true' : ''));
     const seq = ++this._systemCapabilitiesSeq;
     const request = (async () => {
       let data;
       try {
-        const response = await fetch(url, { signal: globalThis.AbortSignal?.timeout?.(15000) });
+        const response = await fetch(url, { signal: globalThis.AbortSignal?.timeout?.(35000) });
         const payload = response.ok ? await response.json() : null;
         data = payload?.capabilities ? payload : payload?.data;
       } catch (_) { /* Keep the last verified snapshot on transient failures. */ }
-      // If an installation superseded this request, wait for its snapshot.
-      if (seq !== this._systemCapabilitiesSeq) return this._systemCapabilitiesPromise || this.systemCapabilities;
-      if (!data?.backend || !data.capabilities || typeof data.capabilities !== 'object' || Array.isArray(data.capabilities)) return null;
+      const valid = !!(data?.backend && data.capabilities && typeof data.capabilities === 'object' && !Array.isArray(data.capabilities));
+      if (seq !== this._systemCapabilitiesSeq) {
+        const newer = await this._latestCapabilitiesRequest;
+        if (newer) return newer;
+        if (valid && (!this.systemCapabilities || seq > this._capabilitiesAppliedSeq)) {
+          this.systemCapabilities = data;
+          this._capabilitiesAppliedSeq = seq;
+          return data;
+        }
+        return null;
+      }
+      if (!valid) return null;
       this.systemCapabilities = data;
+      this._capabilitiesAppliedSeq = seq;
       return this.systemCapabilities;
     })();
+    this._latestCapabilitiesRequest = request;
     this._systemCapabilitiesPromise = request;
     try { return await request; }
     finally { if (seq === this._systemCapabilitiesSeq) this._systemCapabilitiesPromise = null; }

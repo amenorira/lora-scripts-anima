@@ -136,18 +136,11 @@ def _available(state: dict, env: dict) -> bool:
 
 def current_status() -> dict:
     env, state = runtime_signature(), _read_state()
-    installed = _site(state) is not None
-    available = _available(state, env)
-    reason = incompatibility(env) or ("changed" if installed and not available else None)
+    installed, available, incompat = _site(state) is not None, _available(state, env), incompatibility(env)
     return {
-        "installed": installed,
-        "available": available,
-        "enabled": available and state.get("enabled") is True,
-        "can_install": incompatibility(env) is None,
-        "versions": VERSIONS,
-        "baseline_torch": BASELINE["torch"],
-        "env": env,
-        "reason": reason,
+        "installed": installed, "available": available, "enabled": available and state.get("enabled") is True,
+        "can_install": incompat is None, "versions": VERSIONS, "baseline_torch": BASELINE["torch"],
+        "env": env, "reason": incompat or ("changed" if installed and not available else None),
         "verification": state.get("verification") if available else None,
     }
 

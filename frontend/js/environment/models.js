@@ -2,6 +2,7 @@
 window.environmentModelsMixin = {
   // ── Anima 模型下载 Methods ──────────────────────────
   async animaModelRefresh(silent) {
+    const request = this.animaModelRequest = Symbol('animaModel');
     this.animaModelError = null;
     // 手动刷新时清掉过期任务进度：旧 progress 残留（phase='done'+batch）会让
     // 手动删除的文件被误报为"失败"（bug 3）。silent（任务收尾）时保留，供失败行标红。
@@ -10,9 +11,14 @@ window.environmentModelsMixin = {
       const r = await fetch(window.animaUrl('/api/anima-model/status'));
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
+      if (request !== this.animaModelRequest) return;
       this.animaModelStatus = data.files || null;
       this.animaModelDestDir = data.dest_dir || 'models/';
-    } catch (e) { this.animaModelError = String(e); this.animaModelStatus = null; }
+    } catch (e) {
+      if (request !== this.animaModelRequest) return;
+      this.animaModelError = String(e); this.animaModelStatus = null;
+    }
+    if (this.currentRoute !== 'environment') return;
     if (silent) this.scheduleEnvironmentRender(); else { this.renderEnvironment(); this.finishProgress(); }
   },
 

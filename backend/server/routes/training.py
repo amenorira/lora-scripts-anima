@@ -419,9 +419,8 @@ async def training_cores():
     """Expose installed runtime/profile capabilities for environment and UI pages."""
     from backend.training.core_registry import profile_payload
 
-    # The first full runtime check imports torch, torchvision, and the Krea 2
-    # dependency set. On Windows that can take several seconds, so never run it
-    # on FastAPI's event-loop thread where it would stall realtime updates.
+    # Metadata and requirements parsing still perform filesystem I/O, so keep
+    # this off FastAPI's event-loop thread to avoid stalling realtime updates.
     payload = await asyncio.to_thread(profile_payload)
     return APIResponseSuccess(data=payload)
 

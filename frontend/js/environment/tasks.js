@@ -144,6 +144,7 @@
           this.updateReadonlyStates(true);
         }
       }
+      if (slot === 'triton') await Promise.resolve(this.mossAccelRefresh?.(true)).catch(() => {});
       this.finishProgress();
       this.scheduleEnvironmentRender();
     },

@@ -59,7 +59,7 @@ class InstallJobs:
                 try:
                     from backend.utils.accelerator import clear_accelerator_cache
 
-                    clear_accelerator_cache()
+                    clear_accelerator_cache(packages_only=True)
                 except Exception:
                     pass
                 tm.release_external(owner)

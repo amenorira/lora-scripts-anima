@@ -11,6 +11,7 @@ printable_devices: list[str] = []
 torch_gpus: tuple[dict, ...] = ()
 _device_lock = threading.Lock()
 _last_report: dict[str, Any] | None = None
+_last_generation: int = -1
 
 
 def _normalize_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -100,24 +101,29 @@ def wait_for_probe(timeout: float = 10.0) -> dict[str, Any] | None:
 
 
 def clear_torch_gpu_cache() -> None:
-    global torch_gpus, _last_report
+    global torch_gpus, _last_report, _last_generation
     with _device_lock:
         torch_gpus = ()
         printable_devices[:] = []
         _last_report = None
+        _last_generation = -1
 
 
-def apply_torch_gpu_report(report: dict[str, Any]) -> dict[str, Any]:
+def apply_torch_gpu_report(report: dict[str, Any], *, generation: int | None = None) -> dict[str, Any]:
     """Thread-safely publish a Torch GPU probe report and emit file-only diagnostics."""
-    global torch_gpus, _last_report
+    global torch_gpus, _last_report, _last_generation
     normalized = _normalize_report(report)
-    _log_torch_gpu_report(normalized)
     with _device_lock:
+        if generation is not None and generation < _last_generation:
+            return copy.deepcopy(_last_report) if _last_report is not None else normalized
+        if generation is not None:
+            _last_generation = generation
         torch_gpus = tuple(normalized["gpus"])
         printable_devices[:] = [
             f"GPU {g['index']}: {g['name']} ({g['memory_gb']} GB)" for g in torch_gpus
         ]
         _last_report = copy.deepcopy(normalized)
+    _log_torch_gpu_report(normalized)
     return normalized
 
 
@@ -135,8 +141,11 @@ def check_torch_gpu() -> dict[str, Any]:
     gen = accelerator.current_cache_generation()
     info = accelerator.probe_all_runtime_info()
     # Also populate capabilities snapshot on local fallback so we never import torch twice.
-    accelerator.apply_capabilities_snapshot(info["capabilities"], expected_generation=gen)
-    return apply_torch_gpu_report(info["runtime_report"])
+    if accelerator.apply_capabilities_snapshot(
+        info["capabilities"], expected_generation=gen, hw_fp=info.get("hw_fp")
+    ):
+        return apply_torch_gpu_report(info["runtime_report"], generation=gen)
+    return _normalize_report(info["runtime_report"])
 
 
 def default_gpu_index() -> int:

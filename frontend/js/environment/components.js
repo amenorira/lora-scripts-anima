@@ -5,6 +5,7 @@ window.environmentComponentsMixin = {
     try {
       loader.apply(await loader.load());
     } catch (error) { loader.fail(error); }
+    if (this.currentRoute !== 'environment') return;
     if (silent) this.scheduleEnvironmentRender();
     else {
       this.renderEnvironment();
@@ -89,9 +90,6 @@ window.environmentComponentsMixin = {
       this.mossAccelStatusRequest = null;
       this.mossAccelStatus = result.data;
       this.mossAccelError = null;
-      if (typeof this.loadSystemCapabilities === 'function') {
-        await this.loadSystemCapabilities(true).catch(() => {});
-      }
     } catch (error) { this.mossAccelError = error.message || String(error); }
     finally { this._mossAccelToggling = false; }
     this.renderEnvironment();

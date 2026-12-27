@@ -196,7 +196,7 @@ window.environmentModelsRenderMixin = {
       body += '</section>';
     }
 
-    if (!files.length) {
+    if (!files.length && !groupError) {
       body += `<div class="env-file"><span class="env-badge env-badge-loading">${T('loadingShort')}</span></div>`;
     }
     body += `</div>`; // .env-file-list

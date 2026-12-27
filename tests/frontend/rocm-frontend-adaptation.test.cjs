@@ -345,9 +345,14 @@ test('failed refresh reports failure but preserves the last verified snapshot fo
 
 test('installation wins over late component refresh and queued initialization', async () => {
   const requests = [];
+  let currentSlot = null, mossLinkedAfterTriton = false;
   const {window:w} = loadFrontend(['environment/core', ...TRAINING_CORE_SCRIPTS], {
     window:{}, fetch: url => {
       if (url.includes('/capabilities')) return {ok:true, json:async () => ({backend:'cuda', capabilities:{}})};
+      if (currentSlot === 'triton' && url.includes('/moss-acceleration/status')) {
+        mossLinkedAfterTriton = true;
+        return {ok:true, json:async () => ({installed:false, can_install:true})};
+      }
       const d = deferred();
       requests.push(d);
       return d.promise;
@@ -357,6 +362,7 @@ test('installation wins over late component refresh and queued initialization', 
     t:k=>k, scheduleEnvironmentRender(){}, finishProgress(){}, updateReadonlyStates(){}, _setEnvironmentRealtimeTask(){},
   });
   for (const slot of ['fa','xf','triton','mossAccel']) {
+    currentSlot = slot;
     const queued = app._componentStatusLoader(slot);
     const old = app[slot+'Refresh'](true);
     const install = app._finalizeEnvironmentRealtimeTask(slot, {}, false);
@@ -369,6 +375,8 @@ test('installation wins over late component refresh and queued initialization', 
     assert.equal(app[slot+'Status'].installed, true);
     assert.equal(app[slot+'Error'], null);
   }
+  assert.equal(mossLinkedAfterTriton, true);
+  assert.equal(requests.length, 0);
 });
 
 test('unsupported packages cannot enable compile, attention or ROCm LyCORIS kernels', async () => {
@@ -606,16 +614,16 @@ test('UI foolproofing disables unsupported select options and one-way locks togg
 });
 
 test('loadSystemCapabilities(true) ignores stale out-of-order responses', async () => {
-  const resolvers = [];
+  const resolvers = [], urls = [];
   const context = loadFrontend(['shared/utils', ...TRAINING_CORE_SCRIPTS], {
     window: { animaUrl: p => p },
-    fetch: () => new Promise(resolve => resolvers.push(resolve)),
+    fetch: url => { urls.push(url); return new Promise(resolve => resolvers.push(resolve)); },
   });
   const app = composeMixins(context.window.utilsMixin, context.window.trainingCoreMixin);
 
   const staleReq = app.loadSystemCapabilities(true);
   const freshReq = app.loadSystemCapabilities(true);
-  assert.equal(resolvers.length, 2);
+  assert.deepEqual(urls, ['/api/system/capabilities?refresh_packages=true', '/api/system/capabilities?refresh_packages=true']);
 
   // Newer forced refresh resolves first with Triton installed.
   resolvers[1]({
@@ -640,4 +648,13 @@ test('loadSystemCapabilities(true) ignores stale out-of-order responses', async 
   });
   await staleReq;
   assert.equal(app.systemCapabilities.capabilities.triton.installed, true);
+
+  // Cold start: if a newer request fails while an older request succeeded, keep the valid snapshot.
+  app.systemCapabilities = null;
+  const r1 = app.loadSystemCapabilities(false), r2 = app.loadSystemCapabilities(true);
+  resolvers[3]({ ok: false, json: async () => ({}) });
+  resolvers[2]({ ok: true, json: async () => ({ vendor: 'nvidia', backend: 'cuda', capabilities: { bf16: true } }) });
+  assert.equal((await r1)?.backend, 'cuda');
+  assert.equal(app.systemCapabilities?.backend, 'cuda');
+  await r2;
 });
