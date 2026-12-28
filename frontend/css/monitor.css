@@ -1267,38 +1267,63 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 }
 .log-line:hover .log-line-source { color: var(--text-secondary); }
 
-/* F3 burst container: sticky header while inside expanded block + 1px fold guide */
+/* F3 burst container: inline pill with integrated chevron (sticky opaque header only when expanded) */
 .log-burst-group {
   display: flex; flex-direction: column; width: 100%;
-  margin: 2px 0;
+  margin: 1px 0;
 }
 .log-fold-row {
-  position: sticky; left: 0;
-  display: flex; align-items: center;
-  width: 100cqi; max-width: 100%; height: 26px; min-height: 26px;
-  padding: 0 14px 0 0; margin: 0; line-height: 1;
-  border: 0; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle);
-  background: var(--log-fold-bg, color-mix(in srgb, var(--bg-surface-raised) 36%, transparent));
+  position: relative;
+  display: inline-flex; align-items: center;
+  width: max-content; min-height: 24px;
+  padding: 1px 14px 1px 0; margin: 0; line-height: 1;
+  border: 0; background: transparent;
   color: var(--text-secondary); font-family: inherit; font-size: 12px; text-align: left; cursor: pointer;
-  transition: background-color var(--duration-fast, 80ms) var(--ease-out),
-              color var(--duration-fast, 80ms) var(--ease-out);
+  white-space: nowrap;
 }
 .log-fold-row .log-gutter {
   display: inline-flex; align-items: center; justify-content: flex-end;
-  height: 24px; line-height: 24px;
+  width: var(--log-gutter-w, 56px); min-width: var(--log-gutter-w, 56px);
+  height: 22px; line-height: 22px; padding: 0 14px 0 6px;
+  color: var(--text-tertiary); opacity: 0.88;
+  transition: color var(--duration-fast, 80ms) var(--ease-out),
+              opacity var(--duration-fast, 80ms) var(--ease-out);
 }
+.log-fold-row:hover .log-gutter { color: var(--text-primary); opacity: 1; }
 .log-fold-row.is-expanded {
-  top: 0; z-index: 4;
+  position: sticky; top: 0; left: 0; z-index: 4;
+  display: flex; width: 100cqi; max-width: 100%;
+  border-bottom: 1px solid var(--border-subtle);
   /* Opaque surface mix so scrolled expanded rows never bleed through the sticky fold header */
-  background: color-mix(in srgb, var(--bg-surface-raised) 44%, var(--log-bg, var(--surface-default)));
-}
-.log-fold-row:hover { background: var(--log-fold-hover, var(--log-line-hover)); color: var(--text-primary); }
-.log-fold-row.is-expanded:hover {
-  background: color-mix(in srgb, var(--bg-surface-raised) 66%, var(--log-bg, var(--surface-default)));
+  background: var(--log-fold-sticky-bg, color-mix(in srgb, var(--bg-surface-raised) 38%, var(--log-bg, var(--surface-default))));
 }
 .log-fold-body {
-  flex: 1; min-width: 0; height: 24px;
-  display: flex; align-items: center; gap: 14px;
+  display: inline-flex; align-items: center; gap: 9px;
+  flex: 0 0 auto; height: 22px; padding: 0 9px 0 7px;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid var(--log-fold-border, var(--border-subtle));
+  background: var(--log-fold-bg, color-mix(in srgb, var(--bg-surface-raised) 36%, transparent));
+  color: var(--text-secondary); line-height: 1; white-space: nowrap;
+  transition: background-color var(--duration-fast, 80ms) var(--ease-out),
+              border-color var(--duration-fast, 80ms) var(--ease-out),
+              color var(--duration-fast, 80ms) var(--ease-out);
+}
+.log-fold-row:hover .log-fold-body {
+  background: var(--log-fold-hover, var(--log-line-hover));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--log-fold-border, var(--border-default)));
+  color: var(--text-primary);
+}
+.log-fold-row.is-expanded .log-fold-body {
+  background: var(--log-fold-hover, var(--log-line-hover));
+  border-color: var(--border-default);
+}
+.log-fold-body.is-warn {
+  border-color: color-mix(in srgb, var(--warning) 44%, var(--log-fold-border, var(--border-subtle)));
+  background: color-mix(in srgb, var(--warning) 8%, var(--log-fold-bg, transparent));
+}
+.log-fold-body.is-danger {
+  border-color: color-mix(in srgb, var(--danger) 44%, var(--log-fold-border, var(--border-subtle)));
+  background: color-mix(in srgb, var(--danger) 8%, var(--log-fold-bg, transparent));
 }
 /* Reuse monitor disclosure chevron motion (200ms var(--ease-disclosure)) */
 .log-fold-chevron {
@@ -1307,13 +1332,49 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   transition: transform 200ms var(--ease-disclosure, cubic-bezier(.1, .78, .21, 1)),
               color var(--duration-fast, 80ms) var(--ease-out);
 }
-.log-fold-row.is-expanded .log-fold-chevron { transform: rotate(90deg); }
-.log-fold-row:hover .log-fold-chevron { color: var(--text-primary); }
-.log-fold-title { color: var(--text-primary); font-family: var(--font-sans); font-weight: 500; line-height: 1; }
-.log-fold-stat { color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1; }
-.log-fold-stat-strong { color: var(--text-secondary); font-weight: 500; }
+.log-fold-row.is-expanded .log-fold-chevron { transform: rotate(90deg); color: var(--accent); }
+.log-fold-row:hover .log-fold-chevron { color: var(--accent); }
+.log-fold-title { color: var(--text-secondary); font-family: var(--font-sans); font-weight: 500; line-height: 1; }
+.log-fold-row:hover .log-fold-title { color: var(--text-primary); }
+.log-fold-bar {
+  position: relative; display: inline-block;
+  width: 44px; height: 4px; border-radius: 999px; flex-shrink: 0; overflow: hidden;
+  background: color-mix(in srgb, var(--log-bar-rem, var(--text-tertiary)) 46%, transparent);
+}
+.log-fold-bar-fill,
+.log-fold-bar-prev,
+.log-fold-bar-delta {
+  position: absolute; top: 0; bottom: 0;
+}
+.log-fold-bar-fill {
+  left: 0; border-radius: 999px;
+  background: var(--log-bar-done, var(--accent));
+}
+.log-fold-bar-fill.is-done { background: var(--diag-tone-ok, var(--success)); }
+.log-fold-bar-fill.is-warn { background: var(--diag-tone-warn, var(--warning)); }
+.log-fold-bar-prev {
+  left: 0;
+  background: color-mix(in srgb, var(--log-bar-done, var(--accent)) 34%, transparent);
+}
+.log-fold-bar-prev.is-done {
+  background: color-mix(in srgb, var(--diag-tone-ok, var(--success)) 34%, transparent);
+}
+.log-fold-bar-delta {
+  border-radius: 999px;
+  background: var(--log-bar-done, var(--accent));
+}
+.log-fold-bar-delta.is-done { background: var(--diag-tone-ok, var(--success)); }
+.log-fold-stat { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1; }
+.log-fold-stat-strong { color: var(--log-num, var(--text-primary)); font-weight: 500; }
+.log-fold-stat-strong.is-warn { color: var(--diag-tone-warn, var(--warning)); }
+.log-fold-label { color: var(--text-tertiary); }
+.log-fold-loss-down { color: var(--diag-tone-ok, var(--success)); }
+.log-fold-loss-danger { color: var(--diag-tone-danger, var(--danger)); font-weight: 600; }
 .log-fold-hint {
-  margin-left: auto; font-family: var(--font-sans); font-size: 12px; line-height: 1;
+  padding-left: 8px; margin-left: 1px;
+  border-left: 1px solid var(--border-subtle);
+  font-family: var(--font-sans); font-size: 12px; line-height: 1;
+  font-variant-numeric: tabular-nums;
   color: var(--text-tertiary); white-space: nowrap;
   transition: color var(--duration-fast, 80ms) var(--ease-out);
 }
@@ -1322,12 +1383,20 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 .log-burst-lines { display: flex; flex-direction: column; width: 100%; padding: 2px 0; }
 .log-burst-lines .log-gutter { position: relative; }
 .log-burst-lines .log-gutter::after {
-  content: ""; position: absolute; top: 0; bottom: 0; right: 4px; width: 1px;
-  background: color-mix(in srgb, var(--text-tertiary) 32%, transparent);
-  transition: background-color var(--duration-normal, 120ms) var(--ease-out);
+  content: ""; position: absolute; top: 0; bottom: 0;
+  right: 5px; width: 1px;
+  background: color-mix(in srgb, var(--text-tertiary) 34%, transparent);
+  pointer-events: none;
+  transition: background-color var(--duration-normal, 120ms) var(--ease-out),
+              width var(--duration-fast, 80ms) var(--ease-out);
 }
-.log-burst-lines:hover .log-gutter::after {
-  background: color-mix(in srgb, var(--accent) 70%, transparent);
+.log-burst-lines.is-guide-hover .log-gutter::after {
+  width: 2px; right: 4px;
+  background: color-mix(in srgb, var(--accent) 82%, transparent);
+}
+.log-fold-guide {
+  position: absolute; top: 0; bottom: 0; right: 0;
+  width: 12px; cursor: pointer;
 }
 
 /* Subtle delayed loading text for seamless bidirectional auto-loading */

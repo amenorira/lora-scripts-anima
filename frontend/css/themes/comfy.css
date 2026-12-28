@@ -164,8 +164,10 @@
   --log-repeat-border: rgba(121, 192, 255, 0.3);
   --log-warn-bg: rgba(248, 163, 27, 0.065);
   --log-error-bg: rgba(245, 98, 91, 0.10);
-  --log-fold-bg: #202124;
-  --log-fold-hover: #27282c;
+  --log-fold-bg: rgba(255, 255, 255, 0.042);
+  --log-fold-hover: rgba(255, 255, 255, 0.088);
+  --log-fold-border: rgba(255, 255, 255, 0.11);
+  --log-fold-sticky-bg: #202226;
   --log-bar-done: #4bbbf0;
   --log-bar-rem: #4c505a;
 }

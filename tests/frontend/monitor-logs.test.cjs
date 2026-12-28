@@ -1682,3 +1682,143 @@ test('collapsed burst expansion reads live search context after clearLogSearch, 
   assert.equal(box.querySelectorAll('.log-line-match').length, 0);
   assert.equal(box.querySelectorAll('.log-line-current-match').length, 0);
 });
+
+test('fold pill computes segment duration, loss trend/NaN, dual progress bar, incomplete sampling, and live-tail deduplication', () => {
+  const { app } = makeLogApp({
+    monitorData: { state: 'IDLE' },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+  });
+
+  // 1. Completed steps burst: duration delta, descending loss, dual-segment bar.
+  const stepsLines = [
+    'steps:  95%|######### | 2014/2120 [2:59:18<09:26,  5.34s/it, avr_loss=0.0362]',
+    'steps:  98%|##########| 2067/2120 [3:04:01<04:43,  5.34s/it, avr_loss=0.0356]',
+    'saving checkpoint: /tmp/model.safetensors',
+  ];
+  const stepItems = app._buildDisplayItems(stepsLines, 0, '', null);
+  const stepBurst = stepItems.find(it => it.type === 'burst');
+  assert.equal(stepBurst.duration, '04:43');
+  assert.equal(stepBurst.lossStart, '0.0362');
+  assert.equal(stepBurst.loss, '0.0356');
+  assert.equal(stepBurst.lossNonFinite, false);
+  const stepRow = app._buildFoldRowDom(stepBurst);
+  const stepBody = stepRow.querySelectorAll('.log-fold-body')[0];
+  assert.equal(stepBody.querySelectorAll('.log-fold-chevron').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-bar-prev').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-bar-delta').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-loss-down').length, 1);
+  assert.ok(stepRow.textContent.includes('04:43'));
+  assert.ok(stepRow.textContent.includes('0.0362 → 0.0356'));
+
+  // 2. Non-finite loss (nan) flags pill danger; rising finite loss stays neutral.
+  const nanItems = app._buildDisplayItems([
+    'steps:  50%|#####     | 500/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0349]',
+    'steps:  51%|#####     | 510/1000 [01:20<01:00, 1.00s/it, avr_loss=nan]',
+    'ERROR non-finite loss',
+  ], 0, '', null);
+  const nanBurst = nanItems.find(it => it.type === 'burst');
+  assert.equal(nanBurst.lossNonFinite, true);
+  const nanRow = app._buildFoldRowDom(nanBurst);
+  assert.equal(nanRow.querySelectorAll('.log-fold-loss-danger').length, 1);
+  assert.ok(nanRow.querySelectorAll('.log-fold-body')[0].className.includes('is-danger'));
+
+  const riseItems = app._buildDisplayItems([
+    'steps:  50%|#####     | 500/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0342]',
+    'steps:  51%|#####     | 510/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0349]',
+    'done',
+  ], 0, '', null);
+  const riseBurst = riseItems.find(it => it.type === 'burst');
+  assert.equal(riseBurst.duration, ''); // zero delta omitted cleanly
+  const riseRow = app._buildFoldRowDom(riseBurst);
+  assert.equal(riseRow.querySelectorAll('.log-fold-loss-down').length, 0);
+  assert.equal(riseRow.querySelectorAll('.log-fold-loss-danger').length, 0);
+
+  // 3. Sampling incomplete marks warning; completed sampling omits leading 0-.
+  const sampleItems = app._buildDisplayItems([
+    'Sampling:   0%|          | 0/30 [00:00<?, ?it/s]',
+    'Sampling:  47%|####6     | 14/30 [00:19<00:21, 1.35s/it]',
+    'Preview interrupted',
+  ], 0, '', null);
+  const sampleBurst = sampleItems.find(it => it.type === 'burst');
+  assert.equal(sampleBurst.incomplete, true);
+  const sampleRow = app._buildFoldRowDom(sampleBurst);
+  assert.ok(sampleRow.querySelectorAll('.log-fold-body')[0].className.includes('is-warn'));
+  assert.ok(sampleRow.textContent.includes('14/30'));
+
+  // 4. Active live tail burst deduplicates speed/loss/duration from fold pill.
+  const { app: liveApp } = makeLogApp({
+    monitorData: { state: 'RUNNING', active_task: { id: 'T1' } },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+    logTotal: 3,
+    logFilteredTotal: 3,
+    logFullOffset: 0,
+    logFullLines: [
+      'steps:  98%|######### | 2067/2120 [3:04:01<04:43, 5.34s/it, avr_loss=0.0356]',
+      'steps:  99%|######### | 2107/2120 [3:07:37<01:09, 5.34s/it, avr_loss=0.0351]',
+      'steps:  99%|######### | 2108/2120 [3:07:42<01:04, 5.34s/it, avr_loss=0.0351]',
+    ],
+  });
+  const liveItems = liveApp._buildDisplayItems(liveApp.logFullLines, 0, '', null);
+  const liveBurst = liveItems.find(it => it.type === 'burst');
+  assert.equal(liveBurst.activeTail, true);
+  const liveRow = liveApp._buildFoldRowDom(liveBurst);
+  assert.equal(liveRow.textContent.includes('5.34s/it'), false);
+  assert.equal(liveRow.textContent.includes('0.0351'), false);
+});
+
+test('clicking expanded fold guide collapses burst group while normal gutter click still pins line', () => {
+  const { app, doc } = makeLogApp({
+    monitorData: { state: 'IDLE' },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+  });
+
+  const collapsedCalls = [];
+  app._toggleBurstGroup = (group, burst, expand) => {
+    collapsedCalls.push({ group, burst, expand });
+  };
+  const pinnedLines = [];
+  app._setPinnedLine = lineNo => pinnedLines.push(lineNo);
+
+  const container = doc.createElement('div');
+  const contentEl = doc.createElement('div');
+  contentEl.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
+  app._bindLogScroll(contentEl);
+
+  const burst = { startLineNo: 10, endLineNo: 12, expanded: true };
+  const group = doc.createElement('div');
+  const foldBtn = doc.createElement('button');
+  foldBtn._burstRef = burst;
+  group.querySelector = sel => (sel === '.log-fold-row' ? foldBtn : null);
+  const linesBox = doc.createElement('div');
+  const guideClasses = new Set();
+  linesBox.classList = {
+    add: cls => guideClasses.add(cls),
+    remove: cls => guideClasses.delete(cls),
+  };
+  const guideEl = {
+    closest: sel => (sel === '.log-fold-guide' ? guideEl : (sel === '.log-burst-group' ? group : (sel === '.log-burst-lines' ? linesBox : null))),
+  };
+
+  container.onmouseover({ target: guideEl });
+  assert.equal(guideClasses.has('is-guide-hover'), true);
+
+  let stopped = false;
+  container.onclick({ target: guideEl, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(collapsedCalls, [{ group, burst, expand: false }]);
+  assert.deepEqual(pinnedLines, []);
+
+  container.onmouseleave();
+  assert.equal(guideClasses.has('is-guide-hover'), false);
+
+  const lineEl = { dataset: { lineNo: '42' } };
+  const gutterEl = { closest: sel => (sel === '.log-gutter' ? gutterEl : (sel === '.log-line' ? lineEl : null)) };
+  container.onclick({ target: gutterEl, stopPropagation() {} });
+  assert.deepEqual(pinnedLines, [42]);
+});
