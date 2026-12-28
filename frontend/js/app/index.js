@@ -44,8 +44,8 @@ document.addEventListener('alpine:init', () => {
 
       // ── State ──────────────────────────────────────────────
       version: '...',
-    theme: 'dark',
-    resolvedTheme: 'dark',
+    theme: 'comfy',
+    resolvedTheme: 'comfy',
     currentRoute: 'home',
     pageTitle: 'lora-scripts-anima',
     locale: 'en-US',

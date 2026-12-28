@@ -399,11 +399,13 @@
     if (typeof document === 'undefined' || !document.documentElement) return;
     const root = document.documentElement;
     if (Object.prototype.hasOwnProperty.call(entries, 'anima-theme')) {
-      const t = entries['anima-theme'] === 'vscode' ? 'dark' : (entries['anima-theme'] || 'dark');
+      const t = entries['anima-theme'] === 'vscode' ? 'dark' : (entries['anima-theme'] || 'comfy');
       const prefersDark = typeof window.matchMedia === 'function'
         && window.matchMedia('(prefers-color-scheme: dark)').matches;
       const resolved = (t === 'light' || t === 'dark' || t === 'comfy') ? t : (prefersDark ? 'dark' : 'light');
       root.setAttribute?.('data-theme', resolved);
+    } else if (!_pendingSet.has('anima-theme')) {
+      root.setAttribute?.('data-theme', 'comfy');
     }
     if (Object.prototype.hasOwnProperty.call(entries, 'anima-panel-w')) {
       const pw = parseInt(entries['anima-panel-w'], 10);

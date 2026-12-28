@@ -243,3 +243,23 @@ test('remote debounce, 4xx drops without retry, 5xx uses bounded backoff, and pa
   inFlight.resolve({ ok: true, status: 200, json: async () => ({ status: 'success' }) });
   await p;
 });
+
+test('hydrating server state without anima-theme resets DOM theme to default comfy', async () => {
+  const h = createHarness({
+    initialStorage: { 'anima-theme': 'light' },
+    fetchHandler() {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'success',
+          data: { exists: true, corrupt: false, entries: { 'anima-locale': 'zh-CN' } },
+        }),
+      });
+    },
+  });
+
+  await h.uiState.ready;
+  assert.equal(h.storage.getItem('anima-theme'), null);
+  assert.equal(h.attrs.get('data-theme'), 'comfy');
+});
