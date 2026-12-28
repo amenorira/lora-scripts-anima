@@ -742,7 +742,7 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
 .m-segmented-btn:last-child { border-right: 0; }
-.m-segmented-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--hover-overlay); }
+.m-segmented-btn:hover:not(:disabled):not(.active) { color: var(--text-primary); background: var(--hover-overlay); }
 .m-segmented-btn:disabled { opacity: var(--disabled-opacity, 0.45); cursor: not-allowed; pointer-events: none; }
 .m-segmented-btn:focus-visible { outline-offset: -2px; }
 .m-segmented-btn.active { color: var(--accent); background: var(--accent-soft); }
@@ -781,7 +781,7 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   font: 550 12px/1 var(--font-sans); cursor: pointer; flex: none; white-space: nowrap;
   transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
-.m-log-search-mini:hover:not(:disabled) { background: var(--hover-overlay); color: var(--text-primary); }
+.m-log-search-mini:hover:not(:disabled):not(.active) { background: var(--hover-overlay); color: var(--text-primary); }
 .m-log-search-mini:disabled { opacity: 0.35; cursor: not-allowed; }
 .m-log-search-mini.active { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .m-log-match-badge {
