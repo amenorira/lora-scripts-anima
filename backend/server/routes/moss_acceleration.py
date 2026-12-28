@@ -1,10 +1,10 @@
 """Optional MOSS encoder kernels, isolated from the managed venv."""
 import asyncio
-import importlib
 
 from fastapi import APIRouter, Request
 
 from backend.core.install_jobs import InstallJobs
+from backend.utils.import_cache import invalidate_import_caches
 
 router = APIRouter()
 install_jobs = InstallJobs("moss-acceleration")
@@ -15,7 +15,7 @@ async def status() -> dict:
     from tools import moss_acceleration
 
     def _run():
-        importlib.invalidate_caches()
+        invalidate_import_caches()
         return moss_acceleration.current_status()
 
     return await asyncio.to_thread(_run)
