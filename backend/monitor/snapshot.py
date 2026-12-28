@@ -2,10 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 
-from backend.monitor.run_registry import (
-    find_run_record_by_task_id,
-    write_run_record,
-)
+from backend.monitor.run_registry import write_run_record
 
 
 def _write_task_meta(
@@ -53,9 +50,3 @@ def save_config_snapshot(
         autosave_file=config_path,
     )
     return Path(run_dir) / "task_meta.json"
-
-
-def find_run_dir_by_task_id(task_id: str) -> str | None:
-    """根据 task_id 反查内部运行目录。"""
-    record = find_run_record_by_task_id(task_id)
-    return str(record["run_path"]).replace("\\", "/") if record else None

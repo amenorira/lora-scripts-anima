@@ -19,15 +19,7 @@ from backend.core.realtime import realtime_tasks
 from backend.log import log
 from backend.server.routes.flash_attention import router as flash_attention_router
 from backend.server.routes.moss_acceleration import router as moss_acceleration_router
-
-
-def package_version(name: str) -> str | None:
-    import importlib.metadata
-
-    try:
-        return importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError:
-        return None
+from backend.utils.accelerator import package_version
 
 router = APIRouter()
 router.include_router(flash_attention_router)

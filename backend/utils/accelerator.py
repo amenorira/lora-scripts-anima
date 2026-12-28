@@ -48,13 +48,16 @@ _ONNX_PROVIDERS = {
 }
 
 
-def _package_version(name: str) -> str | None:
+def package_version(name: str) -> str | None:
     import importlib.metadata
 
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+_package_version = package_version
 
 
 def _find_bnb_shared_libs(patterns: tuple[str, ...]) -> list[Path]:

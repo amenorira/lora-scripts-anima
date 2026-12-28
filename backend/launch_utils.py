@@ -322,12 +322,6 @@ def torch_accelerator_info(version: str | None = None) -> tuple[str, str | None]
         return "cpu", None
 
 
-def torch_cuda_version(version: str | None = None) -> str | None:
-    """Read standard wheel tags without loading torch; probe custom builds only."""
-    backend, ver = torch_accelerator_info(version)
-    return ver if backend == "cuda" else None
-
-
 def setup_windows_bitsandbytes() -> None:
     """Windows CUDA 下校验 bitsandbytes 的 CUDA dll 与 torch 构建匹配，不匹配则重装。"""
     if sys.platform != "win32":

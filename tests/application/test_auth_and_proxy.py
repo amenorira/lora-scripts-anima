@@ -220,6 +220,46 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
                     self.assertEqual(response.content, b"two")
                     self.assertIn("no-cache", response.headers["cache-control"])
 
+    def test_spa_fallback_returns_versioned_index_html(self):
+        from fastapi import FastAPI
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "js").mkdir()
+            (root / "js" / "app.js").write_bytes(b"console.log('ok');")
+            html = b'<script src="anima-ui/js/app.js"></script><script src="anima-ui/js/missing.js"></script>'
+            index_file = root / "index.html"
+            index_file.write_bytes(html)
+            app = FastAPI()
+            app.add_middleware(application.CachePolicyMiddleware, auth_enabled=False)
+            app.mount("/", application.SPAStaticFiles(directory=directory, html=True))
+            expected = application.render_versioned_index(root)
+            with closing(TestClient(app)) as client:
+                fallback = client.get("/some-spa-route")
+                self.assertEqual(fallback.status_code, 200)
+                self.assertIn("no-cache", fallback.headers["cache-control"])
+                self.assertEqual(fallback.content, expected)
+                self.assertRegex(fallback.text, r'anima-ui/js/app\.js\?v=[a-f0-9]{24}')
+                self.assertIn('anima-ui/js/missing.js"', fallback.text)
+
+                head = client.head("/some-spa-route")
+                self.assertEqual(head.status_code, 200)
+                self.assertEqual(head.content, b"")
+                self.assertIn("text/html", head.headers["content-type"])
+                self.assertEqual(head.headers["content-length"], str(len(expected)))
+                self.assertIn("no-cache", head.headers["cache-control"])
+
+                self.assertEqual(client.post("/some-spa-route").status_code, 405)
+
+                for path in ("/js/", "/missing.png", "/missing.js"):
+                    resp = client.get(path)
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertIn("no-cache", resp.headers["cache-control"])
+                    self.assertEqual(resp.content, expected)
+
+                index_file.unlink()
+                self.assertEqual(client.get("/some-spa-route").status_code, 404)
+
     def test_gzip_keeps_binary_downloads_intact_and_compresses_text(self):
         from fastapi import FastAPI, Response
 
