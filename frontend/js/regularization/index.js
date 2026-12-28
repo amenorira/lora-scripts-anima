@@ -195,59 +195,66 @@ window.regularizationMixin = {
     }
     this.regNormalizeModelSettings?.();
   },
-  async buildRegularizationForm() {
+  async buildRegularizationForm(progressToken) {
     const version = ++this._regBuildVersion;
     const isCurrent = () => this.currentRoute === 'regularization' && version === this._regBuildVersion;
-    this.regWorkspaceLoading = true;
+    const host = typeof document !== 'undefined' ? document.getElementById('regularizationWorkspaceHost') : null;
+    const needsMount = !host || host.dataset.mounted !== '1' || !this._regLoaded;
+    if (this.regWorkspaceLoading !== needsMount) this.regWorkspaceLoading = needsMount;
     this.regWorkspaceError = '';
     try {
-      const host = document.getElementById('regularizationWorkspaceHost');
-      const template = host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/regularization-workspace.html');
-      if (!this._regLoaded) {
-        if (!this._regInitPromise) this._regInitPromise = (async () => {
-          this.regMetadata = await this.regRequest('/metadata');
-          this.regInitSettings();
-          this._regLoaded = true;
-        })().finally(() => { this._regInitPromise = null; });
-        await this._regInitPromise;
+      if (needsMount) {
+        try {
+          const template = host && host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/regularization-workspace.html');
+          if (!this._regLoaded) {
+            if (!this._regInitPromise) this._regInitPromise = (async () => {
+              this.regMetadata = await this.regRequest('/metadata');
+              this.regInitSettings();
+              this._regLoaded = true;
+            })().finally(() => { this._regInitPromise = null; });
+            await this._regInitPromise;
+          }
+          if (!isCurrent()) return;
+          if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
+        } catch (error) {
+          if (isCurrent()) this.regWorkspaceError = error.message;
+          return;
+        } finally {
+          if (isCurrent()) this.regWorkspaceLoading = false;
+        }
       }
       if (!isCurrent()) return;
-      if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
-    } catch (error) {
-      if (isCurrent()) this.regWorkspaceError = error.message;
-      return;
-    } finally {
-      if (isCurrent()) this.regWorkspaceLoading = false;
-    }
-    if (!isCurrent()) return;
-    this.regRenderControls();
-    if (this.currentRoute !== 'regularization') return;
-    this.realtimeSubscribe('hardware'); this.renderRegularizationResourceBar();
-    this._regRestoringVersion = version;
-    try {
-      if (await this.regRefreshRuns() === false || !isCurrent()) return;
-      const active = this.regRuns.find(run => ['created', 'running', 'stopping'].includes(run.status));
-      const stored = localStorage.getItem('anima-reg-run');
-      const restored = active || this.regRuns.find(run => run.run_key === stored);
-      if (stored && !restored) localStorage.removeItem('anima-reg-run');
-      if (restored) {
-        this.regRunKey = restored.run_key; this.regApplyTask(restored, false);
-        localStorage.setItem('anima-reg-run', restored.run_key);
-        if (this.regRunning) {
-          const page = await this.regRequest('/runs/' + encodeURIComponent(restored.run_key) + '/items?limit=1');
-          if (!isCurrent() || this.regRunKey !== restored.run_key || this.regTask?.task_id !== restored.task_id) return;
-          Object.assign(this.regSettings, this.regDefaults, page.settings, { seed: String(page.settings.seed) });
-          this.regRenderControls(true);
+      this.regRenderControls();
+      if (this.currentRoute !== 'regularization') return;
+      this.realtimeSubscribe('hardware'); this.renderRegularizationResourceBar();
+      this._regRestoringVersion = version;
+      try {
+        if (await this.regRefreshRuns() === false || !isCurrent()) return;
+        const active = this.regRuns.find(run => ['created', 'running', 'stopping'].includes(run.status));
+        const stored = localStorage.getItem('anima-reg-run');
+        const restored = active || this.regRuns.find(run => run.run_key === stored);
+        if (stored && !restored) localStorage.removeItem('anima-reg-run');
+        if (restored) {
+          this.regRunKey = restored.run_key; this.regApplyTask(restored, false);
+          localStorage.setItem('anima-reg-run', restored.run_key);
+          if (this.regRunning) {
+            const page = await this.regRequest('/runs/' + encodeURIComponent(restored.run_key) + '/items?limit=1');
+            if (!isCurrent() || this.regRunKey !== restored.run_key || this.regTask?.task_id !== restored.task_id) return;
+            Object.assign(this.regSettings, this.regDefaults, page.settings, { seed: String(page.settings.seed) });
+            this.regRenderControls(true);
+          }
+          if (this._regRestoringVersion === version) this._regRestoringVersion = 0;
+          if (this.regTab === 'inspect') await this.regLoadResults();
+          else if (this.regTab === 'settings') await this.regLoadLogs();
         }
-        if (this._regRestoringVersion === version) this._regRestoringVersion = 0;
-        if (this.regTab === 'inspect') await this.regLoadResults();
-        else if (this.regTab === 'settings') await this.regLoadLogs();
-      }
-    } catch (error) { if (isCurrent()) this.regReportError(error.message, error.details); return; }
-    finally { if (this._regRestoringVersion === version) this._regRestoringVersion = 0; }
-    if (!isCurrent()) return;
-    this.regSyncTimer();
-    if ((!this.regPlan || this.regPreviewDirty) && !this.regRunning) this.regScheduleScan();
+      } catch (error) { if (isCurrent()) this.regReportError(error.message, error.details); return; }
+      finally { if (this._regRestoringVersion === version) this._regRestoringVersion = 0; }
+      if (!isCurrent()) return;
+      this.regSyncTimer();
+      if ((!this.regPlan || this.regPreviewDirty) && !this.regRunning) this.regScheduleScan();
+    } finally {
+      if (progressToken !== undefined) this.finishProgress?.(progressToken);
+    }
   },
   regSyncTimer() {
     if (this.regRunning && this.currentRoute === 'regularization') {

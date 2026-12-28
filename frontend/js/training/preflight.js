@@ -20,6 +20,7 @@ window.trainingPreflight = {
   _stepEstimateSignature: '',
 
   outputPathInfo: null,
+  outputPathInfoLoading: false,
   outputPathInfoError: '',
   _outputPathInfoTimer: null,
   _outputPathInfoRequestSeq: 0,
@@ -37,7 +38,8 @@ window.trainingPreflight = {
     clearTimeout(this._outputPathInfoTimer);
     this._outputPathInfoTimer = null;
     this._outputPathInfoRequestSeq += 1;
-    this._outputPathInfoSignature = '';
+    if (!preserveCompletedEstimate || this.outputPathInfoLoading || this.outputPathInfoError || !this.outputPathInfo) this._outputPathInfoSignature = '';
+    this.outputPathInfoLoading = false;
   },
 
   _trainingDatasetPayload(form = this.form) {
@@ -223,6 +225,7 @@ window.trainingPreflight = {
     clearTimeout(this._outputPathInfoTimer);
     this._outputPathInfoTimer = null;
     const requestSeq = ++this._outputPathInfoRequestSeq;
+    this.outputPathInfoLoading = true;
     if (delay) {
       this._outputPathInfoTimer = setTimeout(() => {
         this._outputPathInfoTimer = null;
@@ -255,6 +258,8 @@ window.trainingPreflight = {
       this.outputPathInfo = null;
       this.outputPathInfoError = 'requestFailed';
       return null;
+    } finally {
+      if (requestSeq === this._outputPathInfoRequestSeq) this.outputPathInfoLoading = false;
     }
   },
 

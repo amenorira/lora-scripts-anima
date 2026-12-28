@@ -6,7 +6,7 @@ import os
 from fastapi import APIRouter, Request
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from backend.constants import normalize_root_path
 from backend.server.auth import get_route_path
@@ -174,6 +174,21 @@ async def _legacy_redirect(request: Request):
     return RedirectResponse(root + PREFIX + "/" + path + query, status_code=307)
 
 
+async def _tensorboard_status(request: Request):
+    del request
+    return JSONResponse(
+        {
+            "status": "success",
+            "data": {
+                "state": service.status(),
+                "error": service.error or "",
+            },
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+router.add_route("/api/tensorboard/status", _tensorboard_status, ["GET"])
 router.add_route(PREFIX + "/{path:path}", _forward, ["GET", "HEAD", "POST"])
 router.add_route(PREFIX, _legacy_redirect, ["GET", "HEAD", "POST"])
 # Existing bookmarks retain a single redirect, not a second proxy implementation.

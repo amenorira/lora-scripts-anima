@@ -160,12 +160,26 @@ window.trainingSections = {
       save: 'var(--section-save)', caption: 'var(--section-caption)',
       preview: 'var(--section-preview)', misc: 'var(--section-caption)',
     };
-    this.sectionNavList = sections.map(s => ({
+    const nextNav = sections.map(s => ({
       key: s.key,
       title: this.t(s.titleKey) || s.titleKey,
       color: SECTION_COLORS[s.key] || 'var(--section-caption)',
       collapsed: !!this._sectionCollapsed[s.key],
     }));
+    const unchanged = Array.isArray(this.sectionNavList)
+      && this.sectionNavList.length === nextNav.length
+      && nextNav.every((item, i) => {
+        const prev = this.sectionNavList[i];
+        return prev && prev.key === item.key && prev.title === item.title
+          && prev.color === item.color && prev.collapsed === item.collapsed;
+      });
+    if (!unchanged) this.sectionNavList = nextNav;
+    // Estimate exact vertical center synchronously (each segment is 32px + 12px padding)
+    // so the rail never flashes at top:16px before jumping to the middle on $nextTick.
+    if (typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && nextNav.length) {
+      const estimatedHeight = nextNav.length * 32 + 12;
+      this.sectionRailTop = Math.max(16, Math.floor((window.innerHeight - estimatedHeight) / 2));
+    }
     // 默认激活第一个分组；训练类型重建后若旧分组不存在，回退到第一个
     if (this.sectionNavList.length && !this.sectionNavList.some(s => s.key === this.activeSection)) {
       this.activeSection = this.sectionNavList[0].key;
@@ -293,10 +307,15 @@ window.trainingSections = {
     } catch (_) {}
     if (!saved || saved.route !== route || saved.trainType !== trainType
         || !Number.isFinite(saved.scrollTop) || saved.scrollTop <= 0) return;
-    this.$nextTick(() => {
-      if (this.currentRoute !== route || this._trainFormMountedRoute !== route) return;
+    const apply = () => {
+      if (this.currentRoute !== route || this._trainFormMountedRoute !== route) return false;
       const scroller = document.getElementById('mainContent') || document.querySelector('.main-content');
-      if (!scroller) return;
+      const formRoot = document.getElementById('trainFormContent');
+      if (!scroller) return false;
+      // Wait until the training route itself is unhidden and laid out; while still
+      // hidden, scroller.scrollHeight reflects the outgoing page instead.
+      if (formRoot && formRoot.offsetHeight === 0) return false;
+      if (scroller.scrollHeight <= scroller.clientHeight && scroller.clientHeight > 0) return false;
       let targetTop = saved.scrollTop;
       const anchorEl = this._resolveTrainingScrollAnchor(saved.anchor);
       if (anchorEl && Number.isFinite(saved.anchor?.offset)) {
@@ -306,12 +325,20 @@ window.trainingSections = {
       if (this._routeScrollPositions) this._routeScrollPositions[route] = scroller.scrollTop;
       this._updateActiveSection();
       this.positionSectionRail();
-    });
+      return true;
+    };
+    if (!apply()) {
+      const retry = () => { if (!apply()) this.$nextTick?.(() => { apply(); }); };
+      if (typeof queueMicrotask === 'function') queueMicrotask(retry);
+      else this.$nextTick?.(() => { apply(); });
+    }
   },
 
   _updateActiveSection() {
     const scroller = document.querySelector('.main-content');
     if (!scroller) return;
+    const formRoot = typeof document.getElementById === 'function' ? document.getElementById('trainFormContent') : null;
+    if (formRoot && formRoot.offsetHeight === 0) return;
     // 竖向导轨不占表单横向空间；分组标题越过顶部 24px 即视为当前。
     const offset = 24;
     const cards = document.querySelectorAll('#trainFormContent .card[data-section]');

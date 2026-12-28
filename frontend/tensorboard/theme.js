@@ -32,6 +32,49 @@
     void poll();
   })();
 
+  // Report first meaningful TensorBoard render back to the embedding trainer
+  // so the parent progress bar completes and fades in the iframe cleanly.
+  (function reportReadyToParent() {
+    if (window.parent === window || typeof window.parent.postMessage !== 'function') return;
+    let notified = false;
+    let observer = null;
+    let fallbackTimer = null;
+    let queued = false;
+    const targetOrigin = window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin : '*';
+    const cleanup = () => {
+      observer?.disconnect();
+      observer = null;
+      if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+      queued = false;
+    };
+    const done = () => {
+      if (notified) return;
+      notified = true;
+      cleanup();
+      try {
+        window.parent.postMessage({ type: 'anima-tb-lifecycle', stage: 'ready' }, targetOrigin);
+      } catch (_) {}
+    };
+    const check = () => {
+      queued = false;
+      if (!notified && document.querySelector('app-header, tf-tensorboard')) done();
+    };
+    const schedule = () => {
+      if (notified || queued) return;
+      queued = true;
+      if (typeof queueMicrotask === 'function') queueMicrotask(check);
+      else check();
+    };
+    if (document.querySelector('app-header, tf-tensorboard')) { done(); return; }
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      observer = new MutationObserver(schedule);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    fallbackTimer = setTimeout(done, 5000);
+    window.addEventListener('pagehide', cleanup, { once: true });
+  })();
+
   let owner;
   try {
     if (window.parent === window) return;

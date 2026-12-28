@@ -572,6 +572,21 @@ class RootPathAndProxyTests(unittest.TestCase):
         fallback_resp = proxy._unavailable(make_request("jav,zha;q=0.9,ja;q=nan"), "starting")
         self.assertIn('<html lang="en-US">', fallback_resp.body.decode("utf-8"))
 
+    def test_tensorboard_status_endpoint_reports_state_with_no_store(self):
+        from fastapi import FastAPI
+
+        sub_app = FastAPI()
+        sub_app.include_router(proxy.router)
+        with (
+            patch.object(proxy.service, "status", return_value="starting"),
+            patch.object(proxy.service, "error", ""),
+            closing(TestClient(sub_app)) as client,
+        ):
+            resp = client.get("/api/tensorboard/status")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("cache-control"), "no-store")
+        self.assertEqual(resp.json(), {"status": "success", "data": {"state": "starting", "error": ""}})
+
 
 class GuiStartupHardeningTests(unittest.TestCase):
     def _launch_with_mocks(self, cli_args, *, port_available=True, fallback_port=30001, env=None):

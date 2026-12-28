@@ -47,24 +47,32 @@
   .preview-select-menu:not([style*="display: none"]),
   .field-menu-popup.is-positioned:not([style*="display: none"]) { opacity: 0; transform: scale(var(--menu-scale-enter)); }
 }
-/* Gentle route entrance without dipping to full transparency (avoids dark flash).
-   The outgoing page stays visible until replacement; no separate fade-out. */
-@keyframes route-fade-in {
-  from { opacity: 0.78; }
-  to { opacity: 1; }
+/* Route crossfade via View Transitions API: isolate only .main-area so the
+   sidebar, sliding active tab pill and top progress bar stay live and crisp. */
+html[data-route-vt="1"] {
+  view-transition-name: none;
 }
-.main-content.route-enter > div {
-  animation: route-fade-in 100ms cubic-bezier(0, 0, 0.2, 1) backwards;
+html[data-route-vt="1"] .main-area {
+  view-transition-name: anima-route-stage;
+}
+::view-transition-group(anima-route-stage) {
+  animation-duration: 120ms;
+  animation-timing-function: var(--ease-out);
+  pointer-events: none;
+}
+::view-transition-old(anima-route-stage),
+::view-transition-new(anima-route-stage) {
+  animation-duration: 120ms;
+  animation-timing-function: var(--ease-out);
+  mix-blend-mode: normal;
 }
 .m-tab-panel.active,
-.tool-batch-layout, .tool-single-layout,
 .env-panel-in { animation: fade-in var(--duration-slow) cubic-bezier(0, 0, 0.2, 1) backwards; }
 .m-tab-panel.active.no-enter-anim { animation: none; }
 /* Sample cards settle into the final grid once, then translate from old slots. */
 .m-sample-batches { --sample-fan-duration: 200ms; }
-/* Animate only the outer page on navigation. Persistent tab panels animate on
-   activation, never when their child content is refreshed. */
-.route-enter :is(.m-tab-panel, .tool-batch-layout, .tool-single-layout, .env-panel-in) {
+/* Persistent tab panels animate on in-page activation, never on route navigation. */
+.route-enter :is(.m-tab-panel, .env-panel-in) {
   animation-duration: 0s;
 }
 /* Native dialogs own focus containment and background isolation.
@@ -176,5 +184,8 @@ dialog.modal-overlay--morph[data-dialog-nested]::backdrop {
     transition-duration: 0.01ms !important; scroll-behavior: auto !important;
   }
   .confirm-details::details-content { transition: none !important; }
-  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+  ::view-transition-old(root), ::view-transition-new(root),
+  ::view-transition-group(anima-route-stage),
+  ::view-transition-old(anima-route-stage),
+  ::view-transition-new(anima-route-stage) { animation: none; }
 }

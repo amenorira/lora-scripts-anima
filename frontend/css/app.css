@@ -1234,8 +1234,21 @@ html[data-app-boot="ready"] .right-panel {
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+/* Route containers use synchronous :hidden instead of Alpine x-show (which
+   defers reveal into setTimeout), so route swaps happen atomically before paint. */
+.main-content > [hidden],
+.right-panel[hidden],
+.panel-resizer[hidden],
+.route-training-view > [hidden],
+.route-training-view .train-workbench-main > [hidden],
+.route-training-view .train-rail[hidden],
+.caption-workspace[hidden],
+.tool-tabs[hidden],
+#taggerWorkspaceHost .ui-inline-alert[hidden] {
+  display: none !important;
+}
 /* Tag editor: fill remaining height in fullscreen flex layout */
-.main-fullscreen > div[x-show="currentRoute === 'tagEditor'"] {
+.main-fullscreen > .route-tag-editor {
   flex: 1;
   min-width: 0;
   min-height: 0;

@@ -155,7 +155,18 @@
     }
   }
 
+  function notifyParent(stage) {
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        const targetOrigin = window.location?.origin && window.location.origin !== 'null'
+          ? window.location.origin : '*';
+        window.parent.postMessage({ type: 'anima-tb-lifecycle', stage }, targetOrigin);
+      }
+    } catch (_) {}
+  }
+
   async function start() {
+    notifyParent('boot');
     try {
       let owner = window;
       try {
@@ -175,7 +186,13 @@
       console.warn('TensorBoard preferences could not be restored', error);
     }
     installRunSelection();
-    await loadScript(script.dataset.mainSrc);
+    try {
+      await loadScript(script.dataset.mainSrc);
+      notifyParent('script-loaded');
+    } catch (error) {
+      notifyParent('error');
+      throw error;
+    }
   }
 
   void start();

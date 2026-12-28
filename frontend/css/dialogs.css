@@ -13,9 +13,10 @@
   top: 0;
   left: 0;
   width: 100%;
-  height: 2px;
+  height: 3px;
   z-index: 10000;
   pointer-events: none;
+  overflow: hidden;
   opacity: 0;
   background: transparent;
   transition: opacity 100ms linear;
@@ -28,6 +29,7 @@
 }
 
 .page-progress-fill {
+  position: relative;
   height: 100%;
   width: 100%;
   background: var(--accent);
@@ -36,6 +38,20 @@
   transform-origin: left center;
   will-change: transform;
   transition: transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+/* Long-running loads (e.g. TensorBoard boot): subtle sweep so progress never looks frozen. */
+.page-progress.active.is-slow .page-progress-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.42) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: progress-shimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes progress-shimmer {
+  to { transform: translateX(100%); }
 }
 
 /* During active loading: smooth GPU scaleX transitions */
@@ -61,6 +77,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .page-progress-fill { transition: none; }
+  .page-progress.active.is-slow .page-progress-fill::after { animation: none; display: none; }
 }
 
 /* ── Toast (top, compact notification surface) ──────────── */
@@ -1202,10 +1219,52 @@ dialog.modal-overlay::backdrop { background: transparent; }
   position: absolute; inset: 0;
   width: 100%; height: 100%;
   border: none; border-radius: 0;
-  background: var(--bg-surface);
+  background: var(--bg-root);
 }
 @media (prefers-reduced-motion: no-preference) {
-  #tensorboardFrame .iframe-full { transition: opacity .5s; }
+  #tensorboardFrame .iframe-full { transition: opacity 180ms var(--ease-out); }
+}
+
+/* Same-theme waiting/error overlay while TensorBoard boots or hydrates. */
+.tb-state-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: var(--bg-root);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.tb-state-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.tb-state-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+  flex-shrink: 0;
+}
+.tb-state-message {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.tb-state-detail {
+  margin: 0;
+  max-width: 520px;
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-word;
 }
 
 

@@ -185,3 +185,291 @@ test('panel resizer caches geometry on mousedown, throttles mousemove via rAF, a
   assert.equal(bodyClasses.has('panel-resizing'), false);
   assert.equal(styleProps.get('--panel-w'), '500px');
 });
+
+test('progress tokens isolate overlapping routes and immediate progress updates monotonically', () => {
+  let factory;
+  const timers = new Map();
+  let nextId = 0;
+  const setTimer = (fn, delay) => { const id = ++nextId; timers.set(id, { fn, delay }); return id; };
+  const clearTimer = id => { timers.delete(id); };
+  const win = { location: { hash: '#home', origin: 'http://localhost:28000' } };
+  loadFrontend('app/index', {
+    window: win,
+    document: { addEventListener(_event, cb) { cb(); }, getElementById: () => null },
+    Alpine: { data(_name, cb) { factory = cb; } },
+    ROUTE_CONFIG: { home: { title: 'Home' } },
+    setTimeout: setTimer, clearTimeout: clearTimer,
+    setInterval: setTimer, clearInterval: clearTimer,
+  });
+  win.composeAppMixins = () => {};
+  const app = factory();
+
+  const oldToken = app.startProgress({ immediate: true });
+  assert.equal(app.progressPercent, 8);
+  app.setProgress(42, oldToken);
+  assert.equal(app.progressPercent, 42);
+  // Monotonic: lower targets never regress visible progress.
+  app.setProgress(20, oldToken);
+  assert.equal(app.progressPercent, 42);
+
+  const newToken = app.startProgress({ immediate: true });
+  assert.notEqual(newToken, oldToken);
+  assert.equal(app.progressPercent, 8);
+  // Stale finish from the previous route cannot complete the active bar.
+  app.finishProgress(oldToken);
+  assert.equal(app.progressPercent, 8);
+
+  app.setProgress(75, newToken);
+  app._progressVisibleAt = Date.now() - 200;
+  app.finishProgress(newToken);
+  // Flush completion timer -> 100%, then reset timer -> 0%.
+  [...timers.values()].forEach(entry => entry.fn());
+  assert.equal(app.progressPercent, 100);
+  [...timers.values()].forEach(entry => entry.fn());
+  assert.equal(app.progressPercent, 0);
+});
+
+test('training route mounts synchronously when TRAIN_SECTIONS is already cached', () => {
+  let factory;
+  const syncCalls = [], asyncCalls = [];
+  const win = { TRAIN_SECTIONS: [{ key: 'training', fields: [] }], location: { hash: '#train-basic' } };
+  loadFrontend('app/index', {
+    window: win,
+    document: { addEventListener(_event, cb) { cb(); }, getElementById: () => null },
+    Alpine: { data(_name, cb) { factory = cb; } },
+    ROUTE_CONFIG: { 'train-basic': { title: 'Train' } },
+  });
+  win.composeAppMixins = () => {};
+  const app = Object.assign(factory(), {
+    currentRoute: 'train-basic',
+    stopHistoryRefresh() {}, stopMonitorRealtime() {}, stopTaggerWorkspace() {},
+    stopRegularizationWorkspace() {}, stopLoraResizeWorkspace() {},
+    buildTrainForm() { syncCalls.push(this.currentRoute); this._trainFormMountedRoute = this.currentRoute; },
+    loadTrainForm() { asyncCalls.push(this.currentRoute); },
+  });
+  const managed = app.buildRouteContent({ routeTransition: true });
+  assert.equal(managed, false);
+  assert.deepEqual(syncCalls, ['train-basic']);
+  assert.deepEqual(asyncCalls, []);
+});
+
+test('TensorBoard polls backend startup without iframe, then mounts and completes progress on ready message', async () => {
+  let factory;
+  const timers = new Map();
+  let nextId = 0;
+  const setTimer = (fn, delay) => { const id = ++nextId; timers.set(id, { fn, delay }); return id; };
+  const clearTimer = id => { timers.delete(id); };
+  const frames = [];
+  const tbContainer = {
+    querySelector: sel => (sel === 'iframe' ? frames[0] || null : null),
+    appendChild(node) { frames.push(node); },
+  };
+  let statusCalls = 0;
+  const statusSequence = ['starting', 'ready'];
+  const win = { location: { hash: '#tensorboard', origin: 'http://localhost:28000' } };
+  loadFrontend('app/index', {
+    window: win,
+    document: {
+      addEventListener(_event, cb) { cb(); },
+      getElementById: id => (id === 'tensorboardFrame' ? tbContainer : null),
+      createElement: tag => ({
+        tag, style: {}, listeners: new Map(),
+        addEventListener(name, fn) { this.listeners.set(name, fn); },
+      }),
+    },
+    Alpine: { data(_name, cb) { factory = cb; } },
+    ROUTE_CONFIG: { tensorboard: { title: 'TensorBoard' } },
+    fetch: async () => response({ state: statusSequence[Math.min(statusCalls++, statusSequence.length - 1)], error: '' }),
+    setTimeout: setTimer, clearTimeout: clearTimer,
+    setInterval: setTimer, clearInterval: clearTimer,
+  });
+  win.composeAppMixins = () => {};
+  const app = factory();
+  app.currentRoute = 'tensorboard';
+
+  const token = app.startProgress({ immediate: true });
+  const managed = app.renderTensorBoardPage(token);
+  assert.equal(managed, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.tbState, 'starting');
+  assert.equal(frames.length, 0, 'no iframe is mounted while backend TB is still starting');
+  assert.ok(app.progressPercent >= 24);
+
+  // Trigger poll timer -> backend reports ready -> iframe mounts.
+  const pollTimer = [...timers.entries()].find(([, t]) => t.delay === 800);
+  assert.ok(pollTimer, 'status poll scheduled');
+  timers.delete(pollTimer[0]);
+  pollTimer[1].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.tbState, 'loading');
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].style.opacity, '0');
+
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'script-loaded' } });
+  assert.ok(app.progressPercent >= 78);
+  assert.equal(app.tbState, 'loading');
+
+  app._progressVisibleAt = Date.now() - 200;
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'ready' } });
+  assert.equal(app.tbState, 'ready');
+  assert.equal(frames[0].style.opacity, '1');
+  // Re-entering once ready is instant and does not manage progress.
+  assert.equal(app.renderTensorBoardPage(999), false);
+
+  // Failing removes the stale iframe so re-entering can recover cleanly.
+  frames[0].remove = () => { frames.length = 0; };
+  app._markTensorBoardFailed('crash');
+  assert.equal(app.tbState, 'failed');
+  assert.equal(frames.length, 0);
+  // A delayed ready message from a removed iframe must not blank the starting overlay.
+  app.tbState = 'starting';
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'ready' } });
+  assert.equal(app.tbState, 'starting');
+  const retryToken = app.startProgress({ immediate: true });
+  assert.equal(app.renderTensorBoardPage(retryToken), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.tbState, 'loading');
+  assert.equal(frames.length, 1);
+
+  // Leaving while TB still loads detaches its progress token (null) so background
+  // boot/load/script-loaded/ready events cannot resurrect or alter another route's bar.
+  app._leaveTensorBoardRoute();
+  app.progressPercent = 0;
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'boot' } });
+  frames[0].listeners.get('load')?.();
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'script-loaded' } });
+  assert.equal(app.progressPercent, 0, 'detached null token must not pop up progress bar on another route');
+  const otherToken = app.startProgress({ immediate: true });
+  app._handleTensorBoardMessage({ origin: 'http://localhost:28000', data: { type: 'anima-tb-lifecycle', stage: 'ready' } });
+  assert.equal(app.tbState, 'ready');
+  assert.equal(app.progressPercent, 8, 'detached ready must not finish another route progress bar');
+  app.finishProgress(null);
+  assert.equal(app.progressPercent, 8, 'explicit null token must not finish active progress bar');
+  app._progressVisibleAt = Date.now() - 200;
+  app.finishProgress(otherToken);
+});
+
+test('stale View Transition commit callback is ignored after a newer route supersedes it', async () => {
+  let factory;
+  const vtCallbacks = [];
+  const win = {
+    location: { hash: '#home', origin: 'http://localhost:28000' },
+    matchMedia: () => ({ matches: false }),
+  };
+  loadFrontend('app/index', {
+    window: win,
+    document: {
+      hidden: false,
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      addEventListener(_event, cb) { cb(); },
+      getElementById: () => null,
+      startViewTransition(cb) {
+        vtCallbacks.push(cb);
+        return { finished: Promise.resolve(), skipTransition() {} };
+      },
+    },
+    Alpine: { data(_name, cb) { factory = cb; } },
+    ROUTE_CONFIG: { home: { title: 'Home' }, settings: { title: 'Settings' }, history: { title: 'History' } },
+  });
+  win.composeAppMixins = () => {};
+  const built = [];
+  const app = Object.assign(factory(), {
+    currentRoute: 'home',
+    buildRouteContent() { built.push(this.currentRoute); return false; },
+    finishProgress() {},
+    $nextTick(fn) { fn(); },
+  });
+
+  app._routeTransitionSeq = 1;
+  app._commitRoute('settings', 'home', 1);
+  // Newer route supersedes before the first View Transition callback runs.
+  app._routeTransitionSeq = 2;
+  app._commitRoute('history', 'home', 2);
+  assert.equal(vtCallbacks.length, 2);
+  await vtCallbacks[0]();
+  assert.equal(app.currentRoute, 'home', 'stale callback must not overwrite currentRoute');
+  assert.deepEqual(built, []);
+  await vtCallbacks[1]();
+  assert.equal(app.currentRoute, 'history');
+  assert.deepEqual(built, ['history']);
+});
+
+test('navigating back during View Transition capture cancels the pending route and skips transition', async () => {
+  let factory;
+  const vtCallbacks = [];
+  let skipped = 0;
+  const timers = [];
+  const win = {
+    location: { hash: '#settings', origin: 'http://localhost:28000' },
+    history: { state: { animaRoute: 'home', animaIndex: 0 } },
+    matchMedia: () => ({ matches: false }),
+  };
+  loadFrontend('app/index', {
+    window: win,
+    document: {
+      hidden: false,
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      addEventListener(_event, cb) { cb(); },
+      getElementById: () => null,
+      startViewTransition(cb) {
+        vtCallbacks.push(cb);
+        return { finished: Promise.resolve(), skipTransition() { skipped++; } };
+      },
+    },
+    Alpine: { data(_name, cb) { factory = cb; } },
+    ROUTE_CONFIG: { home: { title: 'Home' }, settings: { title: 'Settings' } },
+    setTimeout: fn => { timers.push(fn); return timers.length; },
+    clearTimeout() {},
+  });
+  win.composeAppMixins = () => {};
+  const app = Object.assign(factory(), {
+    currentRoute: 'home',
+    cancelHistoryInteractions() {},
+    startProgress() { return 1; },
+    finishProgress() {},
+    buildRouteContent() { return false; },
+    $nextTick(fn) { fn(); },
+  });
+
+  app._scheduleRoute('settings');
+  timers.shift()(); // enters _commitRoute -> startViewTransition queued, _pendingRoute still 'settings'
+  assert.equal(vtCallbacks.length, 1);
+  assert.equal(app._pendingRoute, 'settings');
+
+  // User presses Back to #home before startViewTransition invokes its callback.
+  win.location.hash = '#home';
+  app.handleRoute();
+  assert.equal(app._pendingRoute, '');
+  assert.equal(skipped, 1);
+
+  await vtCallbacks[0]();
+  assert.equal(app.currentRoute, 'home', 'cancelled transition must not commit settings');
+});
+
+test('cancelling an in-flight outputPathInfo check does not retain the unresolved signature', async () => {
+  const timers = [];
+  const { window } = loadFrontend('training/preflight', {
+    window: {},
+    setTimeout: fn => { timers.push(fn); return timers.length; },
+    clearTimeout() {},
+  });
+  const ctx = Object.assign({}, window.trainingPreflight, {
+    form: { output_dir: './dir-a' },
+    outputPathInfo: { available: true, writable: true, free_bytes: 1e11, is_default: true },
+    outputPathInfoError: '',
+    _outputPathInfoSignature: JSON.stringify({ path: './dir-a' }),
+  });
+
+  // Switch to dir-b (starts debounce -> loading = true), then leave before it fires.
+  ctx.form.output_dir = './dir-b';
+  ctx.scheduleOutputPathInfo();
+  assert.equal(ctx.outputPathInfoLoading, true);
+  ctx._cancelTrainingPreflight(true);
+  assert.equal(ctx.outputPathInfoLoading, false);
+  assert.equal(ctx._outputPathInfoSignature, '', 'unresolved dir-b signature must be cleared');
+
+  // Returning must re-schedule the check for dir-b.
+  const before = timers.length;
+  ctx.scheduleOutputPathInfo();
+  assert.equal(timers.length, before + 1);
+});

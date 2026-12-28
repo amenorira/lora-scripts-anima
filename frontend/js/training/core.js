@@ -330,7 +330,7 @@ window.trainingCoreMixin = {
     this._persistActiveTrainingForm(route);
 
     this._saveTrainingScrollPosition?.(route);
-    this._cancelTrainingPreflight();
+    this._cancelTrainingPreflight(true);
     this._cancelPendingPreviewTimers?.();
     this.stopSectionScroll();
   },
@@ -390,6 +390,12 @@ window.trainingCoreMixin = {
     this._trainingLocaleRefreshSeq += 1;
   },
 
+  _syncTomlPreviewImmediate() {
+    const syncToml = () => this.updateToml?.({ immediate: true });
+    if (typeof queueMicrotask === 'function') queueMicrotask(syncToml);
+    else this.$nextTick?.(syncToml);
+  },
+
   _resumeTrainForm(route) {
     const container = document.getElementById('trainFormContent');
     if (!container || !container.childElementCount) return false;
@@ -404,7 +410,7 @@ window.trainingCoreMixin = {
     this.scheduleStepEstimate();
     this.scheduleShapeEstimate?.();
     this.scheduleOutputPathInfo();
-    this.$nextTick(() => this.updateToml());
+    this._syncTomlPreviewImmediate();
     this.scheduleKreaDitFormatCheck();
     if (!this.systemCapabilities && typeof this.loadSystemCapabilities === 'function') {
       this.loadSystemCapabilities().then(caps => {
@@ -667,6 +673,7 @@ window.trainingCoreMixin = {
     }
 
     this.scheduleStepEstimate();
+    this._syncTomlPreviewImmediate();
     this._restoreTrainingScrollPosition?.(r, trainType);
   },
 

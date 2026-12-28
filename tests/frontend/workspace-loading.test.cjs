@@ -159,3 +159,43 @@ test('a late inspect request cannot load results after leaving the workspace', a
   await inspect;
   assert.deepEqual(results, []);
 });
+
+test('re-entering an already-mounted regularization workspace keeps it visible without flashing loading state', async () => {
+  const { app, requests } = regularizationRestoreHarness();
+  const seenLoading = [];
+  const finishedTokens = [];
+  let loading = false;
+  Object.defineProperty(app, 'regWorkspaceLoading', {
+    get: () => loading,
+    set(value) { loading = value; seenLoading.push(value); },
+  });
+  app.finishProgress = token => finishedTokens.push(token);
+
+  const build = app.buildRegularizationForm(42);
+  requests[0].resolve([]);
+  await build;
+
+  assert.deepEqual(seenLoading, [], 'mounted workspace must not toggle loading back to true');
+  assert.deepEqual(finishedTokens, [42]);
+});
+
+test('re-entering a workspace whose initial mount finished in the background clears stale loading state', async () => {
+  const { app, requests } = regularizationRestoreHarness();
+  app.regWorkspaceLoading = true;
+  const build = app.buildRegularizationForm(7);
+  requests[0].resolve([]);
+  await build;
+  assert.equal(app.regWorkspaceLoading, false);
+});
+
+test('fetchWorkspaceTemplate caches successful downloads for preload reuse while evicting failures', async () => {
+  let reads = 0;
+  const { window } = loadFrontend('shared/utils', {
+    window: {},
+    fetch: async () => (++reads === 1 ? { ok: false } : { ok: true, text: async () => '<div>ok</div>' }),
+  });
+  assert.equal(await window.fetchWorkspaceTemplate('/tpl'), null);
+  assert.equal(await window.fetchWorkspaceTemplate('/tpl'), '<div>ok</div>');
+  assert.equal(await window.fetchWorkspaceTemplate('/tpl'), '<div>ok</div>');
+  assert.equal(reads, 2);
+});
