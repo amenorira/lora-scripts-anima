@@ -30,8 +30,10 @@ window.monitorCoreMixin = {
   outputFilesError: '', _outputFilesRunDir: '', _outputFilesRequestSeq: 0,
   _outputFilesKnownCount: 0, _outputCountVersion: 0,
   outputSearch: '', outputFilter: 'all',
-  outputModelSortKey: 'time', outputModelSortDir: 'desc',
-  outputStateSortKey: 'time', outputStateSortDir: 'desc',
+  outputCollapsedGroups: { samples: true },
+  outputModelSortKey: 'step', outputModelSortDir: 'desc',
+  outputStateSortKey: 'step', outputStateSortDir: 'desc',
+  outputSampleSortKey: 'time', outputSampleSortDir: 'desc',
   outputOtherSortKey: 'time', outputOtherSortDir: 'desc',
   _renderRAF: null,  // requestAnimationFrame 节流标记
 

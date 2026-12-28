@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from backend.monitor.run_control import ControlRequest, saved_training_state
-from backend.utils.reveal import can_reveal_output as _can_reveal_output, reveal_in_explorer
+from backend.utils.reveal import can_reveal_output as _can_reveal_output, open_in_explorer, reveal_in_explorer
 
 from backend.monitor.training import (
     read_tensorboard_checkpoint_events,
@@ -749,10 +749,24 @@ async def download_outputs(run_dir: str = Query(""), task_id: str = Query(""), f
 
 
 @router.post("/monitor/outputs/reveal")
-def reveal_output(request: Request, run_dir: str, path: str):
+def reveal_output(request: Request, run_dir: str, path: str = ""):
     origin = request.headers.get("origin")
     if not _can_reveal_output(request) or (origin and origin != f"{request.url.scheme}://{request.url.netloc}"):
         return JSONResponse({"status": "error", "error_code": "monitorRevealUnavailable"}, status_code=403)
+    if not path:
+        record = _resolve_run_record(run_dir, "")
+        if not record:
+            return {"status": "error", "error_code": "monitorRunNotFound"}
+        if not record.get("artifact_available") or not record.get("artifact_path"):
+            return {"status": "error", "error_code": "monitorArtifactUnavailable"}
+        target = Path(record["artifact_path"])
+        if not target.is_dir():
+            return {"status": "error", "error_code": "monitorFileNotFound"}
+        try:
+            open_in_explorer(target)
+        except OSError:
+            return {"status": "error", "error_code": "monitorRevealFailed"}
+        return {"status": "success"}
     relative = Path(path)
     if relative.anchor or not relative.parts or any(part.startswith((".", "__")) or ":" in part for part in relative.parts):
         return {"status": "error", "error_code": "monitorInvalidPath"}

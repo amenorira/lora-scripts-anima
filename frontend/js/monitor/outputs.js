@@ -1,9 +1,10 @@
-/* 输出文件加载、筛选、排序与下载；由 monitor-core.js 装配，沿用同一份监控状态。 */
+/* 输出文件加载、筛选、排序、分组选择与下载删除；由 monitor/core.js 装配。 */
 window.monitorOutputsMixin = {
   outputRefreshFeedback: false, _outputRefreshFeedbackTimer: null,
   outputCanReveal: false,
   outputFilesDeleting: false,
   _outputFilesAbort: null,
+  _outputLastCheckedPath: '',
 
   _abortOutputFilesFetch() {
     if (this._outputFilesAbort) {
@@ -24,6 +25,8 @@ window.monitorOutputsMixin = {
     this.outputFilesDeleting = false;
     this.outputFilesVersion++;
     this.outputFilesSelected = {};
+    this._outputLastCheckedPath = '';
+    this.outputCollapsedGroups = { samples: true };
     this.outputFilesError = '';
     this.outputFilesLoading = false;
     this._outputFilesLoaded = false;
@@ -40,13 +43,10 @@ window.monitorOutputsMixin = {
     }
   },
 
-  // ── Output Files ──────────────────────────────────────
   refreshOutputFiles() {
     const runDir = this.currentOutputRunDir;
     if (!runDir || this.outputFilesLoading) return;
     if (this._outputFilesRunDir !== runDir) this._resetOutputFilesForRun(runDir);
-    // As with sample refresh, keep fast local requests visibly responsive
-    // without delaying their results or subsequent refreshes.
     this._showRefreshFeedback('output');
     return this.loadOutputFiles();
   },
@@ -59,7 +59,9 @@ window.monitorOutputsMixin = {
       this.outputFiles = [];
       this.outputFilesSelected = {};
       this.outputFilesLoading = false;
+      this._outputFilesLoaded = true;
       this.outputFilesError = 'noRun';
+      this.renderDashboard?.();
       return;
     }
     if (this._outputFilesRunDir !== runDir) this._resetOutputFilesForRun(runDir);
@@ -96,8 +98,9 @@ window.monitorOutputsMixin = {
         if (countVersion === this._outputCountVersion) {
           if (this._outputFilesKnownCount !== this.outputFiles.length) this._outputCountVersion++;
           this._outputFilesKnownCount = this.outputFiles.length;
+        } else {
+          this._outputFilesNeedsRefresh = true;
         }
-        else this._outputFilesNeedsRefresh = true;
         this.outputFilesError = '';
         const target = this.currentArtifactData();
         target.artifact_available = true;
@@ -132,12 +135,79 @@ window.monitorOutputsMixin = {
     }
   },
 
-  toggleOutputFile(path) {
-    if (this.outputFilesSelected[path]) {
-      delete this.outputFilesSelected[path];
-    } else {
-      this.outputFilesSelected[path] = true;
+  // ── 分组与勾选 ──────────────────────────────────────────
+  _outputGroupOf(file) {
+    const cat = file?.category;
+    if (cat === 'model') return 'models';
+    if (cat === 'state') return 'states';
+    if (cat === 'sample') return 'samples';
+    return 'others';
+  },
+
+  _outputGroupCollapsed(group) {
+    if (this.outputFilter !== 'all' || String(this.outputSearch || '').trim()) return false;
+    return !!(this.outputCollapsedGroups && this.outputCollapsedGroups[group]);
+  },
+
+  toggleOutputGroupCollapsed(group) {
+    const prev = this.outputCollapsedGroups || { samples: true };
+    this.outputCollapsedGroups = { ...prev, [group]: !prev[group] };
+    this.renderDashboard();
+  },
+
+  toggleOutputFile(path, event) {
+    if (!path) return;
+    const nextState = !this.outputFilesSelected[path];
+    if (event?.shiftKey && this._outputLastCheckedPath && this._outputLastCheckedPath !== path && typeof document !== 'undefined') {
+      const panel = document.querySelector?.('.m-tab-panel[data-tab="outputs"]');
+      const ordered = panel
+        ? Array.from(panel.querySelectorAll?.('.output-item[data-path]') || []).map(el => el.dataset?.path).filter(Boolean)
+        : [];
+      const a = ordered.indexOf(this._outputLastCheckedPath);
+      const b = ordered.indexOf(path);
+      if (a >= 0 && b >= 0) {
+        const [start, end] = a < b ? [a, b] : [b, a];
+        for (let i = start; i <= end; i++) {
+          if (nextState) this.outputFilesSelected[ordered[i]] = true;
+          else delete this.outputFilesSelected[ordered[i]];
+        }
+        this._outputLastCheckedPath = path;
+        this.renderDashboard();
+        return;
+      }
     }
+    if (nextState) this.outputFilesSelected[path] = true;
+    else delete this.outputFilesSelected[path];
+    this._outputLastCheckedPath = path;
+    this.renderDashboard();
+  },
+
+  toggleOutputGroupSelection(group, checked) {
+    const items = this._visibleOutputFiles().filter(f => this._outputGroupOf(f) === group);
+    if (!items.length) return;
+    const shouldSelect = checked === undefined
+      ? !items.every(f => this.outputFilesSelected[f.path])
+      : Boolean(checked);
+    items.forEach(f => {
+      if (shouldSelect) this.outputFilesSelected[f.path] = true;
+      else delete this.outputFilesSelected[f.path];
+    });
+    this.renderDashboard();
+  },
+
+  selectOutputPreset(preset) {
+    const all = this.outputFiles || [];
+    let targets = [];
+    if (preset === 'nonBestModels') {
+      const models = all.filter(f => f.category === 'model');
+      const bestPath = this._bestCheckpointPath ? this._bestCheckpointPath(models) : null;
+      if (!bestPath) return;
+      targets = models.filter(f => f.ckpt_type !== 'final' && f.path !== bestPath);
+    } else if (preset === 'allStates') {
+      targets = all.filter(f => f.category === 'state');
+    }
+    if (!targets.length) return;
+    this.outputFilesSelected = Object.fromEntries(targets.map(f => [f.path, true]));
     this.renderDashboard();
   },
 
@@ -148,52 +218,102 @@ window.monitorOutputsMixin = {
 
   deselectAllOutputFiles() {
     this.outputFilesSelected = {};
+    this._outputLastCheckedPath = '';
     this.renderDashboard();
   },
 
-  _renderOutputSelectionToolsHtml(t, {
+  _renderOutputDockHtml(t, {
     selectedCount,
     totalCount,
     selectedBytes,
     hiddenSelected,
     runActive,
     deletableSelectedCount,
-    canUseFiles,
+    deletableSelectedBytes,
+    protectedSelectedCount,
+    singleNonDir,
   }) {
-    let html = '';
-    if (selectedCount > 0) {
-      html += '<span class="m-output-selection-count" role="status">' + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + totalCount + ', ' + this.esc(this._formatFileSize(selectedBytes));
-      if (hiddenSelected > 0) html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
-      html += '</span><button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">' + this.esc(t('clearSelection')) + '</button>';
-      if (!runActive) {
-        const deleteDisabled = this.outputFilesLoading || this.outputFilesDeleting || !deletableSelectedCount;
-        html += '<button type="button" id="outputDeleteSelected" class="btn btn-sm btn-secondary m-output-delete"' + (deleteDisabled ? ' disabled' : '') + ' @click="deleteSelectedOutputs()" :disabled="outputFilesLoading || outputFilesDeleting || !deletableSelectedOutputFiles.length">' + this.esc(t('deleteSelected')) + '</button>';
-      }
+    if (!selectedCount) return '';
+    let html = '<div class="m-output-dock-info">';
+    html += '<span class="m-output-selection-count" role="status">'
+      + this.esc(t('selected')) + ' <strong>' + selectedCount + '</strong> / ' + totalCount
+      + ' <span class="m-output-dock-bytes">' + this.esc(this._formatFileSize(selectedBytes)) + '</span>';
+    if (hiddenSelected > 0) {
+      html += '<small>' + this.esc(t('hiddenSelectedOutputs').replace('{n}', hiddenSelected)) + '</small>';
     }
-    html += '<button type="button" id="outputDownload" class="btn btn-sm btn-primary m-output-download"' + (this.outputFilesLoading || !canUseFiles ? ' disabled' : '') + ' @click="' + (selectedCount ? 'downloadSelectedOutputs()' : 'downloadAllOutputs()') + '" :disabled="outputFilesLoading || ' + (!canUseFiles) + '"><span' + (selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadAll')) + '</span><span' + (!selectedCount ? ' class="is-hidden"' : '') + '>' + this.esc(t('downloadSelected')) + '</span></button>';
-    return html;
+    if (!runActive && protectedSelectedCount > 0) {
+      const hint = deletableSelectedCount > 0
+        ? t('outputProtectedSkipped').replace('{n}', protectedSelectedCount)
+        : t('outputAllProtectedHint');
+      html += '<small class="m-output-dock-muted">' + this.esc(hint) + '</small>';
+    }
+    html += '</span></div><div class="m-output-dock-actions">';
+    if (runActive) {
+      html += '<span class="m-output-dock-running-hint">' + this.esc(t('outputDeleteRunningHint')) + '</span>';
+    } else {
+      const deleteDisabled = this.outputFilesLoading || this.outputFilesDeleting || !deletableSelectedCount;
+      const deleteLabel = deletableSelectedCount > 0
+        ? t('outputDeleteWithSize').replace('{size}', this._formatFileSize(deletableSelectedBytes))
+        : t('deleteSelected');
+      const deleteTitle = !deletableSelectedCount && protectedSelectedCount > 0 ? t('outputProtectedHint') : '';
+      html += '<button type="button" id="outputDeleteSelected" class="btn btn-sm btn-secondary m-output-delete"'
+        + (deleteTitle ? ' title="' + this.esc(deleteTitle) + '"' : '')
+        + (deleteDisabled ? ' disabled' : '')
+        + ' @click="deleteSelectedOutputs()" :disabled="outputFilesLoading || outputFilesDeleting || !deletableSelectedOutputFiles.length">'
+        + this.esc(deleteLabel) + '</button>';
+    }
+    html += '<button type="button" id="outputDownloadSelected" class="btn btn-sm btn-primary"'
+      + (this.outputFilesLoading ? ' disabled' : '')
+      + ' @click="downloadSelectedOutputs()" :disabled="outputFilesLoading">'
+      + this.esc(t('downloadSelected')) + '</button>';
+    html += '<button type="button" id="outputClearSelection" class="btn btn-sm btn-secondary" @click="deselectAllOutputFiles()">'
+      + this.esc(t('clearSelection')) + '</button>';
+    return html + '</div>';
   },
 
   _patchOutputSelection(panel, t, freshlyRendered = false) {
     if (!panel) return;
-    const toolsEl = panel.querySelector?.('.m-output-selection-tools');
-    if (!toolsEl) {
-      panel._outputToolsSig = '';
-      panel._outputSelectionKey = '';
-      return;
-    }
-    const d = this.currentArtifactData();
-    const runDir = this.currentOutputRunDir;
-    const artifactUnavailable = !!runDir && (d.artifact_available === false || this.outputFilesError === 'artifactUnavailable');
-    const canUseFiles = !!runDir && !artifactUnavailable && this.outputFiles.length > 0;
+    const dockEl = panel.querySelector?.('.m-output-dock');
     const visibleFiles = this._visibleOutputFiles();
     const selectedPaths = this.selectedOutputFiles;
     const selectedCount = selectedPaths.length;
     const selectedBytes = selectedCount > 0 ? this.selectedOutputBytes : 0;
-    const deletableSelectedCount = (this.deletableSelectedOutputFiles ?? selectedPaths).length;
+    const deletableList = this.deletableSelectedOutputFiles ?? selectedPaths;
+    const deletableSelectedCount = deletableList.length;
+    const deletableSelectedBytes = deletableSelectedCount > 0 ? this.deletableSelectedOutputBytes : 0;
+    const protectedSelectedCount = Math.max(0, selectedCount - deletableSelectedCount);
     const runActive = this._isOutputRunActive();
     const hiddenSelected = selectedCount - visibleFiles.filter(f => this.outputFilesSelected[f.path]).length;
-    const toolsSig = [
+    const singleFile = selectedCount === 1 ? (this.outputFiles || []).find(f => f.path === selectedPaths[0]) : null;
+    const singleNonDir = !!(singleFile && !singleFile.is_dir);
+
+    // 同步分组三态复选框（含首次渲染，因为 indeterminate 不能靠 HTML 属性声明）
+    const selectedSet = new Set(selectedPaths);
+    const groupStats = { models: [0, 0], states: [0, 0], samples: [0, 0], others: [0, 0] };
+    visibleFiles.forEach(f => {
+      const g = this._outputGroupOf(f);
+      groupStats[g][0]++;
+      if (selectedSet.has(f.path)) groupStats[g][1]++;
+    });
+    panel.querySelectorAll?.('.m-output-group-cb')?.forEach?.(cb => {
+      const g = cb.dataset?.group;
+      if (!g || !groupStats[g]) return;
+      const [total, sel] = groupStats[g];
+      const all = total > 0 && sel === total;
+      const some = sel > 0 && sel < total;
+      if (cb.checked !== all) cb.checked = all;
+      if (all) cb.setAttribute?.('checked', '');
+      else cb.removeAttribute?.('checked');
+      cb.indeterminate = some;
+    });
+
+    if (!dockEl) {
+      panel._outputDockSig = '';
+      panel._outputSelectionKey = '';
+      return;
+    }
+
+    const dockSig = [
       this._shellLocale || '',
       selectedCount,
       this.outputFiles.length,
@@ -201,33 +321,41 @@ window.monitorOutputsMixin = {
       hiddenSelected,
       runActive ? 1 : 0,
       deletableSelectedCount,
+      deletableSelectedBytes,
+      protectedSelectedCount,
+      singleNonDir ? 1 : 0,
       this.outputFilesLoading ? 1 : 0,
       this.outputFilesDeleting ? 1 : 0,
-      canUseFiles ? 1 : 0,
     ].join(':');
     const selectionKey = selectedPaths.join('\0');
+
     if (freshlyRendered) {
-      panel._outputToolsSig = toolsSig;
+      panel._outputDockSig = dockSig;
       panel._outputSelectionKey = selectionKey;
       return;
     }
-    if (panel._outputToolsSig !== toolsSig) {
-      panel._outputToolsSig = toolsSig;
+    if (panel._outputDockSig !== dockSig) {
+      panel._outputDockSig = dockSig;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      const activeId = (activeEl && toolsEl.contains?.(activeEl)) ? activeEl.id : '';
-      toolsEl.innerHTML = this._renderOutputSelectionToolsHtml(t, {
+      const activeId = (activeEl && dockEl.contains?.(activeEl)) ? activeEl.id : '';
+      dockEl.hidden = selectedCount === 0;
+      if (selectedCount === 0) dockEl.setAttribute?.('hidden', '');
+      else dockEl.removeAttribute?.('hidden');
+      dockEl.innerHTML = this._renderOutputDockHtml(t, {
         selectedCount,
         totalCount: this.outputFiles.length,
         selectedBytes,
         hiddenSelected,
         runActive,
         deletableSelectedCount,
-        canUseFiles,
+        deletableSelectedBytes,
+        protectedSelectedCount,
+        singleNonDir,
       });
       if (activeId) {
         const target = (typeof document !== 'undefined' && document.getElementById?.(activeId))
-          || toolsEl.querySelector?.('#' + activeId);
-        if (target && !target.disabled) target.focus?.({ preventScroll: true });
+          || dockEl.querySelector?.('#' + activeId);
+        if (target && !target.disabled && !dockEl.hidden) target.focus?.({ preventScroll: true });
         else panel.querySelector?.('.ui-search input')?.focus?.({ preventScroll: true });
       }
     }
@@ -294,22 +422,33 @@ window.monitorOutputsMixin = {
     return false;
   },
 
-  deleteSelectedOutputs() {
-    const runDir = this.currentOutputRunDir;
-    const files = this.deletableSelectedOutputFiles;
-    if (!runDir || !files.length || this.outputFilesDeleting || this._isOutputRunActive()) return;
-    const sizeText = this._formatFileSize(this.deletableSelectedOutputBytes);
-    const runDelete = () => this._performDeleteOutputs(runDir, files);
+  _confirmDeleteOutputs(runDir, files, bytes, { single = false } = {}) {
+    const sizeText = this._formatFileSize(bytes);
     return this.openConfirm({
-      title: this.t('monitor.deleteOutputsTitle'),
+      title: this.t(single ? 'monitor.deleteOutputSingleTitle' : 'monitor.deleteOutputsTitle'),
       message: this.t('monitor.deleteOutputsMessage')
         .replace('{count}', String(files.length))
         .replace('{size}', sizeText),
       fields: [{ label: this.t('monitor.deleteOutputsFiles'), items: files }],
       tone: 'danger',
-      actionLabel: this.t('monitor.deleteSelected'),
-      onConfirm: runDelete,
+      actionLabel: this.t(single ? 'monitor.outputDeleteSingle' : 'monitor.deleteSelected'),
+      onConfirm: () => this._performDeleteOutputs(runDir, files),
     });
+  },
+
+  deleteSelectedOutputs() {
+    const runDir = this.currentOutputRunDir;
+    const files = this.deletableSelectedOutputFiles;
+    if (!runDir || !files.length || this.outputFilesDeleting || this._isOutputRunActive()) return;
+    return this._confirmDeleteOutputs(runDir, files, this.deletableSelectedOutputBytes);
+  },
+
+  deleteSingleOutput(path) {
+    const runDir = this.currentOutputRunDir;
+    if (!runDir || !path || this.outputFilesDeleting || this._isOutputRunActive()) return;
+    const item = (this.outputFiles || []).find(file => file.path === path);
+    if (!item || !this._isOutputItemDeletable(item)) return;
+    return this._confirmDeleteOutputs(runDir, [path], Number(item.size) || 0, { single: true });
   },
 
   async _performDeleteOutputs(runDir, files) {
@@ -363,7 +502,6 @@ window.monitorOutputsMixin = {
     }
   },
 
-  // 首屏详情与产物事件直接更新总数，列表保持按需加载；0 是有效结果。
   get outputTabCount() {
     return this._outputFilesRunDir === this.currentOutputRunDir && this.currentArtifactData().artifact_available !== false
       ? this._outputFilesKnownCount : 0;
@@ -373,69 +511,88 @@ window.monitorOutputsMixin = {
     return (this.outputFiles || []).some(file => file.category === 'state');
   },
 
+  _hasOutputSamples() {
+    return (this.outputFiles || []).some(file => file.category === 'sample');
+  },
+
+  _activeOutputFilter() {
+    const f = this.outputFilter || 'all';
+    if (f === 'states' && !this._hasOutputStates()) return 'all';
+    if (f === 'samples' && !this._hasOutputSamples()) return 'all';
+    return f;
+  },
+
   _visibleOutputFiles() {
     const match = window.createTextMatcher(this.outputSearch);
-    const hasStates = this._hasOutputStates();
-    const filter = (this.outputFilter === 'states' && !hasStates) ? 'all' : (this.outputFilter || 'all');
+    const filter = this._activeOutputFilter();
     return (this.outputFiles || []).filter(file => {
-      const cat = file.category;
-      if (filter === 'models' && cat !== 'model') return false;
-      if (filter === 'states' && cat !== 'state') return false;
-      if (filter === 'others' && (cat === 'model' || cat === 'state')) return false;
-      return match(file.name);
+      const group = this._outputGroupOf(file);
+      if (filter !== 'all' && group !== filter) return false;
+      const ckptText = file.ckpt_type === 'final'
+        ? 'final'
+        : (file.ckpt_epoch != null ? 'epoch ' + file.ckpt_epoch : '')
+          + (file.ckpt_step != null ? ' step ' + file.ckpt_step : '');
+      const haystack = [file.name || '', file.path || '', ckptText].filter(Boolean).join(' ');
+      return match(haystack);
     });
   },
 
   _sortedOutputs() {
     const files = this._visibleOutputFiles();
-    const models = files.filter(f => f.category === 'model');
-    const states = files.filter(f => f.category === 'state');
-    const others = files.filter(f => f.category !== 'model' && f.category !== 'state');
+    const groups = { models: [], states: [], samples: [], others: [] };
+    files.forEach(f => { groups[this._outputGroupOf(f)].push(f); });
     const sortFiles = (items, key, direction) => items.slice().sort((a, b) => {
       const dir = direction === 'desc' ? -1 : 1;
-      let va, vb;
       if (key === 'loss') {
-        if (a.ckpt_loss == null || b.ckpt_loss == null) return (a.ckpt_loss == null ? 1 : 0) - (b.ckpt_loss == null ? 1 : 0);
-        va = (a.ckpt_loss == null) ? Infinity : a.ckpt_loss;
-        vb = (b.ckpt_loss == null) ? Infinity : b.ckpt_loss;
-      } else if (key === 'step') {
-        // Keep step and epoch on separate scales. Known steps come first in either direction.
+        const na = a.ckpt_loss == null || !Number.isFinite(Number(a.ckpt_loss));
+        const nb = b.ckpt_loss == null || !Number.isFinite(Number(b.ckpt_loss));
+        if (na || nb) return (na ? 1 : 0) - (nb ? 1 : 0);
+        return (Number(a.ckpt_loss) - Number(b.ckpt_loss)) * dir;
+      }
+      if (key === 'step') {
+        const fa = a.ckpt_type === 'final';
+        const fb = b.ckpt_type === 'final';
+        if (fa !== fb) return (fa ? 1 : -1) * dir;
         for (const field of ['ckpt_step', 'ckpt_epoch']) {
-          va = a[field]; vb = b[field];
+          const va = a[field], vb = b[field];
           if (va == null && vb == null) continue;
           if (va == null) return 1;
           if (vb == null) return -1;
-          return (va - vb) * dir;
+          if (va !== vb) return (va - vb) * dir;
         }
-        return 0;
-      } else if (key === 'time') {
-        va = a.mtime || 0; vb = b.mtime || 0;
-      } else if (key === 'size') {
-        va = a.size || 0; vb = b.size || 0;
-      } else if (key === 'type') {
-        va = (a.category || (a.name || '').split('.').pop() || '').toLowerCase();
-        vb = (b.category || (b.name || '').split('.').pop() || '').toLowerCase();
-        if (va < vb) return -dir;
-        if (va > vb) return dir;
-        return 0;
-      } else {
-        va = (a.name || '').toLowerCase(); vb = (b.name || '').toLowerCase();
-        if (va < vb) return -dir;
-        if (va > vb) return dir;
-        return 0;
+        return ((a.mtime || 0) - (b.mtime || 0)) * dir;
       }
-      return (va - vb) * dir;
+      if (key === 'time') return ((a.mtime || 0) - (b.mtime || 0)) * dir;
+      if (key === 'size') return ((a.size || 0) - (b.size || 0)) * dir;
+      if (key === 'type') {
+        const va = (a.category || (a.name || '').split('.').pop() || '').toLowerCase();
+        const vb = (b.category || (b.name || '').split('.').pop() || '').toLowerCase();
+        return va === vb ? 0 : (va < vb ? -dir : dir);
+      }
+      const va = (a.name || '').toLowerCase();
+      const vb = (b.name || '').toLowerCase();
+      return va === vb ? 0 : (va < vb ? -dir : dir);
     });
     return {
-      models: sortFiles(models, this.outputModelSortKey || 'loss', this.outputModelSortDir || 'asc'),
-      states: sortFiles(states, this.outputStateSortKey || 'time', this.outputStateSortDir || 'desc'),
-      others: sortFiles(others, this.outputOtherSortKey || 'time', this.outputOtherSortDir || 'desc'),
+      models: sortFiles(groups.models, this.outputModelSortKey || 'step', this.outputModelSortDir || 'desc'),
+      states: sortFiles(groups.states, this.outputStateSortKey || 'step', this.outputStateSortDir || 'desc'),
+      samples: sortFiles(groups.samples, this.outputSampleSortKey || 'time', this.outputSampleSortDir || 'desc'),
+      others: sortFiles(groups.others, this.outputOtherSortKey || 'time', this.outputOtherSortDir || 'desc'),
     };
   },
 
+  _outputSortFields(group) {
+    const map = {
+      models: ['outputModelSortKey', 'outputModelSortDir'],
+      states: ['outputStateSortKey', 'outputStateSortDir'],
+      samples: ['outputSampleSortKey', 'outputSampleSortDir'],
+      others: ['outputOtherSortKey', 'outputOtherSortDir'],
+    };
+    return map[group] || map.others;
+  },
+
   setOutputSort(group, key) {
-    const keyField = group === 'models' ? 'outputModelSortKey' : (group === 'states' ? 'outputStateSortKey' : 'outputOtherSortKey');
-    const dirField = group === 'models' ? 'outputModelSortDir' : (group === 'states' ? 'outputStateSortDir' : 'outputOtherSortDir');
+    const [keyField, dirField] = this._outputSortFields(group);
     if (this[keyField] === key) {
       this[dirField] = this[dirField] === 'asc' ? 'desc' : 'asc';
     } else {
@@ -446,18 +603,19 @@ window.monitorOutputsMixin = {
   },
 
   setOutputFilter(filter) {
-    if (!['all', 'models', 'states', 'others'].includes(filter)) return;
+    if (!['all', 'models', 'states', 'samples', 'others'].includes(filter)) return;
     this.outputFilter = filter;
     this.renderDashboard();
   },
 
   resumeFromOutputState(relPath, step = null) {
-    if (!this.selectedRunDir || !relPath || this.historyReuseBusy) return;
+    const runDir = this.currentOutputRunDir;
+    if (!runDir || !relPath || this.historyReuseBusy || this._isOutputRunActive()) return;
     const baseDir = String(this.currentArtifactData()?.artifact_dir || '').replace(/[\\/]+$/, '');
     const sep = baseDir.includes('\\') ? '\\' : '/';
     const cleanRel = String(relPath).replace(/^[\\/]+/, '').replace(/[\\/]/g, sep);
     const fullPath = baseDir ? baseDir + sep + cleanRel : cleanRel;
-    return this.reuseConfig(this.selectedRunDir, null, fullPath, step == null ? null : Number(step));
+    return this.reuseConfig(runDir, null, fullPath, step == null ? null : Number(step));
   },
 
   setOutputSearch(value) {
@@ -471,7 +629,6 @@ window.monitorOutputsMixin = {
     this.renderDashboard();
   },
 
-  // 用隐藏 iframe 触发下载：附件直接走浏览器下载，错误响应则捕获 JSON 提示用户
   _triggerDownload(url, options = {}) {
     window.triggerSafeDownload(url, {
       frameId: options.frameId || 'anima-output-download-frame',
@@ -493,7 +650,7 @@ window.monitorOutputsMixin = {
       this.toast(this.t('monitor.selectFilesFirst'));
       return;
     }
-    const query = new URLSearchParams({run_dir: runDir});
+    const query = new URLSearchParams({ run_dir: runDir });
     selected.forEach(path => query.append('path', path));
     this.toast(this.t('monitor.preparingDownload'));
     this._triggerDownload('/api/monitor/outputs/download?' + query);
@@ -510,9 +667,21 @@ window.monitorOutputsMixin = {
     const runDir = this.currentOutputRunDir;
     if (!this.outputCanReveal || !runDir || !path) return;
     try {
-      const query = new URLSearchParams({run_dir: runDir, path});
-      const revealUrl = '/api/monitor/outputs/reveal?' + query;
-      const response = await fetch(window.animaUrl(revealUrl), {method: 'POST'});
+      const query = new URLSearchParams({ run_dir: runDir, path });
+      const response = await fetch(window.animaUrl('/api/monitor/outputs/reveal?' + query), { method: 'POST' });
+      const result = await response.json();
+      if (!response.ok || result.status !== 'success') this.toast(this.localizeApiError(result, 'errors.monitorRevealFailed'), 'error');
+    } catch {
+      this.toast(this.t('errors.monitorRevealFailed'), 'error');
+    }
+  },
+
+  async openOutputDir() {
+    const runDir = this.currentOutputRunDir;
+    if (!this.outputCanReveal || !runDir) return;
+    try {
+      const query = new URLSearchParams({ run_dir: runDir });
+      const response = await fetch(window.animaUrl('/api/monitor/outputs/reveal?' + query), { method: 'POST' });
       const result = await response.json();
       if (!response.ok || result.status !== 'success') this.toast(this.localizeApiError(result, 'errors.monitorRevealFailed'), 'error');
     } catch {

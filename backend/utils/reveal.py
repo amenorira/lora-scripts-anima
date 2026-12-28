@@ -27,3 +27,7 @@ def can_reveal_output(request: Request | None) -> bool:
 def reveal_in_explorer(target: Path) -> None:
     explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
     os.startfile(str(explorer), arguments=f'/select,"{target}"')
+
+
+def open_in_explorer(target: Path) -> None:
+    os.startfile(str(target))

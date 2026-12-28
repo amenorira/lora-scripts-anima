@@ -343,11 +343,18 @@ window.monitorRenderMixin = {
       });
     }
     if ((this._outputFilesNeedsRefresh || (tabChanged && !this.outputFiles.length)) && !this.outputFilesLoading) this.loadOutputFiles();
+    const collapsedSig = this.outputCollapsedGroups
+      ? Object.keys(this.outputCollapsedGroups).filter(k => this.outputCollapsedGroups[k]).sort().join(',')
+      : '';
     const sig = ['out', this._shellLocale, this.outputFilesVersion, this.outputCanReveal,
       !this.outputFiles.length && this.outputFilesLoading && !this._outputFilesLoaded ? 1 : 0,
-      this.outputSearch, this.outputFilter, this.outputModelSortKey, this.outputModelSortDir,
-      this.outputStateSortKey, this.outputStateSortDir, this.outputOtherSortKey, this.outputOtherSortDir,
-      this.outputFilesError || '', d.artifact_available === false ? 0 : 1].join(':');
+      this.outputSearch, this.outputFilter, collapsedSig,
+      this.outputModelSortKey, this.outputModelSortDir,
+      this.outputStateSortKey, this.outputStateSortDir,
+      this.outputSampleSortKey, this.outputSampleSortDir,
+      this.outputOtherSortKey, this.outputOtherSortDir,
+      this.outputFilesError || '', d.artifact_available === false ? 0 : 1,
+      d.artifact_dir || '', this._isOutputRunActive?.() ? 1 : 0].join(':');
     let freshlyRendered = false;
     if (panelEmpty || this._builtOutputsSig !== sig) {
       // Preserve scroll position across re-renders
