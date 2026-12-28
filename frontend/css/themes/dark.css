@@ -160,12 +160,14 @@
 /* Theme icon: CSS-driven visibility (decoupled from Alpine x-show) */
 [data-theme="dark"] .theme-icon-dark { display: block; }
 
-/* Sidebar paint is owned by the shared connected-tab layer in every state. */
+/* Sidebar keeps its surface shell; active items use a clean tonal step with accent icon. */
 [data-theme="dark"] .sidebar {
   --sidebar-shell-bg: var(--bg-surface);
-  --sidebar-tab-radius: 6px;
-  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 76%, var(--sidebar-shell-bg));
-  --sidebar-pressed-bg: color-mix(in srgb, #000000 25%, var(--sidebar-shell-bg));
+  --sidebar-item-radius: 4px;
+  --sidebar-hover-bg: #343438;
+  --sidebar-pressed-bg: #38383d;
+  --sidebar-active-bg: #3b3b40;
+  --sidebar-active-icon: var(--accent);
 }
 [data-theme="dark"] .sidebar-bottom { border-top-color: var(--border-subtle); }
 [data-theme="dark"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }

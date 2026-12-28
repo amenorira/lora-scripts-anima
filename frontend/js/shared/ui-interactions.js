@@ -794,120 +794,111 @@
     }));
   });
 
-  // ── Sidebar connected-tab indicator, hover glide & zero-width scroll chrome ──
+  // ── Sidebar inset active pill (same-group glide, cross-group fade) & scroll chrome ──
   let sidebarInitialized = false;
   function initSidebarNav() {
     if (sidebarInitialized) return;
     const sidebar = document.getElementById('sidebar');
     const navWrap = document.getElementById('sidebarNavWrap');
     const nav = document.getElementById('sidebarNav');
-    const hoverPill = document.getElementById('sidebarHoverPill');
-    const activeTab = document.getElementById('sidebarActiveTab');
+    const pill = document.getElementById('sidebarActivePill');
     const scrollTrack = document.getElementById('sidebarScrollTrack');
     const scrollThumb = document.getElementById('sidebarScrollThumb');
-    if (!sidebar || !navWrap || !nav || !hoverPill) return;
+    if (!sidebar || !navWrap || !nav || !pill) return;
     sidebarInitialized = true;
 
     const items = [...nav.querySelectorAll('.sidebar-item')];
-    let hoveredItem = null;
-    let hoverVisible = false;
+    const itemOffsets = new Map();
     let activeItem = null;
-    let activeVisible = false;
+    let activeY = 0;
+    let pendingItem = null;
+    let leavingItem = null;
+    let pillAnim = null;
+    let collapseTimer = null;
     let scrollHideTimer = null;
+
+    const reducedMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const isBooting = () => document.documentElement.getAttribute('data-app-boot') === 'loading';
+    const currentActiveEl = () => items.find(el => el.classList.contains('active')) || null;
+
+    function measureOffsets() {
+      itemOffsets.clear();
+      for (const el of items) itemOffsets.set(el, Math.round(el.offsetTop));
+    }
+
+    function cancelPillAnim() {
+      if (!pillAnim) return;
+      pillAnim.cancel();
+      pillAnim = null;
+    }
+
+    function clearPending() {
+      if (pendingItem) { pendingItem.removeAttribute('data-route-pending'); pendingItem = null; }
+      if (leavingItem) { leavingItem.removeAttribute('data-route-leaving'); leavingItem = null; }
+    }
 
     function findItemForRoute(route, isHistoryDetail) {
       if (!route) return null;
-      if (route === 'monitor-dashboard' && isHistoryDetail) {
-        return items.find(el => el.dataset.route === 'history') || null;
-      }
-      if (route.startsWith('train-')) {
-        return nav.querySelector('.sidebar-item[data-route="train-*"]');
-      }
+      if (route === 'monitor-dashboard' && isHistoryDetail) return items.find(el => el.dataset.route === 'history') || null;
+      if (route.startsWith('train-')) return items.find(el => el.dataset.route === 'train-*') || null;
       return items.find(el => el.dataset.route === route) || null;
     }
 
-    function syncActiveTab(animate, targetOverride) {
-      if (!activeTab) return;
-      const nextActive = targetOverride !== undefined
-        ? targetOverride
-        : nav.querySelector('.sidebar-item.active');
-      if (!nextActive) {
+    function syncPill(animate, targetOverride) {
+      const next = targetOverride !== undefined ? targetOverride : currentActiveEl();
+      if (!next) {
+        if (!activeItem) return;
+        cancelPillAnim();
         activeItem = null;
-        if (activeVisible) {
-          activeTab.classList.remove('glide');
-          activeTab.classList.add('appear');
-          activeTab.classList.remove('visible');
-          activeVisible = false;
-        }
+        pill.classList.toggle('is-fading', animate && !reducedMotion());
+        pill.classList.remove('visible');
         return;
       }
-      if (activeVisible && animate && nextActive === activeItem) return;
-      const top = nextActive.offsetTop;
-      const changed = nextActive !== activeItem;
-      activeItem = nextActive;
-      if (!activeVisible) {
-        activeTab.classList.remove('glide', 'appear');
-        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
-        if (animate) {
-          void activeTab.offsetHeight;
-          activeTab.classList.add('appear', 'visible');
-        } else {
-          activeTab.classList.add('visible');
-        }
-        activeVisible = true;
-      } else if (animate && changed) {
-        activeTab.classList.remove('appear');
-        activeTab.classList.add('glide', 'visible');
-        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
-      } else {
-        activeTab.classList.remove('glide', 'appear');
-        activeTab.style.transform = `translate3d(0, ${top}px, 0)`;
-        activeTab.classList.add('visible');
-      }
-    }
+      if (animate && next === activeItem) return;
 
-    function hideHoverPill() {
-      hoveredItem = null;
-      hoverPill.classList.remove('visible', 'pressed');
-      hoverVisible = false;
-    }
-
-    function positionHoverPill(item) {
-      if (!item || item.classList.contains('active')) {
-        hoverPill.classList.remove('visible', 'pressed');
-        hoverVisible = false;
-        return;
+      const prev = activeItem;
+      const nextY = itemOffsets.has(next) ? itemOffsets.get(next) : Math.round(next.offsetTop);
+      const canAnimate = animate && !reducedMotion() && !nav.classList.contains('is-resizing');
+      const sameGroup = canAnimate && prev && prev.dataset.group === next.dataset.group && Math.abs(nextY - activeY) <= 84;
+      let fromY = activeY;
+      if (sameGroup && pillAnim && typeof DOMMatrixReadOnly === 'function') {
+        const tf = getComputedStyle(pill).transform;
+        if (tf && tf !== 'none') fromY = Math.round(new DOMMatrixReadOnly(tf).m42);
       }
-      const top = item.offsetTop;
-      const height = item.offsetHeight;
-      if (!hoverVisible) {
-        hoverPill.classList.remove('glide', 'appear');
-        hoverPill.style.transform = `translateY(${top}px)`;
-        hoverPill.style.height = `${height}px`;
-        void hoverPill.offsetHeight;
-        hoverPill.classList.add('appear', 'visible');
-        hoverVisible = true;
-      } else {
-        hoverPill.classList.remove('appear');
-        hoverPill.classList.add('glide', 'visible');
-        hoverPill.style.transform = `translateY(${top}px)`;
-        hoverPill.style.height = `${height}px`;
+      cancelPillAnim();
+
+      activeItem = next;
+      activeY = nextY;
+      pill.classList.remove('is-fading');
+      pill.style.transform = `translate3d(0, ${nextY}px, 0)`;
+      pill.classList.add('visible');
+
+      if (canAnimate && typeof pill.animate === 'function') {
+        const frames = sameGroup
+          ? [{ transform: `translate3d(0, ${fromY}px, 0)` }, { transform: `translate3d(0, ${nextY}px, 0)` }]
+          : [{ opacity: prev ? 0.55 : 0 }, { opacity: 1 }];
+        const opts = sameGroup
+          ? { duration: 115, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)' }
+          : { duration: 100, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+        const anim = pill.animate(frames, opts);
+        pillAnim = anim;
+        anim.onfinish = () => { if (pillAnim === anim) pillAnim = null; };
       }
     }
 
     function updateScrollUI(fromScroll) {
+      // Read all layout metrics before mutating classes to prevent interleaved reflow.
       const { scrollTop, scrollHeight, clientHeight } = nav;
+      const trackH = scrollTrack ? scrollTrack.clientHeight : 0;
       const maxScroll = scrollHeight - clientHeight;
       const scrollable = maxScroll > 2;
       navWrap.classList.toggle('is-scrollable', scrollable);
       navWrap.classList.toggle('can-scroll-up', scrollable && scrollTop > 2);
       navWrap.classList.toggle('can-scroll-down', scrollable && scrollTop < maxScroll - 2);
-      if (scrollable && scrollTrack && scrollThumb) {
-        const trackH = scrollTrack.clientHeight;
+      if (scrollable && scrollThumb && trackH > 0) {
         const thumbH = Math.max(24, Math.round((clientHeight / scrollHeight) * trackH));
-        const thumbY = Math.round((scrollTop / maxScroll) * (trackH - thumbH));
         scrollThumb.style.height = `${thumbH}px`;
-        scrollThumb.style.transform = `translateY(${thumbY}px)`;
+        scrollThumb.style.transform = `translateY(${Math.round((scrollTop / maxScroll) * (trackH - thumbH))}px)`;
       }
       if (fromScroll) {
         navWrap.classList.add('is-scrolling');
@@ -916,83 +907,60 @@
       }
     }
 
-    items.forEach(item => {
-      item.addEventListener('mouseenter', () => {
-        hoveredItem = item;
-        positionHoverPill(item);
-      });
-      item.addEventListener('mouseleave', e => {
-        const nextItem = e.relatedTarget?.closest?.('.sidebar-item');
-        if (!nextItem || !nav.contains(nextItem)) {
-          hideHoverPill();
-        }
-      });
-      item.addEventListener('pointerdown', () => {
-        if (hoverVisible && !item.classList.contains('active')) {
-          hoverPill.classList.add('pressed');
-        }
-      });
-    });
-
-    nav.addEventListener('mouseleave', hideHoverPill);
-    window.addEventListener('blur', hideHoverPill);
-
-    window.addEventListener('pointerup', () => hoverPill.classList.remove('pressed'));
-    window.addEventListener('pointercancel', () => hoverPill.classList.remove('pressed'));
     nav.addEventListener('scroll', () => updateScrollUI(true), { passive: true });
+
     window.addEventListener('anima:route-schedule', e => {
       const target = findItemForRoute(e.detail?.route, !!e.detail?.isHistoryDetail);
-      if (target && hoveredItem === target) {
-        hideHoverPill();
-      }
-      const isBooting = document.documentElement.getAttribute('data-app-boot') === 'loading';
-      syncActiveTab(!isBooting, target);
+      const current = currentActiveEl();
+      clearPending();
+      if (current && current !== target) { leavingItem = current; current.setAttribute('data-route-leaving', '1'); }
+      if (target && target !== current) { pendingItem = target; target.setAttribute('data-route-pending', '1'); }
+      syncPill(!isBooting(), target);
     });
-    window.addEventListener('anima:route-cancel', () => {
-      syncActiveTab(true);
-    });
+    window.addEventListener('anima:route-cancel', () => { clearPending(); syncPill(true); });
 
-    const navObserver = new MutationObserver(records => {
-      if (records.some(r => r.target.classList?.contains('sidebar-item'))) {
-        const active = nav.querySelector('.sidebar-item.active');
-        if (active && hoveredItem === active) {
-          hideHoverPill();
-        }
-        const isBooting = document.documentElement.getAttribute('data-app-boot') === 'loading';
-        syncActiveTab(!isBooting);
-      }
+    const itemObserver = new MutationObserver(() => {
+      clearPending();
+      syncPill(!isBooting());
     });
-    navObserver.observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    for (const el of items) itemObserver.observe(el, { attributes: true, attributeFilter: ['class'] });
 
-    let collapseTrackRaf = null;
-    const sidebarObserver = new MutationObserver(records => {
-      const changed = records.some(r => r.target === sidebar);
-      if (!changed) return;
-      if (collapseTrackRaf !== null) cancelAnimationFrame(collapseTrackRaf);
-      const start = performance.now();
-      const trackCollapse = now => {
-        updateScrollUI(false);
-        syncActiveTab(false);
-        if (now - start < 220) {
-          collapseTrackRaf = requestAnimationFrame(trackCollapse);
-        } else {
-          collapseTrackRaf = null;
-        }
-      };
-      collapseTrackRaf = requestAnimationFrame(trackCollapse);
+    let wasCollapsed = sidebar.classList.contains('collapsed');
+    const finishResize = () => {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+      nav.classList.remove('is-resizing');
+      measureOffsets();
+      updateScrollUI(false);
+      syncPill(false);
+    };
+    new MutationObserver(() => {
+      const collapsed = sidebar.classList.contains('collapsed');
+      if (collapsed === wasCollapsed) return;
+      wasCollapsed = collapsed;
+      if (sidebar.classList.contains('no-transition') || reducedMotion()) { finishResize(); return; }
+      cancelPillAnim();
+      nav.classList.add('is-resizing');
+      clearTimeout(collapseTimer);
+      collapseTimer = setTimeout(finishResize, 180);
+    }).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
+    sidebar.addEventListener('transitionend', e => {
+      if (e.target === sidebar && e.propertyName === 'width' && nav.classList.contains('is-resizing')) finishResize();
     });
-    sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
 
     if (typeof ResizeObserver === 'function') {
-      const resizeObserver = new ResizeObserver(() => {
+      new ResizeObserver(() => {
+        if (nav.classList.contains('is-resizing')) return;
+        measureOffsets();
         updateScrollUI(false);
-        syncActiveTab(false);
-      });
-      resizeObserver.observe(nav);
+        syncPill(false);
+      }).observe(nav);
     }
 
+    measureOffsets();
     updateScrollUI(false);
-    syncActiveTab(false);
+    syncPill(false);
+    nav.classList.add('pill-ready');
   }
 
   document.addEventListener('alpine:initialized', initSidebarNav);

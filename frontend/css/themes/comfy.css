@@ -177,14 +177,15 @@
 /* Theme icon: CSS-driven visibility (decoupled from Alpine x-show) */
 [data-theme="comfy"] .theme-icon-comfy { display: block; }
 
-/* A raised sidebar lets the selected page merge into the darker workspace. */
+/* Sidebar keeps its surface shell; active items use a clean tonal step with accent icon. */
 [data-theme="comfy"] .sidebar {
   --sidebar-shell-bg: var(--bg-surface);
-  --sidebar-tab-radius: 8px;
-  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 76%, var(--sidebar-shell-bg));
-  --sidebar-pressed-bg: color-mix(in srgb, #000000 36%, var(--sidebar-shell-bg));
+  --sidebar-item-radius: var(--radius-control);
+  --sidebar-hover-bg: #28292c;
+  --sidebar-pressed-bg: #2c2d31;
+  --sidebar-active-bg: #303135;
+  --sidebar-active-icon: var(--accent);
 }
-[data-theme="comfy"] .sidebar-item.active .nav-icon { color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-bottom { border-top-color: var(--border-subtle); }
 [data-theme="comfy"] .sidebar-dropdown-menu button:hover { background: var(--hover-overlay); color: var(--text-sidebar-active); }
 [data-theme="comfy"] .sidebar-dropdown-menu button.active { color: var(--text-sidebar-active); }
