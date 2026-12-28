@@ -10,7 +10,14 @@ from backend.monitor.log_files import LiveRunLog, extract_log_meta, find_run_log
 from backend.monitor.monitor import task_monitor
 from backend.monitor.run_control import read_object, reported_progress
 from backend.monitor.run_registry import find_run_record_by_task_id, read_run_config
-from backend.monitor.training import extract_train_params, parse_log_progress, read_tensorboard_loss
+from backend.monitor.training import (
+    extract_train_params,
+    has_activity_clear,
+    has_training_loop_started,
+    parse_activity_update,
+    parse_log_progress,
+    read_tensorboard_loss,
+)
 
 
 STATE_LABELS = {
@@ -80,8 +87,9 @@ async def build_live_monitor_snapshot(
         "gpu": None, "system": None, "tensorboard_loss": tb_loss, "detail": detail,
         "state": "IDLE", "state_label": "Idle / 空闲",
         "step": 0, "total_steps": 0, "percent": 0, "loss": None, "lr": None,
-        "epoch": None, "eta": None, "speed": None, "has_error": False, "error_msg": None,
-        "sampling": None,
+        "epoch": None, "steps_per_epoch": None, "eta": None, "speed": None,
+        "has_error": False, "error_msg": None,
+        "sampling": None, "activity": None, "non_fatal_warning": None,
         "run_dir": record["run_dir"] if record else "",
         "gpu_processes": record.get("gpu_processes") if record else None,
         "output_dir": record["run_dir"] if record else "",
@@ -112,5 +120,29 @@ async def build_live_monitor_snapshot(
     if log_progress is not None:
         result.update(log_progress)
     if active_status == "RUNNING":
-        result["sampling"] = task_monitor.latest_progress(active_task_id).get("sampling")
+        latest = task_monitor.latest_progress(active_task_id)
+        result["sampling"] = latest.get("sampling")
+        if latest.get("steps_per_epoch") and not result.get("steps_per_epoch"):
+            result["steps_per_epoch"] = latest.get("steps_per_epoch")
+        if "activity" in latest:
+            result["activity"] = latest.get("activity")
+        elif result.get("sampling") is None:
+            log_lines = (log_progress or {}).get("log_lines") or []
+            compiled = bool(train_config.get("compile") or train_config.get("torch_compile"))
+            parsed_act = parse_activity_update(
+                log_lines,
+                compiled=compiled,
+            )
+            if parsed_act is None and not (isinstance(result.get("step"), int) and result["step"] > 0):
+                if has_activity_clear(log_lines):
+                    parsed_act = None
+                elif has_training_loop_started(log_lines):
+                    parsed_act = {"phase": "compiling" if compiled else "warming_up", "current": None, "total": None, "percent": None, "unit": ""}
+                else:
+                    parsed_act = {"phase": "starting", "current": None, "total": None, "percent": None, "unit": ""}
+            result["activity"] = parsed_act
+        if "non_fatal_warning" in latest:
+            result["non_fatal_warning"] = latest.get("non_fatal_warning")
+    elif active_status == "CREATED":
+        result["activity"] = {"phase": "starting", "current": None, "total": None, "percent": None, "unit": ""}
     return result

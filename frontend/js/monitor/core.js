@@ -437,6 +437,8 @@ window.monitorCoreMixin = {
       next.previews = [];
       next.train_params = [];
       next.sampling = null;
+      next.activity = null;
+      next.non_fatal_warning = null;
     }
 
     // HTTP detail must not overwrite lifecycle state owned by the task poll.
@@ -450,11 +452,17 @@ window.monitorCoreMixin = {
     const liveStep = Number(current.step) || 0, snapshotStep = Number(next.step) || 0;
     const progressChanged = versions?.progress != null && versions.progress !== this._monitorProgressVersion;
     if (sameTask && (liveStep > snapshotStep || (progressChanged && liveStep === snapshotStep))) {
-      for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed']) {
+      for (const key of ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'steps_per_epoch', 'eta', 'elapsed']) {
         if (current[key] != null && current[key] !== '') next[key] = current[key];
       }
       if (Object.prototype.hasOwnProperty.call(current, 'sampling')) {
         next.sampling = current.sampling ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(current, 'activity')) {
+        next.activity = current.activity ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(current, 'non_fatal_warning')) {
+        next.non_fatal_warning = current.non_fatal_warning ?? null;
       }
     }
     if (sameTask && current.has_error) {
@@ -616,6 +624,22 @@ window.monitorCoreMixin = {
       && a.total_steps === b.total_steps;
   },
 
+  _sameActivityProgress(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.phase === b.phase
+      && a.current === b.current
+      && a.total === b.total
+      && a.percent === b.percent
+      && a.unit === b.unit;
+  },
+
+  _sameWarningState(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.kind === b.kind && a.detail === b.detail && a.line === b.line;
+  },
+
   handleRealtimeTaskProgress(data) {
     if (!data || !data.data) return;
     const progress = data.data;
@@ -624,7 +648,7 @@ window.monitorCoreMixin = {
     // 只合并事件中实际存在的有效字段，避免增量日志用 null 清空旧状态。
     if (this.monitorData) {
       let changed = false;
-      const fields = ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'eta', 'elapsed', 'has_error', 'error_msg'];
+      const fields = ['step', 'total_steps', 'percent', 'loss', 'lr', 'epoch', 'steps_per_epoch', 'eta', 'elapsed', 'has_error', 'error_msg'];
       fields.forEach(key => {
         if (Object.prototype.hasOwnProperty.call(progress, key) && progress[key] != null && progress[key] !== '') {
           if (this.monitorData[key] !== progress[key]) changed = true;
@@ -635,6 +659,20 @@ window.monitorCoreMixin = {
         const nextSampling = progress.sampling && typeof progress.sampling === 'object' ? progress.sampling : null;
         if (!this._sameSamplingProgress(this.monitorData.sampling || null, nextSampling)) {
           this.monitorData.sampling = nextSampling;
+          changed = true;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(progress, 'activity')) {
+        const nextActivity = progress.activity && typeof progress.activity === 'object' ? progress.activity : null;
+        if (!this._sameActivityProgress(this.monitorData.activity || null, nextActivity)) {
+          this.monitorData.activity = nextActivity;
+          changed = true;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(progress, 'non_fatal_warning')) {
+        const nextWarn = progress.non_fatal_warning && typeof progress.non_fatal_warning === 'object' ? progress.non_fatal_warning : null;
+        if (!this._sameWarningState(this.monitorData.non_fatal_warning || null, nextWarn)) {
+          this.monitorData.non_fatal_warning = nextWarn;
           changed = true;
         }
       }

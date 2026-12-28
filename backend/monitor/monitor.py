@@ -24,6 +24,10 @@ from backend.log import log as logger
 from backend.utils.file_io import is_fuse_or_network_fs
 from backend.monitor.hardware import gpu_info, system_info
 from backend.monitor.training import (
+    find_non_fatal_sample_error,
+    has_activity_clear,
+    has_training_loop_started,
+    parse_activity_update,
     parse_log_progress,
     parse_sampling_update,
     primary_learning_rate_tag,
@@ -61,7 +65,8 @@ def _preview_signature_item(preview: dict) -> tuple:
 
 _PROGRESS_FIELDS = (
     "step", "total_steps", "percent", "loss", "lr", "metrics_step", "epoch",
-    "eta", "elapsed", "speed", "has_error", "error_msg", "sampling",
+    "steps_per_epoch", "eta", "elapsed", "speed", "has_error", "error_msg",
+    "sampling", "activity", "non_fatal_warning",
 )
 _MAX_REALTIME_LOG_CHARS = 48 * 1024
 _MAX_REALTIME_LOG_LINES = 1000
@@ -346,12 +351,12 @@ class TaskMonitor:
             pass
 
     def _merge_progress(self, task_id: str, updates: dict) -> dict:
-        """合并增量进度；空值不能覆盖之前已经解析到的有效字段（sampling 允许显式清空）。"""
+        """合并增量进度；空值不能覆盖之前已经解析到的有效字段（sampling/activity/non_fatal_warning 允许显式清空）。"""
         current = self._last_progress.setdefault(task_id, {})
         for key, value in updates.items():
             if key not in _PROGRESS_FIELDS:
                 continue
-            if key == "sampling":
+            if key in ("sampling", "activity", "non_fatal_warning"):
                 current[key] = dict(value) if isinstance(value, dict) else None
                 continue
             if value is None or value == "":
@@ -467,6 +472,7 @@ class TaskMonitor:
         ctrl_state = ctrl_snap.get("state")
         saved_at = ctrl_snap.get("last_sample_time")
         saved = saved_at is not None and saved_at != meta.get("last_sample_time", saved_at)
+        meta["last_poll_saved"] = saved
         # A missing status file must not erase the last observed save.
         if ctrl_state is not None:
             meta["last_sample_time"] = saved_at
@@ -501,6 +507,94 @@ class TaskMonitor:
             parsed["image_total"] = None
         return parsed, parsed != prev_sampling
 
+    def _advance_activity_progress(
+        self,
+        task_id: str,
+        log_delta: dict | None,
+        ctrl_snap: dict,
+        updates: dict,
+        sampling: dict | None,
+        sample_saved: bool,
+    ) -> tuple[dict | None, bool, dict | None, bool]:
+        """Advance non-step activity phase and non-fatal sampling warning."""
+        meta = self._sampling_meta.setdefault(task_id, {})
+        last_prog = self._last_progress.get(task_id, {})
+        prev_activity = last_prog.get("activity")
+        prev_warning = last_prog.get("non_fatal_warning")
+        delta = log_delta or {}
+        lines = delta.get("lines") or []
+        ctrl_state = ctrl_snap.get("state")
+
+        # Non-fatal sampling warning lifecycle: set on sample error, auto-clear on next successful sample save.
+        if delta.get("reset"):
+            meta["activity_seen"] = False
+            meta["activity_in_loop"] = False
+            meta["activity_cleared"] = False
+        next_warning = None if delta.get("reset") else (dict(prev_warning) if isinstance(prev_warning, dict) else None)
+        sample_err_hit = find_non_fatal_sample_error(lines) if lines else None
+        if sample_err_hit:
+            sample_err, err_idx = sample_err_hit
+            offset = delta.get("offset")
+            line_no = (offset + err_idx + 1) if isinstance(offset, int) else (delta.get("error_line") or delta.get("total") or None)
+            next_warning = {
+                "kind": "sample_failed",
+                "detail": sample_err,
+                "line": line_no,
+            }
+        elif sample_saved and next_warning and next_warning.get("kind") == "sample_failed":
+            next_warning = None
+
+        if lines and has_training_loop_started(lines):
+            meta["activity_in_loop"] = True
+            meta["activity_seen"] = True
+
+        if ctrl_state in ("paused", "stopped", "failed", "finished", "aborted", "interrupted"):
+            return None, prev_activity is not None, next_warning, next_warning != prev_warning
+
+        if sampling is not None:
+            meta["activity_seen"] = True
+            return None, prev_activity is not None, next_warning, next_warning != prev_warning
+
+        cmd = ctrl_snap.get("command")
+        if isinstance(cmd, dict) and cmd.get("status") == "pending":
+            action = cmd.get("action")
+            if action == "save":
+                meta["activity_seen"] = True
+                next_act = {"phase": "saving_checkpoint", "current": None, "total": None, "percent": None, "unit": ""}
+                return next_act, next_act != prev_activity, next_warning, next_warning != prev_warning
+            if action == "save_state":
+                meta["activity_seen"] = True
+                next_act = {"phase": "saving_state", "current": None, "total": None, "percent": None, "unit": ""}
+                return next_act, next_act != prev_activity, next_warning, next_warning != prev_warning
+
+        seed = None if delta.get("reset") else prev_activity
+        compiled = bool(meta.get("compiled"))
+        parsed = parse_activity_update(
+            lines,
+            state=seed,
+            compiled=compiled,
+        )
+        if parsed is not None:
+            if parsed.get("phase") != "starting":
+                meta["activity_seen"] = True
+            if parsed.get("phase") in ("warming_up", "compiling"):
+                meta["activity_in_loop"] = True
+            meta["activity_cleared"] = False
+        elif lines and has_activity_clear(lines):
+            meta["activity_seen"] = True
+            meta["activity_cleared"] = True
+
+        cur_step = updates.get("step") if updates.get("step") is not None else last_prog.get("step")
+        if parsed is None and not (isinstance(cur_step, int) and cur_step > 0):
+            if meta.get("activity_cleared"):
+                parsed = None
+            elif meta.get("activity_in_loop"):
+                parsed = {"phase": "compiling" if compiled else "warming_up", "current": None, "total": None, "percent": None, "unit": ""}
+            elif not meta.get("activity_seen"):
+                parsed = {"phase": "starting", "current": None, "total": None, "percent": None, "unit": ""}
+
+        return parsed, parsed != prev_activity, next_warning, next_warning != prev_warning
+
     async def _collect_task_data(self, task_id: str) -> None:
         """收集任务进度和日志增量"""
         try:
@@ -516,6 +610,7 @@ class TaskMonitor:
                 self._output_names[task_id] = config.get("output_name", "")
                 meta = self._sampling_meta.setdefault(task_id, {})
                 meta["multi_process"] = (record.get("gpu_processes") or 1) > 1
+                meta["compiled"] = bool(config.get("compile") or config.get("torch_compile"))
                 path = config.get("sample_prompts")
                 profile = config.get("model_train_type") or (record.get("extra") or {}).get("profile_id")
                 if path and profile == "krea2-lora":
@@ -541,8 +636,16 @@ class TaskMonitor:
             next_sampling, sampling_changed = await asyncio.to_thread(
                 self._advance_sampling_progress, task_id, log_delta, ctrl_snap, updates
             )
+            sample_saved = bool(self._sampling_meta.get(task_id, {}).get("last_poll_saved"))
+            next_activity, activity_changed, next_warning, warning_changed = await asyncio.to_thread(
+                self._advance_activity_progress, task_id, log_delta, ctrl_snap, updates, next_sampling, sample_saved
+            )
             if updates or sampling_changed:
                 updates["sampling"] = next_sampling
+            if updates or activity_changed:
+                updates["activity"] = next_activity
+            if updates or warning_changed:
+                updates["non_fatal_warning"] = next_warning
 
             if updates:
                 previous = dict(self._last_progress.get(task_id, {}))

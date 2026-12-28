@@ -821,6 +821,9 @@ window.monitorLogCoreMixin = {
     if (!needResetFilter) {
       const idx = this._findIndexForOriginalLine(lineNo);
       if (idx >= 0) {
+        this._logSliceRequestSeq = (this._logSliceRequestSeq || 0) + 1;
+        this._logFullNeedsResync = false;
+        this.logFullLoading = false;
         this._logScrollTarget = lineNo - 1;
         this._logScrollToBottomOnce = false;
         this._triggerLogJumpFlash?.(lineNo);

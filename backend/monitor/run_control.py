@@ -254,6 +254,7 @@ class TrainingControl:
             return {
                 "progress": view["progress"],
                 "state": view["state"],
+                "command": view["command"],
                 "prompt_total": self._preset_total,
                 "multi_process": self.multi_process or self.manifest.get("training", {}).get("num_processes", 1) != 1,
                 "last_sample_time": last_sample.get("time") if isinstance(last_sample, dict) else None,

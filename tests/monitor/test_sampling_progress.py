@@ -10,7 +10,12 @@ from unittest.mock import AsyncMock, patch
 
 from backend.monitor import live_snapshot, monitor
 from backend.monitor.run_control import TrainingControl
-from backend.monitor.training import parse_log_progress, parse_sampling_update
+from backend.monitor.training import (
+    detect_non_fatal_sample_error,
+    parse_activity_update,
+    parse_log_progress,
+    parse_sampling_update,
+)
 from backend.training.preview.prompt_file import count_scheduled_prompts
 
 
@@ -330,6 +335,30 @@ class MonitorSamplingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # Does not re-parse stale tail lines independently of task_monitor
             self.assertIsNone(snap["sampling"])
 
+            # SDXL torch_compile=True activates compiling phase in live_snapshot fallback before step 1
+            sdxl_start_progress = {
+                "log_total": 2,
+                "log_lines": ["running training / 学習開始", "epoch 1/10"],
+                "step": 0,
+                "total_steps": 200,
+                "percent": 0.0,
+            }
+            with (
+                patch.object(live_snapshot, "find_run_record_by_task_id", return_value=record),
+                patch.object(live_snapshot, "read_tensorboard_loss", return_value=[]),
+                patch.object(live_snapshot, "has_dataset_diagnostics", return_value=False),
+                patch.object(live_snapshot, "read_run_config", return_value={"torch_compile": True}),
+                patch.object(live_snapshot, "newest_previews", return_value=[]),
+                patch.object(live_snapshot, "read_run_log_progress", return_value=sdxl_start_progress),
+                patch.object(live_snapshot.task_monitor, "live_log", return_value=object()),
+                patch.object(live_snapshot.task_monitor, "latest_progress", return_value={"step": 0, "sampling": None}),
+            ):
+                snap_sdxl = await live_snapshot.build_live_monitor_snapshot(
+                    tasks=[{"id": "task-1", "status": "RUNNING"}],
+                    detail=True,
+                )
+            self.assertEqual(snap_sdxl["activity"]["phase"], "compiling")
+
     def test_transient_status_read_failure_and_fast_decoding_handoff_preserve_sampling(self):
         inst = monitor.TaskMonitor()
         # Tick 1: scheduled 2-image pass starts, status already has an old last_sample_time
@@ -390,6 +419,270 @@ class MonitorSamplingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         s, _ = inst._advance_sampling_progress("t2", delta, snap, {"step": 50})
         self.assertIsNone(s["image_total"])
         self.assertEqual(s["step"], 10)
+
+
+class TrainingActivityAndEpochTests(unittest.TestCase):
+    def test_sd_scripts_full_lifecycle_activities_and_fp8_quantization(self):
+        st = parse_activity_update(["read caption:  70%|#######---| 140/200 [00:01<00:00]"])
+        self.assertEqual(st, {"phase": "reading_captions", "current": 140, "total": 200, "percent": 70, "unit": "items"})
+
+        st = parse_activity_update(["caching latents...", " 75%|#######---| 36/48 [00:08<00:02]"], state=st)
+        self.assertEqual(st, {"phase": "caching_latents", "current": 36, "total": 48, "percent": 75, "unit": "items"})
+
+        st = parse_activity_update([
+            "Loading Qwen3 text encoder from /models/qwen3_0.6b.safetensors",
+            "Loading qwen3_0.6b.safetensors:  45%|####5-----| 120/268 [00:01<00:01]",
+        ], state=st)
+        self.assertEqual(st, {"phase": "loading_text_encoder", "current": 120, "total": 268, "percent": 45, "unit": "percent"})
+
+        st = parse_activity_update(["Loading MOSS-Image text encoder (Qwen3.5-9B)..."], state=st)
+        self.assertEqual(st["phase"], "loading_text_encoder")
+
+        st = parse_activity_update([
+            "Loading Anima DiT model with attn_mode=sdpa...",
+            "Loading anima.safetensors:  78%|#######---| 78/100 [00:04<00:01]",
+        ], state=st)
+        self.assertEqual(st, {"phase": "loading_model", "current": 78, "total": 100, "percent": 78, "unit": "percent"})
+
+        # After safetensors finishes at 100%, an unlabeled key tqdm transitions to FP8 quantization.
+        st = parse_activity_update([
+            "Loading anima.safetensors: 100%|##########| 100/100 [00:05<00:00]",
+            " 62%|######----| 148/240 [00:03<00:02]",
+        ], state=st)
+        self.assertEqual(st, {"phase": "quantizing_fp8", "current": 148, "total": 240, "percent": 62, "unit": "percent"})
+
+        # Compiled mode shows compiling phase before step 1, then clears on step > 0.
+        st = parse_activity_update(["running training / 学習開始"], state=st, compiled=True)
+        self.assertEqual(st["phase"], "compiling")
+        st = parse_activity_update(["steps:   1%|----------| 1/1000 [00:12<03:00:00]"], state=st, compiled=True)
+        self.assertIsNone(st)
+
+        # Checkpoint save appears during disk write and clears on model saved or next epoch header.
+        st = parse_activity_update(["saving checkpoint: output/demo.safetensors"], state=st)
+        self.assertEqual(st["phase"], "saving_checkpoint")
+        st = parse_activity_update(["model saved."], state=st)
+        self.assertIsNone(st)
+
+        st = parse_activity_update(["saving checkpoint: output/demo-000001.safetensors", "epoch 2/10"], state=st)
+        self.assertIsNone(st)
+
+        st = parse_activity_update(["saving last state."], state=st)
+        self.assertEqual(st["phase"], "saving_state")
+        st = parse_activity_update(["training finished"], state=st)
+        self.assertIsNone(st)
+
+    def test_sdxl_checkpoint_diffusers_and_external_vae_loading(self):
+        # Checkpoint path: process -> checkpoint -> UNet -> dual text encoders -> built-in VAE -> external VAE
+        st = parse_activity_update(["loading model for process 0/1"])
+        self.assertEqual(st["phase"], "loading_model")
+        st = parse_activity_update(["load StableDiffusion checkpoint: /models/sdxl_base.safetensors"], state=st)
+        self.assertEqual(st["phase"], "loading_model")
+        st = parse_activity_update(["building U-Net", "loading U-Net from checkpoint"], state=st)
+        self.assertEqual(st["phase"], "loading_model")
+        st = parse_activity_update(["building text encoders"], state=st)
+        self.assertEqual(st["phase"], "loading_text_encoder")
+        st = parse_activity_update(["loading text encoders from checkpoint"], state=st)
+        self.assertEqual(st["phase"], "loading_text_encoder")
+        st = parse_activity_update(["building VAE", "loading VAE from checkpoint"], state=st)
+        self.assertEqual(st["phase"], "loading_vae")
+        st = parse_activity_update(["load VAE: /models/sdxl_vae.safetensors"], state=st)
+        self.assertEqual(st["phase"], "loading_vae")
+
+        # Diffusers pretrained directory with pipeline components tqdm keeps loading_model + percent
+        st = parse_activity_update([
+            "load Diffusers pretrained models: stabilityai/stable-diffusion-xl-base-1.0, variant=fp16",
+            "Loading pipeline components...:  57%|#####7----| 4/7 [00:02<00:01]",
+        ])
+        self.assertEqual(st, {"phase": "loading_model", "current": 4, "total": 7, "percent": 57, "unit": "percent"})
+
+    def test_krea2_streaming_cache_and_turbo_weight_swap(self):
+        # Real Krea 2 latent cache log sequence: singular "latent cache" -> VAE load -> cache_latents:Encoding dataset -> stream tqdm
+        st = parse_activity_update(["[Krea 2 cache] latent cache / 图像 Latent 缓存"])
+        self.assertEqual(st["phase"], "caching_latents")
+        st = parse_activity_update(["INFO:__main__:Loading VAE model from /m/ae.safetensors"], state=st)
+        self.assertEqual(st["phase"], "loading_vae")
+        st = parse_activity_update([
+            "INFO:musubi_tuner.cache_latents:Encoding dataset [0]",
+            "12it [00:05, 2.34it/s]",
+            "Saving cache for item img12 at /c/img12.safetensors, latents shape: torch.Size([16, 1, 128, 128])",
+        ], state=st)
+        self.assertEqual(st, {"phase": "caching_latents", "current": 12, "total": None, "percent": None, "unit": "batches"})
+
+        st = parse_activity_update([
+            "INFO:musubi_tuner.krea2_train_network:cache Text Encoder outputs for sample prompt: /tmp/prompts.txt",
+        ], state=st)
+        self.assertEqual(st["phase"], "encoding_prompts")
+
+        st = parse_activity_update([
+            "2026-12-09 13:52:19 INFO       cache TE outputs for: 1girl, saving checkpoint: test, running training",
+            "INFO:musubi_tuner.training.trainer_base:prompt: running training",
+            "INFO:musubi_tuner.training.trainer_base:negative_prompt: training finished",
+        ], state=st)
+        self.assertEqual(st["phase"], "encoding_prompts")
+
+        st = parse_activity_update([
+            "[Krea 2 cache] text encoder cache / 文本编码缓存",
+            "INFO:musubi_tuner.krea2_cache_text_encoder_outputs:Item 0: track_01, prompt: athlete running training outdoors, model saved",
+            " 50%|#####-----| 8/16 [00:04<00:04]",
+        ], state=st)
+        self.assertEqual(st, {"phase": "caching_text", "current": 8, "total": 16, "percent": 50, "unit": "items"})
+
+        st = parse_activity_update(["Loading Krea 2 text encoder (Qwen3-VL) weights from /m/te.safetensors"], state=st)
+        self.assertEqual(st["phase"], "loading_text_encoder")
+
+        st = parse_activity_update([
+            "Loading FLUX.2 AE weights from /m/ae.safetensors",
+            "Loading ae.safetensors:  60%|######----| 60/100 [00:01<00:01]",
+        ], state=st)
+        self.assertEqual(st, {"phase": "loading_vae", "current": 60, "total": 100, "percent": 60, "unit": "percent"})
+
+        st = parse_activity_update(["Loading Krea 2 DiT weights from /m/dit.safetensors"], state=st)
+        self.assertEqual(st["phase"], "loading_model")
+
+        st = parse_activity_update([
+            "Krea 2: loading Turbo weights for sampling (M2, GPU-direct) from turbo.safetensors",
+            "Loading turbo.safetensors:  64%|######----| 64/100 [00:02<00:01]",
+        ], state=st)
+        self.assertEqual(st["phase"], "turbo_loading")
+        self.assertEqual(st["percent"], 64)
+
+        # Integrated sampling -> turbo_restoring handoff without run_control last_sample_time
+        inst = monitor.TaskMonitor()
+        inst._last_progress["k2"] = {"step": 100}
+        samp, _ = inst._advance_sampling_progress(
+            "k2",
+            {"lines": ["Generating sample images at step 100", "prompt: cat", "Denoising steps: 100%|##########| 8/8 [00:02<00:00]"], "reset": False},
+            {},
+            {"step": 100},
+        )
+        self.assertEqual(samp["phase"], "decoding")
+        inst._last_progress["k2"]["sampling"] = samp
+
+        restore_delta = {
+            "lines": [
+                "Krea 2: restoring RAW weights after sampling (M2)",
+                "Loading raw.safetensors:  45%|####5-----| 45/100 [00:01<00:01]",
+            ],
+            "reset": False,
+        }
+        samp2, _ = inst._advance_sampling_progress("k2", restore_delta, {}, {"step": 100})
+        self.assertIsNone(samp2)
+        act2, _, _, _ = inst._advance_activity_progress("k2", restore_delta, {}, {"step": 100}, samp2, False)
+        self.assertEqual(act2, {"phase": "turbo_restoring", "current": 45, "total": 100, "percent": 45, "unit": "percent"})
+        inst._last_progress["k2"]["activity"] = act2
+
+        done_delta = {"lines": ["Krea 2: RAW weights restored"], "reset": False}
+        act3, _, _, _ = inst._advance_activity_progress("k2", done_delta, {}, {"step": 100}, None, False)
+        self.assertIsNone(act3)
+
+    def test_parse_log_progress_extracts_steps_per_epoch_and_non_fatal_warning_lifecycle(self):
+        prog = parse_log_progress([
+            "  num batches per epoch / 1epochのバッチ数: 105",
+            "  gradient accumulation steps / 勾配を合計するステップ数 = 2",
+            "steps:  10%|#---------| 53/530 [01:00<09:00, 1.13s/it]",
+        ])
+        self.assertEqual(prog["steps_per_epoch"], 53)
+
+        self.assertIsNotNone(detect_non_fatal_sample_error(["Preview prompt encoding failed"]))
+
+        inst = monitor.TaskMonitor()
+        inst._last_progress["w1"] = {"step": 50}
+        act, _, warn, warn_changed = inst._advance_activity_progress(
+            "w1",
+            {"lines": ["Preview prompt encoding failed"], "error_line": 688, "total": 688, "reset": False},
+            {"state": "running"},
+            {"step": 50},
+            None,
+            False,
+        )
+        self.assertIsNone(act)
+        self.assertTrue(warn_changed)
+        self.assertEqual(warn["kind"], "sample_failed")
+        self.assertEqual(warn["line"], 688)
+        inst._merge_progress("w1", {"non_fatal_warning": warn})
+
+        # Next successful sample save auto-clears the warning.
+        _, _, warn2, warn_changed2 = inst._advance_activity_progress(
+            "w1",
+            {"lines": [], "reset": False},
+            {"state": "running"},
+            {"step": 50},
+            None,
+            True,
+        )
+        self.assertTrue(warn_changed2)
+        self.assertIsNone(warn2)
+
+    def test_step_zero_activity_recovery_and_warning_line_precision(self):
+        # Prompt text containing "preview" and "failed" (with or without logger prefix) must not trigger warning.
+        self.assertIsNone(detect_non_fatal_sample_error([
+            "  prompt: preview of a failed experiment",
+            "INFO:musubi_tuner.training.trainer_base:prompt: Preview prompt encoding failed",
+        ]))
+
+        # Exact line calculation from delta offset + index for WARNING-level sample error.
+        inst = monitor.TaskMonitor()
+        inst._last_progress["w2"] = {"step": 50}
+        _, _, warn, _ = inst._advance_activity_progress(
+            "w2",
+            {
+                "offset": 500,
+                "lines": ["INFO ok", "WARNING Preview CUDA cleanup failed", "INFO after"],
+                "error_line": 12,
+                "total": 503,
+                "reset": False,
+            },
+            {"state": "running"},
+            {"step": 50},
+            None,
+            False,
+        )
+        self.assertEqual(warn["line"], 502)
+
+        # sample_at_first (step 0) finishing must resume compiling/warming_up, not regress to starting.
+        inst2 = monitor.TaskMonitor()
+        inst2._sampling_meta["s0"] = {"compiled": True}
+        inst2._last_progress["s0"] = {"step": 0}
+        act1, _, _, _ = inst2._advance_activity_progress(
+            "s0",
+            {"lines": ["running training / 学習開始"], "reset": False},
+            {"state": "running"},
+            {"step": 0},
+            {"phase": "sampling", "image_index": 1, "step": 1, "total_steps": 10},
+            False,
+        )
+        self.assertIsNone(act1)
+        act2, _, _, _ = inst2._advance_activity_progress(
+            "s0",
+            {"lines": ["Krea 2: restoring RAW weights after sampling (M1)", "Krea 2: RAW weights restored"], "reset": False},
+            {"state": "running"},
+            {"step": 0},
+            None,
+            True,
+        )
+        self.assertEqual(act2["phase"], "compiling")
+
+        # Standalone cache completion at step 0 must stay cleared instead of flashing back to starting.
+        inst3 = monitor.TaskMonitor()
+        inst3._last_progress["c0"] = {"step": 0}
+        act_c1, _, _, _ = inst3._advance_activity_progress(
+            "c0",
+            {"lines": ["[Krea 2 cache] latents", "[Krea 2 cache] completed"], "reset": False},
+            {"state": "running"},
+            {"step": 0},
+            None,
+            False,
+        )
+        self.assertIsNone(act_c1)
+        act_c2, _, _, _ = inst3._advance_activity_progress(
+            "c0",
+            {"lines": [], "reset": False},
+            {"state": "running"},
+            {"step": 0},
+            None,
+            False,
+        )
+        self.assertIsNone(act_c2)
 
 
 if __name__ == "__main__":
