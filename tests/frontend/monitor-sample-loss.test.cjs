@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 const series = (tag, points) => ({tag, points: points.map(([step, value]) => ({step, value}))});
 const preview = (epoch, kind = 'epoch') => ({name: `epoch-${epoch}.png`, path: `sample/${kind}-${epoch}.png`, sample: {

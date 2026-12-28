@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 const preferenceKey = 'anima-sample-view';
 

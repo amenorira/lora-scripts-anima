@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 const {withAnimationFrames} = require('./helpers-animation.cjs');
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 function app() {
   const previews = [1, 2, 3, 4].map(epoch => ({name: `${epoch}.png`, path: `sample/${epoch}.png`, url: `/${epoch}.png`, sample: {

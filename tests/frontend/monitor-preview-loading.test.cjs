@@ -21,7 +21,7 @@ function fixture(previews = [sample(1), sample(2), sample(3)]) {
   const document = {addEventListener() {}, getElementById(id) {
     return id === 'previewLightboxImg' ? viewer : null;
   }};
-  const context = loadFrontend(['shared/image-loading', 'monitor/previews', 'monitor/artifacts-render'], {
+  const context = loadFrontend(['shared/image-loading', 'monitor/previews', 'monitor/artifacts/render'], {
     window: {}, document,
     CustomEvent: class {constructor(type, options) {this.type = type; this.detail = options.detail;}},
     Image: class {

@@ -72,7 +72,7 @@ function fixture(count = 4, width = 300, observer = true) {
     disconnect() { this.disconnected = true; this.observed.clear(); }
     notify() { this.callback([...this.observed].map(target => ({target, isIntersecting: true}))); }
   };
-  const context = loadFrontend(['shared/utils', 'shared/image-loading', 'monitor/previews', 'monitor/artifacts-render'], environment);
+  const context = loadFrontend(['shared/utils', 'shared/image-loading', 'monitor/previews', 'monitor/artifacts/render'], environment);
   const previews = Array.from({length: count}, (_, index) => sample(index + 1));
   const app = composeMixins(context.window.utilsMixin, context.window.monitorPreviewsMixin, context.window.monitorArtifactsRenderMixin, {
     previews, previewsVersion: 1, previewStep: 0, previewLightboxOpen: true,

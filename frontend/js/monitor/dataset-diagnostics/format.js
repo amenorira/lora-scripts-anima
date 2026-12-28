@@ -1,4 +1,4 @@
-/* 训练集诊断格式化、顶栏/总览卡片与分组对比渲染；由 dataset-diagnostics-render.js 聚合。 */
+/* 训练集诊断格式化、顶栏/总览卡片与分组对比渲染；由 dataset-diagnostics/render.js 聚合。 */
 (() => {
   function signedPercent(value) {
     if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';

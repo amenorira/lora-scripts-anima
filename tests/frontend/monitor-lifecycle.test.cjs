@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { loadGlobalFrontend, response, deferred } = require('./helpers.cjs');
 global.document = { getElementById: () => null };
 global.WebSocket = { OPEN: 1 };
-loadGlobalFrontend(['monitor/logs', 'monitor/core', 'monitor/artifacts-render', 'shared/realtime', 'training/run-control']);
+loadGlobalFrontend(['monitor/logs', 'monitor/core', 'monitor/artifacts/render', 'shared/realtime', 'training/run-control']);
 
 function app(overrides = {}) {
   const value = Object.create(window.monitorCoreMixin);

@@ -1422,7 +1422,7 @@ test('logs collapse handles non-animated removal order and disconnected burst an
 });
 
 test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', () => {
-  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts-render'], {
+  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts/render'], {
     window: { Alpine: { data() {} } },
     document: { addEventListener() {} },
   });

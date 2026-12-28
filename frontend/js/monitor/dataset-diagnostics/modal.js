@@ -1,4 +1,4 @@
-/* 训练集诊断逐图列表、单图详情弹窗与采样明细弹窗；由 dataset-diagnostics-render.js 聚合。 */
+/* 训练集诊断逐图列表、单图详情弹窗与采样明细弹窗；由 dataset-diagnostics/render.js 聚合。 */
 (() => {
   // Match samples across bin/cluster changes using the first recorded observation in the cluster.
   function clusterKey(cluster) {

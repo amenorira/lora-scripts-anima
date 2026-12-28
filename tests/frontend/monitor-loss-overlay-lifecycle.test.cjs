@@ -27,7 +27,7 @@ function runtime() {
   const document = {createElement: element, getElementById: id => ({previewLossLayer: layer,
     previewLightboxViewport: viewport, previewCurrentStage: stage, previewLightboxImg: image})[id] || null};
   const microtasks = [];
-  const context = loadFrontend(['vendor/alpine.min', 'monitor/artifacts-render'], {
+  const context = loadFrontend(['vendor/alpine.min', 'monitor/artifacts/render'], {
     window: {Element: class {}, AnimaImages: {cancel() {}}}, document,
     MutationObserver: class {}, queueMicrotask() {}, setTimeout, clearTimeout,
   });

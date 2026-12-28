@@ -51,7 +51,7 @@ function outputFixture() {
     { name: 'task_meta.json', path: 'task_meta.json', category: 'config', size: 512 * 1024 ** 2, deletable: false },
   ];
   let remaining = files;
-  const { window } = loadFrontend(['shared/utils', 'monitor/outputs', 'monitor/artifacts-render'], {
+  const { window } = loadFrontend(['shared/utils', 'monitor/outputs', 'monitor/artifacts/render'], {
     window: { location: { protocol: 'https:', host: 'host', hostname: 'host', pathname: '/p/' } },
     URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
     document: { baseURI: 'https://host/p/' },
