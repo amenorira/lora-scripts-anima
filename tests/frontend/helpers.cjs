@@ -22,14 +22,36 @@ function trainingFieldSections() {
 
 const FRONTEND_DEPENDENCIES = {
   'environment/core': ['environment/loading', 'environment/models', 'environment/components', 'environment/tasks'],
-  'monitor/core': ['monitor/logs', 'monitor/metrics', 'monitor/history', 'monitor/outputs', 'monitor/previews', 'monitor/dataset-diagnostics'],
+  'monitor/core': ['monitor/logs', 'monitor/metrics', 'monitor/history', 'monitor/outputs', 'monitor/previews', 'monitor/dataset-diagnostics/core'],
   'monitor/render': [
     'monitor/logs', 'monitor/metrics', 'monitor/summary', 'monitor/diagnostics',
-    'monitor/resource-bar', 'monitor/sample-layout', 'monitor/artifacts-render', 'monitor/history-render',
-    'monitor/dataset-diagnostics-format', 'monitor/dataset-diagnostics-scatter',
-    'monitor/dataset-diagnostics-timestep', 'monitor/dataset-diagnostics-modal', 'monitor/dataset-diagnostics-render',
+    'monitor/resource-bar', 'monitor/sample-layout',
+    'monitor/artifacts/samples-render', 'monitor/artifacts/lightbox-render',
+    'monitor/artifacts/compare-render', 'monitor/artifacts/outputs-render', 'monitor/artifacts/render',
+    'monitor/history-render',
+    'monitor/dataset-diagnostics/format',
+    'monitor/dataset-diagnostics/scatter-bind', 'monitor/dataset-diagnostics/scatter-dots',
+    'monitor/dataset-diagnostics/scatter-camera', 'monitor/dataset-diagnostics/scatter-svg',
+    'monitor/dataset-diagnostics/scatter-hover', 'monitor/dataset-diagnostics/scatter',
+    'monitor/dataset-diagnostics/timestep', 'monitor/dataset-diagnostics/modal', 'monitor/dataset-diagnostics/render',
   ],
-  'monitor/artifacts-render': ['monitor/sample-layout'],
+  'monitor/dataset-diagnostics/scatter': [
+    'monitor/dataset-diagnostics/scatter-bind', 'monitor/dataset-diagnostics/scatter-dots',
+    'monitor/dataset-diagnostics/scatter-camera', 'monitor/dataset-diagnostics/scatter-svg',
+    'monitor/dataset-diagnostics/scatter-hover',
+  ],
+  'monitor/dataset-diagnostics/render': [
+    'monitor/dataset-diagnostics/format',
+    'monitor/dataset-diagnostics/scatter-bind', 'monitor/dataset-diagnostics/scatter-dots',
+    'monitor/dataset-diagnostics/scatter-camera', 'monitor/dataset-diagnostics/scatter-svg',
+    'monitor/dataset-diagnostics/scatter-hover', 'monitor/dataset-diagnostics/scatter',
+    'monitor/dataset-diagnostics/timestep', 'monitor/dataset-diagnostics/modal',
+  ],
+  'monitor/artifacts/render': [
+    'monitor/sample-layout',
+    'monitor/artifacts/samples-render', 'monitor/artifacts/lightbox-render',
+    'monitor/artifacts/compare-render', 'monitor/artifacts/outputs-render',
+  ],
   'tagger/index': ['tagger/tasks', 'tagger/sources'],
   'lora-resize/index': [
     'lora-resize/math', 'lora-resize/charts', 'lora-resize/settings', 'lora-resize/form',

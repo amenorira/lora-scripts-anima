@@ -11,7 +11,7 @@
   <!-- Blocking script: set theme BEFORE any rendering to avoid flash -->
   <script>
     (function(){
-      var t = localStorage.getItem('anima-theme') || 'dark';
+      var t = localStorage.getItem('anima-theme') || 'comfy';
       // 具名主题直通；auto 跟随系统
       if (t === 'vscode') { t = 'dark'; localStorage.setItem('anima-theme', t); }
       var resolved = (t === 'light' || t === 'dark' || t === 'comfy') ? t
@@ -86,18 +86,27 @@
   <script src="anima-ui/js/monitor/outputs.js" defer></script>
   <script src="anima-ui/js/monitor/history.js" defer></script>
   <script src="anima-ui/js/monitor/metrics.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/core.js" defer></script>
   <script src="anima-ui/js/monitor/core.js" defer></script>
   <script src="anima-ui/js/monitor/history-render.js" defer></script>
-  <script src="anima-ui/js/monitor/artifacts-render.js" defer></script>
+  <script src="anima-ui/js/monitor/artifacts/samples-render.js" defer></script>
+  <script src="anima-ui/js/monitor/artifacts/lightbox-render.js" defer></script>
+  <script src="anima-ui/js/monitor/artifacts/compare-render.js" defer></script>
+  <script src="anima-ui/js/monitor/artifacts/outputs-render.js" defer></script>
+  <script src="anima-ui/js/monitor/artifacts/render.js" defer></script>
   <script src="anima-ui/js/monitor/resource-bar.js" defer></script>
   <script src="anima-ui/js/monitor/diagnostics.js" defer></script>
   <script src="anima-ui/js/monitor/summary.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics-format.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics-scatter.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics-timestep.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics-modal.js" defer></script>
-  <script src="anima-ui/js/monitor/dataset-diagnostics-render.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/format.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter-bind.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter-dots.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter-camera.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter-svg.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter-hover.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/scatter.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/timestep.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/modal.js" defer></script>
+  <script src="anima-ui/js/monitor/dataset-diagnostics/render.js" defer></script>
   <script src="anima-ui/js/monitor/render.js" defer></script>
   <script src="anima-ui/js/environment/tasks.js" defer></script>
   <script src="anima-ui/js/environment/components.js" defer></script>
@@ -169,7 +178,7 @@
 <a href="#mainContent" class="skip-link" @keydown.enter.stop @click.prevent="focusMainContent()" x-text="t('common.skipToContent')">Skip to main content</a>
 
 <!-- ── Top Progress Bar (full browser top edge, GPU scaleX) ──────────── -->
-<div class="page-progress" id="pageProgress" :class="{ active: progressPercent > 0 && progressPercent < 100, done: progressPercent >= 100 }" role="progressbar" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100" :aria-label="t('common.pageLoading').replace('{percent}', progressPercent)">
+<div class="page-progress" id="pageProgress" :class="{ active: progressPercent > 0 && progressPercent < 100, done: progressPercent >= 100, 'is-slow': progressSlow }" role="progressbar" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100" :aria-label="t('common.pageLoading').replace('{percent}', progressPercent)">
   <div class="page-progress-fill" id="pageProgressFill" :style="progressPercent > 0 ? { transform: 'scaleX(' + (progressPercent / 100) + ')' } : null"></div>
 </div>
 
@@ -197,128 +206,100 @@
       </div>
 
       <div class="sidebar-nav" id="sidebarNav" x-loop-marquee-delegate="{host: '.sidebar-item', target: '.sidebar-item-label', focusVisibleOnly: true}">
-        <div class="sidebar-hover-pill" id="sidebarHoverPill" aria-hidden="true"></div>
-        <div class="sidebar-active-tab" id="sidebarActiveTab" aria-hidden="true">
-          <span class="sidebar-tab-shoulder sidebar-tab-shoulder--top"></span>
-          <span class="sidebar-tab-shoulder sidebar-tab-shoulder--bottom"></span>
-        </div>
+        <div class="sidebar-active-pill" id="sidebarActivePill" aria-hidden="true"></div>
 
         <!-- Monitor -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.monitor')">Monitor</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="monitor-dashboard" data-group="monitor" :class="{ active: currentRoute === 'monitor-dashboard' && !selectedRunDir }"
            @click.prevent="navigate('monitor-dashboard')" href="#monitor-dashboard" :aria-current="currentRoute === 'monitor-dashboard' && !selectedRunDir ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.monitorDashboard')">Dashboard</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.monitorDashboard')">Dashboard</span></span>
         </a>
 
         <a class="sidebar-item loop-marquee-host" data-route="tensorboard" data-group="monitor" :class="{ active: currentRoute === 'tensorboard' }"
            @click.prevent="navigate('tensorboard')" href="#tensorboard" :aria-current="currentRoute === 'tensorboard' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.tensorboard')">TensorBoard</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.tensorboard')">TensorBoard</span></span>
         </a>
 
         <!-- Training -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.training')">Training</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="train-*" data-group="training" :class="{ active: currentRoute && currentRoute.startsWith('train-') }"
            @click.prevent="navigate('train-basic')" href="#train-basic" :aria-current="currentRoute && currentRoute.startsWith('train-') ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.loraTraining')">LoRA Training</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.loraTraining')">LoRA Training</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="history" data-group="training" :class="{ active: currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) }"
            @click.prevent="navigate('history')" href="#history" :aria-current="currentRoute === 'history' || (currentRoute === 'monitor-dashboard' && selectedRunDir) ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.history')">History</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.history')">History</span></span>
         </a>
 
         <!-- Documentation -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.documentation')">Documentation</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="docs" data-group="docs" :class="{ active: currentRoute === 'docs' }"
            @click.prevent="navigate('docs')" href="#docs" :aria-current="currentRoute === 'docs' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.parameterDocs')">Parameter Guide</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.parameterDocs')">Parameter Guide</span></span>
         </a>
 
         <!-- Tools -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.tools')">Tools</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="tagger" data-group="tools" :class="{ active: currentRoute === 'tagger' }"
            @click.prevent="navigate('tagger')" href="#tagger" :aria-current="currentRoute === 'tagger' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.tagger')">Tagger</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.tagger')">Tagger</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="tagEditor" data-group="tools" :class="{ active: currentRoute === 'tagEditor' }"
            @click.prevent="navigate('tagEditor')" href="#tagEditor" :aria-current="currentRoute === 'tagEditor' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.tagEditor')">Tag Editor</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.tagEditor')">Tag Editor</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="ai-captioning" data-group="tools" :class="{ active: currentRoute === 'ai-captioning' }"
            @click.prevent="navigate('ai-captioning')" href="#ai-captioning" :aria-current="currentRoute === 'ai-captioning' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m7 15 3-6 3 6M8 13h4M16 9v6M9 1v3M15 1v3M9 20v3M15 20v3"/></svg></span>
-            <span class="sidebar-item-label"><span x-text="t('nav.aiCaptioning')">AI Annotation</span></span>
-          </span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m7 15 3-6 3 6M8 13h4M16 9v6M9 1v3M15 1v3M9 20v3M15 20v3"/></svg></span>
+          <span class="sidebar-item-label"><span x-text="t('nav.aiCaptioning')">AI Annotation</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="regularization" data-group="tools" :class="{ active: currentRoute === 'regularization' }"
            @click.prevent="navigate('regularization')" href="#regularization" :aria-current="currentRoute === 'regularization' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21M16 3v6M13 6h6"/></svg></span>
-            <span class="sidebar-item-label"><span x-text="t('nav.regularization')">Regularization images</span></span>
-          </span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1"/><path d="m21 15-5-5L5 21M16 3v6M13 6h6"/></svg></span>
+          <span class="sidebar-item-label"><span x-text="t('nav.regularization')">Regularization images</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="lora-resize" data-group="tools" :class="{ active: currentRoute === 'lora-resize' }"
            @click.prevent="navigate('lora-resize')" href="#lora-resize" :aria-current="currentRoute === 'lora-resize' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg></span>
-            <span class="sidebar-item-label"><span x-text="t('nav.loraResize')">LoRA Resize</span></span>
-          </span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg></span>
+          <span class="sidebar-item-label"><span x-text="t('nav.loraResize')">LoRA Resize</span></span>
         </a>
 
         <!-- System -->
         <div class="sidebar-section-label"><span class="sidebar-section-text" x-text="t('nav.system')">System</span></div>
         <a class="sidebar-item loop-marquee-host" data-route="environment" data-group="system" :class="{ active: currentRoute === 'environment' }"
            @click.prevent="navigate('environment')" href="#environment" :aria-current="currentRoute === 'environment' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.environment')">Environment</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.environment')">Environment</span></span>
         </a>
         <a class="sidebar-item loop-marquee-host" data-route="settings" data-group="system" :class="{ active: currentRoute === 'settings' }"
            @click.prevent="navigate('settings')" href="#settings" :aria-current="currentRoute === 'settings' ? 'page' : null">
-          <span class="sidebar-item-inner">
-            <span class="nav-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </span>
-            <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">General Settings</span></span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </span>
+          <span class="sidebar-item-label"><span x-text="t('nav.uiSettings')">General Settings</span></span>
         </a>
 
       </div>
@@ -518,7 +499,7 @@
               :aria-busy="routeTransitioning ? 'true' : 'false'">
 
       <!-- Route: Home -->
-      <div class="route-home" x-show="currentRoute === 'home'" x-cloak>
+      <div class="route-home" :hidden="currentRoute !== 'home'" x-cloak>
         <section class="home-hero">
           <div class="home-hero-wordmark" data-home-wordmark>
             <h1 class="home-hero-title">lora-scripts-anima</h1>
@@ -547,7 +528,7 @@
           <div class="home-changelog-header">
             <div class="home-changelog-heading">
               <h2 class="home-changelog-title" x-text="t('home.changelog')">Changelog</h2>
-              <span class="home-changelog-lang-note" x-show="locale === 'ja-JP' && homeChangelogEffectiveLocale === 'en-US'" x-text="t('home.englishFallback')">EN</span>
+              <span class="home-changelog-lang-note" x-show="homeChangelogEffectiveLocale === 'en-US' && locale !== 'en-US'" x-text="t('home.englishFallback')">EN</span>
             </div>
             <div class="home-changelog-actions">
               <button type="button" class="home-changelog-action-btn" x-show="homeScrolledPastHero" @click="scrollHomeToTop()" x-text="t('home.backToTop')">Back to top</button>
@@ -608,7 +589,7 @@
       </div>
 
       <!-- Route: Monitor Dashboard -->
-      <div x-show="currentRoute === 'monitor-dashboard'" x-cloak class="route-monitor-dashboard">
+      <div :hidden="currentRoute !== 'monitor-dashboard'" x-cloak class="route-monitor-dashboard">
         <div class="monitor-sticky-stack">
           <div class="page-header page-heading-row">
             <div class="monitor-page-heading">
@@ -664,7 +645,7 @@
       </div>
 
       <!-- Route: History -->
-      <div x-show="currentRoute === 'history'" x-cloak class="route-history">
+      <div :hidden="currentRoute !== 'history'" x-cloak class="route-history">
         <div class="page-header page-heading-row">
           <h1 class="page-title" x-text="t('nav.history')">Training History</h1>
           <button type="button" class="btn btn-sm btn-secondary refresh-button" :class="{ 'is-loading': historyRefreshing || historyRefreshFeedback }"
@@ -702,12 +683,21 @@
       </div>
 
       <!-- Route: TensorBoard -->
-      <div x-show="currentRoute === 'tensorboard'" x-cloak style="height:100%">
-        <div id="tensorboardFrame" style="height:100%;position:relative"></div>
+      <div :hidden="currentRoute !== 'tensorboard'" x-cloak style="height:100%">
+        <div id="tensorboardFrame" style="height:100%;position:relative">
+          <div class="tb-state-overlay" x-show="tbState !== 'ready'" x-cloak role="status" aria-live="polite">
+            <div class="tb-state-row">
+              <span class="tb-state-spinner" x-show="tbState === 'idle' || tbState === 'starting' || tbState === 'loading'" aria-hidden="true"></span>
+              <p class="tb-state-message" x-text="tbStatusMessage()"></p>
+            </div>
+            <p class="tb-state-detail" x-show="tbState === 'failed' && tbErrorDetail" x-text="tbErrorDetail"></p>
+            <button type="button" class="btn btn-secondary btn-sm" x-show="tbState === 'failed'" @click="retryTensorBoard()" x-text="t('monitor.retryLoad')"></button>
+          </div>
+        </div>
       </div>
 
       <!-- Route: Parameter documentation -->
-      <div x-show="currentRoute === 'docs'" x-cloak class="docs-page">
+      <div :hidden="currentRoute !== 'docs'" x-cloak class="docs-page">
         <div class="docs-layout">
           <aside class="docs-index" x-show="docsDocuments.length" x-cloak
                  :aria-label="t('docs.catalog')">
@@ -789,9 +779,9 @@
       </div>
 
       <!-- Route: Training pages (basic/master/anima) -->
-      <div x-show="currentRoute && currentRoute.startsWith('train-')" x-cloak>
+      <div class="route-training-view" :hidden="!(currentRoute && currentRoute.startsWith('train-'))" x-cloak>
         <div class="train-rail-anchor">
-        <aside class="train-rail" x-show="sectionNavList.length > 0" x-cloak
+        <aside class="train-rail" :hidden="sectionNavList.length === 0" x-cloak
                :style="{ top: sectionRailTop + 'px' }"
                @resize.window="positionSectionRail()"
                @mouseenter="sectionNavOpen = true"
@@ -837,11 +827,11 @@
         </aside>
         </div>
 
-        <div class="page-header page-heading-row">
+        <div class="page-header page-heading-row" :hidden="_trainFormMountedRoute !== currentRoute">
           <h1 class="page-title" x-text="pageTitle">Training</h1>
         </div>
 
-        <div class="history-reuse-notice" x-show="historyReuseSource" x-cloak role="status">
+        <div class="history-reuse-notice" :hidden="!(_trainFormMountedRoute === currentRoute && historyReuseSource)" x-cloak role="status">
           <div class="history-reuse-text">
             <span x-text="historyResumeMeta ? (historyResumeMeta.step != null ? t('control.resumeReadyStep').replace('{name}', historyResumeMeta.source).replace('{step}', historyResumeMeta.step) : t('control.resumeReadySource').replace('{name}', historyResumeMeta.source)) : t('monitor.historyReuseNotice').replace('{name}', historyReuseSource)"></span>
             <small x-show="historyResumeMeta && form.resume && form.resume !== historyResumeMeta.path" x-text="t('control.resumePathEdited')"></small>
@@ -857,12 +847,12 @@
         <div class="train-workbench">
 
         <div class="train-workbench-main">
-        <div class="dashboard-empty" x-show="_trainFormMountedRoute !== currentRoute" role="status">
+        <div class="dashboard-empty" :hidden="_trainFormMountedRoute === currentRoute" role="status">
           <p x-text="t(trainFieldsLoadFailed ? 'common.requestFailed' : 'common.loading')"></p>
           <button type="button" class="btn btn-secondary btn-sm" x-show="trainFieldsLoadFailed" @click="loadTrainForm()" x-text="t('monitor.retryLoad')"></button>
         </div>
         <!-- Train type selector -->
-        <div class="train-tab-card" x-show="_trainFormMountedRoute === currentRoute">
+        <div class="train-tab-card" :hidden="_trainFormMountedRoute !== currentRoute">
           <div class="train-type-select-wrap">
             <label class="train-type-label" for="trainTypeSelect" @click.stop x-text="t('field.model_train_type')"></label>
             <div class="anima-select"
@@ -888,21 +878,21 @@
       </div>
 
       <!-- Route: Tagger -->
-      <div x-show="['tagger', 'ai-captioning'].includes(currentRoute)" class="tool-route" x-cloak>
+      <div :hidden="!['tagger', 'ai-captioning'].includes(currentRoute)" class="tool-route" x-cloak>
         <div class="dashboard-empty" x-show="taggerWorkspaceLoading || taggerWorkspaceError" role="status">
           <p x-text="taggerWorkspaceError || t('common.loading')"></p>
           <button type="button" class="btn btn-secondary btn-sm" x-show="taggerWorkspaceError" @click="buildTaggerForm()" x-text="t('monitor.retryLoad')"></button>
         </div>
         <div id="taggerWorkspaceHost" class="tool-workspace-host" x-show="!taggerWorkspaceLoading && !taggerWorkspaceError"></div>
       </div>
-      <div x-show="currentRoute === 'regularization'" class="tool-route" x-cloak>
+      <div :hidden="currentRoute !== 'regularization'" class="tool-route" x-cloak>
         <div class="dashboard-empty" x-show="regWorkspaceLoading || regWorkspaceError" role="status">
           <p x-text="regWorkspaceError || t('common.loading')"></p>
           <button type="button" class="btn btn-secondary btn-sm" x-show="regWorkspaceError" @click="buildRegularizationForm()" x-text="t('monitor.retryLoad')"></button>
         </div>
         <div id="regularizationWorkspaceHost" class="tool-workspace-host" x-show="!regWorkspaceLoading && !regWorkspaceError"></div>
       </div>
-      <div x-show="currentRoute === 'lora-resize'" class="tool-route" x-cloak>
+      <div :hidden="currentRoute !== 'lora-resize'" class="tool-route" x-cloak>
         <div class="dashboard-empty" x-show="loraResizeWorkspaceLoading || loraResizeWorkspaceError" role="status">
           <p x-text="loraResizeWorkspaceError || t('common.loading')"></p>
           <button type="button" class="btn btn-secondary btn-sm" x-show="loraResizeWorkspaceError" @click="buildLoraResizeForm()" x-text="t('monitor.retryLoad')"></button>
@@ -911,7 +901,7 @@
       </div>
 
       <!-- Route: Tag Editor -->
-      <div x-show="currentRoute === 'tagEditor'" x-cloak
+      <div class="route-tag-editor" :hidden="currentRoute !== 'tagEditor'" x-cloak
         x-init="tagEditorRestorePanelWidth(); tagEditorInitLayout()"
         @visibilitychange.document="_teRefreshOnVisible()"
         @focus.window="_teRefreshOnVisible()"
@@ -1913,7 +1903,7 @@
 
 
       <!-- Route: Environment -->
-      <div class="route-environment" x-show="currentRoute === 'environment'" x-cloak>
+      <div class="route-environment" :hidden="currentRoute !== 'environment'" x-cloak>
         <div class="page-header page-heading-row">
           <h1 class="page-title" x-text="t('environment.title')">Environment</h1>
         </div>
@@ -1921,7 +1911,7 @@
       </div>
 
       <!-- Route: Settings -->
-      <div class="route-settings" x-show="currentRoute === 'settings'" x-cloak>
+      <div class="route-settings" :hidden="currentRoute !== 'settings'" x-cloak>
         <div class="page-header page-heading-row">
           <h1 class="page-title" x-text="t('settings.title')">General Settings</h1>
         </div>
@@ -2013,16 +2003,39 @@
     </main>
 
     <!-- ── Right Panel (TOML Preview + Actions) ───────────── -->
-    <div class="right-panel" id="rightPanel" x-show="showRightPanel()">
+    <div class="right-panel" id="rightPanel" :hidden="!showRightPanel()" x-cloak>
       <!-- 拖拽手柄：贴面板左边缘，鼠标拖动调整宽度并持久化 -->
-      <div class="panel-resizer" id="panelResizer" x-show="showRightPanel()" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="rightPanel" aria-valuemin="300" :aria-label="t('common.panelResizeHint')" :title="t('common.panelResizeHint')"></div>
-      <!-- Training: TOML preview + actions -->
-      <template x-if="currentRoute && currentRoute.startsWith('train-')">
+      <div class="panel-resizer" id="panelResizer" :hidden="!showRightPanel()" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="rightPanel" aria-valuemin="300" :aria-label="t('common.panelResizeHint')" :title="t('common.panelResizeHint')"></div>
+      <!-- Training: TOML preview + actions (kept alive after first mount to avoid re-creating DOM on return) -->
+      <template x-if="_trainFormMountedRoute || (currentRoute && currentRoute.startsWith('train-'))">
         <div class="panel-inner" style="display:flex;flex-direction:column;height:100%">
           <div class="panel-header">
-            <span x-text="parameterPreviewTitle()">Parameter Preview</span>
+            <span class="panel-header-title" x-text="parameterPreviewTitle()">Parameter Preview</span>
+            <button type="button"
+                    class="panel-step-jump"
+                    x-show="stepEstimateHeaderVisible()"
+                    :class="{ 'is-loading': stepEstimateLoading, 'is-error': !stepEstimate && !stepEstimateLoading && stepEstimateHasWarningError() }"
+                    :title="stepEstimateHeaderTooltip()"
+                    :aria-label="stepEstimateHeaderAriaLabel()"
+                    @click="focusStepEstimate()">
+              <template x-if="stepEstimate">
+                <span class="panel-step-jump-content">
+                  <span class="panel-step-jump-primary">
+                    <span class="panel-step-jump-num" x-text="stepEstimateHeaderStepsNum()"></span>
+                    <span class="panel-step-jump-unit" x-text="t('stepEstimate.unitSteps')"></span>
+                  </span>
+                  <span class="panel-step-jump-sep" aria-hidden="true"></span>
+                  <span class="panel-step-jump-secondary">
+                    <span class="panel-step-jump-unit" x-show="stepEstimate.duration_mode === 'steps'" x-text="t('stepEstimate.approxPrefix')"></span>
+                    <span class="panel-step-jump-sub-num" x-text="stepEstimateHeaderEpochsNum()"></span>
+                    <span class="panel-step-jump-unit" x-text="t('stepEstimate.unitEpochs')"></span>
+                  </span>
+                </span>
+              </template>
+              <span class="panel-step-jump-status" x-show="!stepEstimate" x-text="stepEstimateHeaderStatusText()"></span>
+            </button>
           </div>
-          <div class="panel-preview" id="tomlPreview" x-init="$el.textContent = t('common.loading')" x-effect="updateTomlDebounced()"></div>
+          <div class="panel-preview" id="tomlPreview" x-init="if (!_trainFormMountedRoute) $el.textContent = t('common.loading')"></div>
           <div class="panel-actions">
             <div class="btn-row">
               <button class="btn btn-ghost btn-sm" @click="resetAllParams()" :title="t('common.resetAllHint')" x-text="t('common.resetAll')">Reset</button>

@@ -123,7 +123,9 @@ def shared_runtime_status(*, verify_imports: bool = True) -> dict[str, Any]:
             "torch_cuda": None, "torch_hip": None, "imports_verified": False,
         }
     if not verify_imports:
-        importlib.invalidate_caches()
+        from backend.utils.import_cache import invalidate_import_caches
+
+        invalidate_import_caches()
     versions = installed_versions(packages)
     errors: list[str] = []
     for package_name, expected in packages.items():

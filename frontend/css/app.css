@@ -127,7 +127,7 @@ html[data-app-boot="loading"] .sidebar-section-text,
 html[data-app-boot="loading"] .backend-status {
   opacity: 0;
 }
-html[data-app-boot="loading"] .sidebar-active-tab {
+html[data-app-boot="loading"] .sidebar-active-pill {
   transition: none !important;
 }
 html[data-app-boot="ready"] .main-area,
@@ -147,13 +147,15 @@ html[data-app-boot="ready"] .right-panel {
 
 /* ── Sidebar ─────────────────────────────────────────────── */
 .sidebar {
-  --sidebar-tab-radius: 6px;
-  --sidebar-item-h: 36px;
+  --sidebar-item-radius: 5px;
+  --sidebar-item-h: 34px;
   --sidebar-shell-bg: var(--bg-sidebar);
-  --sidebar-tab-border: var(--border-default);
-  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 45%, var(--sidebar-shell-bg));
-  --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 65%, var(--sidebar-shell-bg));
-  --sidebar-hover-text: color-mix(in srgb, var(--text-sidebar-active) 55%, var(--text-sidebar));
+  --sidebar-border: var(--border-default);
+  --sidebar-hover-bg: var(--hover-overlay);
+  --sidebar-pressed-bg: var(--active-overlay);
+  --sidebar-active-bg: var(--bg-surface-raised);
+  --sidebar-active-icon: var(--accent);
+  --sidebar-hover-text: var(--text-sidebar-active);
   position: relative;
   width: var(--sidebar-w);
   min-width: var(--sidebar-w);
@@ -164,13 +166,12 @@ html[data-app-boot="ready"] .right-panel {
   transition: width 165ms var(--ease-out),
               min-width 165ms var(--ease-out);
 }
-/* Draw the seam behind navigation, so the selected tab can open into the page. */
 .sidebar::after {
   content: '';
   position: absolute;
   inset: 0 0 0 auto;
   width: 1px;
-  background: var(--sidebar-tab-border);
+  background: var(--sidebar-border);
   pointer-events: none;
 }
 .sidebar.no-transition,
@@ -312,7 +313,7 @@ html[data-app-boot="ready"] .right-panel {
 
 .sidebar-section-label {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   padding: 13px 16px 8px 19px;
   font-size: 11px;
   font-weight: 500;
@@ -359,142 +360,83 @@ html[data-app-boot="ready"] .right-panel {
   transition: opacity 110ms var(--ease-out) 50ms;
 }
 
-/* ── Shared hover & connected active tab layers ──────────── */
-.sidebar-hover-pill {
+/* ── Shared inset active pill (::before z=-1 < opaque pill z=0 < item/focus z=auto) ── */
+.sidebar-active-pill {
   position: absolute;
   left: 8px;
-  right: 0;
+  right: 8px;
   top: 0;
   height: var(--sidebar-item-h);
-  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
-  background: var(--sidebar-hover-bg);
+  border-radius: var(--sidebar-item-radius);
+  background: var(--sidebar-active-bg);
   pointer-events: none;
-  z-index: 1;
+  z-index: 0;
   opacity: 0;
-  will-change: transform, opacity;
 }
-.sidebar-hover-pill.visible { opacity: 1; }
-.sidebar-hover-pill.appear {
-  transition: opacity 80ms var(--ease-out);
-}
-.sidebar-hover-pill.glide {
-  transition: transform 110ms var(--ease-out),
-              height 110ms var(--ease-out),
-              opacity 80ms var(--ease-out),
-              background-color 60ms var(--ease-out);
-}
-.sidebar-hover-pill.pressed {
-  background: var(--sidebar-pressed-bg);
+.sidebar-active-pill.visible { opacity: 1; }
+.sidebar-active-pill.is-fading {
+  transition: opacity 100ms var(--ease-out);
 }
 
-/* Shared connected active tab: glides vertically between items along the seam. */
-.sidebar-active-tab {
-  position: absolute;
-  left: 8px;
-  right: 0;
-  top: 0;
-  height: var(--sidebar-item-h);
-  background: var(--bg-root);
-  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0;
-  will-change: transform, opacity;
+/* Before init or during sidebar width collapse, paint fill directly on the item at 0 JS cost. */
+.sidebar-nav:not(.pill-ready) .sidebar-active-pill,
+.sidebar-nav.is-resizing .sidebar-active-pill {
+  opacity: 0 !important;
+  transition: none !important;
 }
-.sidebar-active-tab.visible { opacity: 1; }
-.sidebar-active-tab.appear {
-  transition: opacity 110ms var(--ease-out);
-}
-.sidebar-active-tab.glide {
-  transition: transform 200ms var(--ease-out),
-              opacity 110ms var(--ease-out);
-}
-.sidebar-active-tab::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--sidebar-tab-border);
-  border-right: 0;
-  border-radius: inherit;
-  clip-path: inset(0 var(--sidebar-tab-radius) 0 0);
-  pointer-events: none;
-}
-.sidebar-tab-shoulder {
-  position: absolute;
-  right: 0;
-  width: var(--sidebar-tab-radius);
-  height: var(--sidebar-tab-radius);
-  clip-path: inset(0);
-  pointer-events: none;
-}
-.sidebar-tab-shoulder--top {
-  top: calc(-1 * var(--sidebar-tab-radius));
-  border-right: 1px solid var(--sidebar-tab-border);
-  border-bottom: 1px solid var(--sidebar-tab-border);
-  border-bottom-right-radius: var(--sidebar-tab-radius);
-  box-shadow: calc(var(--sidebar-tab-radius) / 2) calc(var(--sidebar-tab-radius) / 2) 0 calc(var(--sidebar-tab-radius) / 2) var(--bg-root);
-}
-.sidebar-tab-shoulder--bottom {
-  bottom: calc(-1 * var(--sidebar-tab-radius));
-  border-right: 1px solid var(--sidebar-tab-border);
-  border-top: 1px solid var(--sidebar-tab-border);
-  border-top-right-radius: var(--sidebar-tab-radius);
-  box-shadow: calc(var(--sidebar-tab-radius) / 2) calc(var(--sidebar-tab-radius) / -2) 0 calc(var(--sidebar-tab-radius) / 2) var(--bg-root);
+.sidebar-nav:not(.pill-ready) .sidebar-item.active,
+.sidebar-nav.is-resizing .sidebar-item.active {
+  background: var(--sidebar-active-bg);
 }
 
+/* Keep z-index: auto on .sidebar-item so ::before (z=-1) stays beneath pill (z=0),
+   while item text, icon, and :focus-visible outline stay cleanly above the pill. */
 .sidebar-item {
   display: flex;
   align-items: center;
+  gap: 10px;
   position: relative;
-  z-index: 2;
   height: var(--sidebar-item-h);
-  padding: 0 12px 0 0;
-  margin: 0 0 0 8px;
-  border-radius: var(--sidebar-tab-radius) 0 0 var(--sidebar-tab-radius);
+  padding: 0 10px 0 0;
+  margin: 2px 8px;
+  border-radius: var(--sidebar-item-radius);
   color: var(--text-sidebar);
   font-size: 13.5px;
-  font-weight: 400;
+  font-weight: 500;
   line-height: 20px;
   cursor: pointer;
   text-decoration: none;
   border: none;
-  background: none;
-  width: calc(100% - 8px);
+  background: transparent;
+  width: calc(100% - 16px);
   text-align: left;
-  transition: color var(--duration-normal) var(--ease-out);
+  transition: color 90ms var(--ease-out);
   user-select: none;
 }
-.sidebar-item-inner {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  transition: transform 55ms var(--ease-out),
-              opacity 55ms var(--ease-out);
+.sidebar-item::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  z-index: -1;
+  pointer-events: none;
+  transition: background-color 65ms var(--ease-out);
 }
-.sidebar-item:not(.active):active .sidebar-item-inner {
-  transform: translateX(1px);
-  opacity: 0.78;
-  transition-duration: 40ms;
+.sidebar-item:hover { text-decoration: none; }
+.sidebar-item:not(.active):hover { color: var(--sidebar-hover-text); }
+.sidebar-item:not(.active):hover::before { background: var(--sidebar-hover-bg); }
+.sidebar-item:not(.active):active { color: var(--text-sidebar-active); }
+.sidebar-item:not(.active):active::before {
+  background: var(--sidebar-pressed-bg);
+  transition-duration: 30ms;
 }
-.sidebar-item:hover {
-  text-decoration: none;
-}
-.sidebar-item:not(.active):hover {
-  color: var(--sidebar-hover-text);
-}
-.sidebar-item:not(.active):hover .nav-icon { opacity: 0.88; }
-.sidebar-item:focus-visible {
-  outline-offset: -3px;
-}
+.sidebar-item:not(.active):hover .nav-icon { opacity: 0.9; }
+.sidebar-item:focus-visible { outline-offset: -2px; }
 
-.sidebar-item.active {
-  z-index: 3;
+.sidebar-item.active:not([data-route-leaving]),
+.sidebar-item[data-route-pending] {
   color: var(--text-sidebar-active);
-  font-weight: 500;
 }
 .sidebar-item:active .nav-icon { opacity: 1; }
 
@@ -508,11 +450,14 @@ html[data-app-boot="ready"] .right-panel {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: opacity var(--duration-normal) var(--ease-out),
-              color var(--duration-normal) var(--ease-out);
+  transition: opacity 90ms var(--ease-out),
+              color 100ms var(--ease-out);
 }
-/* 激活态用图标着主题色替代左侧短竖线 */
-.sidebar-item.active .nav-icon { opacity: 1; color: var(--accent); }
+.sidebar-item.active:not([data-route-leaving]) .nav-icon,
+.sidebar-item[data-route-pending] .nav-icon {
+  opacity: 1;
+  color: var(--sidebar-active-icon);
+}
 .sidebar-item .nav-icon svg { width: 16px; height: 16px; }
 
 /* ── Sidebar item text (fade in place on collapse) ──────── */
@@ -575,8 +520,6 @@ html[data-app-boot="ready"] .right-panel {
 .sidebar.collapsed {
   width: 56px; min-width: 56px;
 }
-.sidebar.collapsed .sidebar-item .nav-icon { opacity: 0.75; }
-.sidebar.collapsed .sidebar-item.active .nav-icon { opacity: 1; }
 .sidebar.collapsed .sidebar-bottom {
   justify-content: center; padding: 6px 4px;
   flex-direction: column; gap: 4px;
@@ -1234,8 +1177,21 @@ html[data-app-boot="ready"] .right-panel {
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+/* Route containers use synchronous :hidden instead of Alpine x-show (which
+   defers reveal into setTimeout), so route swaps happen atomically before paint. */
+.main-content > [hidden],
+.right-panel[hidden],
+.panel-resizer[hidden],
+.route-training-view > [hidden],
+.route-training-view .train-workbench-main > [hidden],
+.route-training-view .train-rail[hidden],
+.caption-workspace[hidden],
+.tool-tabs[hidden],
+#taggerWorkspaceHost .ui-inline-alert[hidden] {
+  display: none !important;
+}
 /* Tag editor: fill remaining height in fullscreen flex layout */
-.main-fullscreen > div[x-show="currentRoute === 'tagEditor'"] {
+.main-fullscreen > .route-tag-editor {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2079,9 +2035,31 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   --step-estimate-accent: color-mix(in srgb, var(--section-training) 76%, var(--text-primary));
   margin: 10px 0 12px;
   padding: 12px 14px;
+  scroll-margin-top: 56px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg-sunken) 52%, var(--bg-surface));
+}
+#trainFormContent .step-estimate-panel:focus:not(:focus-visible) {
+  outline: none;
+}
+#trainFormContent .step-estimate-panel.step-estimate-located {
+  animation: step-estimate-locate 1200ms ease-out;
+}
+@keyframes step-estimate-locate {
+  0%, 38% {
+    border-color: var(--step-estimate-accent);
+    background-color: color-mix(in srgb, var(--section-training) 14%, var(--bg-surface));
+  }
+  100% {
+    border-color: var(--border-subtle);
+    background-color: color-mix(in srgb, var(--bg-sunken) 52%, var(--bg-surface));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #trainFormContent .step-estimate-panel.step-estimate-located {
+    animation: none;
+  }
 }
 #trainFormContent .step-estimate-head {
   display: flex;
@@ -2542,12 +2520,128 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
   overflow: hidden;
 }
 .panel-header {
-  padding: 14px 16px 10px;
+  padding: 0 16px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   font-size: 12px; font-weight: 600;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-default);
   letter-spacing: 0.4px;
   user-select: none;
+  container-type: inline-size;
+}
+.panel-header-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-step-jump {
+  --step-estimate-accent: color-mix(in srgb, var(--section-training) 76%, var(--text-primary));
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  margin-right: -8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: inherit;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease,
+              color var(--duration-fast) ease,
+              opacity var(--duration-fast) ease;
+}
+.panel-step-jump:hover {
+  background: color-mix(in srgb, var(--section-training) 10%, transparent);
+}
+.panel-step-jump:active {
+  background: color-mix(in srgb, var(--section-training) 16%, transparent);
+}
+.panel-step-jump:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.panel-step-jump-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.panel-step-jump-primary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+.panel-step-jump-num {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+  color: var(--step-estimate-accent);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-num {
+  color: color-mix(in srgb, var(--section-training) 55%, var(--text-primary));
+}
+.panel-step-jump-unit {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-unit {
+  color: var(--text-secondary);
+}
+.panel-step-jump-sep {
+  width: 1px;
+  height: 10px;
+  background: color-mix(in srgb, var(--border-default) 85%, transparent);
+  flex: 0 0 auto;
+}
+.panel-step-jump-secondary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2.5px;
+  font-variant-numeric: tabular-nums;
+}
+.panel-step-jump-sub-num {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-sub-num {
+  color: var(--text-primary);
+}
+.panel-step-jump-status {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.panel-step-jump.is-loading {
+  opacity: 0.62;
+}
+.panel-step-jump.is-error .panel-step-jump-status {
+  color: var(--warning);
+}
+.panel-step-jump.is-error:hover {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.panel-step-jump.is-error:active {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+@container (max-width: 318px) {
+  .panel-step-jump-sep,
+  .panel-step-jump-secondary {
+    display: none;
+  }
 }
 .panel-preview {
   flex: 1; padding: 14px 16px;

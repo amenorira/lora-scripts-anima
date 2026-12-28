@@ -1,12 +1,12 @@
 <section class="tool-workspace" @paste.window="handleTaggerPaste($event)">
   <header class="tool-header page-heading-row" x-workspace-part="header"
           x-data="{toolTitle: () => t(currentRoute === 'ai-captioning' ? 'moss.pageTitle' : 'tagger.title'), toolResourceId: 'taggerResbar'}"></header>
-  <div class="ui-inline-alert" x-show="currentRoute === 'tagger' && _taggerItemsError?.taskId === taggerTaskId" role="alert" x-cloak>
+  <div class="ui-inline-alert" :hidden="!(currentRoute === 'tagger' && _taggerItemsError?.taskId === taggerTaskId)" role="alert" x-cloak>
     <span x-text="t('common.requestFailed')"></span>
     <button type="button" class="btn btn-sm btn-secondary" @click="refreshTaggerItems(_taggerItemsError?.reset)" x-text="t('monitor.retryLoad')"></button>
   </div>
 
-  <nav class="monitor-tabs tool-tabs" x-workspace-part="tabs" x-show="currentRoute === 'tagger'" role="tablist" :aria-label="t('tagger.sourceType')"
+  <nav class="monitor-tabs tool-tabs" x-workspace-part="tabs" :hidden="currentRoute !== 'tagger'" role="tablist" :aria-label="t('tagger.sourceType')"
        x-data="toolWorkspaceTabs(() => taggerSourceMode, () => [
          {key:'folder', id:'tagger-tab-folder', panel:'tagger-panel-workflow', icon:'folder', label:t('tagger.batchMode'), select:() => selectTaggerSourceMode('folder')},
          {key:'single', id:'tagger-tab-single', panel:'tagger-panel-workflow', icon:'image', label:t('tagger.singleMode'), select:() => selectTaggerSourceMode('single')}

@@ -15,6 +15,7 @@ from typing import Any, Callable
 import warnings
 
 from backend.log import log
+from backend.utils.import_cache import invalidate_import_caches
 from tools.runtime_profiles import (
     describe_torch_backend,
     is_integrated_gpu_name,
@@ -48,13 +49,16 @@ _ONNX_PROVIDERS = {
 }
 
 
-def _package_version(name: str) -> str | None:
+def package_version(name: str) -> str | None:
     import importlib.metadata
 
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+_package_version = package_version
 
 
 def _find_bnb_shared_libs(patterns: tuple[str, ...]) -> list[Path]:
@@ -608,7 +612,7 @@ def apply_capabilities_snapshot(
         plat = str(snapshot.get("platform") or sys.platform)
         normalized_fp = _sample_hw_fp(backend, plat, probe_ok=True)
     if explicit_fp:
-        importlib.invalidate_caches()
+        invalidate_import_caches()
     current_torch = _package_version("torch") if explicit_fp else normalized_fp[0]
     pkg_fresh = (current_torch == normalized_fp[0]) if explicit_fp else True
     with _cache_lock:
@@ -623,15 +627,17 @@ def apply_capabilities_snapshot(
 def clear_accelerator_cache(*, packages_only: bool = False) -> None:
     """Invalidate cached capabilities; packages_only preserves probed GPU/Torch hardware info."""
     global _cached_capabilities, _cache_generation, _cache_meta, _pending_probe_waiter
-    with _cache_lock:
-        _cache_generation += 1
-        if packages_only and _cached_capabilities is not None and _cache_meta is not None and _cache_meta[0] is _cached_capabilities:
-            _cache_meta = (_cached_capabilities, False, _cache_meta[2])
-        else:
-            _cached_capabilities = None
-            _cache_meta = None
-            _pending_probe_waiter = None
-        importlib.invalidate_caches()
+    try:
+        invalidate_import_caches()
+    finally:
+        with _cache_lock:
+            _cache_generation += 1
+            if packages_only and _cached_capabilities is not None and _cache_meta is not None and _cache_meta[0] is _cached_capabilities:
+                _cache_meta = (_cached_capabilities, False, _cache_meta[2])
+            else:
+                _cached_capabilities = None
+                _cache_meta = None
+                _pending_probe_waiter = None
 
 
 def _can_fast_refresh(snapshot: dict[str, Any], hw_fp: tuple[str | None, Any, bool]) -> bool:
@@ -653,6 +659,8 @@ def get_accelerator_capabilities(*, force_refresh: bool = False, refresh_package
     global _cached_capabilities, _cache_generation, _cache_meta, _pending_probe_waiter, _pending_probe_timeout
     waited: set[int] = set()
     must_reprobe = force_refresh
+    if force_refresh:
+        invalidate_import_caches()
     while True:
         if not force_refresh:
             with _cache_lock:
@@ -664,7 +672,7 @@ def get_accelerator_capabilities(*, force_refresh: bool = False, refresh_package
             if cached is not None:
                 if not refresh_packages and (meta is None or meta[1]):
                     return cached
-                importlib.invalidate_caches()
+                invalidate_import_caches()
                 if meta is not None and isinstance(cached.get("capabilities"), dict) and _can_fast_refresh(cached, meta[2]):
                     updated = copy.deepcopy(cached)
                     _detect_package_capabilities(updated, keep_rocm_bnb=True)
@@ -691,7 +699,6 @@ def get_accelerator_capabilities(*, force_refresh: bool = False, refresh_package
                 _cached_capabilities = None
                 _cache_meta = None
                 _pending_probe_waiter = None
-                importlib.invalidate_caches()
             elif not must_reprobe and _cached_capabilities is not None:
                 if not refresh_packages and (_cache_meta is None or _cache_meta[0] is not _cached_capabilities or _cache_meta[1]):
                     return copy.deepcopy(_cached_capabilities)
@@ -727,7 +734,7 @@ def get_accelerator_capabilities(*, force_refresh: bool = False, refresh_package
         if hw_fp is None:
             hw_fp = _sample_hw_fp(str(snapshot.get("backend") or "cpu"), str(snapshot.get("platform") or sys.platform), probe_ok=True)
         if explicit_fp:
-            importlib.invalidate_caches()
+            invalidate_import_caches()
         current_torch = _package_version("torch") if explicit_fp else hw_fp[0]
         pkg_fresh = (current_torch == hw_fp[0]) if explicit_fp else True
         committed = False

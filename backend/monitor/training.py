@@ -489,11 +489,87 @@ _RE_LOSS_GENERIC = re.compile(r"\bloss\b(?!/(?:current|average|epoch))\s*[=:]\s*
 _RE_LR = re.compile(r"(?:lr|learning_rate)\s*[=:]\s*([0-9.eE+-]+)")
 _RE_EPOCH = re.compile(r"(?:epoch|Epoch)\s*[:= ]\s*(\d+)(?:\s*/\s*(\d+))?")
 _RE_SPEED = re.compile(r"([0-9.]+)\s*(it/s|s/it)")
+_RE_BATCHES_PER_EPOCH = re.compile(r"num batches per epoch(?:\s*/[^:]*)?:\s*(\d+)", re.IGNORECASE)
+_RE_GRAD_ACCUM = re.compile(r"gradient accumulation steps(?:\s*/[^=:]*)?\s*[=:]\s*(\d+)", re.IGNORECASE)
 _RE_ERROR_TRACEBACK = re.compile(r"\btraceback\b", re.IGNORECASE)
-_RE_ERROR_CUDA = re.compile(r"cuda out of memory", re.IGNORECASE)
+_RE_ERROR_CUDA = re.compile(r"(?:cuda|hip) out of memory", re.IGNORECASE)
 _RE_ERROR_EXEC = re.compile(r"error executing job", re.IGNORECASE)
 _RE_ERROR_EXIT = re.compile(r"exited with code [1-9]", re.IGNORECASE)
 _RE_ERROR_FAIL = re.compile(r"failed to (?:load|initialize|open|import|download|start|create)", re.IGNORECASE)
+
+# ── 全周期训练阶段（Activity）与非致命采样报错解析正则 ──
+_RE_TQDM_DETERMINATE = re.compile(
+    r"^\s*(?P<label>[^|]*?)(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<cur>\d+)\s*/\s*(?P<tot>\d+)(?:\s*\[|$)"
+)
+_RE_TQDM_STREAM = re.compile(
+    r"^\s*(?P<label>[^|:\[\]]*?)(?::\s*|\s+)?(?P<cur>\d+)it\s*\["
+)
+_RE_SAMPLE_ONLY_BAR_LABEL = re.compile(
+    r"(?:^|\b)(?:sampling\b|denoising steps\b|sampling timesteps\b)",
+    re.IGNORECASE,
+)
+_RE_ACTIVITY_TERMINAL_CLEAR = re.compile(
+    r"(?:training finished|\[Krea 2 cache\]\s*completed)",
+    re.IGNORECASE,
+)
+_RE_ACTIVITY_CLEAR = re.compile(
+    r"(?:training finished|model saved\.?|Krea 2:\s*(?:RAW weights restored|disabling Turbo LoRA after sampling)|\[Krea 2 cache\]\s*completed|^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    re.IGNORECASE,
+)
+_RE_SAVING_LATENT_CACHE_ITEM = re.compile(r"Saving cache for item\b.*latents shape:", re.IGNORECASE)
+_LOG_MSG_PREFIX = (
+    r"^(?:\s*(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?"
+    r"(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)(?::[^\s:]*:|\s+))?)?\s*"
+)
+_RE_USER_PROMPT_LINE = re.compile(
+    _LOG_MSG_PREFIX
+    + r"(?:(?:negative[_ ])?prompt:\s+|cache TE outputs for:\s*|cache Text Encoder outputs for prompt:\s+|Item\s+\d+:[^\n]*,\s*prompt:\s+)",
+    re.IGNORECASE,
+)
+_RE_ACTIVITY_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    # Krea 2 独立缓存与权重切换
+    (re.compile(r"\[Krea 2 cache\]\s*(?!reuse\b).*latents?", re.IGNORECASE), "caching_latents"),
+    (re.compile(r"\[Krea 2 cache\]\s*(?!reuse\b).*text encoder", re.IGNORECASE), "caching_text"),
+    (re.compile(r"Krea 2:\s*(?:loading|caching|swapping in|enabling)\s+Turbo|Krea 2:\s*snapshotting RAW weights", re.IGNORECASE), "turbo_loading"),
+    (re.compile(r"Krea 2:\s*restoring RAW weights", re.IGNORECASE), "turbo_restoring"),
+    # 落盘保存
+    (re.compile(r"saving checkpoint\s*:", re.IGNORECASE), "saving_checkpoint"),
+    (re.compile(r"saving state at\b|saving last state\b|save train state to\b", re.IGNORECASE), "saving_state"),
+    # 续训恢复
+    (re.compile(r"resume training from\b|load train state from\b|skipping \d+ steps\b", re.IGNORECASE), "resuming_state"),
+    # 采样提示词预编码（需在通用 text encoder 缓存之前匹配）
+    (re.compile(r"cache Text Encoder outputs for sample prompt|Encoding sample prompts", re.IGNORECASE), "encoding_prompts"),
+    # 缓存与数据集准备
+    (re.compile(r"caching Text Encoder outputs|Encoding with Qwen3-VL|encoding with Text Encoder|cache_text_encoder_outputs:Encoding dataset\b", re.IGNORECASE), "caching_text"),
+    (re.compile(r"caching latents\b|cache_latents:Encoding dataset\b", re.IGNORECASE), "caching_latents"),
+    (re.compile(r"checking cache validity", re.IGNORECASE), "checking_cache"),
+    (re.compile(r"loading image sizes\.?|get image size from name of cache files|cache image info for", re.IGNORECASE), "scanning_images"),
+    (re.compile(r"\bmake buckets\b", re.IGNORECASE), "building_buckets"),
+    # 模型与权重加载（兼容 SDXL / Anima / MOSS-Image / Krea 2）
+    (re.compile(r"Loading (?:Qwen3|(?:MOSS-Image|Krea 2) text encoder|text encoder)|(?:loading|building) text encoders?\b", re.IGNORECASE), "loading_text_encoder"),
+    (re.compile(r"(?:Loading|load|building) (?:Anima |MOSS-Image |FLUX\.2 |Krea 2 )?(?:VAE|AE)\b", re.IGNORECASE), "loading_vae"),
+    (re.compile(r"Loading (?:Anima |MOSS-Image |Krea 2 )?DiT\b|load (?:StableDiffusion checkpoint|Diffusers pretrained models)\s*:|loading model for process\b|(?:building|loading) U-Net\b", re.IGNORECASE), "loading_model"),
+    (re.compile(r"merging module\s*:", re.IGNORECASE), "merging_weights"),
+    (re.compile(r"load network weights from\b", re.IGNORECASE), "loading_lora"),
+    # 优化器与进入训练循环
+    (re.compile(r"prepare optimizer,\s*data loader", re.IGNORECASE), "preparing_optimizer"),
+    (re.compile(r"\brunning training\b", re.IGNORECASE), "warming_up"),
+)
+_RE_NON_FATAL_SAMPLE_ERROR = re.compile(
+    r"(?:preview prompt encoding failed|failed to generate sample|error generating sample|sample generation failed|"
+    r"preview\s+(?:image|sample|generation|encoding|cuda|cleanup|decode|saving)[^.\n]{0,48}failed|"
+    r"failed to (?:generate|encode|decode|save) (?:preview|sample))",
+    re.IGNORECASE,
+)
+_RE_TRAINING_LOOP = re.compile(r"\brunning training\b", re.IGNORECASE)
+_PERCENT_ACTIVITY_PHASES = frozenset({
+    "loading_model", "loading_text_encoder", "loading_vae", "loading_lora",
+    "quantizing_fp8", "turbo_loading", "turbo_restoring",
+})
+_COUNT_ACTIVITY_PHASES = frozenset({
+    "reading_captions", "scanning_images", "checking_cache",
+    "caching_latents", "caching_text", "validating",
+})
 
 # ── 采样预览进度解析正则 ──
 _RE_SAMPLE_START = re.compile(
@@ -511,7 +587,9 @@ _RE_NON_SAMPLE_BAR_LABEL = re.compile(
     re.IGNORECASE,
 )
 _RE_SAMPLE_EXIT = re.compile(
-    r"(?:no prompt file|training finished|saving checkpoint:|saving model:|model saved|epoch is incremented|^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    r"(?:no prompt file|training finished|saving checkpoint:|saving model:|model saved|epoch is incremented|"
+    r"Krea 2:\s*(?:restoring RAW weights|RAW weights restored|disabling Turbo LoRA after sampling)|"
+    r"^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
     re.IGNORECASE,
 )
 
@@ -590,6 +668,167 @@ def parse_sampling_update(
     return current, starts
 
 
+def _make_activity(
+    phase: str,
+    *,
+    current: int | None = None,
+    total: int | None = None,
+    percent: int | None = None,
+    unit: str = "",
+) -> dict:
+    return {
+        "phase": phase,
+        "current": current,
+        "total": total,
+        "percent": percent,
+        "unit": unit,
+    }
+
+
+def parse_activity_update(
+    lines: list[str],
+    *,
+    state: dict | None = None,
+    compiled: bool = False,
+) -> dict | None:
+    """Advance non-step training activity phase and tqdm sub-progress from log lines.
+
+    Covers both sd-scripts (Anima / MOSS-Image) and musubi-tuner (Krea 2 train / cache).
+    Returns None once normal training steps are advancing or an explicit completion hits.
+    """
+    current = dict(state) if isinstance(state, dict) else None
+
+    for raw_line in lines:
+        line = str(raw_line or "")
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        # Training step bar: step > 0 means active stepping (hide activity capsule to avoid duplication).
+        train_match = _RE_PROGRESS.match(line)
+        if train_match:
+            if int(train_match.group("step")) > 0:
+                current = None
+            elif current is None:
+                current = _make_activity("compiling" if compiled else "warming_up")
+            continue
+
+        # Ignore free-form user prompt/caption lines so arbitrary words never hijack phase transitions.
+        if _RE_USER_PROMPT_LINE.search(line):
+            continue
+
+        # Sampling progress is owned by parse_sampling_update; hand off cleanly.
+        if _RE_SAMPLE_START.search(line):
+            current = None
+            continue
+
+        if _RE_ACTIVITY_CLEAR.search(line):
+            current = None
+            continue
+
+        # Determinate tqdm bar must run before _RE_ACTIVITY_RULES so filenames like
+        # "Loading qwen3_0.6b.safetensors: 45%|...| 120/268" keep their percentage progress.
+        bar_match = _RE_TQDM_DETERMINATE.match(line)
+        if bar_match:
+            label = (bar_match.group("label") or "").strip()
+            if label and _RE_SAMPLE_ONLY_BAR_LABEL.search(label):
+                continue
+            pct = max(0, min(100, int(bar_match.group("pct"))))
+            cur = max(0, int(bar_match.group("cur")))
+            tot = max(0, int(bar_match.group("tot")))
+            low_label = label.lower()
+
+            if "read caption" in low_label:
+                current = _make_activity("reading_captions", current=cur, total=tot, percent=pct, unit="items")
+            elif "get image size" in low_label or "loading image size" in low_label:
+                current = _make_activity("scanning_images", current=cur, total=tot, percent=pct, unit="items")
+            elif low_label.startswith("loading "):
+                phase = (
+                    current["phase"]
+                    if current and current.get("phase") in _PERCENT_ACTIVITY_PHASES
+                    else "loading_model"
+                )
+                current = _make_activity(phase, current=cur, total=tot, percent=pct, unit="percent")
+            elif "val" in low_label and ("step" in low_label or "eval" in low_label or "valid" in low_label):
+                current = _make_activity("validating", current=cur, total=tot, percent=pct, unit="items")
+            elif not label and current:
+                phase = current.get("phase", "")
+                if phase in _COUNT_ACTIVITY_PHASES:
+                    current = _make_activity(phase, current=cur, total=tot, percent=pct, unit="items")
+                elif phase == "loading_model":
+                    # fp8_optimization_utils runs an unlabeled tqdm over keys after loading weights.
+                    prev_pct = current.get("percent")
+                    next_phase = "quantizing_fp8" if (prev_pct is None or prev_pct >= 100 or cur < (current.get("current") or 0)) else "loading_model"
+                    current = _make_activity(next_phase, current=cur, total=tot, percent=pct, unit="percent")
+                elif phase in _PERCENT_ACTIVITY_PHASES:
+                    current = _make_activity(phase, current=cur, total=tot, percent=pct, unit="percent")
+            continue
+
+        matched_rule = False
+        for pattern, phase in _RE_ACTIVITY_RULES:
+            if pattern.search(line):
+                if phase == "warming_up" and compiled:
+                    phase = "compiling"
+                current = _make_activity(phase)
+                matched_rule = True
+                break
+        if matched_rule:
+            continue
+
+        # Per-item latent cache log: initialize caching_latents only if not already in it, preserving batch count.
+        if _RE_SAVING_LATENT_CACHE_ITEM.search(line):
+            if not current or current.get("phase") != "caching_latents":
+                current = _make_activity("caching_latents")
+            continue
+
+        # Streaming tqdm without total (musubi-tuner generator caches): "12it [00:05, 2.34it/s]"
+        stream_match = _RE_TQDM_STREAM.match(line)
+        if stream_match and current and current.get("phase") in _COUNT_ACTIVITY_PHASES:
+            label = (stream_match.group("label") or "").strip()
+            if label and _RE_SAMPLE_ONLY_BAR_LABEL.search(label):
+                continue
+            cur = max(0, int(stream_match.group("cur")))
+            current = _make_activity(current["phase"], current=cur, total=None, percent=None, unit="batches")
+
+    return current
+
+
+def find_non_fatal_sample_error(lines: list[str]) -> tuple[str, int] | None:
+    """Return latest (headline, line_index) for non-fatal preview/sampling errors, ignoring prompt text."""
+    found: tuple[str, int] | None = None
+    for idx, raw_line in enumerate(lines):
+        line = str(raw_line or "").strip()
+        if not line:
+            continue
+        if _RE_USER_PROMPT_LINE.search(line):
+            continue
+        if _RE_NON_FATAL_SAMPLE_ERROR.search(line):
+            found = (" ".join(line.split())[:220], idx)
+    return found
+
+
+def detect_non_fatal_sample_error(lines: list[str]) -> str | None:
+    """Return latest non-fatal preview/sampling error headline in log delta, if any."""
+    found = find_non_fatal_sample_error(lines)
+    return found[0] if found else None
+
+
+def has_activity_clear(lines: list[str]) -> bool:
+    """Return True if any line marks terminal completion of a training or standalone cache run."""
+    return any(
+        not _RE_USER_PROMPT_LINE.search(s) and _RE_ACTIVITY_TERMINAL_CLEAR.search(s)
+        for s in (str(raw or "") for raw in lines)
+    )
+
+
+def has_training_loop_started(lines: list[str]) -> bool:
+    """Return True if any line indicates the training loop has started."""
+    return any(
+        not _RE_USER_PROMPT_LINE.search(s) and _RE_TRAINING_LOOP.search(s)
+        for s in (str(raw or "") for raw in lines)
+    )
+
+
 def parse_log_progress(lines: list[str], native: dict | None = None) -> dict:
     """从训练日志中解析进度、Loss、LR"""
     text = "\n".join(lines[-3000:])
@@ -600,6 +839,15 @@ def parse_log_progress(lines: list[str], native: dict | None = None) -> dict:
             if match:
                 info.update(has_error=True, error_msg=match.group(0))
                 break
+
+    # 精确每轮步数：由日志输出的每轮批数与梯度累积计算（如有）
+    batch_matches = _RE_BATCHES_PER_EPOCH.findall(text)
+    if batch_matches:
+        batches_per_epoch = int(batch_matches[-1])
+        if batches_per_epoch > 0:
+            accum_matches = _RE_GRAD_ACCUM.findall(text)
+            grad_accum = max(1, int(accum_matches[-1])) if accum_matches else 1
+            info["steps_per_epoch"] = max(1, math.ceil(batches_per_epoch / grad_accum))
 
     # 进度: "steps: 45%|████ | 450/1000 [02:30<03:03]"
     # 最后一条匹配记录是最新训练进度。

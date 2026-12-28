@@ -307,63 +307,135 @@ test('outputs selection patches DOM in place without rebuilding scroll list or l
   assert.equal(itemB.classList.contains('selected'), false);
   assert.equal(itemB.querySelector('input[type="checkbox"]').checked, false);
 
-  const toolsRunning = panel.querySelector('.m-output-selection-tools');
-  assert.match(toolsRunning.innerHTML, /<strong>1<\/strong> \/ 3/);
-  assert.match(toolsRunning.innerHTML, /2\.0 GB/);
+  const dockRunning = panel.querySelector('.m-output-dock');
+  assert.ok(dockRunning);
+  assert.equal(dockRunning.hidden, false);
+  assert.match(dockRunning.innerHTML, /<strong>1<\/strong> \/ 3/);
+  assert.match(dockRunning.innerHTML, /2\.0 GB/);
   assert.ok(panel.querySelector('#outputClearSelection'));
   assert.equal(panel.querySelector('#outputDeleteSelected'), null, 'delete button stays hidden while run is active');
-  const downloadBtn = panel.querySelector('#outputDownload');
-  assert.equal(downloadBtn.getAttribute('@click'), 'downloadSelectedOutputs()');
+  const downloadSelectedBtn = panel.querySelector('#outputDownloadSelected');
+  assert.equal(downloadSelectedBtn.getAttribute('@click'), 'downloadSelectedOutputs()');
+
+  // Group checkbox reflects indeterminate state when only 1 of 2 models is selected.
+  const modelGroupCb = panel.querySelector('.m-output-group-cb[data-group="models"]');
+  assert.ok(modelGroupCb);
+  assert.equal(modelGroupCb.checked, false);
+  assert.equal(modelGroupCb.indeterminate, true);
 
   // Finishing training reveals #outputDeleteSelected in place without rebuilding the scroll list.
   app.trainingActive = false;
   app.monitorData.state = 'FINISHED';
   app.renderDashboard();
-  assert.equal(panel._htmlWriteCount, 1);
-  assert.strictEqual(panel.querySelector('.m-outputs-scroll'), initialScroll);
+  // Run active status change rebuilds row actions (delete/resume buttons), then selection updates stay in place.
+  const scrollAfterFinish = panel.querySelector('.m-outputs-scroll');
+  const writesAfterFinish = panel._htmlWriteCount;
   const deleteBtn = panel.querySelector('#outputDeleteSelected');
   assert.ok(deleteBtn);
   assert.equal(deleteBtn.disabled, false);
 
-  // Selecting only non-deletable task_meta.json disables #outputDeleteSelected while keeping #outputDownload enabled.
+  // Selecting only non-deletable task_meta.json disables #outputDeleteSelected while keeping #outputDownloadSelected enabled.
   app.outputFilesSelected = { 'task_meta.json': true };
   app.renderDashboard();
-  assert.equal(panel._htmlWriteCount, 1);
-  assert.strictEqual(panel.querySelector('.m-outputs-scroll'), initialScroll);
-  assert.equal(itemA.classList.contains('selected'), false);
-  assert.equal(itemA.querySelector('input[type="checkbox"]').checked, false);
-  const itemMeta = items.find(el => el.querySelector('input[type="checkbox"]').id === 'outputSelect-task_meta.json');
+  assert.equal(panel._htmlWriteCount, writesAfterFinish);
+  assert.strictEqual(panel.querySelector('.m-outputs-scroll'), scrollAfterFinish);
+  const itemsAfterFinish = panel.querySelectorAll('.output-item');
+  const itemA2 = itemsAfterFinish.find(el => el.querySelector('input[type="checkbox"]').id === 'outputSelect-a.safetensors');
+  const itemMeta = itemsAfterFinish.find(el => el.querySelector('input[type="checkbox"]').id === 'outputSelect-task_meta.json');
+  assert.equal(itemA2.classList.contains('selected'), false);
+  assert.equal(itemA2.querySelector('input[type="checkbox"]').checked, false);
   assert.equal(itemMeta.classList.contains('selected'), true);
   assert.equal(itemMeta.querySelector('input[type="checkbox"]').checked, true);
   assert.equal(panel.querySelector('#outputDeleteSelected').disabled, true);
-  assert.equal(panel.querySelector('#outputDownload').disabled, false);
+  assert.equal(panel.querySelector('#outputDownloadSelected').disabled, false);
 
-  // Filtering out the selected file shows the hidden-selected hint in the toolbar.
+  // Filtering out the selected file shows the hidden-selected hint in the dock.
   app.setOutputFilter('models');
-  assert.equal(panel._htmlWriteCount, 2, 'filter change legitimately rebuilds filtered list');
+  assert.equal(panel._htmlWriteCount, writesAfterFinish + 1, 'filter change legitimately rebuilds filtered list');
   const hiddenHint = panel.querySelector('.m-output-selection-count small');
   assert.ok(hiddenHint, 'hidden selected hint must appear when selection is outside active filter');
   assert.match(hiddenHint.textContent, /1/);
 
-  // Selecting a visible model while a hidden config file is selected patches toolbar count and preserves hidden hint.
+  // Selecting a visible model while a hidden config file is selected patches dock count and preserves hidden hint.
   const scrollAfterFilter = panel.querySelector('.m-outputs-scroll');
   scrollAfterFilter.scrollTop = 120;
   app.toggleOutputFile('a.safetensors');
-  assert.equal(panel._htmlWriteCount, 2, 'toggling while filtered must still patch in place');
+  assert.equal(panel._htmlWriteCount, writesAfterFinish + 1, 'toggling while filtered must still patch in place');
   assert.strictEqual(panel.querySelector('.m-outputs-scroll'), scrollAfterFilter);
   assert.equal(scrollAfterFilter.scrollTop, 120);
   assert.match(panel.querySelector('.m-output-selection-count').textContent, /2 \/ 3/);
   assert.match(panel.querySelector('.m-output-selection-count small').textContent, /1/);
 
-  // Clearing selection while #outputClearSelection is focused falls back focus to search input without full rebuild.
+  // Clearing selection while #outputClearSelection is focused hides the dock and falls back focus to search input without full rebuild.
   const clearBtn = panel.querySelector('#outputClearSelection');
   clearBtn.focus();
   assert.strictEqual(document.activeElement, clearBtn);
   app.deselectAllOutputFiles();
-  assert.equal(panel._htmlWriteCount, 2, 'deselectAllOutputFiles must patch in place');
+  assert.equal(panel._htmlWriteCount, writesAfterFinish + 1, 'deselectAllOutputFiles must patch in place');
   assert.strictEqual(panel.querySelector('.m-outputs-scroll'), scrollAfterFilter);
+  assert.equal(panel.querySelector('.m-output-dock').hidden, true);
   assert.equal(panel.querySelector('#outputClearSelection'), null);
   assert.equal(panel.querySelector('#outputDeleteSelected'), null);
-  assert.equal(panel.querySelector('#outputDownload').getAttribute('@click'), 'downloadAllOutputs()');
   assert.strictEqual(document.activeElement, panel.querySelector('.ui-search input'));
+});
+
+test('outputs checkpoint sorting places final at end of progression, separates samples collapsed by default, and supports live-finished resume', () => {
+  const { window } = loadFrontend(['shared/utils', 'monitor/outputs', 'monitor/artifacts/render'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:7860', hostname: '127.0.0.1', pathname: '/' } },
+    requestAnimationFrame: () => 0,
+    URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+  });
+  const reused = [];
+  const files = [
+    { name: 'm-000002.safetensors', path: 'm-000002.safetensors', category: 'model', ckpt_type: 'epoch', ckpt_epoch: 2, ckpt_loss: 0.12, loss_source: 'loss/epoch_average', size: 100, mtime: 20 },
+    { name: 'm-000004.safetensors', path: 'm-000004.safetensors', category: 'model', ckpt_type: 'epoch', ckpt_epoch: 4, ckpt_loss: 0.08, loss_source: 'loss/epoch_average', size: 100, mtime: 40 },
+    { name: 'm.safetensors', path: 'm.safetensors', category: 'model', ckpt_type: 'final', ckpt_loss: 0.09, loss_source: 'loss/average', size: 100, mtime: 60 },
+    { name: 'm-000004-state', path: 'm-000004-state', category: 'state', is_dir: true, resumable: true, ckpt_type: 'epoch', ckpt_epoch: 4, ckpt_step: 400, size: 500, mtime: 45 },
+    { name: 'sample_01.png', path: 'sample/sample_01.png', category: 'sample', size: 50, mtime: 30 },
+    { name: 'config.toml', path: 'config.toml', category: 'config', size: 10, mtime: 10 },
+  ];
+  const app = composeMixins(window.utilsMixin, window.monitorOutputsMixin, window.monitorArtifactsRenderMixin, {
+    selectedRunDir: null,
+    monitorData: { state: 'FINISHED', run_dir: 'output/run_live', artifact_dir: 'D:\\out\\run_live', artifact_available: true },
+    trainingActive: false,
+    outputFiles: files,
+    outputFilesSelected: {},
+    outputCollapsedGroups: { samples: true },
+    outputSearch: '',
+    outputFilter: 'all',
+    outputModelSortKey: 'step',
+    outputModelSortDir: 'desc',
+    outputStateSortKey: 'step',
+    outputStateSortDir: 'desc',
+    outputSampleSortKey: 'time',
+    outputSampleSortDir: 'desc',
+    outputOtherSortKey: 'time',
+    outputOtherSortDir: 'desc',
+    get currentOutputRunDir() { return 'output/run_live'; },
+    currentArtifactData() { return this.monitorData; },
+    renderDashboard() {},
+    reuseConfig(...args) { reused.push(args); },
+    t: translate,
+  });
+
+  // Descending step sort puts final first, then epoch 4, then epoch 2.
+  assert.deepEqual(Array.from(app._sortedOutputs().models.map(f => f.name)), ['m.safetensors', 'm-000004.safetensors', 'm-000002.safetensors']);
+  app.setOutputSort('models', 'step');
+  assert.deepEqual(Array.from(app._sortedOutputs().models.map(f => f.name)), ['m-000002.safetensors', 'm-000004.safetensors', 'm.safetensors']);
+
+  // Samples are separated from others and collapsed by default until filtered/expanded.
+  assert.deepEqual(Array.from(app._sortedOutputs().samples.map(f => f.name)), ['sample_01.png']);
+  assert.deepEqual(Array.from(app._sortedOutputs().others.map(f => f.name)), ['config.toml']);
+  assert.equal(app._outputGroupCollapsed('samples'), true);
+  app.setOutputFilter('samples');
+  assert.equal(app._outputGroupCollapsed('samples'), false);
+  app.setOutputFilter('all');
+
+  // Preset selects only non-best, non-final models.
+  app.selectOutputPreset('nonBestModels');
+  assert.deepEqual(Array.from(app.selectedOutputFiles), ['m-000002.safetensors']);
+
+  // Finished live run can resume directly from a resumable state without switching to history mode.
+  app.resumeFromOutputState('m-000004-state', 400);
+  assert.deepEqual(reused, [['output/run_live', null, 'D:\\out\\run_live\\m-000004-state', 400]]);
 });

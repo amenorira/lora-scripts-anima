@@ -155,8 +155,10 @@
   --log-repeat-border: #7db5d2;
   --log-warn-bg: rgba(217, 119, 6, 0.055);
   --log-error-bg: rgba(220, 38, 38, 0.065);
-  --log-fold-bg: #f2f5f9;
-  --log-fold-hover: #e9eef5;
+  --log-fold-bg: #f1f5f9;
+  --log-fold-hover: #e6edf5;
+  --log-fold-border: #d5dde7;
+  --log-fold-sticky-bg: #eef2f7;
   --log-bar-done: #2563eb;
   --log-bar-rem: #b6bfcc;
 }
@@ -166,11 +168,14 @@
 /* Theme icon: CSS-driven visibility (decoupled from Alpine x-show) */
 [data-theme="light"] .theme-icon-light { display: block; }
 
-/* Keep the connected page distinct from both the rail and its hover fill. */
+/* Light sidebar uses a ComfyUI-style neutral tonal step with dark ink icons. */
 [data-theme="light"] .sidebar {
   --sidebar-shell-bg: #e4e8ef;
-  --sidebar-tab-border: #b0b8c5;
-  --sidebar-tab-radius: 6px;
-  --sidebar-hover-bg: color-mix(in srgb, var(--bg-root) 72%, var(--sidebar-shell-bg));
-  --sidebar-pressed-bg: color-mix(in srgb, var(--bg-root) 92%, var(--sidebar-shell-bg));
+  --sidebar-border: var(--border-default);
+  --sidebar-item-radius: 5px;
+  --sidebar-hover-bg: #d9dfe9;
+  --sidebar-pressed-bg: #d1d8e4;
+  --sidebar-active-bg: #cbd3e0;
+  --text-sidebar-active: #171718;
+  --sidebar-active-icon: #171718;
 }

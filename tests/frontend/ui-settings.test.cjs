@@ -87,3 +87,12 @@ test('Settings page uses animaSelect with reactive options, external sync, and b
   );
   assert.doesNotMatch(section, /<select\b/);
 });
+
+test('unset theme defaults to comfy in boot script and app state', () => {
+  const { app } = createSettingsApp();
+  assert.equal(app.theme, 'comfy');
+  assert.equal(app.resolvedTheme, 'comfy');
+
+  const html = readRepo('frontend/index.html');
+  assert.match(html, /localStorage\.getItem\('anima-theme'\)\s*\|\|\s*'comfy'/);
+});

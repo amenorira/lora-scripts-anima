@@ -20,6 +20,7 @@ window.trainingPreflight = {
   _stepEstimateSignature: '',
 
   outputPathInfo: null,
+  outputPathInfoLoading: false,
   outputPathInfoError: '',
   _outputPathInfoTimer: null,
   _outputPathInfoRequestSeq: 0,
@@ -37,7 +38,8 @@ window.trainingPreflight = {
     clearTimeout(this._outputPathInfoTimer);
     this._outputPathInfoTimer = null;
     this._outputPathInfoRequestSeq += 1;
-    this._outputPathInfoSignature = '';
+    if (!preserveCompletedEstimate || this.outputPathInfoLoading || this.outputPathInfoError || !this.outputPathInfo) this._outputPathInfoSignature = '';
+    this.outputPathInfoLoading = false;
   },
 
   _trainingDatasetPayload(form = this.form) {
@@ -223,6 +225,7 @@ window.trainingPreflight = {
     clearTimeout(this._outputPathInfoTimer);
     this._outputPathInfoTimer = null;
     const requestSeq = ++this._outputPathInfoRequestSeq;
+    this.outputPathInfoLoading = true;
     if (delay) {
       this._outputPathInfoTimer = setTimeout(() => {
         this._outputPathInfoTimer = null;
@@ -255,6 +258,8 @@ window.trainingPreflight = {
       this.outputPathInfo = null;
       this.outputPathInfoError = 'requestFailed';
       return null;
+    } finally {
+      if (requestSeq === this._outputPathInfoRequestSeq) this.outputPathInfoLoading = false;
     }
   },
 
@@ -351,6 +356,54 @@ window.trainingPreflight = {
 
   stepEstimateHasWarningError() {
     return !!(this.stepEstimateError && this.stepEstimateError.key !== 'stepEstimate.selectDataset');
+  },
+
+  stepEstimateHeaderVisible() {
+    return !!(this.stepEstimate || this.stepEstimateLoading || this.stepEstimateHasWarningError());
+  },
+
+  stepEstimateHeaderStepsNum() {
+    if (!this.stepEstimate) return '';
+    return this._formatStepEstimateNumber(this.stepEstimate.total_steps);
+  },
+
+  stepEstimateHeaderEpochsNum() {
+    if (!this.stepEstimate) return '';
+    return this._formatStepEstimateNumber(this.stepEstimate.epochs);
+  },
+
+  stepEstimateHeaderStatusText() {
+    if (this.stepEstimateLoading) return this._stepEstimateText('stepEstimate.headerCalculating');
+    if (this.stepEstimateHasWarningError()) return this._stepEstimateText('stepEstimate.headerError');
+    return '';
+  },
+
+  stepEstimateHeaderTooltip() {
+    if (this.stepEstimate) {
+      const summary = this._stepEstimateText(
+        this.stepEstimate.duration_mode === 'steps'
+          ? 'stepEstimate.headerTooltipStepsMode'
+          : 'stepEstimate.headerTooltip',
+        undefined,
+        {
+          totalSteps: this.stepEstimateTotalText(),
+          stepsPerEpoch: this.stepEstimateStepsPerEpochText(),
+          epochs: this.stepEstimateEpochsText(),
+        }
+      );
+      return `${summary}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    if (this.stepEstimateLoading) {
+      return `${this._stepEstimateText('stepEstimate.calculating')}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    if (this.stepEstimateHasWarningError()) {
+      return `${this.stepEstimateErrorText()}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    return this._stepEstimateText('stepEstimate.headerJumpHint');
+  },
+
+  stepEstimateHeaderAriaLabel() {
+    return this.stepEstimateHeaderTooltip().replace(/\n+/g, ' ');
   },
 
   stepEstimateStepsPerEpochText() {

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 const {withAnimationFrames} = require('./helpers-animation.cjs');
 
-loadGlobalFrontend(['shared/utils', 'shared/image-viewport', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'shared/image-viewport', 'monitor/previews', 'monitor/artifacts/render']);
 
 function fixture({width = 800, height = 500, fit = 1, vertical = false, compare = false} = {}) {
   const group = {style: {setProperty(key, value) {this[key] = value;}}}, extent = {style: {}}, capture = new Set();

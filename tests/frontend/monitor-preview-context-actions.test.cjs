@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 function image(epoch, seed = 42) {
   const params = {prompt: 'fox', negative_prompt: '', seed, architecture: 'anima', width: 512, height: 512,

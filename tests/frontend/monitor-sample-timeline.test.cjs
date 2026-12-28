@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins} = require('./helpers.cjs');
 
 global.document = {getElementById: () => null};
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 function image(batch, prompt = 'fox', expected = 1) {
   return {name: `${batch}-${prompt}.png`, path: `${batch}-${prompt}.png`, url: `/images/${batch}-${prompt}.png`, sample: {

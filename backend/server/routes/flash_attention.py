@@ -1,10 +1,10 @@
 """FlashAttention installation and status endpoints."""
 import asyncio
-import importlib
 
 from fastapi import APIRouter
 
 from backend.core.install_jobs import InstallJobs
+from backend.utils.import_cache import invalidate_import_caches
 
 router = APIRouter()
 install_jobs = InstallJobs("flash-attn")
@@ -22,7 +22,7 @@ async def status() -> dict:
     from tools import flash_attention
 
     def _run():
-        importlib.invalidate_caches()
+        invalidate_import_caches()
         return flash_attention.current_status(env=_fa_env())
 
     return await asyncio.to_thread(_run)

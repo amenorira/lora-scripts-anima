@@ -66,11 +66,9 @@ window.monitorLogCoreMixin = {
     if (this._logSearchTimer) clearTimeout(this._logSearchTimer);
     if (this._logJumpFlashTimer) clearTimeout(this._logJumpFlashTimer);
     if (this._logEdgeHintTimer) clearTimeout(this._logEdgeHintTimer);
-    if (this._logFloatIdleTimer) clearTimeout(this._logFloatIdleTimer);
     this._logSearchTimer = null;
     this._logJumpFlashTimer = null;
     this._logEdgeHintTimer = null;
-    this._logFloatIdleTimer = null;
     this.logFullLines = [];
     this.logLineNumbers = null;
     this.logFullOffset = 0;
@@ -106,8 +104,6 @@ window.monitorLogCoreMixin = {
     this._logPausedAtTotal = 0;
     this.logAtTop = true;
     this.logAtBottom = true;
-    this.logFloatTopVisible = false;
-    this.logFloatBotVisible = false;
     this.logEdgeLoadingDir = '';
     this.logGotoOpen = false;
     this.logGotoValue = '';
@@ -117,9 +113,6 @@ window.monitorLogCoreMixin = {
     this._logScrollToBottomOnce = false;
     this._logEdgeLoading = false;
     this._logPendingScrollAnchor = null;
-    this._logScrollActive = false;
-    this._logHoverCorner = null;
-    this._logHoverPill = null;
     this._logExpandedBursts = {};
     this._logExpandedRepeats = {};
   },
@@ -153,7 +146,6 @@ window.monitorLogCoreMixin = {
     if (!container) return;
     this._setLogScrollTop(container, saved.top);
     container.scrollLeft = saved.left || 0;
-    this._refreshLogFloatVisibility?.();
   },
 
   _applyLogMetadata(meta) {
@@ -281,6 +273,18 @@ window.monitorLogCoreMixin = {
     if (!eff) return true;
     return (this.logFullOffset + (this.logFullLines ? this.logFullLines.length : 0)) >= eff;
   },
+  canLogJumpToTop() {
+    if (this.logFullLoading) return false;
+    const hasLines = this.logEffectiveTotal() > 0 && (this.logFullLines || []).length > 0;
+    return !!(hasLines && (this.logFullOffset > 0 || !this.logAtTop));
+  },
+  canLogJumpToBottom() {
+    if (this.logFullLoading) return false;
+    const hasLines = this.logEffectiveTotal() > 0 && (this.logFullLines || []).length > 0;
+    if (!hasLines) return false;
+    if (this.isLogLiveMode() && !this.logAutoScroll) return true;
+    return !this.isOnLogTailWindow() || !this.logAtBottom;
+  },
   _logShowErrorStrip() {
     if (!this.logErrorLine && !this.logErrorHeadline) return false;
     if (this.selectedRunDir) {
@@ -335,13 +339,13 @@ window.monitorLogCoreMixin = {
     }
     if (this.logAutoScroll) {
       this._pauseLogFollow(true);
-      this._refreshLogFloatVisibility?.();
       return;
     }
     this.followFullTail({ fetchNow: !this.isOnLogTailWindow() || this._logFullNeedsResync || this.logUnreadCount > 0 });
   },
 
   logJumpToBottom() {
+    this.logGotoOpen = false;
     if (!this._hasLogSource()) return;
     this._logManualPause = false;
     if (this.isLogLiveMode()) {
@@ -386,8 +390,6 @@ window.monitorLogCoreMixin = {
     if (this.logAutoScroll) {
       this._logFullNeedsResync = false;
       this.fetchLogSlice({ tail: true, silent: true });
-    } else {
-      this._refreshLogFloatVisibility?.();
     }
   },
 
@@ -657,7 +659,6 @@ window.monitorLogCoreMixin = {
       else if (followLive) this._setLogScrollTop(container, container.scrollHeight);
       else this._updateLogScrollFlags(container);
     }
-    this._refreshLogFloatVisibility?.();
     if (container && typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => this._maybeAutoFillLogViewport(container));
     }
@@ -759,7 +760,6 @@ window.monitorLogCoreMixin = {
           parent.removeChild?.(mark);
         });
         this._setLogScrollTop(container, prevTop);
-        this._refreshLogFloatVisibility?.();
         return;
       }
     }
@@ -821,6 +821,9 @@ window.monitorLogCoreMixin = {
     if (!needResetFilter) {
       const idx = this._findIndexForOriginalLine(lineNo);
       if (idx >= 0) {
+        this._logSliceRequestSeq = (this._logSliceRequestSeq || 0) + 1;
+        this._logFullNeedsResync = false;
+        this.logFullLoading = false;
         this._logScrollTarget = lineNo - 1;
         this._logScrollToBottomOnce = false;
         this._triggerLogJumpFlash?.(lineNo);
@@ -844,11 +847,14 @@ window.monitorLogCoreMixin = {
   },
 
   async logFullFirstPage() {
+    this.logGotoOpen = false;
     if (this.logFullLoading || this.logEffectiveTotal() <= 0) return;
+    const sourceKey = this._currentLogSourceKey();
     this._pauseLogFollow();
     this._logScrollTarget = null;
     this._logScrollToBottomOnce = false;
     if (this.logFullOffset > 0) await this.fetchLogSlice({ offset: 0 });
+    if (sourceKey !== this._currentLogSourceKey()) return;
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this._scrollLogsToTop?.());
     else this._scrollLogsToTop?.();
   },
@@ -1031,7 +1037,6 @@ window.monitorLogCoreMixin = {
               - (c.clientHeight - (targetNode.offsetHeight || 0)) / 2;
           });
         }
-        this._refreshLogFloatVisibility?.();
         return;
       }
       this._logScrollTarget = matchRow;
@@ -1107,9 +1112,17 @@ window.monitorLogRenderMixin = {
 
     html += '<span class="m-log-sep" aria-hidden="true"></span>';
 
-    // Group 2: Go to... & Live-only Option B Follow
+    // Group 2: Segmented navigation (Top / Bottom / Go to...) & Live-only Option B Follow
     html += '<div class="m-log-goto-wrap" @click.outside="logGotoOpen = false" @keydown.escape.prevent.stop="closeLogGoto(true)">';
-    html += '<button id="monitorLogGotoBtn" type="button" class="btn btn-sm btn-secondary" :disabled="logTotal <= 0 || logFullLoading" :aria-expanded="logGotoOpen ? \'true\' : \'false\'" @click="toggleLogGoto()" title="' + this.esc(t('logGotoLineHint')) + '">' + this.esc(t('logGotoLine')) + '</button>';
+    html += '<div class="m-segmented m-log-nav-seg" role="group" aria-label="' + this.esc(t('logGotoLine')) + '">';
+    html += '<button type="button" class="m-segmented-btn m-log-nav-btn" :disabled="!canLogJumpToTop()" @click="logFullFirstPage()" title="' + this.esc(t('firstPage')) + '">';
+    html += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14"/><path d="M12 20V8"/><polyline points="6 14 12 8 18 14"/></svg>';
+    html += '<span>' + this.esc(t('firstPage')) + '</span></button>';
+    html += '<button type="button" class="m-segmented-btn m-log-nav-btn" :disabled="!canLogJumpToBottom()" @click="logJumpToBottom()" :title="isLogLiveMode() && !logAutoScroll ? t(\'monitor.logResumeLatest\') : t(\'monitor.logBottom\')">';
+    html += '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20h14"/><path d="M12 4v12"/><polyline points="6 10 12 16 18 10"/></svg>';
+    html += '<span>' + this.esc(t('logBottom')) + '</span></button>';
+    html += '<button id="monitorLogGotoBtn" type="button" class="m-segmented-btn m-log-nav-btn" :disabled="logTotal <= 0 || logFullLoading" :aria-expanded="logGotoOpen ? \'true\' : \'false\'" @click="toggleLogGoto()" title="' + this.esc(t('logGotoLineHint')) + '">' + this.esc(t('logGotoLine')) + '</button>';
+    html += '</div>';
     html += '<div class="m-log-goto-pop" x-show="logGotoOpen" x-cloak>';
     html += '<span class="m-log-goto-label">' + this.esc(t('logLineNumber')) + '</span>';
     html += '<input id="monitorLogGotoInput" type="number" min="1" :max="Math.max(1, logTotal)" x-model="logGotoValue" :placeholder="logTotal > 0 ? (\'1 - \' + logTotal) : \'\'" @keydown.enter.prevent="gotoLogLine(logGotoValue)" @keydown.escape.prevent.stop="closeLogGoto(true)">';
@@ -1131,8 +1144,8 @@ window.monitorLogRenderMixin = {
 
     html += '</div></div>'; // end right-tools & header
 
-    // 2. Standalone Log Panel (error strip + viewport with right-side R2 pills + Option B docked bottom notice)
-    html += '<div class="m-log-panel" :class="{ \'has-dock\': isLogLiveMode() && !logAutoScroll && logTotal > 0 }">';
+    // 2. Standalone Log Panel (error strip + clean viewport + Option B docked bottom notice)
+    html += '<div class="m-log-panel">';
     html += '<div class="m-log-error-strip" :class="{ \'is-resolved\': _logErrorStripIsResolved() }" x-show="_logShowErrorStrip()" x-cloak>';
     html += '<div class="m-log-error-summary">';
     html += '<strong class="m-log-error-label">' + this.esc(t('logErrorDetected')) + '</strong>';
@@ -1144,20 +1157,8 @@ window.monitorLogRenderMixin = {
     html += '<button type="button" class="btn btn-sm btn-secondary" @click="copyLogErrorSummary()">' + this.esc(t('logCopyError')) + '</button>';
     html += '</div></div>';
 
-    html += '<div class="m-log-viewport-wrap" @mousemove="_onLogViewportPointer($event)" @mouseleave="_onLogViewportLeave()">';
+    html += '<div class="m-log-viewport-wrap">';
     html += '<div id="monitorDashboardLogs" class="monitor-logs-container" :class="{ \'is-wrap\': logWordWrap }"></div>';
-
-    // R2 floating Top pill (right-top, fixed top:34px pre-reserving F3 sticky header clearance)
-    html += '<div class="m-log-float-anchor is-top" :class="{ \'is-visible\': logFloatTopVisible }" @mouseenter="_onLogFloatEnter(\'top\')" @mouseleave="_onLogFloatLeave()">';
-    html += '<button type="button" class="m-log-float-pill" @click="logFullFirstPage()" title="' + this.esc(t('firstPage')) + '" aria-label="' + this.esc(t('firstPage')) + '">';
-    html += '<span class="m-log-float-orb" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14"/><path d="M12 20V8"/><polyline points="6 14 12 8 18 14"/></svg></span>';
-    html += '<span>' + this.esc(t('logFloatTop')) + '</span></button></div>';
-
-    // R2 floating Bottom pill (right-bottom, hides when at bottom or when Option B dock notice is open)
-    html += '<div class="m-log-float-anchor is-bottom" :class="{ \'is-visible\': logFloatBotVisible }" @mouseenter="_onLogFloatEnter(\'bottom\')" @mouseleave="_onLogFloatLeave()">';
-    html += '<button type="button" class="m-log-float-pill" @click="logJumpToBottom()" title="' + this.esc(t('logBottom')) + '" aria-label="' + this.esc(t('logBottom')) + '">';
-    html += '<span class="m-log-float-orb" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20h14"/><path d="M12 4v12"/><polyline points="6 10 12 16 18 10"/></svg></span>';
-    html += '<span>' + this.esc(t('logFloatBottom')) + '</span></button></div>';
     html += '</div>'; // end viewport-wrap
 
     // Option B Docked Bottom Notice (visible ONLY in live mode when auto-follow is paused)
@@ -1238,66 +1239,6 @@ window.monitorLogRenderMixin = {
       const container = document.getElementById('monitorDashboardLogs');
       container?.querySelectorAll('.log-line-jump-flash').forEach(el => el.classList.remove('log-line-jump-flash'));
     }
-  },
-
-  _wakeLogFloat() {
-    this._logScrollActive = true;
-    this._refreshLogFloatVisibility();
-    if (this._logFloatIdleTimer) clearTimeout(this._logFloatIdleTimer);
-    this._logFloatIdleTimer = setTimeout(() => {
-      this._logFloatIdleTimer = null;
-      this._logScrollActive = false;
-      this._refreshLogFloatVisibility();
-    }, 1800);
-  },
-
-  _onLogViewportPointer(ev) {
-    if (!ev || !ev.currentTarget) return;
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const xFromRight = rect.right - ev.clientX;
-    const y = ev.clientY - rect.top;
-    let next = null;
-    if (xFromRight >= 12 && xFromRight <= 148) {
-      if (y >= 26 && y <= 92) next = 'top';
-      else if (rect.height - y >= 6 && rect.height - y <= 76) next = 'bottom';
-    }
-    if (next !== this._logHoverCorner) {
-      this._logHoverCorner = next;
-      this._refreshLogFloatVisibility();
-    }
-  },
-
-  _onLogViewportLeave() {
-    this._logHoverCorner = null;
-    this._logHoverPill = null;
-    this._refreshLogFloatVisibility();
-  },
-
-  _onLogFloatEnter(which) {
-    this._logHoverPill = which;
-    this._refreshLogFloatVisibility();
-  },
-
-  _onLogFloatLeave() {
-    this._logHoverPill = null;
-    this._refreshLogFloatVisibility();
-  },
-
-  _refreshLogFloatVisibility() {
-    const hasLines = this.logEffectiveTotal() > 0 && (this.logFullLines || []).length > 0;
-    const canTop = hasLines && (this.logFullOffset > 0 || !this.logAtTop);
-    const dockOpen = this.isLogLiveMode() && !this.logAutoScroll && this.logTotal > 0;
-    const canBot = hasLines && !dockOpen && (!this.isOnLogTailWindow() || !this.logAtBottom);
-    this.logFloatTopVisible = !!(canTop && (
-      this._logHoverCorner === 'top'
-      || this._logHoverPill === 'top'
-      || (this._logScrollActive && this._logScrollDir === 'up')
-    ));
-    this.logFloatBotVisible = !!(canBot && (
-      this._logHoverCorner === 'bottom'
-      || this._logHoverPill === 'bottom'
-      || (this._logScrollActive && this._logScrollDir === 'down')
-    ));
   },
 
   _setPinnedLine(lineNo) {
@@ -1389,24 +1330,44 @@ window.monitorLogRenderMixin = {
     };
   },
 
+  _parseElapsedSeconds(text) {
+    const raw = String(text || '').trim();
+    const m = raw.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const hours = m[1] ? Number(m[1]) : 0;
+    const mins = Number(m[2]);
+    const secs = Number(m[3]);
+    if (!Number.isFinite(hours) || !Number.isFinite(mins) || !Number.isFinite(secs)) return null;
+    return hours * 3600 + mins * 60 + secs;
+  },
+
+  _formatElapsedDuration(totalSeconds) {
+    const sec = Math.round(Number(totalSeconds));
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad2 = n => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
+  },
+
   _parseProgressBarMeta(line) {
     const m = String(line || '').match(this._PROGRESS_BAR_RE);
     if (!m) return null;
     const kind = m[1].toLowerCase();
     const tail = m[4];
     const speedM = tail.match(/([0-9.]+\s*(?:s\/it|it\/s))/i);
+    const elapsedM = tail.match(/\[([^<\]]+)/);
     const meta = {
       kind,
       cur: Number(m[2]),
       total: Number(m[3]),
       speed: speedM ? speedM[1].replace(/\s+/g, '') : '',
+      elapsed: elapsedM ? elapsedM[1].trim() : '',
     };
     if (kind === 'steps') {
-      const lossM = tail.match(/avr_loss=([0-9.eE+-]+)/i);
+      const lossM = tail.match(/avr_loss=([+-]?(?:nan|inf|[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?))/i);
       meta.loss = lossM ? lossM[1] : '';
-    } else {
-      const elapsedM = tail.match(/\[([^<\]]+)/);
-      meta.elapsed = elapsedM ? elapsedM[1].trim() : '';
     }
     return meta;
   },
@@ -1541,6 +1502,34 @@ window.monitorLogRenderMixin = {
       if (foldItems.length > 0) {
         const firstMeta = foldItems[0].meta;
         const lastMeta = foldItems[foldItems.length - 1].meta;
+        let lossStart = '';
+        let lossEnd = '';
+        for (let k = 0; k < foldItems.length; k++) {
+          if (foldItems[k].meta.loss) { lossStart = foldItems[k].meta.loss; break; }
+        }
+        for (let k = foldItems.length - 1; k >= 0; k--) {
+          if (foldItems[k].meta.loss) { lossEnd = foldItems[k].meta.loss; break; }
+        }
+        let duration = '';
+        if (kind === 'steps') {
+          let firstSec = null;
+          let lastSec = null;
+          for (let k = 0; k < foldItems.length; k++) {
+            const s = this._parseElapsedSeconds(foldItems[k].meta.elapsed);
+            if (s != null) { firstSec = s; break; }
+          }
+          for (let k = foldItems.length - 1; k >= 0; k--) {
+            const s = this._parseElapsedSeconds(foldItems[k].meta.elapsed);
+            if (s != null) { lastSec = s; break; }
+          }
+          if (firstSec != null && lastSec != null && lastSec > firstSec) {
+            duration = this._formatElapsedDuration(lastSec - firstSec);
+          }
+        }
+        const totalVal = lastMeta.total;
+        const toVal = lastMeta.cur;
+        const incomplete = kind === 'sampling' && !isActiveTailBurst && totalVal > 0 && toVal < totalVal;
+        const lossNonFinite = !!lossEnd && /^(?:[+-]?nan|[+-]?inf)$/i.test(lossEnd);
         result.push({
           type: 'burst',
           kind,
@@ -1548,12 +1537,16 @@ window.monitorLogRenderMixin = {
           startLineNo,
           endLineNo: foldItems[foldItems.length - 1].entry.endLineNo,
           fromVal: firstMeta.cur,
-          toVal: lastMeta.cur,
-          totalVal: lastMeta.total,
+          toVal,
+          totalVal,
           lineCount: foldItems.length,
           speed: lastMeta.speed || firstMeta.speed,
-          loss: lastMeta.loss || '',
-          elapsed: lastMeta.elapsed || '',
+          lossStart,
+          loss: lossEnd,
+          lossNonFinite,
+          duration,
+          elapsed: lastMeta.elapsed || firstMeta.elapsed || '',
+          incomplete,
           expanded: isExpanded,
           entries: foldItems.map(bi => bi.entry),
         });
@@ -1661,7 +1654,6 @@ window.monitorLogRenderMixin = {
 
     if (this.logFullLoading && !lines.length) {
       container.innerHTML = '<div class="log-empty dashboard-empty"><p>' + this.esc(this._logEmptyMessage(true)) + '</p></div>';
-      this._refreshLogFloatVisibility();
       return;
     }
     if (!lines.length) {
@@ -1669,7 +1661,6 @@ window.monitorLogRenderMixin = {
         ? this.t('monitor.logFilterEmpty')
         : this._logEmptyMessage(false);
       container.innerHTML = '<div class="log-empty dashboard-empty"><p>' + this.esc(msg) + '</p></div>';
-      this._refreshLogFloatVisibility();
       return;
     }
 
@@ -1779,7 +1770,6 @@ window.monitorLogRenderMixin = {
     this._logScrollToBottomOnce = false;
     this._logRestoreScroll = null;
     this._logSavedScroll = null;
-    this._refreshLogFloatVisibility();
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => this._maybeAutoFillLogViewport(container));
     }
@@ -1834,10 +1824,19 @@ window.monitorLogRenderMixin = {
     let prevSeverity = linesBox._lastSeverity || 'normal';
     const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : null;
     const target = frag || linesBox;
+    const guideTitle = this.t('monitor.logFoldGuideCollapseHint');
     for (let i = from; i < to; i++) {
       const entry = entries[i];
       prevSeverity = this._classifyDisplaySeverity(entry.text, prevSeverity, entry.record);
       const { node, isTarget } = this._renderLogEntryNode(entry, search, ctx, prevSeverity);
+      const gutter = node.firstChild;
+      if (gutter && gutter.className === 'log-gutter') {
+        const guide = document.createElement('span');
+        guide.className = 'log-fold-guide';
+        guide.title = guideTitle;
+        guide.setAttribute('aria-hidden', 'true');
+        gutter.appendChild(guide);
+      }
       if (isTarget && ctx) ctx.activeNode = node;
       target.appendChild(node);
     }
@@ -1901,7 +1900,11 @@ window.monitorLogRenderMixin = {
       btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
     }
     group.classList.toggle('is-expanded', expand);
-    if (hint) hint.textContent = expand ? this.t('monitor.logCollapse') : this.t('monitor.logExpand');
+    if (hint) {
+      hint.textContent = expand
+        ? this.t('monitor.logCollapse')
+        : (burst.lineCount > 0 ? this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount)) : this.t('monitor.logExpand'));
+    }
 
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     const canAnimate = !reduced && typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
@@ -1938,7 +1941,6 @@ window.monitorLogRenderMixin = {
             this._appendBurstEntries(linesBox, burst, this._currentLogRenderContext(null), linesBox._renderedCount || 0, entries.length);
           }
           this._updateLogScrollFlags(container);
-          this._refreshLogFloatVisibility();
         });
       } else {
         if ((linesBox._renderedCount ?? entries.length) < entries.length) {
@@ -1947,7 +1949,6 @@ window.monitorLogRenderMixin = {
       }
       if (container) {
         this._updateLogScrollFlags(container);
-        this._refreshLogFloatVisibility();
       }
       return;
     }
@@ -1956,7 +1957,6 @@ window.monitorLogRenderMixin = {
     if (!existingBox) {
       if (container) {
         this._updateLogScrollFlags(container);
-        this._refreshLogFloatVisibility();
       }
       return;
     }
@@ -1998,7 +1998,6 @@ window.monitorLogRenderMixin = {
         existingBox.remove();
         if (container) {
           this._updateLogScrollFlags(container);
-          this._refreshLogFloatVisibility();
         }
       });
     } else {
@@ -2006,7 +2005,6 @@ window.monitorLogRenderMixin = {
       anchorStickyTop(0);
       if (container) {
         this._updateLogScrollFlags(container);
-        this._refreshLogFloatVisibility();
       }
     }
   },
@@ -2033,6 +2031,38 @@ window.monitorLogRenderMixin = {
     return span;
   },
 
+  _createFoldProgressBarEl(burst) {
+    const track = document.createElement('span');
+    track.className = 'log-fold-bar';
+    track.setAttribute('aria-hidden', 'true');
+    const total = Math.max(1, Number(burst.totalVal) || 1);
+    const fromVal = Math.max(0, Number(burst.fromVal) || 0);
+    const toVal = Math.max(0, Number(burst.toVal) || 0);
+    const fromPct = Math.max(0, Math.min(100, (fromVal / total) * 100));
+    const toPct = Math.max(0, Math.min(100, (toVal / total) * 100));
+    const isIncomplete = !!burst.incomplete;
+    const isDone = toVal >= total && !isIncomplete;
+
+    if (burst.kind === 'steps' && fromPct > 0 && toPct > fromPct) {
+      const prev = document.createElement('span');
+      prev.className = 'log-fold-bar-prev' + (isDone ? ' is-done' : '');
+      prev.style.width = `${toPct.toFixed(1)}%`;
+      const visDelta = Math.max(9, toPct - fromPct);
+      const visLeft = Math.max(0, toPct - visDelta);
+      const delta = document.createElement('span');
+      delta.className = 'log-fold-bar-delta' + (isDone ? ' is-done' : '');
+      delta.style.left = `${visLeft.toFixed(1)}%`;
+      delta.style.width = `${visDelta.toFixed(1)}%`;
+      track.append(prev, delta);
+    } else {
+      const fill = document.createElement('span');
+      fill.className = 'log-fold-bar-fill' + (isIncomplete ? ' is-warn' : (isDone ? ' is-done' : ''));
+      fill.style.width = `${toPct.toFixed(1)}%`;
+      track.appendChild(fill);
+    }
+    return track;
+  },
+
   _buildFoldRowDom(burst, group = null) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -2041,17 +2071,34 @@ window.monitorLogRenderMixin = {
     btn.dataset.burstStart = String(burst.startLineNo);
     btn.dataset.burstEnd = String(burst.endLineNo);
     btn._burstRef = burst;
-    const rangeHint = this.t('monitor.logFoldRangeHint')
+
+    const total = Math.max(1, Number(burst.totalVal) || 1);
+    const pct = ((Math.max(0, Number(burst.toVal) || 0) / total) * 100).toFixed(1).replace(/\.0$/, '');
+    const deltaSteps = Math.max(0, (Number(burst.toVal) || 0) - (Number(burst.fromVal) || 0));
+    const baseRangeHint = this.t('monitor.logFoldRangeHint')
       .replace('{from}', String(burst.startLineNo))
       .replace('{to}', String(burst.endLineNo));
-    btn.title = rangeHint;
+    const detailHint = burst.kind === 'steps'
+      ? this.t('monitor.logFoldStepsTooltip')
+        .replace('{range}', baseRangeHint)
+        .replace('{lines}', this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount)))
+        .replace('{pct}', pct)
+        .replace('{delta}', String(deltaSteps))
+      : this.t('monitor.logFoldSamplingTooltip')
+        .replace('{range}', baseRangeHint)
+        .replace('{lines}', this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount)))
+        .replace('{pct}', pct);
+    btn.title = detailHint;
 
     const gutter = document.createElement('span');
     gutter.className = 'log-gutter';
     gutter.textContent = String(burst.startLineNo);
 
+    const isIncomplete = !!burst.incomplete;
+    const isNonFiniteLoss = !!burst.lossNonFinite;
     const body = document.createElement('span');
-    body.className = 'log-fold-body';
+    body.className = 'log-fold-body'
+      + (isNonFiniteLoss ? ' is-danger' : (isIncomplete ? ' is-warn' : ''));
 
     const caret = this._createFoldChevronEl();
 
@@ -2063,37 +2110,81 @@ window.monitorLogRenderMixin = {
       title.textContent = burst.activeTail ? this.t('monitor.logFoldStepsActive') : this.t('monitor.logFoldSteps');
     }
 
+    const bar = this._createFoldProgressBarEl(burst);
+
     const range = document.createElement('span');
-    range.className = 'log-fold-stat log-fold-stat-strong';
-    range.textContent = `${burst.fromVal}–${burst.toVal}/${burst.totalVal}`;
-
-    const countEl = document.createElement('span');
-    countEl.className = 'log-fold-stat';
-    countEl.textContent = this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount));
-
-    body.append(caret, title, range, countEl);
-
-    if (burst.speed) {
-      const spd = document.createElement('span');
-      spd.className = 'log-fold-stat';
-      spd.textContent = burst.speed;
-      body.appendChild(spd);
+    range.className = 'log-fold-stat log-fold-stat-strong' + (isIncomplete ? ' is-warn' : '');
+    if (burst.kind === 'sampling' && burst.fromVal === 0 && !burst.activeTail) {
+      range.textContent = isIncomplete
+        ? `${burst.toVal}/${burst.totalVal} ${this.t('monitor.logFoldIncomplete')}`
+        : `${burst.toVal}/${burst.totalVal}`;
+    } else {
+      range.textContent = `${burst.fromVal}–${burst.toVal}/${burst.totalVal}`;
     }
-    if (burst.loss) {
-      const loss = document.createElement('span');
-      loss.className = 'log-fold-stat';
-      loss.textContent = 'avr_loss ' + burst.loss;
-      body.appendChild(loss);
-    } else if (burst.elapsed) {
-      const elp = document.createElement('span');
-      elp.className = 'log-fold-stat';
-      elp.textContent = burst.elapsed;
-      body.appendChild(elp);
+
+    body.append(caret, title, bar, range);
+
+    if (!burst.activeTail) {
+      if (burst.kind === 'steps') {
+        if (burst.duration) {
+          const dur = document.createElement('span');
+          dur.className = 'log-fold-stat';
+          dur.textContent = burst.duration;
+          body.appendChild(dur);
+        }
+        if (burst.speed) {
+          const spd = document.createElement('span');
+          spd.className = 'log-fold-stat';
+          spd.textContent = burst.speed;
+          body.appendChild(spd);
+        }
+        if (burst.loss) {
+          const lossWrap = document.createElement('span');
+          lossWrap.className = 'log-fold-stat';
+          const lbl = document.createElement('span');
+          lbl.className = 'log-fold-label';
+          lbl.textContent = 'loss ';
+          lossWrap.appendChild(lbl);
+          const hasDelta = !!burst.lossStart && burst.lossStart !== burst.loss
+            && !/^(?:[+-]?nan|[+-]?inf)$/i.test(burst.lossStart);
+          if (hasDelta) {
+            lossWrap.appendChild(document.createTextNode(`${burst.lossStart} → `));
+          }
+          const endEl = document.createElement('span');
+          if (isNonFiniteLoss) {
+            endEl.className = 'log-fold-loss-danger';
+          } else if (hasDelta) {
+            const sNum = Number(burst.lossStart);
+            const eNum = Number(burst.loss);
+            if (Number.isFinite(sNum) && Number.isFinite(eNum) && eNum < sNum) {
+              endEl.className = 'log-fold-loss-down';
+            }
+          }
+          endEl.textContent = burst.loss;
+          lossWrap.appendChild(endEl);
+          body.appendChild(lossWrap);
+        }
+      } else {
+        if (burst.elapsed) {
+          const elp = document.createElement('span');
+          elp.className = 'log-fold-stat';
+          elp.textContent = burst.elapsed;
+          body.appendChild(elp);
+        }
+        if (burst.speed) {
+          const spd = document.createElement('span');
+          spd.className = 'log-fold-stat';
+          spd.textContent = burst.speed;
+          body.appendChild(spd);
+        }
+      }
     }
 
     const hint = document.createElement('span');
     hint.className = 'log-fold-hint';
-    hint.textContent = burst.expanded ? this.t('monitor.logCollapse') : this.t('monitor.logExpand');
+    hint.textContent = burst.expanded
+      ? this.t('monitor.logCollapse')
+      : (burst.lineCount > 0 ? this.t('monitor.logFoldLines').replace('{n}', String(burst.lineCount)) : this.t('monitor.logExpand'));
     body.appendChild(hint);
 
     btn.append(gutter, body);
@@ -2221,7 +2312,6 @@ window.monitorLogRenderMixin = {
     if (typeof targetOrFn === 'function') targetOrFn(container);
     else container.scrollTop = targetOrFn;
     this._updateLogScrollFlags(container);
-    this._logLastScrollTop = container.scrollTop;
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => { this._logProgrammaticScroll = false; });
     } else {
@@ -2233,7 +2323,6 @@ window.monitorLogRenderMixin = {
     const container = document.getElementById('monitorDashboardLogs');
     if (!container) return;
     this._setLogScrollTop(container, container.scrollHeight);
-    this._refreshLogFloatVisibility();
   },
 
   _scrollLogsToTop() {
@@ -2242,13 +2331,38 @@ window.monitorLogRenderMixin = {
     this._logAtBottom = false;
     this.logAutoScroll = false;
     this._setLogScrollTop(container, 0);
-    this._refreshLogFloatVisibility();
+  },
+
+  _disconnectLogRO() {
+    if (this._logResizeObserver) {
+      this._logResizeObserver.disconnect();
+      this._logResizeObserver = null;
+    }
   },
 
   _bindLogScroll(contentEl) {
+    this._disconnectLogRO();
     const container = contentEl.querySelector('#monitorDashboardLogs');
     if (!container) return;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (!container.isConnected || !container.clientHeight) return;
+        this._updateLogScrollFlags(container);
+      });
+      ro.observe(container);
+      this._logResizeObserver = ro;
+    }
     container.onclick = (ev) => {
+      const guide = ev?.target?.closest?.('.log-fold-guide');
+      if (guide) {
+        const hostGroup = guide.closest?.('.log-burst-group');
+        const foldBtn = hostGroup?.querySelector?.('.log-fold-row');
+        if (hostGroup && foldBtn?._burstRef) {
+          ev.stopPropagation();
+          this._toggleBurstGroup(hostGroup, foldBtn._burstRef, false);
+          return;
+        }
+      }
       const gutter = ev?.target?.closest?.('.log-gutter');
       if (gutter) {
         const lineEl = gutter.closest?.('.log-line');
@@ -2261,16 +2375,30 @@ window.monitorLogRenderMixin = {
       }
       if (this._logJumpFlashLine != null) this._clearLogJumpFlash();
     };
+    container.onmouseover = (ev) => {
+      const guide = ev?.target?.closest?.('.log-fold-guide');
+      const activeBox = guide?.closest?.('.log-burst-lines') || null;
+      const prevBox = container._hoveredGuideBox || null;
+      if (prevBox && prevBox !== activeBox) {
+        prevBox.classList?.remove?.('is-guide-hover');
+      }
+      if (activeBox) {
+        activeBox.classList?.add?.('is-guide-hover');
+      }
+      container._hoveredGuideBox = activeBox;
+    };
+    container.onmouseleave = () => {
+      if (container._hoveredGuideBox) {
+        container._hoveredGuideBox.classList?.remove?.('is-guide-hover');
+        container._hoveredGuideBox = null;
+      }
+    };
     container.onscroll = () => {
       if (this._logProgrammaticScroll) return;
       const st = container.scrollTop;
       const bottomDist = container.scrollHeight - st - container.clientHeight;
       const atTop = st <= 4;
       const atBottom = bottomDist < 24;
-      if (Math.abs(st - (this._logLastScrollTop || 0)) > 2) {
-        this._logScrollDir = st > (this._logLastScrollTop || 0) ? 'down' : 'up';
-        this._logLastScrollTop = st;
-      }
       this.logAtTop = atTop;
       this.logAtBottom = atBottom;
 
@@ -2294,8 +2422,6 @@ window.monitorLogRenderMixin = {
           }
         }
       }
-
-      this._wakeLogFloat();
 
       // Seamless bidirectional edge auto-loading (zero click-to-load banners).
       if (!this._logEdgeLoading && !this.logFullLoading) {

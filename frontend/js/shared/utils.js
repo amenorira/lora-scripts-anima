@@ -109,8 +109,15 @@ window.fetchWorkspaceTemplate = (() => {
     if (!downloads.has(url)) {
       const request = (async () => {
         const response = await fetch(window.animaUrl(url));
-        return response.ok ? response.text() : null;
-      })().finally(() => downloads.delete(url));
+        if (!response.ok) {
+          downloads.delete(url);
+          return null;
+        }
+        return response.text();
+      })().catch(error => {
+        downloads.delete(url);
+        throw error;
+      });
       // A route change or a failed prerequisite may skip the mount entirely.
       request.catch(() => {});
       downloads.set(url, request);

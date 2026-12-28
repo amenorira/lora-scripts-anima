@@ -51,60 +51,70 @@ window.taggerMixin = {
   taggerWorkspaceError: '',
   _taggerModeStates: { folder: null, single: null, 'api-folder': null, 'api-single': null },
 
-  async buildTaggerForm() {
+  async buildTaggerForm(progressToken) {
     const route = this.currentRoute;
     const version = ++this._taggerFormVersion;
     const isCurrent = () => this.currentRoute === route && version === this._taggerFormVersion;
-    this.taggerWorkspaceLoading = true;
+    const host = typeof document !== 'undefined' ? document.getElementById('taggerWorkspaceHost') : null;
+    const captionMount = route === 'ai-captioning' ? host?.querySelector?.('#captionWorkspaceMount') : null;
+    const needsMount = !host || host.dataset.mounted !== '1'
+      || (route === 'ai-captioning' && (!captionMount || captionMount.dataset.mounted !== '1'));
+    if (this.taggerWorkspaceLoading !== needsMount) this.taggerWorkspaceLoading = needsMount;
     this.taggerWorkspaceError = '';
     try {
-      await this._mountTaggerWorkspace(route, isCurrent);
-    } catch (error) {
-      if (isCurrent()) this.taggerWorkspaceError = error.message;
-      return;
-    } finally {
-      if (isCurrent()) this.taggerWorkspaceLoading = false;
-    }
-    if (!isCurrent()) return;
-    this.tagDictionaryInit();
-    this._loadTaggerSettings();
-    this.loadCaptionOptions();
-    const ai = this.currentRoute === 'ai-captioning';
-    const allowed = ai ? ['api-folder', 'api-single'] : ['folder', 'single'];
-    if (ai) this.captionTab = localStorage.getItem('anima-ai-tab') || 'batch';
-    const savedMode = ai ? (this.captionTab === 'single' ? 'api-single' : 'api-folder') : localStorage.getItem('anima-tagger-mode');
-    if (!allowed.includes(this.taggerSourceMode) || (!this._taggerRouteInitialized && allowed.includes(savedMode) && savedMode !== this.taggerSourceMode)) {
-      this._taggerModeStates[this.taggerSourceMode] = this._captureTaggerModeState();
-      this.taggerSourceMode = allowed.includes(savedMode) ? savedMode : allowed[0];
-      this._restoreTaggerModeState(this._taggerModeStates[this.taggerSourceMode]);
-      this._taggerModeStates[this.taggerSourceMode] = null;
-    }
-    this._taggerRouteInitialized = true;
-    this.realtimeSubscribe('hardware');
-    this.renderTaggerResourceBar();
-    if (!ai) await this.loadTaggerModels();
-    if (ai) await this.loadCaptionTemplate();
-    if (!isCurrent()) return;
-    const storageKey = ai ? 'anima-ai-tagger-task-id' : this._taggerTaskStorageKey();
-    let taskId = '';
-    try {
-      const response = await fetch(window.animaUrl('/api/tagger/tasks/active'));
-      const body = await response.json();
-      taskId = body.status === 'success' && body.data ? body.data.task_id || '' : '';
-    } catch (_) {}
-    if (!isCurrent()) return;
-    const stored = localStorage.getItem(storageKey);
-    taskId = taskId || stored || '';
-    if (taskId) {
-      const restored = await this.restoreTaggerTask(taskId);
+      if (needsMount) {
+        try {
+          await this._mountTaggerWorkspace(route, isCurrent);
+        } catch (error) {
+          if (isCurrent()) this.taggerWorkspaceError = error.message;
+          return;
+        } finally {
+          if (isCurrent()) this.taggerWorkspaceLoading = false;
+        }
+      }
       if (!isCurrent()) return;
-      const latestStored = localStorage.getItem(storageKey);
-      if (!restored && latestStored && latestStored !== taskId) await this.restoreTaggerTask(latestStored);
+      this.tagDictionaryInit();
+      this._loadTaggerSettings();
+      this.loadCaptionOptions();
+      const ai = this.currentRoute === 'ai-captioning';
+      const allowed = ai ? ['api-folder', 'api-single'] : ['folder', 'single'];
+      if (ai) this.captionTab = localStorage.getItem('anima-ai-tab') || 'batch';
+      const savedMode = ai ? (this.captionTab === 'single' ? 'api-single' : 'api-folder') : localStorage.getItem('anima-tagger-mode');
+      if (!allowed.includes(this.taggerSourceMode) || (!this._taggerRouteInitialized && allowed.includes(savedMode) && savedMode !== this.taggerSourceMode)) {
+        this._taggerModeStates[this.taggerSourceMode] = this._captureTaggerModeState();
+        this.taggerSourceMode = allowed.includes(savedMode) ? savedMode : allowed[0];
+        this._restoreTaggerModeState(this._taggerModeStates[this.taggerSourceMode]);
+        this._taggerModeStates[this.taggerSourceMode] = null;
+      }
+      this._taggerRouteInitialized = true;
+      this.realtimeSubscribe('hardware');
+      this.renderTaggerResourceBar();
+      if (!ai) await this.loadTaggerModels();
+      if (ai) await this.loadCaptionTemplate();
+      if (!isCurrent()) return;
+      const storageKey = ai ? 'anima-ai-tagger-task-id' : this._taggerTaskStorageKey();
+      let taskId = '';
+      try {
+        const response = await fetch(window.animaUrl('/api/tagger/tasks/active'));
+        const body = await response.json();
+        taskId = body.status === 'success' && body.data ? body.data.task_id || '' : '';
+      } catch (_) {}
+      if (!isCurrent()) return;
+      const stored = localStorage.getItem(storageKey);
+      taskId = taskId || stored || '';
+      if (taskId) {
+        const restored = await this.restoreTaggerTask(taskId);
+        if (!isCurrent()) return;
+        const latestStored = localStorage.getItem(storageKey);
+        if (!restored && latestStored && latestStored !== taskId) await this.restoreTaggerTask(latestStored);
+      }
+      if (!isCurrent()) return;
+      if (ai) await this.initCaptionWorkspace?.(isCurrent);
+      if (!isCurrent()) return;
+      this.syncTaggerDictionary();
+    } finally {
+      if (progressToken !== undefined) this.finishProgress?.(progressToken);
     }
-    if (!isCurrent()) return;
-    if (ai) await this.initCaptionWorkspace?.(isCurrent);
-    if (!isCurrent()) return;
-    this.syncTaggerDictionary();
   },
 
   renderTaggerResourceBar() {
@@ -112,7 +122,7 @@ window.taggerMixin = {
   },
 
   async _mountTaggerWorkspace(route = this.currentRoute, isCurrent = () => true) {
-    const host = document.getElementById('taggerWorkspaceHost');
+    const host = typeof document !== 'undefined' ? document.getElementById('taggerWorkspaceHost') : null;
     if (!host) throw new Error(this.t('tagger.workspaceLoadFailed'));
     const parent = window.mountWorkspaceTemplate(host, '/anima-ui/templates/tagger-workspace.html', this.t('tagger.workspaceLoadFailed'));
     const captionUrl = '/anima-ui/templates/caption-workspace.html';

@@ -264,6 +264,18 @@ class OutputArtifactDeleteTests(CrossDriveSandbox):
         previews = artifacts.newest_previews(str(art), run_dir="output/cached_demo")
         self.assertEqual([preview["name"] for preview in previews], [keep.name])
 
+    def test_reveal_opens_artifact_directory_when_path_is_empty(self):
+        _run, art = self._make_run("reveal_dir_demo")
+        opened = []
+        with (
+            patch.object(routes, "_can_reveal_output", return_value=True),
+            patch.object(routes, "open_in_explorer", side_effect=lambda p: opened.append(p)),
+        ):
+            resp = self.client.post("/api/monitor/outputs/reveal?run_dir=output/reveal_dir_demo")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "success")
+        self.assertEqual(opened, [art])
+
 
 if __name__ == "__main__":
     unittest.main()

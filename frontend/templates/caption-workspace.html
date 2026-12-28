@@ -1,4 +1,4 @@
-<div class="caption-workspace" x-show="currentRoute === 'ai-captioning'">
+<div class="caption-workspace" :hidden="currentRoute !== 'ai-captioning'">
   <nav class="monitor-tabs tool-tabs" x-workspace-part="tabs" role="tablist" :aria-label="t('moss.pageTitle')"
        x-data="toolWorkspaceTabs(() => captionTab, () => [['batch','folder'],['single','image'],['overview','grid']].map(([key, icon]) => ({
          icon,

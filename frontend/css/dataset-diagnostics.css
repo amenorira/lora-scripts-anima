@@ -714,7 +714,7 @@ select.m-dd-select { width: auto; min-height: var(--control-h-sm); padding: 0 26
   border: 1px solid var(--border-default); border-radius: var(--radius-control);
   background: var(--bg-input);
 }
-.m-dd-preset-tabs .m-segmented-btn:hover { border-color: var(--border-input); background: var(--hover-overlay); }
+.m-dd-preset-tabs .m-segmented-btn:hover:not(.active) { border-color: var(--border-input); background: var(--hover-overlay); }
 .m-dd-preset-tabs .m-segmented-btn.active { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-default)); }
 .m-dd-preset-tabs .m-dd-status-dot { width: 6px; height: 6px; margin-right: 1px; }
 .m-dd-tab-label { line-height: 1; }

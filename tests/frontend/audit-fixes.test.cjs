@@ -1399,7 +1399,6 @@ test('logs collapse handles non-animated removal order and disconnected burst an
     _setLogScrollTop: (el, v) => { el.scrollTop = v; },
     _pauseLogFollow: () => { paused = true; },
     _updateLogScrollFlags: () => {},
-    _refreshLogFloatVisibility: () => {},
     tMonitor: k => k,
   });
   app._toggleBurstGroup({
@@ -1422,7 +1421,7 @@ test('logs collapse handles non-animated removal order and disconnected burst an
 });
 
 test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', () => {
-  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts-render'], {
+  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts/render'], {
     window: { Alpine: { data() {} } },
     document: { addEventListener() {} },
   });

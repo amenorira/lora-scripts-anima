@@ -220,6 +220,46 @@ class CachePolicyAndStaticRootTests(unittest.TestCase):
                     self.assertEqual(response.content, b"two")
                     self.assertIn("no-cache", response.headers["cache-control"])
 
+    def test_spa_fallback_returns_versioned_index_html(self):
+        from fastapi import FastAPI
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "js").mkdir()
+            (root / "js" / "app.js").write_bytes(b"console.log('ok');")
+            html = b'<script src="anima-ui/js/app.js"></script><script src="anima-ui/js/missing.js"></script>'
+            index_file = root / "index.html"
+            index_file.write_bytes(html)
+            app = FastAPI()
+            app.add_middleware(application.CachePolicyMiddleware, auth_enabled=False)
+            app.mount("/", application.SPAStaticFiles(directory=directory, html=True))
+            expected = application.render_versioned_index(root)
+            with closing(TestClient(app)) as client:
+                fallback = client.get("/some-spa-route")
+                self.assertEqual(fallback.status_code, 200)
+                self.assertIn("no-cache", fallback.headers["cache-control"])
+                self.assertEqual(fallback.content, expected)
+                self.assertRegex(fallback.text, r'anima-ui/js/app\.js\?v=[a-f0-9]{24}')
+                self.assertIn('anima-ui/js/missing.js"', fallback.text)
+
+                head = client.head("/some-spa-route")
+                self.assertEqual(head.status_code, 200)
+                self.assertEqual(head.content, b"")
+                self.assertIn("text/html", head.headers["content-type"])
+                self.assertEqual(head.headers["content-length"], str(len(expected)))
+                self.assertIn("no-cache", head.headers["cache-control"])
+
+                self.assertEqual(client.post("/some-spa-route").status_code, 405)
+
+                for path in ("/js/", "/missing.png", "/missing.js"):
+                    resp = client.get(path)
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertIn("no-cache", resp.headers["cache-control"])
+                    self.assertEqual(resp.content, expected)
+
+                index_file.unlink()
+                self.assertEqual(client.get("/some-spa-route").status_code, 404)
+
     def test_gzip_keeps_binary_downloads_intact_and_compresses_text(self):
         from fastapi import FastAPI, Response
 
@@ -500,6 +540,52 @@ class RootPathAndProxyTests(unittest.TestCase):
                 "/proxy/12333/tensorboard/prefixed",
             ],
         )
+
+    def test_tensorboard_unavailable_page_respects_accept_language(self):
+        from starlette.requests import Request
+
+        def make_request(accept_language: str) -> Request:
+            return Request({
+                "type": "http",
+                "method": "GET",
+                "path": "/tensorboard/",
+                "root_path": "",
+                "query_string": b"",
+                "headers": [(b"accept-language", accept_language.encode("ascii"))],
+            })
+
+        ja_resp = proxy._unavailable(make_request("ja-JP,ja;q=0.9,en-US;q=0.8"), "starting")
+        self.assertEqual(ja_resp.status_code, 503)
+        self.assertIn('<html lang="ja-JP">', ja_resp.body.decode("utf-8"))
+        self.assertIn("TensorBoard を起動しています", ja_resp.body.decode("utf-8"))
+        self.assertIn("再確認", ja_resp.body.decode("utf-8"))
+
+        zh_resp = proxy._unavailable(make_request("zh-CN,zh;q=0.9"), "disabled")
+        self.assertIn('<html lang="zh-CN">', zh_resp.body.decode("utf-8"))
+        self.assertIn("TensorBoard 未启用", zh_resp.body.decode("utf-8"))
+
+        en_resp = proxy._unavailable(make_request("en-US,en;q=0.9"), "failed", detail_key="timeout")
+        self.assertIn('<html lang="en-US">', en_resp.body.decode("utf-8"))
+        self.assertIn("Connection failed or timed out", en_resp.body.decode("utf-8"))
+
+        # Three-letter tags like jav/zha and malformed q=nan must not mismatch ja/zh.
+        fallback_resp = proxy._unavailable(make_request("jav,zha;q=0.9,ja;q=nan"), "starting")
+        self.assertIn('<html lang="en-US">', fallback_resp.body.decode("utf-8"))
+
+    def test_tensorboard_status_endpoint_reports_state_with_no_store(self):
+        from fastapi import FastAPI
+
+        sub_app = FastAPI()
+        sub_app.include_router(proxy.router)
+        with (
+            patch.object(proxy.service, "status", return_value="starting"),
+            patch.object(proxy.service, "error", ""),
+            closing(TestClient(sub_app)) as client,
+        ):
+            resp = client.get("/api/tensorboard/status")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("cache-control"), "no-store")
+        self.assertEqual(resp.json(), {"status": "success", "data": {"state": "starting", "error": ""}})
 
 
 class GuiStartupHardeningTests(unittest.TestCase):

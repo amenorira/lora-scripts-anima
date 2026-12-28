@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.monitor import dataset_diagnostics as diagnostics, run_registry
-from backend.monitor.dataset_diagnostic_index import LossIndex
+from backend.monitor.dataset_diagnostics.index import LossIndex
 from backend.monitor.routes import router
 from tests.monitor.test_cross_drive_outputs import CrossDriveSandbox
 

@@ -292,7 +292,6 @@ test('Option B follow state machine tracks unread lines when paused and guards n
   assert.equal(app.logUnreadCount, 0);
   assert.equal(requests.length, 2);
   assert.match(requests[1].url, /tail=true/);
-  clearTimeout(app._logFloatIdleTimer);
 });
 
 test('task completion fetches final tail only when auto-follow was active', () => {
@@ -440,7 +439,7 @@ test('bidirectional seamless edge loading prepends earlier lines and appends new
   assert.deepEqual(Array.from(app.logFullLines), ['L0', 'L1', 'L2', 'L3', 'L4', 'L5']);
 });
 
-test('R2 floating Top/Bottom pills respect scroll direction, boundaries, and Option B dock coexistence', () => {
+test('toolbar Top/Bottom navigation buttons reflect scroll bounds, live pause state, and replace viewport float pills', () => {
   const { app } = makeLogApp({
     monitorData: { state: 'RUNNING', active_task: { id: 'T1' } },
     logTotal: 2000,
@@ -450,32 +449,49 @@ test('R2 floating Top/Bottom pills respect scroll direction, boundaries, and Opt
     logAtTop: false,
     logAtBottom: false,
     logAutoScroll: true,
-    _logScrollActive: true,
   });
 
-  // Scrolling up reveals Top pill only.
-  app._logScrollDir = 'up';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, true);
-  assert.equal(app.logFloatBotVisible, false);
+  // Middle of a multi-page log enables both Top and Bottom actions.
+  assert.equal(app.canLogJumpToTop(), true);
+  assert.equal(app.canLogJumpToBottom(), true);
 
-  // Scrolling down reveals Bottom pill when dock notice is closed.
-  app._logScrollDir = 'down';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, false);
-  assert.equal(app.logFloatBotVisible, true);
-
-  // When live follow is paused (Option B dock bar open), floating Bottom pill yields to the dock bar.
-  app.logAutoScroll = false;
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatBotVisible, false);
-
-  // At very top (offset 0, logAtTop true), Top pill stays hidden even when scrolling up.
+  // At very top (offset 0, logAtTop true), Top is disabled while Bottom remains enabled.
   app.logFullOffset = 0;
   app.logAtTop = true;
-  app._logScrollDir = 'up';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, false);
+  assert.equal(app.canLogJumpToTop(), false);
+  assert.equal(app.canLogJumpToBottom(), true);
+
+  // At tail bottom while live-following, Bottom is disabled.
+  app.logFullOffset = 1000;
+  app.logAtTop = false;
+  app.logAtBottom = true;
+  assert.equal(app.canLogJumpToTop(), true);
+  assert.equal(app.canLogJumpToBottom(), false);
+
+  // When live follow is paused, Bottom stays enabled so clicking it resumes following latest logs.
+  app.logAutoScroll = false;
+  assert.equal(app.canLogJumpToBottom(), true);
+
+  // While loading or empty, both actions are disabled.
+  app.logFullLoading = true;
+  assert.equal(app.canLogJumpToTop(), false);
+  assert.equal(app.canLogJumpToBottom(), false);
+  app.logFullLoading = false;
+
+  // Clicking Top or Bottom closes an open Go-to-line popover.
+  app.logGotoOpen = true;
+  app.logFullFirstPage();
+  assert.equal(app.logGotoOpen, false);
+  app.logGotoOpen = true;
+  app.logJumpToBottom();
+  assert.equal(app.logGotoOpen, false);
+
+  // Shell renders Top/Bottom/Go to segmented group in the header and omits viewport floating pills.
+  const shell = app._logsTabShellHtml(k => k);
+  assert.match(shell, /m-segmented m-log-nav-seg/);
+  assert.match(shell, /@click="logFullFirstPage\(\)"/);
+  assert.match(shell, /@click="logJumpToBottom\(\)"/);
+  assert.doesNotMatch(shell, /m-log-float-pill|m-log-float-anchor/);
 });
 
 test('expanding or collapsing a fold burst in history mode preserves exact scrollTop even when logAutoScroll defaults to true', () => {
@@ -1164,7 +1180,6 @@ test('gotoLogLine ignores empty, zero, and negative inputs and clamps values bey
   await pending;
   assert.equal(app._logScrollTarget, 499, 'target should be clamped to logTotal (1-based 500 -> 0-based 499)');
   clearTimeout(app._logJumpFlashTimer);
-  clearTimeout(app._logFloatIdleTimer);
 });
 
 test('history mode setLogFoldProgress and setLogWordWrap anchor by visible line instead of jumping to top', () => {
@@ -1268,7 +1283,6 @@ test('manual pause at bottom resists 1px auto-resume and downward edge-load upda
   }));
   await downPending;
   assert.equal(app.logUnreadCount, 5);
-  clearTimeout(app._logFloatIdleTimer);
   clearTimeout(app._logJumpFlashTimer);
 });
 
@@ -1667,4 +1681,144 @@ test('collapsed burst expansion reads live search context after clearLogSearch, 
   assert.equal(box.querySelectorAll('mark').length, 0, 'deferred burst rows appended after mid-animation clear must have no stale <mark>');
   assert.equal(box.querySelectorAll('.log-line-match').length, 0);
   assert.equal(box.querySelectorAll('.log-line-current-match').length, 0);
+});
+
+test('fold pill computes segment duration, loss trend/NaN, dual progress bar, incomplete sampling, and live-tail deduplication', () => {
+  const { app } = makeLogApp({
+    monitorData: { state: 'IDLE' },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+  });
+
+  // 1. Completed steps burst: duration delta, descending loss, dual-segment bar.
+  const stepsLines = [
+    'steps:  95%|######### | 2014/2120 [2:59:18<09:26,  5.34s/it, avr_loss=0.0362]',
+    'steps:  98%|##########| 2067/2120 [3:04:01<04:43,  5.34s/it, avr_loss=0.0356]',
+    'saving checkpoint: /tmp/model.safetensors',
+  ];
+  const stepItems = app._buildDisplayItems(stepsLines, 0, '', null);
+  const stepBurst = stepItems.find(it => it.type === 'burst');
+  assert.equal(stepBurst.duration, '04:43');
+  assert.equal(stepBurst.lossStart, '0.0362');
+  assert.equal(stepBurst.loss, '0.0356');
+  assert.equal(stepBurst.lossNonFinite, false);
+  const stepRow = app._buildFoldRowDom(stepBurst);
+  const stepBody = stepRow.querySelectorAll('.log-fold-body')[0];
+  assert.equal(stepBody.querySelectorAll('.log-fold-chevron').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-bar-prev').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-bar-delta').length, 1);
+  assert.equal(stepRow.querySelectorAll('.log-fold-loss-down').length, 1);
+  assert.ok(stepRow.textContent.includes('04:43'));
+  assert.ok(stepRow.textContent.includes('0.0362 → 0.0356'));
+
+  // 2. Non-finite loss (nan) flags pill danger; rising finite loss stays neutral.
+  const nanItems = app._buildDisplayItems([
+    'steps:  50%|#####     | 500/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0349]',
+    'steps:  51%|#####     | 510/1000 [01:20<01:00, 1.00s/it, avr_loss=nan]',
+    'ERROR non-finite loss',
+  ], 0, '', null);
+  const nanBurst = nanItems.find(it => it.type === 'burst');
+  assert.equal(nanBurst.lossNonFinite, true);
+  const nanRow = app._buildFoldRowDom(nanBurst);
+  assert.equal(nanRow.querySelectorAll('.log-fold-loss-danger').length, 1);
+  assert.ok(nanRow.querySelectorAll('.log-fold-body')[0].className.includes('is-danger'));
+
+  const riseItems = app._buildDisplayItems([
+    'steps:  50%|#####     | 500/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0342]',
+    'steps:  51%|#####     | 510/1000 [01:10<01:10, 1.00s/it, avr_loss=0.0349]',
+    'done',
+  ], 0, '', null);
+  const riseBurst = riseItems.find(it => it.type === 'burst');
+  assert.equal(riseBurst.duration, ''); // zero delta omitted cleanly
+  const riseRow = app._buildFoldRowDom(riseBurst);
+  assert.equal(riseRow.querySelectorAll('.log-fold-loss-down').length, 0);
+  assert.equal(riseRow.querySelectorAll('.log-fold-loss-danger').length, 0);
+
+  // 3. Sampling incomplete marks warning; completed sampling omits leading 0-.
+  const sampleItems = app._buildDisplayItems([
+    'Sampling:   0%|          | 0/30 [00:00<?, ?it/s]',
+    'Sampling:  47%|####6     | 14/30 [00:19<00:21, 1.35s/it]',
+    'Preview interrupted',
+  ], 0, '', null);
+  const sampleBurst = sampleItems.find(it => it.type === 'burst');
+  assert.equal(sampleBurst.incomplete, true);
+  const sampleRow = app._buildFoldRowDom(sampleBurst);
+  assert.ok(sampleRow.querySelectorAll('.log-fold-body')[0].className.includes('is-warn'));
+  assert.ok(sampleRow.textContent.includes('14/30'));
+
+  // 4. Active live tail burst deduplicates speed/loss/duration from fold pill.
+  const { app: liveApp } = makeLogApp({
+    monitorData: { state: 'RUNNING', active_task: { id: 'T1' } },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+    logTotal: 3,
+    logFilteredTotal: 3,
+    logFullOffset: 0,
+    logFullLines: [
+      'steps:  98%|######### | 2067/2120 [3:04:01<04:43, 5.34s/it, avr_loss=0.0356]',
+      'steps:  99%|######### | 2107/2120 [3:07:37<01:09, 5.34s/it, avr_loss=0.0351]',
+      'steps:  99%|######### | 2108/2120 [3:07:42<01:04, 5.34s/it, avr_loss=0.0351]',
+    ],
+  });
+  const liveItems = liveApp._buildDisplayItems(liveApp.logFullLines, 0, '', null);
+  const liveBurst = liveItems.find(it => it.type === 'burst');
+  assert.equal(liveBurst.activeTail, true);
+  const liveRow = liveApp._buildFoldRowDom(liveBurst);
+  assert.equal(liveRow.textContent.includes('5.34s/it'), false);
+  assert.equal(liveRow.textContent.includes('0.0351'), false);
+});
+
+test('clicking expanded fold guide collapses burst group while normal gutter click still pins line', () => {
+  const { app, doc } = makeLogApp({
+    monitorData: { state: 'IDLE' },
+    logFoldProgress: true,
+    logLevel: 'all',
+    logOnlyMatches: false,
+  });
+
+  const collapsedCalls = [];
+  app._toggleBurstGroup = (group, burst, expand) => {
+    collapsedCalls.push({ group, burst, expand });
+  };
+  const pinnedLines = [];
+  app._setPinnedLine = lineNo => pinnedLines.push(lineNo);
+
+  const container = doc.createElement('div');
+  const contentEl = doc.createElement('div');
+  contentEl.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
+  app._bindLogScroll(contentEl);
+
+  const burst = { startLineNo: 10, endLineNo: 12, expanded: true };
+  const group = doc.createElement('div');
+  const foldBtn = doc.createElement('button');
+  foldBtn._burstRef = burst;
+  group.querySelector = sel => (sel === '.log-fold-row' ? foldBtn : null);
+  const linesBox = doc.createElement('div');
+  const guideClasses = new Set();
+  linesBox.classList = {
+    add: cls => guideClasses.add(cls),
+    remove: cls => guideClasses.delete(cls),
+  };
+  const guideEl = {
+    closest: sel => (sel === '.log-fold-guide' ? guideEl : (sel === '.log-burst-group' ? group : (sel === '.log-burst-lines' ? linesBox : null))),
+  };
+
+  container.onmouseover({ target: guideEl });
+  assert.equal(guideClasses.has('is-guide-hover'), true);
+
+  let stopped = false;
+  container.onclick({ target: guideEl, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(collapsedCalls, [{ group, burst, expand: false }]);
+  assert.deepEqual(pinnedLines, []);
+
+  container.onmouseleave();
+  assert.equal(guideClasses.has('is-guide-hover'), false);
+
+  const lineEl = { dataset: { lineNo: '42' } };
+  const gutterEl = { closest: sel => (sel === '.log-gutter' ? gutterEl : (sel === '.log-line' ? lineEl : null)) };
+  container.onclick({ target: gutterEl, stopPropagation() {} });
+  assert.deepEqual(pinnedLines, [42]);
 });

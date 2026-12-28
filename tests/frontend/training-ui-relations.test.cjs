@@ -892,3 +892,89 @@ test('AdaFactor turning off relative_step clears user warmup_init, unlocks enabl
   assert.equal(krea.form.krea_adafactor_warmup_init, false);
   assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'krea_adafactor_warmup_init' && i.to === false));
 });
+
+test('preview header step summary reflects states and focusStepEstimate expands collapsed section and highlights panel', () => {
+  const dict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
+  const lookup = key => key.split('.').reduce((node, part) => (node ? node[part] : undefined), dict) || key;
+  const classes = new Set();
+  const scrollCalls = [];
+  const focusCalls = [];
+  const listeners = {};
+  const card = {
+    dataset: { section: 'training' },
+    querySelector: () => null,
+    scrollIntoView: opts => scrollCalls.push(opts),
+  };
+  const panel = {
+    isConnected: true,
+    offsetWidth: 320,
+    closest: selector => (selector === '.card[data-section]' ? card : null),
+    getClientRects: () => [{ width: 320, height: 80 }],
+    scrollIntoView: opts => scrollCalls.push(opts),
+    focus: opts => focusCalls.push(opts),
+    classList: {
+      add: name => classes.add(name),
+      remove: name => classes.delete(name),
+      contains: name => classes.has(name),
+    },
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+  };
+  const storage = createMemoryStorage();
+  const app = application('anima-lora', {}, {
+    localStorage: storage,
+    document: {
+      getElementById: () => null,
+      querySelector: selector => (selector === '#trainFormContent .step-estimate-panel' ? panel : null),
+      querySelectorAll: () => [],
+    },
+  });
+  app.t = lookup;
+  app.locale = 'zh-CN';
+
+  // Idle empty dataset hides header entry.
+  app._setStepEstimateError('stepEstimate.selectDataset');
+  assert.equal(app.stepEstimateHeaderVisible(), false);
+
+  // Loading state displays calculating status.
+  app.stepEstimateLoading = true;
+  app.stepEstimateError = null;
+  assert.equal(app.stepEstimateHeaderVisible(), true);
+  assert.equal(app.stepEstimateHeaderStatusText(), '计算中…');
+
+  // Warning error displays error state.
+  app.stepEstimateLoading = false;
+  app._setStepEstimateError('stepEstimate.errors.noValidImageFolder');
+  assert.equal(app.stepEstimateHeaderVisible(), true);
+  assert.equal(app.stepEstimateHeaderStatusText(), '步数异常');
+  assert.match(app.stepEstimateHeaderTooltip(), /未找到有效图片目录/);
+
+  // Ready estimate formats numbers and adapts tooltip to duration_mode.
+  app.stepEstimateError = null;
+  app.stepEstimate = {
+    total_steps: 12480,
+    steps_per_epoch: 416,
+    epochs: 30,
+    duration_mode: 'epochs',
+  };
+  assert.equal(app.stepEstimateHeaderVisible(), true);
+  assert.equal(app.stepEstimateHeaderStepsNum(), '12,480');
+  assert.equal(app.stepEstimateHeaderEpochsNum(), '30');
+  assert.match(app.stepEstimateHeaderTooltip(), /预计总步数 12,480 步（每轮 416 步，共 30 轮）/);
+
+  app.stepEstimate.duration_mode = 'steps';
+  assert.match(app.stepEstimateHeaderTooltip(), /目标总步数 12,480 步（每轮 416 步，约合 30 轮）/);
+
+  // Jumping expands collapsed training section, scrolls, focuses and highlights panel.
+  app._sectionCollapsed = { training: true };
+  app.sectionNavList = [{ key: 'training', collapsed: true }];
+  app.focusStepEstimate();
+  assert.equal(app._sectionCollapsed.training, false);
+  assert.equal(storage.getItem('anima-section-collapsed-training'), '0');
+  assert.equal(app.sectionNavList[0].collapsed, false);
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].block, 'start');
+  assert.equal(focusCalls.length, 1);
+  assert.equal(classes.has('step-estimate-located'), true);
+  listeners.animationend();
+  assert.equal(classes.has('step-estimate-located'), false);
+});

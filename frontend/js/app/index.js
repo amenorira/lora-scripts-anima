@@ -44,8 +44,8 @@ document.addEventListener('alpine:init', () => {
 
       // ── State ──────────────────────────────────────────────
       version: '...',
-    theme: 'dark',
-    resolvedTheme: 'dark',
+    theme: 'comfy',
+    resolvedTheme: 'comfy',
     currentRoute: 'home',
     pageTitle: 'lora-scripts-anima',
     locale: 'en-US',
@@ -54,12 +54,15 @@ document.addEventListener('alpine:init', () => {
     _routeScrollPositions: {},
     routeTransitioning: false,
     _routeTransitionSeq: 0,
+    _routeVtSeq: 0,
+    _activeRouteViewTransition: null,
     _pendingRoute: '',
     _historyIndex: 0,
     _blockedRoute: null,
 
     // Progress bar (determinate 0→100%)
     progressPercent: 0,
+    progressSlow: false,
     _progressInterval: null,
     _progressResetTimer: null,
     _progressFinishTimer: null,
@@ -67,6 +70,15 @@ document.addEventListener('alpine:init', () => {
     _progressStartTime: 0,
     _progressVisibleAt: 0,
     _progressSeq: 0,
+    _routeProgressToken: null,
+
+    // TensorBoard embedded lifecycle
+    tbState: 'idle',
+    tbErrorDetail: '',
+    _tbPollTimer: null,
+    _tbFallbackTimer: null,
+    _tbLifecycleSeq: 0,
+    _tbProgressToken: null,
 
     // UI Settings
     autoLoadHistory: true,
@@ -178,6 +190,8 @@ document.addEventListener('alpine:init', () => {
         if (this.theme === 'auto') this.resolveTheme();
       });
 
+      window.addEventListener('message', (event) => this._handleTensorBoardMessage(event));
+
       this.initBackendStatusPopover?.();
       this.startRealtime();
 
@@ -185,6 +199,12 @@ document.addEventListener('alpine:init', () => {
       routeMounted = true;
 
       this._initPanelResizer();
+
+      // Warm up the training schema right at boot alongside /api/version so
+      // even an immediate click on LoRA Training mounts synchronously.
+      if (!this.currentRoute.startsWith('train-') && !window.TRAIN_SECTIONS && typeof window.loadTrainingFields === 'function') {
+        void window.loadTrainingFields().catch(() => {});
+      }
 
       window.__anima = this;
     },
@@ -209,6 +229,7 @@ document.addEventListener('alpine:init', () => {
       };
 
       if (document.startViewTransition) {
+        this._cancelRouteViewTransition();
         document.startViewTransition(() => apply());
       } else {
         apply();
@@ -221,7 +242,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ── Progress Bar ───────────────────────────────────────
-    startProgress() {
+    startProgress(options) {
       clearInterval(this._progressInterval);
       clearTimeout(this._progressResetTimer);
       clearTimeout(this._progressFinishTimer);
@@ -230,37 +251,56 @@ document.addEventListener('alpine:init', () => {
       this._progressStartTime = Date.now();
       this._progressVisibleAt = 0;
       this.progressPercent = 0;
+      this.progressSlow = false;
       var stages = (window.UI_CONSTANTS && window.UI_CONSTANTS.PROGRESS_STAGES) || [{ duration: 300, max: 30 }, { duration: 1700, max: 65 }, { duration: Infinity, max: 90 }];
       var t1 = stages[0].duration, m1 = stages[0].max;
       var t2 = stages[1].duration, m2 = stages[1].max;
-      var maxPct = stages[2].max;
-
-      // Fast local navigation needs no flash of simulated progress. Actual
-      // training progress is independent of this route/loading indicator.
-      this._progressDelayTimer = setTimeout(() => {
+      var maxPct = Math.max(stages[2].max, 92);
+      const immediate = !!(options && options.immediate);
+      const begin = () => {
         if (progressSeq !== this._progressSeq) return;
         this._progressVisibleAt = Date.now();
-        this.progressPercent = 8;
+        this.progressPercent = Math.max(this.progressPercent, 8);
         this._progressInterval = setInterval(() => {
           if (progressSeq !== this._progressSeq) return;
           var elapsed = Date.now() - this._progressStartTime;
+          var computed;
           if (elapsed < t1) {
-            this.progressPercent = Math.max(8, Math.round((elapsed / t1) * m1));
+            computed = Math.max(8, Math.round((elapsed / t1) * m1));
           } else if (elapsed < t1 + t2) {
-            this.progressPercent = Math.round(m1 + ((elapsed - t1) / t2) * (m2 - m1));
+            computed = Math.round(m1 + ((elapsed - t1) / t2) * (m2 - m1));
           } else {
-            this.progressPercent = Math.round(m2 + ((elapsed - t1 - t2) / (elapsed - t1 - t2 + 200)) * (maxPct - m2));
+            this.progressSlow = true;
+            computed = Math.round(m2 + (maxPct - m2) * (1 - Math.exp(-(elapsed - t1 - t2) / 6000)));
           }
-          if (this.progressPercent > maxPct) this.progressPercent = maxPct;
+          if (computed > maxPct) computed = maxPct;
+          if (computed > this.progressPercent) this.progressPercent = computed;
         }, 80);
-      }, 150);
+      };
+
+      // Fast local navigation needs no flash of simulated progress; known long
+      // loads (such as TensorBoard boot) can opt into immediate feedback.
+      if (immediate) begin();
+      else this._progressDelayTimer = setTimeout(begin, 150);
+      return progressSeq;
     },
 
-    finishProgress() {
+    setProgress(percent, token) {
+      if (token === null || (token !== undefined && token !== this._progressSeq)) return;
+      const target = Math.min(95, Math.max(0, Math.round(Number(percent) || 0)));
+      if (target > this.progressPercent) {
+        if (!this._progressVisibleAt) this._progressVisibleAt = Date.now();
+        this.progressPercent = target;
+      }
+    },
+
+    finishProgress(token) {
+      if (token === null || (token !== undefined && token !== this._progressSeq)) return;
       clearInterval(this._progressInterval);
       this._progressInterval = null;
       clearTimeout(this._progressFinishTimer);
       clearTimeout(this._progressDelayTimer);
+      this.progressSlow = false;
       if (this.progressPercent === 0) return;
       const progressSeq = this._progressSeq;
       const complete = () => {
@@ -328,6 +368,7 @@ document.addEventListener('alpine:init', () => {
           ++this._routeTransitionSeq;
           this._pendingRoute = '';
           this.routeTransitioning = false;
+          this._cancelRouteViewTransition();
           this.finishProgress();
           if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
             window.dispatchEvent(new CustomEvent('anima:route-cancel'));
@@ -376,10 +417,9 @@ document.addEventListener('alpine:init', () => {
       this.cancelHistoryInteractions();
       const transitionSeq = ++this._routeTransitionSeq;
       this._pendingRoute = route;
-      if (!this.routeTransitioning) {
-        this.routeTransitioning = true;
-        this.startProgress();
-      }
+      this.routeTransitioning = true;
+      const immediateProgress = route === 'tensorboard' && this.tbState !== 'ready';
+      this._routeProgressToken = this.startProgress({ immediate: immediateProgress });
       // A tag editor leave must commit in the same turn as its unsaved check.
       if (prev === 'tagEditor') {
         this._pendingRoute = '';
@@ -391,11 +431,8 @@ document.addEventListener('alpine:init', () => {
       if (route.startsWith('train-') && !window.TRAIN_SECTIONS) {
         void window.loadTrainingFields().catch(() => {});
       }
-      // The training form mounts hundreds of controls. Leave a short paint
-      // window so the progress bar becomes visible before that work starts.
-      // A timer also keeps routing reliable
-      // in background tabs, where requestAnimationFrame may be paused.
-      // 保持旧页可见，仅留一帧绘制点击反馈，再提交重量级挂载。
+      // Leave a single frame for sidebar active-tab feedback before committing
+      // heavy mounts. A timer also stays reliable in background tabs.
       if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
         const isHistoryDetail = route === 'monitor-dashboard'
           && !!new URLSearchParams((window.location.hash.split('?')[1] || '')).get('run');
@@ -404,50 +441,116 @@ document.addEventListener('alpine:init', () => {
       const mountDelay = 16;
       setTimeout(() => {
         if (transitionSeq !== this._routeTransitionSeq) return;
-        this._pendingRoute = '';
         this._commitRoute(route, prev, transitionSeq);
       }, mountDelay);
     },
 
-    _commitRoute(route, prev, transitionSeq) {
-      if (route !== prev && this.parameterDocOpen) this.closeParameterDoc();
-      const mainContent = document.getElementById('mainContent');
-      if (mainContent) this._routeScrollPositions[prev] = mainContent.scrollTop;
-      if (prev === 'ai-captioning' && route !== prev) {
-        this.resetTaggerApiTest();
-        this.closeCaptionDetail?.();
-      }
-      // Cleanup tag editor resources when leaving
-      if (prev === 'tagEditor') this.tagEditorCleanup();
-      if (prev === 'docs' && route !== 'docs') this.cleanupDocsReader();
-      if (prev && prev.startsWith('train-') && !route.startsWith('train-')) {
-        this.suspendTrainForm(prev);
-      }
-      if (mainContent) this._playRouteEnter(mainContent);
-      this.currentRoute = route;
-
-      const cfg = ROUTE_CONFIG[route];
-      if (cfg.titleKey) this.pageTitle = this.t(cfg.titleKey) || cfg.title || route;
-      else this.pageTitle = cfg.title || route;
-      document.title = this.pageTitle + ' | lora-scripts-anima';
-
-      const progressManagedByRoute = this.buildRouteContent({ routeTransition: true });
-      this.$nextTick(() => setTimeout(() => {
-        if (transitionSeq !== this._routeTransitionSeq || this.currentRoute !== route) return;
-        const scroller = document.getElementById('mainContent');
-        if (scroller) {
-          scroller.scrollTop = this._routeScrollPositions[route] || 0;
-        }
-        this.routeTransitioning = false;
-        if (!progressManagedByRoute) this.finishProgress();
-      }, 16));
+    _shouldUseRouteViewTransition(route, prev) {
+      if (route === prev || prev === 'tagEditor') return false;
+      if (typeof document === 'undefined' || typeof document.startViewTransition !== 'function') return false;
+      if (document.hidden) return false;
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return false;
+      if (route === 'tensorboard' || prev === 'tensorboard') return false;
+      return true;
     },
 
-    // 在新页挂载前启用短淡入，避免先显示一帧再重启动画。
+    _cancelRouteViewTransition() {
+      if (this._activeRouteViewTransition) {
+        try { this._activeRouteViewTransition.skipTransition?.(); } catch (_) {}
+        this._activeRouteViewTransition = null;
+      }
+      document.documentElement?.removeAttribute?.('data-route-vt');
+    },
+
+    _commitRoute(route, prev, transitionSeq) {
+      const applyCommit = (onDomFlushed) => {
+        if (transitionSeq !== this._routeTransitionSeq) {
+          onDomFlushed?.();
+          return;
+        }
+        this._pendingRoute = '';
+        const progressToken = this._routeProgressToken;
+        let progressManagedByRoute = false;
+        try {
+          if (route !== prev && this.parameterDocOpen) this.closeParameterDoc();
+          const mainContent = document.getElementById('mainContent');
+          if (mainContent) this._routeScrollPositions[prev] = mainContent.scrollTop;
+          if (prev === 'ai-captioning' && route !== prev) {
+            this.resetTaggerApiTest();
+            this.closeCaptionDetail?.();
+          }
+          // Cleanup tag editor resources when leaving
+          if (prev === 'tagEditor') this.tagEditorCleanup();
+          if (prev === 'docs' && route !== 'docs') this.cleanupDocsReader();
+          if (prev === 'tensorboard' && route !== 'tensorboard') this._leaveTensorBoardRoute();
+          if (prev && prev.startsWith('train-') && !route.startsWith('train-')) {
+            this.suspendTrainForm(prev);
+          }
+          if (mainContent) this._playRouteEnter(mainContent);
+          this.currentRoute = route;
+
+          const cfg = ROUTE_CONFIG[route];
+          if (cfg.titleKey) this.pageTitle = this.t(cfg.titleKey) || cfg.title || route;
+          else this.pageTitle = cfg.title || route;
+          document.title = this.pageTitle + ' | lora-scripts-anima';
+
+          progressManagedByRoute = this.buildRouteContent({ routeTransition: true, progressToken });
+        } catch (error) {
+          if (transitionSeq === this._routeTransitionSeq) {
+            this.routeTransitioning = false;
+            this.finishProgress(progressToken);
+          }
+          onDomFlushed?.();
+          throw error;
+        }
+        // Restore scroll position in a microtask right after Alpine flushes
+        // synchronous :hidden updates (before the browser paints or captures
+        // the View Transition new snapshot).
+        const afterDomFlush = typeof queueMicrotask === 'function'
+          ? queueMicrotask
+          : (fn => this.$nextTick(fn));
+        afterDomFlush(() => {
+          if (transitionSeq === this._routeTransitionSeq && this.currentRoute === route) {
+            const scroller = document.getElementById('mainContent');
+            if (scroller) {
+              scroller.scrollTop = this._routeScrollPositions[route] || 0;
+            }
+            if (route && route.startsWith('train-')) this._updateActiveSection?.();
+            this.routeTransitioning = false;
+            if (!progressManagedByRoute) this.finishProgress(progressToken);
+          }
+          onDomFlushed?.();
+        });
+      };
+
+      if (!this._shouldUseRouteViewTransition(route, prev)) {
+        this._cancelRouteViewTransition();
+        applyCommit();
+        return;
+      }
+
+      this._cancelRouteViewTransition();
+      const root = document.documentElement;
+      const vtSeq = ++this._routeVtSeq;
+      root?.setAttribute?.('data-route-vt', '1');
+      try {
+        const vt = document.startViewTransition(() => new Promise(resolve => {
+          applyCommit(resolve);
+        }));
+        this._activeRouteViewTransition = vt;
+        Promise.resolve(vt.finished).catch(() => {}).finally(() => {
+          if (this._activeRouteViewTransition === vt) this._activeRouteViewTransition = null;
+          if (vtSeq === this._routeVtSeq) root?.removeAttribute?.('data-route-vt');
+        });
+      } catch (_) {
+        if (vtSeq === this._routeVtSeq) root?.removeAttribute?.('data-route-vt');
+        applyCommit();
+      }
+    },
+
+    // 切换路由期间临时标记 route-enter，屏蔽内部子面板重复播放入场动画。
     _playRouteEnter(mainContent) {
       if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      mainContent.classList.remove('route-enter');
-      void mainContent.offsetWidth; // 强制 reflow，让连续切换能重启动画
       mainContent.classList.add('route-enter');
       clearTimeout(this._routeEnterTimer);
       this._routeEnterTimer = setTimeout(() => mainContent.classList.remove('route-enter'), 180);
@@ -484,21 +587,23 @@ document.addEventListener('alpine:init', () => {
     },
 
     // ── Route Content Builder ───────────────────────────────
-    async loadTrainForm() {
+    async loadTrainForm(progressToken) {
       const route = this.currentRoute;
       this.trainFieldsLoadFailed = false;
       try {
         await window.loadTrainingFields();
+        if (this.currentRoute === route && this._trainFormMountedRoute !== route) this.buildTrainForm();
       } catch (_) {
         if (this.currentRoute === route) this.trainFieldsLoadFailed = true;
-        return;
+      } finally {
+        if (progressToken !== undefined) this.finishProgress(progressToken);
       }
-      if (this.currentRoute === route && this._trainFormMountedRoute !== route) this.buildTrainForm();
     },
 
     buildRouteContent(options) {
       const r = this.currentRoute;
       const routeTransition = !!(options && options.routeTransition);
+      let progressToken = options && options.progressToken;
       let progressManagedByRoute = false;
       if (r !== 'history') this.stopHistoryRefresh();
       if (!r.startsWith('monitor-')) {
@@ -510,16 +615,34 @@ document.addEventListener('alpine:init', () => {
       if (r !== 'regularization') this.stopRegularizationWorkspace();
       if (r !== 'lora-resize') this.stopLoraResizeWorkspace?.();
       if (r === 'home') {
-        void this.loadHomeChangelog();
+        const changelogPromise = this.loadHomeChangelog();
+        if (changelogPromise && typeof changelogPromise.finally === 'function' && this.homeChangelogEntries.length === 0) {
+          if (!routeTransition) progressToken = this.startProgress();
+          changelogPromise.finally(() => this.finishProgress(progressToken));
+          progressManagedByRoute = true;
+        }
       } else if (r && r.startsWith('train-')) {
-        if (this._trainFormMountedRoute === r) this.buildTrainForm();
-        else void this.loadTrainForm();
+        if (this._trainFormMountedRoute === r || window.TRAIN_SECTIONS) {
+          this.buildTrainForm();
+        } else {
+          if (!routeTransition) progressToken = this.startProgress();
+          void this.loadTrainForm(progressToken);
+          progressManagedByRoute = true;
+        }
       } else if (['tagger', 'ai-captioning'].includes(r)) {
-        this.buildTaggerForm();
+        if (!routeTransition) progressToken = this.startProgress();
+        void this.buildTaggerForm(progressToken);
+        progressManagedByRoute = true;
       } else if (r === 'regularization') {
-        this.buildRegularizationForm();
+        if (!routeTransition) progressToken = this.startProgress();
+        void this.buildRegularizationForm(progressToken);
+        progressManagedByRoute = true;
       } else if (r === 'lora-resize') {
-        this.buildLoraResizeForm?.();
+        if (!routeTransition) progressToken = this.startProgress();
+        if (typeof this.buildLoraResizeForm === 'function') {
+          void this.buildLoraResizeForm(progressToken);
+          progressManagedByRoute = true;
+        }
       } else if (r === 'tagEditor') {
         this.tagEditorLoad();
         progressManagedByRoute = true;
@@ -549,12 +672,15 @@ document.addEventListener('alpine:init', () => {
         this.buildEnvironmentPage();
         progressManagedByRoute = true;
       } else if (r === 'docs') {
-        if (!routeTransition) this.startProgress();
-        this.loadDocsPage().finally(() => this.finishProgress());
+        if (!routeTransition) progressToken = this.startProgress();
+        this.loadDocsPage().finally(() => this.finishProgress(progressToken));
         progressManagedByRoute = true;
       } else if (r === 'tensorboard') {
         this.stopMonitorRealtime();
-        this.renderTensorBoardPage();
+        if (this.tbState !== 'ready' && !routeTransition) {
+          progressToken = this.startProgress({ immediate: true });
+        }
+        progressManagedByRoute = this.renderTensorBoardPage(progressToken);
       }
       return progressManagedByRoute;
     },
@@ -665,13 +791,161 @@ document.addEventListener('alpine:init', () => {
       if (typeof this.renderDashboard === 'function') this.renderDashboard();
     },
 
-    renderTensorBoardPage() {
+    tbStatusMessage() {
+      if (this.tbState === 'starting') return this.t('common.tbStarting');
+      if (this.tbState === 'disabled') return this.t('common.tbDisabled');
+      if (this.tbState === 'failed') return this.t('common.tbFailed');
+      return this.t('common.tbLoading');
+    },
+
+    _clearTensorBoardTimers(pollOnly = false) {
+      clearTimeout(this._tbPollTimer);
+      this._tbPollTimer = null;
+      if (!pollOnly) {
+        clearTimeout(this._tbFallbackTimer);
+        this._tbFallbackTimer = null;
+      }
+    },
+
+    _finishTensorBoardProgress() {
+      const token = this._tbProgressToken;
+      this._tbProgressToken = null;
+      if (token !== null) this.finishProgress(token);
+    },
+
+    _leaveTensorBoardRoute() {
+      this._clearTensorBoardTimers(true);
+      this._tbProgressToken = null;
+      // If TB was still polling backend startup without an iframe, re-check on return.
+      if (this.tbState === 'starting') {
+        ++this._tbLifecycleSeq;
+        this.tbState = 'idle';
+      }
+    },
+
+    _markTensorBoardReady() {
+      this._clearTensorBoardTimers();
+      this.tbState = 'ready';
+      this.tbErrorDetail = '';
+      const iframe = document.getElementById('tensorboardFrame')?.querySelector('iframe');
+      if (iframe) iframe.style.opacity = '1';
+      this._finishTensorBoardProgress();
+    },
+
+    _markTensorBoardFailed(detail) {
+      this._clearTensorBoardTimers();
+      document.getElementById('tensorboardFrame')?.querySelector('iframe')?.remove();
+      this.tbState = 'failed';
+      this.tbErrorDetail = detail || '';
+      this._finishTensorBoardProgress();
+    },
+
+    _handleTensorBoardMessage(event) {
+      if (!event || !event.data || event.data.type !== 'anima-tb-lifecycle') return;
+      if (window.location?.origin && event.origin && event.origin !== window.location.origin) return;
+      const iframe = document.getElementById('tensorboardFrame')?.querySelector('iframe');
+      if (!iframe) return;
+      if (event.source && iframe.contentWindow && event.source !== iframe.contentWindow) return;
+      if (this.tbState !== 'loading') return;
+      const stage = event.data.stage;
+      if (stage === 'boot') this.setProgress(52, this._tbProgressToken);
+      else if (stage === 'script-loaded') this.setProgress(78, this._tbProgressToken);
+      else if (stage === 'ready') this._markTensorBoardReady();
+      else if (stage === 'error') this._markTensorBoardFailed('');
+    },
+
+    retryTensorBoard() {
+      this._clearTensorBoardTimers();
+      document.getElementById('tensorboardFrame')?.querySelector('iframe')?.remove();
+      this.tbState = 'idle';
+      this.tbErrorDetail = '';
+      this.renderTensorBoardPage(this.startProgress({ immediate: true }));
+    },
+
+    _mountTensorBoardIframe(el, seq, progressToken) {
+      if (seq !== this._tbLifecycleSeq || el.querySelector('iframe')) return;
+      this.tbState = 'loading';
+      this.setProgress(40, progressToken);
+      const iframe = document.createElement('iframe');
+      iframe.src = window.animaUrl('/tensorboard/');
+      iframe.title = 'TensorBoard';
+      iframe.className = 'iframe-full';
+      iframe.style.opacity = '0';
+      iframe.addEventListener('load', () => {
+        if (seq !== this._tbLifecycleSeq || this.tbState === 'ready') return;
+        this.setProgress(56, this._tbProgressToken);
+        // Fallback if TensorBoard renders without posting a ready message.
+        clearTimeout(this._tbFallbackTimer);
+        this._tbFallbackTimer = setTimeout(() => {
+          if (seq === this._tbLifecycleSeq && this.tbState === 'loading') {
+            this._markTensorBoardReady();
+          }
+        }, 8000);
+      });
+      iframe.addEventListener('error', () => {
+        if (seq !== this._tbLifecycleSeq) return;
+        this._markTensorBoardFailed('');
+      });
+      el.appendChild(iframe);
+    },
+
+    renderTensorBoardPage(progressToken) {
       const el = document.getElementById('tensorboardFrame');
-      if (!el || el.querySelector('iframe')) return;
-      const tbUrl = window.animaUrl('/tensorboard/');
-      const src = this.esc ? this.esc(tbUrl) : tbUrl;
-      el.innerHTML = `<iframe src="${src}" title="TensorBoard" class="iframe-full"
-        onload="this.style.opacity='1'" style="opacity:0"></iframe>`;
+      if (!el) return false;
+      const existing = el.querySelector('iframe');
+      if (existing && this.tbState === 'ready') {
+        existing.style.opacity = '1';
+        return false;
+      }
+      if (existing && this.tbState === 'loading') {
+        this._tbProgressToken = progressToken ?? null;
+        this.setProgress(56, this._tbProgressToken);
+        return true;
+      }
+      existing?.remove();
+      this._clearTensorBoardTimers();
+      const seq = ++this._tbLifecycleSeq;
+      this._tbProgressToken = progressToken ?? null;
+      this.tbState = 'starting';
+      this.tbErrorDetail = '';
+      this.setProgress(18, this._tbProgressToken);
+
+      const checkStatus = async () => {
+        if (seq !== this._tbLifecycleSeq || this.currentRoute !== 'tensorboard') return;
+        try {
+          const resp = await fetch(window.animaUrl('/api/tensorboard/status'), { cache: 'no-store' });
+          if (seq !== this._tbLifecycleSeq || this.currentRoute !== 'tensorboard') return;
+          if (!resp.ok) {
+            this._mountTensorBoardIframe(el, seq, this._tbProgressToken);
+            return;
+          }
+          const body = await resp.json();
+          const state = body?.data?.state;
+          const err = body?.data?.error || '';
+          if (state === 'starting') {
+            this.tbState = 'starting';
+            this.setProgress(24, this._tbProgressToken);
+            this._tbPollTimer = setTimeout(checkStatus, 800);
+            return;
+          }
+          if (state === 'disabled') {
+            this.tbState = 'disabled';
+            this.tbErrorDetail = '';
+            this._finishTensorBoardProgress();
+            return;
+          }
+          if (state === 'failed') {
+            this._markTensorBoardFailed(err);
+            return;
+          }
+          this._mountTensorBoardIframe(el, seq, this._tbProgressToken);
+        } catch (_) {
+          if (seq !== this._tbLifecycleSeq || this.currentRoute !== 'tensorboard') return;
+          this._mountTensorBoardIframe(el, seq, this._tbProgressToken);
+        }
+      };
+      void checkStatus();
+      return true;
     },
 
     onLocaleChange(locale = this.locale) {

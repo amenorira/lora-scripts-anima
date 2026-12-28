@@ -21,10 +21,15 @@ window.trainingTomlMixin = {
   // 按表单分组顺序（getVisibleSections 返回 registry section_order + 字段顺序）
   // 生成 TOML 行，使预览顺序 == 参数设置面板顺序。network_args 插在 network 分组后，
   // optimizer_args 插在 optimizer 分组后。omitDefault 字段在值==默认值时跳过（不显示/不传）。
-  updateToml() {
+  updateToml(options) {
+    const immediate = !!(options && options.immediate);
+    if (immediate) {
+      clearTimeout(this._tomlDebounceTimer);
+      this._tomlDebounceTimer = null;
+    }
     const trainType = this.form.model_train_type || 'anima-lora';
     if (trainType === 'krea2-lora') {
-      this._updateKrea2Toml();
+      this._updateKrea2Toml(options);
       return;
     }
     const allSections = window.getVisibleSections(trainType);
@@ -182,7 +187,7 @@ window.trainingTomlMixin = {
     const lines = this._groupTomlSectionLines(allSections, sectionLines);
 
     this.tomlRaw = lines.join('\n') || '# ' + this.t('common.emptyParameterPreview');
-    this._renderTomlPreview(lines, this.t('common.emptyParameterPreview'));
+    this._renderTomlPreview(lines, this.t('common.emptyParameterPreview'), immediate);
   },
 
   // Render the copyable Krea 2 application preset with the same TOML
@@ -370,7 +375,7 @@ window.trainingTomlMixin = {
     this._scrollTomlPreview(preview, targetTop, flash);
   },
 
-  _renderTomlPreview(lines, emptyMessage = '') {
+  _renderTomlPreview(lines, emptyMessage = '', immediate = false) {
     const html = lines.length === 0
       ? `<span class="toml-comment"># ${this.esc(emptyMessage || this.t('common.emptyParameterPreview'))}</span>`
       : this._highlightToml(lines, true);
@@ -404,8 +409,12 @@ window.trainingTomlMixin = {
     };
 
     // 预览不参与训练参数计算，优先让类型下拉关闭和新表单完成首帧。
-    // 非浏览器环境（单元测试）保持同步，便于确定性验证。
-    if (typeof window.requestIdleCallback !== 'function') {
+    // 首次进入/显式 immediate 或非浏览器环境保持同步，避免右侧栏先闪“加载中…”。
+    if (immediate || typeof window.requestIdleCallback !== 'function') {
+      if (this._tomlPreviewIdleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(this._tomlPreviewIdleHandle);
+        this._tomlPreviewIdleHandle = null;
+      }
       applyPreview();
       return;
     }
@@ -438,7 +447,8 @@ window.trainingTomlMixin = {
     return this.t(key, fallback);
   },
 
-  _updateKrea2Toml() {
+  _updateKrea2Toml(options) {
+    const immediate = !!(options && options.immediate);
     // This is a portable application config. The backend writes musubi's
     // separate train and dataset TOMLs when the run is launched.
     const quote = (value) => '"' + String(value ?? '')
@@ -468,7 +478,7 @@ window.trainingTomlMixin = {
 
     const lines = this._groupTomlSectionLines(sections, sectionLines);
     this.tomlRaw = lines.join('\n');
-    this._renderTomlPreview(lines);
+    this._renderTomlPreview(lines, '', immediate);
   },
 
   // Debounced TOML update (for x-effect binding, avoids per-keystroke recalc)

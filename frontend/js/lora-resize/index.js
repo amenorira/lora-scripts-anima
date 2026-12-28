@@ -101,55 +101,62 @@
       return result.data;
     },
 
-    async buildLoraResizeForm() {
+    async buildLoraResizeForm(progressToken) {
       const version = ++this._loraResizeBuildVersion;
       const isCurrent = () => this.currentRoute === 'lora-resize' && version === this._loraResizeBuildVersion;
-      this.loraResizeWorkspaceLoading = true;
+      const host = typeof document !== 'undefined' ? document.getElementById('loraResizeWorkspaceHost') : null;
+      const needsMount = !host || host.dataset.mounted !== '1' || !this._loraResizeLoaded;
+      if (this.loraResizeWorkspaceLoading !== needsMount) this.loraResizeWorkspaceLoading = needsMount;
       this.loraResizeWorkspaceError = '';
       try {
-        const host = document.getElementById('loraResizeWorkspaceHost');
-        const template = host && host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/lora-resize-workspace.html');
-        if (!this._loraResizeLoaded) {
-          if (!this._loraResizeInitPromise) {
-            this._loraResizeInitPromise = (async () => {
-              const defaults = await this.loraResizeRequest('/defaults');
-              const gpuAvailable = defaults.gpu_available ?? defaults.cuda_available;
-              this.loraResizeDefaults = defaults;
-              this.loraResizeSettingsDefaults = {
-                ...createLoraResizeDefaults(),
-                output_dir: '',
-                output_filename: '',
-                device: defaults.default_device || (gpuAvailable ? 'cuda' : 'cpu'),
-                svd_lowrank_niter: defaults.default_svd_lowrank_niter ?? 2,
-              };
-              this._loraResizeRestoreSettings(defaults);
-              const split = Number(localStorage.getItem('anima-lora-resize-split'));
-              if (Number.isFinite(split) && split >= 30 && split <= 70) this.loraResizeSplitWidth = split;
-              this._loraResizeLoaded = true;
-            })().finally(() => { this._loraResizeInitPromise = null; });
+        if (needsMount) {
+          try {
+            const template = host && host.dataset.mounted !== '1' && window.fetchWorkspaceTemplate('/anima-ui/templates/lora-resize-workspace.html');
+            if (!this._loraResizeLoaded) {
+              if (!this._loraResizeInitPromise) {
+                this._loraResizeInitPromise = (async () => {
+                  const defaults = await this.loraResizeRequest('/defaults');
+                  const gpuAvailable = defaults.gpu_available ?? defaults.cuda_available;
+                  this.loraResizeDefaults = defaults;
+                  this.loraResizeSettingsDefaults = {
+                    ...createLoraResizeDefaults(),
+                    output_dir: '',
+                    output_filename: '',
+                    device: defaults.default_device || (gpuAvailable ? 'cuda' : 'cpu'),
+                    svd_lowrank_niter: defaults.default_svd_lowrank_niter ?? 2,
+                  };
+                  this._loraResizeRestoreSettings(defaults);
+                  const split = Number(localStorage.getItem('anima-lora-resize-split'));
+                  if (Number.isFinite(split) && split >= 30 && split <= 70) this.loraResizeSplitWidth = split;
+                  this._loraResizeLoaded = true;
+                })().finally(() => { this._loraResizeInitPromise = null; });
+              }
+              await this._loraResizeInitPromise;
+            }
+            if (!isCurrent()) return;
+            if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
+          } catch (error) {
+            if (isCurrent()) this.loraResizeWorkspaceError = error.message;
+            return;
+          } finally {
+            if (isCurrent()) this.loraResizeWorkspaceLoading = false;
           }
-          await this._loraResizeInitPromise;
         }
         if (!isCurrent()) return;
-        if (template) await window.mountWorkspaceTemplate(host, template, this.t('common.requestFailed'));
-      } catch (error) {
-        if (isCurrent()) this.loraResizeWorkspaceError = error.message;
-        return;
+        this.loraResizeRenderControls();
+        this.realtimeSubscribe('hardware');
+        this.renderLoraResizeResourceBar();
+
+        await this._loraResizeRestoreTask(isCurrent);
+        if (!isCurrent()) return;
+
+        if (this.loraResizeStripQuotes(this.loraResizeSettings.model) && !this.loraResizeInspect && !this.loraResizeInspecting) {
+          void this.loraResizeInspectModel({ quiet: true });
+        }
+        this.loraResizeSyncTimer();
       } finally {
-        if (isCurrent()) this.loraResizeWorkspaceLoading = false;
+        if (progressToken !== undefined) this.finishProgress?.(progressToken);
       }
-      if (!isCurrent()) return;
-      this.loraResizeRenderControls();
-      this.realtimeSubscribe('hardware');
-      this.renderLoraResizeResourceBar();
-
-      await this._loraResizeRestoreTask(isCurrent);
-      if (!isCurrent()) return;
-
-      if (this.loraResizeStripQuotes(this.loraResizeSettings.model) && !this.loraResizeInspect && !this.loraResizeInspecting) {
-        void this.loraResizeInspectModel({ quiet: true });
-      }
-      this.loraResizeSyncTimer();
     },
 
     stopLoraResizeWorkspace() {

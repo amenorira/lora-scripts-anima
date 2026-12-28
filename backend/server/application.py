@@ -1,9 +1,10 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
@@ -34,15 +35,25 @@ from backend.startup_output import access_notice as _access_notice, emit_fast_st
 
 
 class SPAStaticFiles(StaticFiles):
-    """SPA 静态托管：路径不存在时回退 index.html，交给前端路由处理。"""
+    """SPA 静态托管：路径不存在时回退版本化 index.html，交给前端路由处理。"""
 
     async def get_response(self, path: str, scope):
         ensure_web_mimetypes()
         try:
             return await super().get_response(path, scope)
         except HTTPException as ex:
-            if ex.status_code == 404:
-                return await super().get_response("index.html", scope)
+            if ex.status_code == 404 and self.directory is not None:
+                try:
+                    content = await asyncio.to_thread(render_versioned_index, Path(self.directory))
+                except FileNotFoundError:
+                    raise ex
+                if scope.get("method", "GET").upper() == "HEAD":
+                    return Response(
+                        b"",
+                        media_type="text/html; charset=utf-8",
+                        headers={"Content-Length": str(len(content))},
+                    )
+                return HTMLResponse(content)
             raise
 
 

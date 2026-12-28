@@ -1,4 +1,4 @@
-/* 训练集诊断时间步分布、理论采样曲线与形态过渡动画；由 dataset-diagnostics-render.js 聚合。 */
+/* 训练集诊断时间步分布、理论采样曲线与形态过渡动画；由 dataset-diagnostics/render.js 聚合。 */
 (() => {
   const _ddNoiseBinsCache = new WeakMap();
   const _ddTheoSharesCache = new WeakMap();

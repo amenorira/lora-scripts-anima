@@ -46,6 +46,8 @@ window.monitorSummaryMixin = {
     }
     const stop = root.querySelector('[data-summary-stop]');
     if (stop) stop.hidden = isHistory || !this._isActiveState(state);
+    const errorBtn = root.querySelector('[data-summary-error-btn]');
+    if (errorBtn) errorBtn.hidden = state !== 'FAILED';
     const toggle = root.querySelector('[data-summary-toggle]');
     if (toggle) {
       const allowed = running && liveControl?.allowed;
@@ -63,20 +65,40 @@ window.monitorSummaryMixin = {
     }
     const notice = root.querySelector('[data-summary-notice]');
     if (notice) {
-      const messages = [];
-      if (!isHistory && d.has_error) messages.push(d.error_msg || t('error'));
-      if (!isHistory && (this.realtimeTaskStateUnknown || state === 'UNKNOWN')) messages.push(t('taskStateUnknown'));
-      notice.hidden = !messages.length;
-      notice.textContent = messages.join('; ');
+      // Only UNKNOWN (no progress body rendered) uses the fallback strip; run failures render inline in the status pill.
+      const showUnknown = !isHistory && (this.realtimeTaskStateUnknown || state === 'UNKNOWN');
+      notice.hidden = !showUnknown;
+      notice.textContent = showUnknown ? t('taskStateUnknown') : '';
     }
     set('step', step + ' / ' + (total || '—') + ' ' + t('stepsUnit'));
     set('percent', Number.isInteger(percent) ? percent + '%' : percent.toFixed(1) + '%');
+    const epochInfo = this._parseEpochProgress(d, total, step, completed, percent);
     const epoch = String(d.epoch ?? '—').trim() || '—';
-    // 日志只给当前轮数时，从本次训练参数补齐总轮数；已有 x/y 时保留日志中的实际总数。
-    const totalEpochs = Number((this.trainParams || []).find(param => param.key === 'max_train_epochs')?.value);
-    const epochProgress = !epoch.includes('/') && Number.isInteger(totalEpochs) && totalEpochs > 0
-      ? epoch + '/' + totalEpochs : epoch;
+    const epochProgress = epochInfo.totalEpochs > 0
+      ? ((epochInfo.currentEpoch > 0 ? epochInfo.currentEpoch : '—') + '/' + epochInfo.totalEpochs)
+      : epoch;
     set('epoch', t('epochProgress') + ' ' + epochProgress);
+    const epochBar = root.querySelector('[data-summary-epoch-bar]');
+    const epochFill = root.querySelector('[data-summary-epoch-fill]');
+    const epochStepsEl = root.querySelector('[data-summary-field="epoch-steps"]');
+    const showActiveEpochBar = epochInfo.currentEpoch > 0 && epochInfo.epochTotal > 0 && !completed;
+    if (epochBar) epochBar.hidden = !showActiveEpochBar;
+    if (epochFill && showActiveEpochBar) {
+      const fillWidth = Math.round(epochInfo.epochFraction * 100) + '%';
+      if (epochFill.style.width !== fillWidth) epochFill.style.width = fillWidth;
+    }
+    if (epochStepsEl) {
+      let epochStepsText = '';
+      if (showActiveEpochBar) {
+        epochStepsText = t('epochStepsProgress')
+          .replace('{step}', String(epochInfo.epochStep))
+          .replace('{total}', String(epochInfo.epochTotal));
+      } else if (epochInfo.stepsPerEpoch > 0 && epochInfo.totalEpochs > 0) {
+        epochStepsText = t('stepsPerEpoch').replace('{n}', String(epochInfo.stepsPerEpoch));
+      }
+      epochStepsEl.hidden = !epochStepsText;
+      if (epochStepsText && epochStepsEl.textContent !== epochStepsText) epochStepsEl.textContent = epochStepsText;
+    }
     const lossPoints = this._cleanLossPoints(lossSeries?.diagnostic_points?.length ? lossSeries.diagnostic_points : lossSeries?.points);
     const seriesLoss = lossPoints.at(-1);
     const metricsStep = reported?.metrics_step ?? reported?.step;
@@ -124,12 +146,13 @@ window.monitorSummaryMixin = {
     if (progress) {
       progress.style.width = percent + '%';
       progress.parentElement.setAttribute('aria-valuenow', String(percent));
+      progress.parentElement.classList.toggle('is-error', state === 'FAILED');
     }
     this._patchSummarySampling(root, d, liveControl, running, paused, isHistory, t);
     const live = running && !paused;
     this._patchSummaryLossProfile(root, lossSeries || avgLossSeries, latestAvgLoss?.value ?? null, live, t, animate);
     this._patchSummaryLrProfile(root, lrSeries, total, live, t);
-    const matrixVersion = [this.lossDataVersion, this.trainParamsVersion, total, step, percent, d.epoch, live, completed, motionContext].join('|');
+    const matrixVersion = [this.lossDataVersion, this.trainParamsVersion, total, step, percent, d.epoch, d.steps_per_epoch, live, completed, motionContext].join('|');
     if (root.dataset.matrixVersion !== matrixVersion) {
       root.dataset.matrixVersion = matrixVersion;
       this._patchSummaryTimeViz(root, d, total, step, percent, completed, live, t, animate);
@@ -194,6 +217,7 @@ window.monitorSummaryMixin = {
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg><span>${this.esc(this.t('control.stopButton'))}</span>
         </button>`;
     }
+    html += `<button type="button" class="btn btn-sm btn-secondary m-summary-command m-cmd-error-log" data-summary-error-btn hidden @click="openSummaryErrorLog()">${this.esc(t('viewErrorLog'))}</button>`;
     if (isHistory || this._isActiveState(state)) html += this._summaryActionMenuHtml(isHistory);
     html += '</div></div>';
     if (!isHistory) html += '<div class="m-summary-notice" data-summary-notice hidden role="alert"></div>';
@@ -209,19 +233,17 @@ window.monitorSummaryMixin = {
       return html;
     }
     html += '<div class="m-summary-progress"><div class="m-summary-progress-top"><div class="m-summary-progress-label-row"><span>' + this.esc(t('overallProgress')) + '</span>';
-    if (!isHistory) {
-      html += '<span class="m-sampling-inline" data-sampling-inline hidden role="status" aria-live="polite">'
-        + '<span class="m-sampling-inline-icon" aria-hidden="true"><svg class="m-sampling-ring" data-sampling-ring viewBox="0 0 16 16">'
-        + '<circle class="m-sampling-ring-track" cx="8" cy="8" r="5.6"/>'
-        + '<circle class="m-sampling-ring-arc" data-sampling-ring-arc cx="8" cy="8" r="5.6"/>'
-        + '</svg></span>'
-        + '<span class="m-sampling-inline-text" data-sampling-text></span>'
-        + '<span class="m-sampling-inline-num" data-sampling-num hidden></span>'
-        + '</span>';
-    }
+    html += '<span class="m-sampling-inline" data-sampling-inline hidden role="status" aria-live="polite" @click="$el.classList.contains(\'is-clickable\') && openSummaryErrorLog($el.dataset.errorLine)" @keydown.enter.prevent="$el.classList.contains(\'is-clickable\') && openSummaryErrorLog($el.dataset.errorLine)" @keydown.space.prevent="$el.classList.contains(\'is-clickable\') && openSummaryErrorLog($el.dataset.errorLine)">'
+      + '<span class="m-sampling-inline-icon" aria-hidden="true"><svg class="m-sampling-ring" data-sampling-ring viewBox="0 0 16 16">'
+      + '<circle class="m-sampling-ring-track" cx="8" cy="8" r="5.6"/>'
+      + '<circle class="m-sampling-ring-arc" data-sampling-ring-arc cx="8" cy="8" r="5.6"/>'
+      + '</svg><svg class="m-sampling-alert-icon" data-sampling-alert-icon hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5"/><circle cx="8" cy="11.2" r="0.65" fill="currentColor" stroke="none"/></svg></span>'
+      + '<span class="m-sampling-inline-text" data-sampling-text></span>'
+      + '<span class="m-sampling-inline-num" data-sampling-num hidden></span>'
+      + '</span>';
     html += '</div><div class="m-summary-progress-figures"><strong data-summary-field="step"></strong><b data-summary-field="percent"></b></div></div>';
     html += '<div class="m-overview-progress" role="progressbar" aria-label="' + this.esc(t('overallProgress')) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-overview-progress></i></div>';
-    html += '<div class="m-summary-progress-bottom"><span data-summary-field="epoch"></span>';
+    html += '<div class="m-summary-progress-bottom"><div class="m-epoch-inline"><span data-summary-field="epoch"></span><span class="m-epoch-mini-bar" data-summary-epoch-bar hidden aria-hidden="true"><i data-summary-epoch-fill></i></span><span class="m-epoch-steps" data-summary-field="epoch-steps" hidden></span></div>';
     if (!isHistory) html += `<span role="status" x-text="controlTask === liveTaskId && controlState?.command?.status === 'pending' && ['save','save_state'].includes(controlState.command.action) ? t('control.' + controlState.command.action + 'Pending') : (controlState?.state === 'paused' && controlState.replica ? t('control.replica') : '')"></span>`;
     html += '</div></div>';
     html += '<div class="m-live-metrics">';
@@ -275,6 +297,78 @@ window.monitorSummaryMixin = {
     return { state, running: state === 'RUNNING', completed: state === 'FINISHED', terminal: isHistory || ['FINISHED', 'FAILED', 'TERMINATED', 'STOPPED'].includes(state) };
   },
 
+  openSummaryErrorLog(lineNo) {
+    const target = Number(lineNo) || Number(this.logErrorLine) || 0;
+    if (target > 0 && this.logTotal > 0 && typeof this._pauseLogFollow === 'function') {
+      this._pauseLogFollow();
+    }
+    this.setMonitorTab?.('logs');
+    if (target > 0 && typeof this.gotoLogLine === 'function') {
+      void this.gotoLogLine(target);
+    } else if (typeof this.setLogLevel === 'function' && (this.logErrorCount > 0 || this.logErrorLines > 0)) {
+      this.setLogLevel('error');
+    }
+  },
+
+  _classifySummaryError(d, isHistory, t) {
+    const candidates = [];
+    for (const src of [
+      this.logErrorHeadline,
+      !isHistory ? d?.error_msg : null,
+      isHistory ? d?.train_result?.error : null,
+    ]) {
+      const text = String(src || '').trim();
+      if (text && !candidates.includes(text)) candidates.push(text);
+    }
+    const line = Number(this.logErrorLine) || null;
+    const matchers = [
+      [/\b(?:cuda|hip)\s+out of memory\b|OutOfMemoryError/i, 'errSummaryOom'],
+      [/ModuleNotFoundError|ImportError|DLL load failed|\btriton\b|\bflash_attn\b/i, 'errSummaryDependency'],
+      [/loss became nan|\bnan\b.*(?:detected|loss|grad|abort)|nan or inf/i, 'errSummaryNan'],
+      [/SafetensorError|state_dict|pre-scaled FP8|size mismatch|invalid header|deserializ/i, 'errSummaryWeightFormat'],
+      [/UnidentifiedImageError|no captioned images|cache outputs changed|truncated|broken data stream/i, 'errSummaryDataset'],
+      [/FileNotFoundError|No such file or directory|not found|cache.*missing/i, 'errSummaryFileMissing'],
+      [/ValueError|unrecognized arguments|cannot be combined|TOMLDecodeError/i, 'errSummaryConfig'],
+    ];
+    let label = '';
+    for (const text of candidates) {
+      for (const [pattern, key] of matchers) {
+        if (pattern.test(text)) {
+          label = t(key);
+          break;
+        }
+      }
+      if (label) break;
+    }
+    if (!label) {
+      for (const text of candidates) {
+        const excMatch = text.match(/\b([A-Za-z_][\w.]*(?:Error|Exception))\b/);
+        if (excMatch) {
+          label = excMatch[1];
+          break;
+        }
+      }
+    }
+    if (!label) {
+      for (const text of candidates) {
+        const exitMatch = text.match(/(?:exited with code|exit code)\s+(-?\d+)/i);
+        if (exitMatch) {
+          label = t('errSummaryExitCode').replace('{code}', exitMatch[1]);
+          break;
+        }
+      }
+    }
+    if (!label && isHistory && Number.isInteger(d?.train_result?.exit_code) && d.train_result.exit_code !== 0) {
+      label = t('errSummaryExitCode').replace('{code}', String(d.train_result.exit_code));
+    }
+    const detail = candidates[0] || '';
+    if (!label) {
+      if (detail) label = detail.length > 28 ? detail.slice(0, 27) + '…' : detail;
+      else label = t('errSummaryGeneric');
+    }
+    return { label, line, detail };
+  },
+
   _resolveSummarySamplingState(d, liveControl, running, paused, isHistory) {
     if (isHistory || !running || paused) return null;
     if (d?.sampling && d.sampling.phase) return d.sampling;
@@ -291,43 +385,144 @@ window.monitorSummaryMixin = {
     return null;
   },
 
+  _resolveSummaryActivityState(d, liveControl, state, running, paused, isHistory) {
+    if (isHistory || paused || (!this._isActiveState?.(state) && !running)) return null;
+    const cmd = liveControl?.command;
+    if (cmd && cmd.status === 'pending') {
+      if (cmd.action === 'save') return { phase: 'saving_checkpoint', current: null, total: null, percent: null, unit: '' };
+      if (cmd.action === 'save_state') return { phase: 'saving_state', current: null, total: null, percent: null, unit: '' };
+    }
+    if (d?.activity && d.activity.phase) return d.activity;
+    if (state === 'CREATED') return { phase: 'starting', current: null, total: null, percent: null, unit: '' };
+    return null;
+  },
+
+  _formatSummaryActivityPill(activity, t) {
+    const phaseKeyMap = {
+      starting: 'activityStarting',
+      reading_captions: 'activityReadingCaptions',
+      scanning_images: 'activityScanningImages',
+      building_buckets: 'activityBuildingBuckets',
+      checking_cache: 'activityCheckingCache',
+      caching_latents: 'activityCachingLatents',
+      caching_text: 'activityCachingText',
+      encoding_prompts: 'activityEncodingPrompts',
+      loading_text_encoder: 'activityLoadingTextEncoder',
+      loading_vae: 'activityLoadingVae',
+      loading_model: 'activityLoadingModel',
+      quantizing_fp8: 'activityQuantizingFp8',
+      merging_weights: 'activityMergingWeights',
+      loading_lora: 'activityLoadingLora',
+      preparing_optimizer: 'activityPreparingOptimizer',
+      resuming_state: 'activityResumingState',
+      compiling: 'activityCompiling',
+      warming_up: 'activityWarmingUp',
+      turbo_loading: 'activityTurboLoading',
+      turbo_restoring: 'activityTurboRestoring',
+      validating: 'activityValidating',
+      saving_checkpoint: 'activitySavingCheckpoint',
+      saving_state: 'activitySavingState',
+    };
+    const label = t(phaseKeyMap[activity.phase] || 'activityStarting');
+    const cur = Number(activity.current);
+    const tot = Number(activity.total);
+    const pct = Number(activity.percent);
+    const hasCount = Number.isFinite(cur) && Number.isFinite(tot) && tot > 0;
+    const hasPct = Number.isFinite(pct) && pct >= 0;
+    let numText = '';
+    let determinatePct = null;
+
+    if (activity.unit === 'percent' && hasPct) {
+      numText = Math.min(100, Math.round(pct)) + '%';
+      determinatePct = Math.max(0, Math.min(100, pct));
+    } else if (hasCount) {
+      numText = cur + '/' + tot;
+      determinatePct = Math.max(0, Math.min(100, (cur * 100) / tot));
+    } else if (activity.unit === 'batches' && Number.isFinite(cur) && cur > 0) {
+      numText = t('activityBatches').replace('{n}', String(cur));
+    }
+    return { label, numText, determinatePct };
+  },
+
   _patchSummarySampling(root, d, liveControl, running, paused, isHistory, t) {
     const inline = root.querySelector('[data-sampling-inline]');
     if (!inline) return;
+
+    const { state } = this._summaryStatus(d, isHistory);
     const sampling = this._resolveSummarySamplingState(d, liveControl, running, paused, isHistory);
-    if (!sampling) {
+    const activity = sampling ? null : this._resolveSummaryActivityState(d, liveControl, state, running, paused, isHistory);
+    const nonFatal = (!isHistory && running && !paused && !sampling && !activity && d?.non_fatal_warning)
+      ? d.non_fatal_warning : null;
+    const isFailed = state === 'FAILED';
+
+    let mode = '';
+    let label = '';
+    let numText = '';
+    let determinatePct = null;
+    let titleText = '';
+    let errorLine = '';
+
+    if (isFailed) {
+      const err = this._classifySummaryError(d, isHistory, t);
+      mode = 'error';
+      label = err.label;
+      numText = err.line ? t('logLineAt').replace('{n}', String(err.line)) : '';
+      titleText = err.detail || err.label;
+      errorLine = err.line ? String(err.line) : '';
+    } else if (sampling) {
+      mode = 'progress';
+      const phase = String(sampling.phase || 'sampling');
+      const imageIndex = Number(sampling.image_index) || 0;
+      const imageTotal = Number(sampling.image_total) || 0;
+      const step = Number(sampling.step) || 0;
+      const totalSteps = Number(sampling.total_steps) || 0;
+      const multi = imageTotal > 1 && imageIndex > 0;
+      const hasSteps = phase === 'sampling' && totalSteps > 0;
+
+      if (phase === 'encoding') label = t('samplingEncoding');
+      else if (phase === 'queued') label = t('samplingQueued');
+      else if (phase === 'decoding') label = multi ? t('samplingDecodingCount').replace('{i}', imageIndex).replace('{n}', imageTotal) : t('samplingDecoding');
+      else label = multi ? t('samplingRunningCount').replace('{i}', imageIndex).replace('{n}', imageTotal) : t('samplingRunning');
+
+      if (hasSteps) {
+        numText = t('samplingSteps').replace('{step}', step).replace('{total}', totalSteps);
+        determinatePct = Math.max(0, Math.min(100, step * 100 / totalSteps));
+      }
+    } else if (activity) {
+      mode = 'progress';
+      const formatted = this._formatSummaryActivityPill(activity, t);
+      label = formatted.label;
+      numText = formatted.numText;
+      determinatePct = formatted.determinatePct;
+    } else if (nonFatal) {
+      mode = 'warn';
+      label = nonFatal.kind === 'sample_failed' ? t('warnLastSampleFailed') : (nonFatal.detail || t('warnNonFatal'));
+      const warnLine = Number(nonFatal.line) || Number(this.logErrorLine) || 0;
+      numText = warnLine > 0 ? t('logLineAt').replace('{n}', String(warnLine)) : '';
+      titleText = nonFatal.detail || label;
+      errorLine = warnLine > 0 ? String(warnLine) : '';
+    }
+
+    if (!mode) {
       if (!inline.hidden) inline.hidden = true;
       return;
     }
     if (inline.hidden) inline.hidden = false;
 
-    const phase = String(sampling.phase || 'sampling');
-    const imageIndex = Number(sampling.image_index) || 0;
-    const imageTotal = Number(sampling.image_total) || 0;
-    const step = Number(sampling.step) || 0;
-    const totalSteps = Number(sampling.total_steps) || 0;
-    const multi = imageTotal > 1 && imageIndex > 0;
-    const hasSteps = phase === 'sampling' && totalSteps > 0;
-    const indeterminate = !hasSteps;
-
-    let label = '';
-    if (phase === 'encoding') {
-      label = t('samplingEncoding');
-    } else if (phase === 'queued') {
-      label = t('samplingQueued');
-    } else if (phase === 'decoding') {
-      label = multi
-        ? t('samplingDecodingCount').replace('{i}', imageIndex).replace('{n}', imageTotal)
-        : t('samplingDecoding');
+    const isAlert = mode === 'error' || mode === 'warn';
+    inline.classList.toggle('is-error', mode === 'error');
+    inline.classList.toggle('is-warn', mode === 'warn');
+    inline.classList.toggle('is-clickable', isAlert);
+    inline.setAttribute('role', isAlert ? 'button' : 'status');
+    if (isAlert) {
+      inline.setAttribute('tabindex', '0');
+      if (titleText) inline.setAttribute('title', titleText);
+      if (inline.dataset) inline.dataset.errorLine = errorLine;
     } else {
-      label = multi
-        ? t('samplingRunningCount').replace('{i}', imageIndex).replace('{n}', imageTotal)
-        : t('samplingRunning');
+      inline.removeAttribute?.('tabindex');
+      inline.removeAttribute?.('title');
+      if (inline.dataset) delete inline.dataset.errorLine;
     }
-
-    const numText = hasSteps
-      ? t('samplingSteps').replace('{step}', step).replace('{total}', totalSteps)
-      : '';
 
     const textEl = inline.querySelector('[data-sampling-text]');
     if (textEl && textEl.textContent !== label) textEl.textContent = label;
@@ -337,17 +532,23 @@ window.monitorSummaryMixin = {
       if (numText && numEl.textContent !== numText) numEl.textContent = numText;
     }
 
-    // 原地更新圆环属性，不重建 SVG DOM 以保持过渡和旋转连贯。
     const ring = inline.querySelector('[data-sampling-ring]');
     const arc = inline.querySelector('[data-sampling-ring-arc]');
-    if (ring && arc) {
-      ring.classList.toggle('is-spin', indeterminate);
-      const circ = 2 * Math.PI * 5.6;
-      const dasharray = indeterminate ? '12 24' : circ.toFixed(2);
-      const pct = totalSteps > 0 ? Math.max(0, Math.min(100, step * 100 / totalSteps)) : 0;
-      const dashoffset = indeterminate ? '0' : (circ * (1 - pct / 100)).toFixed(2);
-      if (arc.getAttribute('stroke-dasharray') !== dasharray) arc.setAttribute('stroke-dasharray', dasharray);
-      if (arc.getAttribute('stroke-dashoffset') !== dashoffset) arc.setAttribute('stroke-dashoffset', dashoffset);
+    const alertIcon = inline.querySelector('[data-sampling-alert-icon]');
+    if (alertIcon) alertIcon.hidden = !isAlert;
+    if (ring) {
+      ring.hidden = isAlert;
+      if (!isAlert) {
+        const indeterminate = determinatePct == null;
+        ring.classList.toggle('is-spin', indeterminate);
+        if (arc) {
+          const circ = 2 * Math.PI * 5.6;
+          const dasharray = indeterminate ? '12 24' : circ.toFixed(2);
+          const dashoffset = indeterminate ? '0' : (circ * (1 - determinatePct / 100)).toFixed(2);
+          if (arc.getAttribute('stroke-dasharray') !== dasharray) arc.setAttribute('stroke-dasharray', dasharray);
+          if (arc.getAttribute('stroke-dashoffset') !== dashoffset) arc.setAttribute('stroke-dashoffset', dashoffset);
+        }
+      }
     }
   },
 
@@ -942,19 +1143,38 @@ window.monitorSummaryMixin = {
     const raw = String(d.epoch ?? '').trim();
     const match = raw.match(/^(\d+)\s*(?:\/\s*(\d+))?$/);
     const paramEpochs = Number((this.trainParams || []).find(param => param.key === 'max_train_epochs')?.value);
-    const currentEpoch = match ? Number(match[1]) : 0;
+    let currentEpoch = match ? Number(match[1]) : 0;
     const totalEpochs = match && match[2] ? Number(match[2]) : (Number.isInteger(paramEpochs) && paramEpochs > 0 ? paramEpochs : 0);
+    const explicitPerEpoch = Number(d.steps_per_epoch);
+    const stepsPerEpoch = (Number.isInteger(explicitPerEpoch) && explicitPerEpoch > 0)
+      ? explicitPerEpoch
+      : (totalEpochs > 0 && totalSteps > 0 ? Math.max(1, Math.round(totalSteps / totalEpochs)) : 0);
+    if (!currentEpoch && totalEpochs > 0) {
+      if (completed || percent >= 99.9) {
+        currentEpoch = totalEpochs;
+      } else if (stepsPerEpoch > 0 && step > 0) {
+        currentEpoch = Math.min(totalEpochs, Math.floor((step - 1) / stepsPerEpoch) + 1);
+      }
+    }
+    let epochStep = 0;
+    let epochTotal = stepsPerEpoch;
     let epochFraction = 0;
     if (completed || percent >= 99.9) {
       epochFraction = 1;
-    } else if (totalEpochs > 0 && totalSteps > 0 && step >= 0) {
-      const stepsPerEpoch = totalSteps / totalEpochs;
-      const doneEpochs = Math.max(0, currentEpoch - 1);
-      epochFraction = Math.max(0.06, Math.min(1, (step - doneEpochs * stepsPerEpoch) / Math.max(1, stepsPerEpoch)));
+      if (stepsPerEpoch > 0) {
+        const doneBefore = Math.max(0, (Math.max(1, totalEpochs || currentEpoch) - 1) * stepsPerEpoch);
+        epochTotal = totalSteps > doneBefore ? Math.min(stepsPerEpoch, totalSteps - doneBefore) : stepsPerEpoch;
+        epochStep = epochTotal;
+      }
+    } else if (stepsPerEpoch > 0 && currentEpoch > 0 && step >= 0) {
+      const doneBefore = Math.max(0, currentEpoch - 1) * stepsPerEpoch;
+      epochTotal = totalSteps > doneBefore ? Math.min(stepsPerEpoch, totalSteps - doneBefore) : stepsPerEpoch;
+      epochStep = Math.max(0, Math.min(epochTotal, step - doneBefore));
+      epochFraction = Math.max(step > doneBefore ? 0.06 : 0, Math.min(1, epochStep / Math.max(1, epochTotal)));
     } else if (totalEpochs > 0) {
       epochFraction = Math.max(0.1, Math.min(1, (percent / 100) * totalEpochs - Math.max(0, currentEpoch - 1)));
     }
-    return { currentEpoch, totalEpochs, epochFraction };
+    return { currentEpoch, totalEpochs, stepsPerEpoch, epochStep, epochTotal, epochFraction };
   },
 
   // 自适应正方形矩阵排布：在可用矩形内求解最大方块边长，尽量一轮一格（至多 400 格），仅极端轮数才分桶。
@@ -1002,7 +1222,7 @@ window.monitorSummaryMixin = {
   _patchSummaryTimeViz(root, d, totalSteps, step, percent, completed, isLiveRunning, t, animate) {
     const host = root.querySelector('[data-summary-viz="time"]');
     if (!host) return;
-    const { currentEpoch, totalEpochs, epochFraction } = this._parseEpochProgress(d, totalSteps, step, completed, percent);
+    const { currentEpoch, totalEpochs, epochStep, epochTotal, epochFraction } = this._parseEpochProgress(d, totalSteps, step, completed, percent);
 
     const tile = host.closest?.('.m-live-metric');
     const tileW = tile?.clientWidth || 268;
@@ -1024,6 +1244,13 @@ window.monitorSummaryMixin = {
       const activeCell = prevState.activeCell;
       const fill = activeCell?.querySelector('.m-epoch-fill');
       if (fill) fill.style.width = Math.round(epochFraction * 100) + '%';
+      if (activeCell && epochTotal > 0 && activeCell.dataset.vizValKind !== 'loss') {
+        if (currentEpoch > 0) activeCell.dataset.vizNum = String(currentEpoch);
+        activeCell.dataset.vizVal = `${epochStep}/${epochTotal} ${t('stepsUnit')}`;
+        if (host._hoverIdx != null && String(host._hoverIdx) === activeCell.dataset.vizIdx) {
+          this._showSummaryVizHud(host, activeCell);
+        }
+      }
       if (activeCell && animate && step > prevState.step && this._monitorMotionAllowed()) {
         this._launchProgressBlockFlight(root, activeCell, false);
       }
@@ -1051,7 +1278,7 @@ window.monitorSummaryMixin = {
       }
     }
     const cellData = [];
-    host._hudIndexChars = useDirectEpochs && epochLossMap.size ? String(totalEpochs).length : 0;
+    host._hudIndexChars = useDirectEpochs ? String(totalEpochs).length : 0;
     host._hudValueChars = 0;
     for (let i = 1; i <= blockCount; i++) {
       let isDone = false;
@@ -1071,6 +1298,10 @@ window.monitorSummaryMixin = {
           vizNum = String(i);
           vizVal = this._formatDiagnosticValue(lossVal);
           vizValKind = 'loss';
+        } else if (isActive && epochTotal > 0) {
+          vizKind = 'epoch';
+          vizNum = String(i);
+          vizVal = `${epochStep}/${epochTotal} ${t('stepsUnit')}`;
         } else {
           vizKind = 'epoch';
           vizVal = `${i} / ${totalEpochs}`;

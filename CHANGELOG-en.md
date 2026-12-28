@@ -1,8 +1,33 @@
 # Changelog
 
-[中文](CHANGELOG.md)
+[中文](CHANGELOG.md) | [日本語](CHANGELOG-ja.md)
 
 All notable changes to this project are documented in this file.
+
+## v26.1229.2b052 - 2026-12-29
+
+This release upgrades **Training Monitor and output file management**, smooths out **route transitions, sidebar navigation, and TensorBoard loading**, sets **ComfyUI** as the default theme for new sessions, and adds step-estimate summaries in the preview header, full Japanese changelogs, and a fix for concurrent environment-check errors.
+
+### Training Monitor & Output Files Upgrade
+
+- **Redesigned Outputs management:** Consolidated the toolbar into a single row with a categorized disk-usage bar, quick category filtering, and direct folder access. Unified table layouts across checkpoints, resume states, configs/logs, and sample images (collapsed by default), with group select-all, Shift-range selection, single-row delete, quick selection for non-best checkpoints or resume states, and clear protection badges for metadata files. Also fixed lowest-loss detection when epoch and final checkpoints coexist, non-sortable checkpoint headers, and resuming directly after a live run finishes.
+- **Full-phase progress and error navigation in Overview:** The master progress bar now reports non-step phases including model loading, caching, FP8 quantization, compilation warmup, weight swaps, and saving, with a compact per-epoch progress bar and step readout underneath. Sampling warnings and training failures summarize common causes and jump directly to the corresponding log line.
+- **Inline log progress pills and top navigation controls:** Collapsed training and sampling progress blocks now appear as inline pills with mini progress bars, duration, loss delta, and anomaly badges, and can be collapsed by clicking the left guide line when expanded. Moved the floating Top/Bottom jump buttons into the top toolbar so they no longer cover log text.
+
+### Route Transitions, Sidebar & Default Theme
+
+- **Flicker-free page switching and global progress bar:** Fixed blank frames, header flashes, delayed preview panes, rail jumps, and scroll jumps when switching routes or returning to training and tool workspaces, adding a subtle main-area crossfade. Unified the top progress bar across main pages and cached loaded workspace templates for faster reentry.
+- **Smoother TensorBoard startup and handoff:** Displays theme- and locale-aware loading states while TensorBoard starts, then reveals and reuses the view smoothly once ready.
+- **Refreshed sidebar selection and ComfyUI default theme:** Replaced the notched sidebar tab with a clean inset tonal pill using short same-group glide and in-place cross-group fade, fixing hover color stacking, hidden focus rings, and collapse jank. Unconfigured sessions now default to the ComfyUI theme without altering saved user preferences. Fixed active segmented buttons and log mini-toggles losing accent styling on hover.
+
+### Training Form, Localization & Stability Fixes
+
+- **Step summary and jump link in Preview header:** The right-hand parameter preview header displays estimated total steps and epochs, and clicking it expands and focuses the step-estimate panel on the left.
+- **Improved Regularization and Loss guidance and bounds:** Added trilingual descriptions, practical ranges, and the `noise_offset` guide link, refined default step sizes with min/max bounds, and automatically hid unused `huber_scale` when SNR scheduling is selected on SDXL.
+- **Complete Japanese changelog and trilingual prompts:** Added `CHANGELOG-ja.md` and aligned home changelog display, TensorBoard placeholders, and AI Captioning error messages across Chinese, English, and Japanese.
+- **Fixed sporadic 500 errors during concurrent environment checks:** Resolved a race when refreshing Python's import cache across concurrent status checks (including intermittent 500 errors on Windows).
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1227.0d880...v26.1229.2b052)
 
 ## v26.1227.0d880 - 2026-12-27
 

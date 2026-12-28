@@ -19,7 +19,7 @@ test('output filename terms refine the selected category without changing checke
 });
 
 test('dataset search matches a path and subset together but keeps the active group', () => {
-  const {window} = loadFrontend(['monitor/dataset-diagnostics']);
+  const {window} = loadFrontend(['monitor/dataset-diagnostics/core']);
   const image = {name: '01.png', image: 'D:/art/01.png', subset_label: 'Winter', resolution: '1024'};
   const a = composeMixins(window.monitorDatasetDiagMixin, {
     datasetDiagData: {available: true, by_image: [image, {...image, resolution: '768'}, {...image, subset_label: 'City'}]},

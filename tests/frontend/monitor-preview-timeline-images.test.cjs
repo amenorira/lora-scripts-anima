@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {loadGlobalFrontend, composeMixins, deferred} = require('./helpers.cjs');
 
-loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts-render']);
+loadGlobalFrontend(['shared/utils', 'monitor/previews', 'monitor/artifacts/render']);
 
 function image(source = '/old-thumb') {
   const handlers = new Map();

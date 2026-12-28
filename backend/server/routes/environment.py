@@ -1,7 +1,6 @@
 """Environment-management routes and their in-memory background jobs."""
 
 import asyncio
-import importlib
 import os
 import subprocess
 import sys
@@ -19,15 +18,8 @@ from backend.core.realtime import realtime_tasks
 from backend.log import log
 from backend.server.routes.flash_attention import router as flash_attention_router
 from backend.server.routes.moss_acceleration import router as moss_acceleration_router
-
-
-def package_version(name: str) -> str | None:
-    import importlib.metadata
-
-    try:
-        return importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError:
-        return None
+from backend.utils.accelerator import package_version
+from backend.utils.import_cache import invalidate_import_caches
 
 router = APIRouter()
 router.include_router(flash_attention_router)
@@ -284,7 +276,7 @@ def _cuda_version_no_import(torch_version: str | None, caps: dict) -> str | None
 def _xformers_status_sync() -> dict:
     from backend.utils.accelerator import get_accelerator_capabilities
 
-    importlib.invalidate_caches()
+    invalidate_import_caches()
     caps = get_accelerator_capabilities()
     xf_cap = caps.get("capabilities", {}).get("xformers", {})
     backend, backend_label = str(caps.get("backend") or "cpu"), str(caps.get("backend_label") or "CPU")
@@ -346,7 +338,7 @@ def _matching_triton_spec(torch_version: str | None = None) -> str:
 def _triton_status_sync() -> dict:
     from backend.utils.accelerator import _triton_candidates, get_accelerator_capabilities
 
-    importlib.invalidate_caches()
+    invalidate_import_caches()
     caps = get_accelerator_capabilities()
     triton_cap = caps.get("capabilities", {}).get("triton", {})
     backend, backend_label = str(caps.get("backend") or "cpu"), str(caps.get("backend_label") or "CPU")
