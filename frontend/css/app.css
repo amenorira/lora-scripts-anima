@@ -2079,9 +2079,31 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   --step-estimate-accent: color-mix(in srgb, var(--section-training) 76%, var(--text-primary));
   margin: 10px 0 12px;
   padding: 12px 14px;
+  scroll-margin-top: 56px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg-sunken) 52%, var(--bg-surface));
+}
+#trainFormContent .step-estimate-panel:focus:not(:focus-visible) {
+  outline: none;
+}
+#trainFormContent .step-estimate-panel.step-estimate-located {
+  animation: step-estimate-locate 1200ms ease-out;
+}
+@keyframes step-estimate-locate {
+  0%, 38% {
+    border-color: var(--step-estimate-accent);
+    background-color: color-mix(in srgb, var(--section-training) 14%, var(--bg-surface));
+  }
+  100% {
+    border-color: var(--border-subtle);
+    background-color: color-mix(in srgb, var(--bg-sunken) 52%, var(--bg-surface));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #trainFormContent .step-estimate-panel.step-estimate-located {
+    animation: none;
+  }
 }
 #trainFormContent .step-estimate-head {
   display: flex;
@@ -2542,12 +2564,128 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
   overflow: hidden;
 }
 .panel-header {
-  padding: 14px 16px 10px;
+  padding: 0 16px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   font-size: 12px; font-weight: 600;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-default);
   letter-spacing: 0.4px;
   user-select: none;
+  container-type: inline-size;
+}
+.panel-header-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panel-step-jump {
+  --step-estimate-accent: color-mix(in srgb, var(--section-training) 76%, var(--text-primary));
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  margin-right: -8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: inherit;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) ease,
+              color var(--duration-fast) ease,
+              opacity var(--duration-fast) ease;
+}
+.panel-step-jump:hover {
+  background: color-mix(in srgb, var(--section-training) 10%, transparent);
+}
+.panel-step-jump:active {
+  background: color-mix(in srgb, var(--section-training) 16%, transparent);
+}
+.panel-step-jump:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.panel-step-jump-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.panel-step-jump-primary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+.panel-step-jump-num {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+  color: var(--step-estimate-accent);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-num {
+  color: color-mix(in srgb, var(--section-training) 55%, var(--text-primary));
+}
+.panel-step-jump-unit {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-unit {
+  color: var(--text-secondary);
+}
+.panel-step-jump-sep {
+  width: 1px;
+  height: 10px;
+  background: color-mix(in srgb, var(--border-default) 85%, transparent);
+  flex: 0 0 auto;
+}
+.panel-step-jump-secondary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2.5px;
+  font-variant-numeric: tabular-nums;
+}
+.panel-step-jump-sub-num {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: color var(--duration-fast) ease;
+}
+.panel-step-jump:hover .panel-step-jump-sub-num {
+  color: var(--text-primary);
+}
+.panel-step-jump-status {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.panel-step-jump.is-loading {
+  opacity: 0.62;
+}
+.panel-step-jump.is-error .panel-step-jump-status {
+  color: var(--warning);
+}
+.panel-step-jump.is-error:hover {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.panel-step-jump.is-error:active {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+@container (max-width: 318px) {
+  .panel-step-jump-sep,
+  .panel-step-jump-secondary {
+    display: none;
+  }
 }
 .panel-preview {
   flex: 1; padding: 14px 16px;

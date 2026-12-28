@@ -2029,7 +2029,30 @@
       <template x-if="currentRoute && currentRoute.startsWith('train-')">
         <div class="panel-inner" style="display:flex;flex-direction:column;height:100%">
           <div class="panel-header">
-            <span x-text="parameterPreviewTitle()">Parameter Preview</span>
+            <span class="panel-header-title" x-text="parameterPreviewTitle()">Parameter Preview</span>
+            <button type="button"
+                    class="panel-step-jump"
+                    x-show="stepEstimateHeaderVisible()"
+                    :class="{ 'is-loading': stepEstimateLoading, 'is-error': !stepEstimate && !stepEstimateLoading && stepEstimateHasWarningError() }"
+                    :title="stepEstimateHeaderTooltip()"
+                    :aria-label="stepEstimateHeaderAriaLabel()"
+                    @click="focusStepEstimate()">
+              <template x-if="stepEstimate">
+                <span class="panel-step-jump-content">
+                  <span class="panel-step-jump-primary">
+                    <span class="panel-step-jump-num" x-text="stepEstimateHeaderStepsNum()"></span>
+                    <span class="panel-step-jump-unit" x-text="t('stepEstimate.unitSteps')"></span>
+                  </span>
+                  <span class="panel-step-jump-sep" aria-hidden="true"></span>
+                  <span class="panel-step-jump-secondary">
+                    <span class="panel-step-jump-unit" x-show="stepEstimate.duration_mode === 'steps'" x-text="t('stepEstimate.approxPrefix')"></span>
+                    <span class="panel-step-jump-sub-num" x-text="stepEstimateHeaderEpochsNum()"></span>
+                    <span class="panel-step-jump-unit" x-text="t('stepEstimate.unitEpochs')"></span>
+                  </span>
+                </span>
+              </template>
+              <span class="panel-step-jump-status" x-show="!stepEstimate" x-text="stepEstimateHeaderStatusText()"></span>
+            </button>
           </div>
           <div class="panel-preview" id="tomlPreview" x-init="$el.textContent = t('common.loading')" x-effect="updateTomlDebounced()"></div>
           <div class="panel-actions">

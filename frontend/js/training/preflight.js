@@ -353,6 +353,54 @@ window.trainingPreflight = {
     return !!(this.stepEstimateError && this.stepEstimateError.key !== 'stepEstimate.selectDataset');
   },
 
+  stepEstimateHeaderVisible() {
+    return !!(this.stepEstimate || this.stepEstimateLoading || this.stepEstimateHasWarningError());
+  },
+
+  stepEstimateHeaderStepsNum() {
+    if (!this.stepEstimate) return '';
+    return this._formatStepEstimateNumber(this.stepEstimate.total_steps);
+  },
+
+  stepEstimateHeaderEpochsNum() {
+    if (!this.stepEstimate) return '';
+    return this._formatStepEstimateNumber(this.stepEstimate.epochs);
+  },
+
+  stepEstimateHeaderStatusText() {
+    if (this.stepEstimateLoading) return this._stepEstimateText('stepEstimate.headerCalculating');
+    if (this.stepEstimateHasWarningError()) return this._stepEstimateText('stepEstimate.headerError');
+    return '';
+  },
+
+  stepEstimateHeaderTooltip() {
+    if (this.stepEstimate) {
+      const summary = this._stepEstimateText(
+        this.stepEstimate.duration_mode === 'steps'
+          ? 'stepEstimate.headerTooltipStepsMode'
+          : 'stepEstimate.headerTooltip',
+        undefined,
+        {
+          totalSteps: this.stepEstimateTotalText(),
+          stepsPerEpoch: this.stepEstimateStepsPerEpochText(),
+          epochs: this.stepEstimateEpochsText(),
+        }
+      );
+      return `${summary}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    if (this.stepEstimateLoading) {
+      return `${this._stepEstimateText('stepEstimate.calculating')}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    if (this.stepEstimateHasWarningError()) {
+      return `${this.stepEstimateErrorText()}\n${this._stepEstimateText('stepEstimate.headerJumpHint')}`;
+    }
+    return this._stepEstimateText('stepEstimate.headerJumpHint');
+  },
+
+  stepEstimateHeaderAriaLabel() {
+    return this.stepEstimateHeaderTooltip().replace(/\n+/g, ' ');
+  },
+
   stepEstimateStepsPerEpochText() {
     if (!this.stepEstimate) return '';
     return this._stepEstimateText('stepEstimate.stepsValue', undefined, {

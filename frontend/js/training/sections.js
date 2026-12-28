@@ -60,6 +60,36 @@ window.trainingSections = {
     });
   },
 
+  focusStepEstimate({ highlight = true } = {}) {
+    if (this.lycorisModalOpen) {
+      this.closeLycorisConfig(() => this.focusStepEstimate({ highlight }));
+      return;
+    }
+    const panel = document.querySelector('#trainFormContent .step-estimate-panel');
+    if (!panel) return;
+    const card = panel.closest('.card[data-section]');
+    if (card && this._sectionCollapsed[card.dataset.section]) {
+      sectionCollapseCleanups.get(card.querySelector('.card-body'))?.();
+      this._sectionCollapsed[card.dataset.section] = false;
+      localStorage.setItem('anima-section-collapsed-' + card.dataset.section, '0');
+      this.sectionNavList = this.sectionNavList.map(section => section.key === card.dataset.section
+        ? { ...section, collapsed: false } : section);
+    }
+    this.$nextTick(() => {
+      if (!panel.isConnected || !panel.getClientRects().length) return;
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      (card || panel).scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
+      panel.tabIndex = -1;
+      panel.focus({ preventScroll: true });
+      document.querySelectorAll('.step-estimate-located').forEach(item => item.classList.remove('step-estimate-located'));
+      if (highlight && !reduced) {
+        void panel.offsetWidth;
+        panel.classList.add('step-estimate-located');
+        panel.addEventListener('animationend', () => panel.classList.remove('step-estimate-located'), { once: true });
+      }
+    });
+  },
+
   get activeSectionIndex() {
     const idx = this.sectionNavList.findIndex(s => s.key === this.activeSection);
     return idx < 0 ? 0 : idx;
