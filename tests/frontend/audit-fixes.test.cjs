@@ -1399,7 +1399,6 @@ test('logs collapse handles non-animated removal order and disconnected burst an
     _setLogScrollTop: (el, v) => { el.scrollTop = v; },
     _pauseLogFollow: () => { paused = true; },
     _updateLogScrollFlags: () => {},
-    _refreshLogFloatVisibility: () => {},
     tMonitor: k => k,
   });
   app._toggleBurstGroup({

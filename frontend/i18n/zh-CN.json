@@ -881,8 +881,6 @@
 		"logLoadingEarlier": "正在加载更早日志…",
 		"logLoadingLater": "正在加载更新日志…",
 		"logLoadEarlier": "加载更早日志",
-		"logFloatTop": "顶部",
-		"logFloatBottom": "底部",
 		"logFoldRangeHint": "原始第 {from}–{to} 行",
 		"logFoldSamplingActive": "已折叠采样进度",
 		"logFoldSampling": "采样去噪进度",

@@ -292,7 +292,6 @@ test('Option B follow state machine tracks unread lines when paused and guards n
   assert.equal(app.logUnreadCount, 0);
   assert.equal(requests.length, 2);
   assert.match(requests[1].url, /tail=true/);
-  clearTimeout(app._logFloatIdleTimer);
 });
 
 test('task completion fetches final tail only when auto-follow was active', () => {
@@ -440,7 +439,7 @@ test('bidirectional seamless edge loading prepends earlier lines and appends new
   assert.deepEqual(Array.from(app.logFullLines), ['L0', 'L1', 'L2', 'L3', 'L4', 'L5']);
 });
 
-test('R2 floating Top/Bottom pills respect scroll direction, boundaries, and Option B dock coexistence', () => {
+test('toolbar Top/Bottom navigation buttons reflect scroll bounds, live pause state, and replace viewport float pills', () => {
   const { app } = makeLogApp({
     monitorData: { state: 'RUNNING', active_task: { id: 'T1' } },
     logTotal: 2000,
@@ -450,32 +449,49 @@ test('R2 floating Top/Bottom pills respect scroll direction, boundaries, and Opt
     logAtTop: false,
     logAtBottom: false,
     logAutoScroll: true,
-    _logScrollActive: true,
   });
 
-  // Scrolling up reveals Top pill only.
-  app._logScrollDir = 'up';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, true);
-  assert.equal(app.logFloatBotVisible, false);
+  // Middle of a multi-page log enables both Top and Bottom actions.
+  assert.equal(app.canLogJumpToTop(), true);
+  assert.equal(app.canLogJumpToBottom(), true);
 
-  // Scrolling down reveals Bottom pill when dock notice is closed.
-  app._logScrollDir = 'down';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, false);
-  assert.equal(app.logFloatBotVisible, true);
-
-  // When live follow is paused (Option B dock bar open), floating Bottom pill yields to the dock bar.
-  app.logAutoScroll = false;
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatBotVisible, false);
-
-  // At very top (offset 0, logAtTop true), Top pill stays hidden even when scrolling up.
+  // At very top (offset 0, logAtTop true), Top is disabled while Bottom remains enabled.
   app.logFullOffset = 0;
   app.logAtTop = true;
-  app._logScrollDir = 'up';
-  app._refreshLogFloatVisibility();
-  assert.equal(app.logFloatTopVisible, false);
+  assert.equal(app.canLogJumpToTop(), false);
+  assert.equal(app.canLogJumpToBottom(), true);
+
+  // At tail bottom while live-following, Bottom is disabled.
+  app.logFullOffset = 1000;
+  app.logAtTop = false;
+  app.logAtBottom = true;
+  assert.equal(app.canLogJumpToTop(), true);
+  assert.equal(app.canLogJumpToBottom(), false);
+
+  // When live follow is paused, Bottom stays enabled so clicking it resumes following latest logs.
+  app.logAutoScroll = false;
+  assert.equal(app.canLogJumpToBottom(), true);
+
+  // While loading or empty, both actions are disabled.
+  app.logFullLoading = true;
+  assert.equal(app.canLogJumpToTop(), false);
+  assert.equal(app.canLogJumpToBottom(), false);
+  app.logFullLoading = false;
+
+  // Clicking Top or Bottom closes an open Go-to-line popover.
+  app.logGotoOpen = true;
+  app.logFullFirstPage();
+  assert.equal(app.logGotoOpen, false);
+  app.logGotoOpen = true;
+  app.logJumpToBottom();
+  assert.equal(app.logGotoOpen, false);
+
+  // Shell renders Top/Bottom/Go to segmented group in the header and omits viewport floating pills.
+  const shell = app._logsTabShellHtml(k => k);
+  assert.match(shell, /m-segmented m-log-nav-seg/);
+  assert.match(shell, /@click="logFullFirstPage\(\)"/);
+  assert.match(shell, /@click="logJumpToBottom\(\)"/);
+  assert.doesNotMatch(shell, /m-log-float-pill|m-log-float-anchor/);
 });
 
 test('expanding or collapsing a fold burst in history mode preserves exact scrollTop even when logAutoScroll defaults to true', () => {
@@ -1164,7 +1180,6 @@ test('gotoLogLine ignores empty, zero, and negative inputs and clamps values bey
   await pending;
   assert.equal(app._logScrollTarget, 499, 'target should be clamped to logTotal (1-based 500 -> 0-based 499)');
   clearTimeout(app._logJumpFlashTimer);
-  clearTimeout(app._logFloatIdleTimer);
 });
 
 test('history mode setLogFoldProgress and setLogWordWrap anchor by visible line instead of jumping to top', () => {
@@ -1268,7 +1283,6 @@ test('manual pause at bottom resists 1px auto-resume and downward edge-load upda
   }));
   await downPending;
   assert.equal(app.logUnreadCount, 5);
-  clearTimeout(app._logFloatIdleTimer);
   clearTimeout(app._logJumpFlashTimer);
 });
 

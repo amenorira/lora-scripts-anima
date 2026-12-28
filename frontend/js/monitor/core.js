@@ -68,8 +68,6 @@ window.monitorCoreMixin = {
   _logPausedAtTotal: 0,        // 暂停跟随时的总行数基线
   logAtTop: true,              // 滚动条是否在当前窗口顶端
   logAtBottom: true,           // 滚动条是否在当前窗口底端
-  logFloatTopVisible: false,   // 面板内右上「顶部」胶囊可见态
-  logFloatBotVisible: false,   // 面板内右下「底部」胶囊可见态
   logEdgeLoadingDir: '',       // '' | 'up' | 'down'（慢请求边缘轻提示）
   logGotoOpen: false,          // 跳转到行弹窗开关
   logGotoValue: '',            // 跳转到行输入值
@@ -84,16 +82,11 @@ window.monitorCoreMixin = {
   _logEdgeLoading: false,
   _logEdgeHintTimer: null,
   _logPendingScrollAnchor: null,
-  _logFloatIdleTimer: null,
-  _logLastScrollTop: 0,
-  _logScrollDir: 'down',
-  _logScrollActive: false,
-  _logHoverCorner: null,
-  _logHoverPill: null,
   _logProgrammaticScroll: false,
   _logSearchTimer: null,
   _logExpandedBursts: null,
   _logExpandedRepeats: null,
+  _logResizeObserver: null,
   _logKeyHandler: null,
   _liveLogEnd: 0,              // 实时日志尾部行号，HTTP 翻页不更新。
   _logFullLoaded: false,       // full 模式末页是否已加载（首屏/重连自动拉取用）
@@ -871,6 +864,7 @@ window.monitorCoreMixin = {
     this.closeDatasetDiagModal?.();
     this._disconnectOverviewROs?.();
     this._disconnectDatasetDiagUI?.();
+    this._disconnectLogRO?.();
   },
 
 };

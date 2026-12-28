@@ -881,8 +881,6 @@
 		"logLoadingEarlier": "Loading earlier logs…",
 		"logLoadingLater": "Loading newer logs…",
 		"logLoadEarlier": "Load earlier logs",
-		"logFloatTop": "Top",
-		"logFloatBottom": "Bottom",
 		"logFoldRangeHint": "Original lines {from}–{to}",
 		"logFoldSamplingActive": "Folded sampling progress",
 		"logFoldSampling": "Sampling progress",

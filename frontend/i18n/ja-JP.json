@@ -881,8 +881,6 @@
 		"logLoadingEarlier": "以前のログを読み込み中…",
 		"logLoadingLater": "新しいログを読み込み中…",
 		"logLoadEarlier": "以前のログを読み込む",
-		"logFloatTop": "先頭",
-		"logFloatBottom": "末尾",
 		"logFoldRangeHint": "元の {from}–{to} 行目",
 		"logFoldSamplingActive": "折りたたみ済みサンプリング進捗",
 		"logFoldSampling": "サンプリング進捗",

@@ -703,7 +703,9 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
 .m-segmented-btn:last-child { border-right: 0; }
-.m-segmented-btn:hover { color: var(--text-primary); background: var(--hover-overlay); }
+.m-segmented-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--hover-overlay); }
+.m-segmented-btn:disabled { opacity: var(--disabled-opacity, 0.45); cursor: not-allowed; pointer-events: none; }
+.m-segmented-btn:focus-visible { outline-offset: -2px; }
 .m-segmented-btn.active { color: var(--accent); background: var(--accent-soft); }
 .m-segmented-btn.m-seg-warn.active { color: var(--warning); background: var(--log-warn-bg, rgba(245, 158, 11, 0.08)); }
 .m-segmented-btn.m-seg-error.active { color: var(--danger); background: var(--danger-soft); }
@@ -717,13 +719,13 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
   z-index: 15;
   gap: 8px; min-height: 46px; padding: 7px 9px; flex-wrap: wrap;
 }
-.m-logs-header .m-segmented-btn { min-height: 30px; height: 30px; padding: 0 10px; }
+.m-logs-header .m-segmented-btn { min-height: 28px; height: 28px; padding: 0 10px; }
 .m-log-search {
   display: inline-flex; align-items: center; gap: 4px;
   height: 30px; padding: 0 5px 0 9px;
   border: 1px solid var(--border-input); border-radius: var(--radius-control);
   background: var(--bg-input);
-  flex: 1 1 300px; max-width: 480px; min-width: 260px; overflow: hidden;
+  flex: 1 1 240px; max-width: 460px; min-width: 200px; overflow: hidden;
 }
 .m-log-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .m-log-search-icon { width: 14px; height: 14px; fill: none; stroke: var(--text-tertiary); stroke-width: 1.8; flex: none; pointer-events: none; }
@@ -792,6 +794,9 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 .m-log-state-mark.is-paused { border-color: var(--warning); background: transparent; }
 
 .m-log-goto-wrap { position: relative; display: inline-flex; }
+.m-log-nav-seg .m-log-nav-btn { padding: 0 9px; gap: 4px; }
+.m-log-nav-seg .m-log-nav-btn svg { width: 13px; height: 13px; flex: none; }
+.m-log-nav-seg .m-log-nav-btn[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 /* Reuse app-wide menu entrance/exit motion (motion.css) */
 .m-log-goto-pop {
   position: absolute; top: calc(100% + 5px); right: 0; z-index: 30;
@@ -852,55 +857,9 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 .m-log-error-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .m-log-error-actions .btn { height: 26px; min-height: 26px; padding: 0 9px; font-size: 12px; }
 
-/* Viewport wrapper hosting right-side R2 floating Top/Bottom pills above Option B dock notice */
+/* Viewport wrapper above Option B dock notice */
 .m-log-viewport-wrap {
   position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
-}
-.m-log-float-anchor {
-  position: absolute; right: 20px; z-index: 9;
-  pointer-events: none; opacity: 0;
-  transition: opacity var(--duration-dialog-exit, 150ms) var(--ease-out),
-              transform var(--duration-dialog-exit, 150ms) var(--ease-out);
-}
-/* Pre-reserve fixed clearance for the 26px F3 sticky fold header so the Top pill never jumps vertically */
-.m-log-float-anchor.is-top { top: 34px; transform: translateY(-7px); }
-.m-log-float-anchor.is-bottom { bottom: 14px; transform: translateY(7px); }
-.m-log-float-anchor.is-visible {
-  opacity: 1; transform: translateY(0);
-  transition-duration: var(--duration-dialog-enter, 180ms);
-}
-.m-log-float-anchor.is-visible > .m-log-float-pill { pointer-events: auto; }
-.m-log-float-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  height: 30px; padding: 0 11px 0 4px; border-radius: 999px;
-  border: 1px solid var(--border-default);
-  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
-  color: var(--text-primary);
-  font: 500 12px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
-  backdrop-filter: blur(12px);
-  box-shadow: var(--shadow-md);
-  transition: border-color var(--duration-normal, 120ms) var(--ease-out),
-              background-color var(--duration-normal, 120ms) var(--ease-out),
-              transform var(--duration-normal, 120ms) var(--ease-out);
-}
-.m-log-float-pill:hover {
-  background: var(--bg-surface);
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--border-default));
-  transform: translateY(-1px);
-}
-.m-log-float-orb {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border-radius: 50%; flex: none;
-  background: var(--accent-soft); color: var(--accent);
-  transition: background-color var(--duration-normal, 120ms) var(--ease-out),
-              color var(--duration-normal, 120ms) var(--ease-out);
-}
-.m-log-float-orb svg { width: 12px; height: 12px; }
-.m-log-float-pill:hover .m-log-float-orb {
-  background: var(--accent-solid); color: #ffffff;
-}
-@media (prefers-reduced-motion: reduce) {
-  .m-log-float-anchor, .m-log-float-pill, .m-log-float-orb { transition: none; }
 }
 
 .m-log-dock-notice {
@@ -1191,9 +1150,8 @@ select.m-gpu-select { padding: 3px 26px 3px 3px; color: var(--text-secondary); b
 .log-lines {
   display: flex; flex-direction: column;
   min-width: 100%; width: max-content;
-  padding: 6px 0 46px;
+  padding: 6px 0 12px;
 }
-.m-log-panel.has-dock .log-lines { padding-bottom: 12px; }
 .monitor-logs-container.is-wrap .log-lines { width: 100%; }
 
 .log-line {
