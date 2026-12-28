@@ -1,6 +1,6 @@
 # Changelog
 
-[English](CHANGELOG-en.md)
+[English](CHANGELOG-en.md) | [日本語](CHANGELOG-ja.md)
 
 本项目的重要版本变更记录于此。
 

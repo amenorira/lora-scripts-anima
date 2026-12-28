@@ -1,6 +1,6 @@
 # Changelog
 
-[中文](CHANGELOG.md)
+[中文](CHANGELOG.md) | [日本語](CHANGELOG-ja.md)
 
 All notable changes to this project are documented in this file.
 

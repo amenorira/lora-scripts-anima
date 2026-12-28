@@ -317,7 +317,10 @@ def _changelog_locale_and_path(locale: str | None) -> tuple[str, Path]:
     selected = _normalize_locale(locale)
     if selected == "zh-CN":
         return "zh-CN", REPO_ROOT / "CHANGELOG.md"
-    # en-US and ja-JP both use the English changelog.
+    if selected == "ja-JP":
+        ja_path = REPO_ROOT / "CHANGELOG-ja.md"
+        if ja_path.is_file():
+            return "ja-JP", ja_path
     return "en-US", REPO_ROOT / "CHANGELOG-en.md"
 
 

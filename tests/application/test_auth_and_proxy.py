@@ -541,6 +541,37 @@ class RootPathAndProxyTests(unittest.TestCase):
             ],
         )
 
+    def test_tensorboard_unavailable_page_respects_accept_language(self):
+        from starlette.requests import Request
+
+        def make_request(accept_language: str) -> Request:
+            return Request({
+                "type": "http",
+                "method": "GET",
+                "path": "/tensorboard/",
+                "root_path": "",
+                "query_string": b"",
+                "headers": [(b"accept-language", accept_language.encode("ascii"))],
+            })
+
+        ja_resp = proxy._unavailable(make_request("ja-JP,ja;q=0.9,en-US;q=0.8"), "starting")
+        self.assertEqual(ja_resp.status_code, 503)
+        self.assertIn('<html lang="ja-JP">', ja_resp.body.decode("utf-8"))
+        self.assertIn("TensorBoard を起動しています", ja_resp.body.decode("utf-8"))
+        self.assertIn("再確認", ja_resp.body.decode("utf-8"))
+
+        zh_resp = proxy._unavailable(make_request("zh-CN,zh;q=0.9"), "disabled")
+        self.assertIn('<html lang="zh-CN">', zh_resp.body.decode("utf-8"))
+        self.assertIn("TensorBoard 未启用", zh_resp.body.decode("utf-8"))
+
+        en_resp = proxy._unavailable(make_request("en-US,en;q=0.9"), "failed", detail_key="timeout")
+        self.assertIn('<html lang="en-US">', en_resp.body.decode("utf-8"))
+        self.assertIn("Connection failed or timed out", en_resp.body.decode("utf-8"))
+
+        # Three-letter tags like jav/zha and malformed q=nan must not mismatch ja/zh.
+        fallback_resp = proxy._unavailable(make_request("jav,zha;q=0.9,ja;q=nan"), "starting")
+        self.assertIn('<html lang="en-US">', fallback_resp.body.decode("utf-8"))
+
 
 class GuiStartupHardeningTests(unittest.TestCase):
     def _launch_with_mocks(self, cli_args, *, port_available=True, fallback_port=30001, env=None):

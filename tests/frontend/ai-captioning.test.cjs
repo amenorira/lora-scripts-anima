@@ -46,3 +46,33 @@ test('switching task clears overwrite so an export choice cannot trigger regener
   assert.equal(app.captionOptions.overwrite,false);app.captionOptions.overwrite=true;app.setCaptionTaskMode('generate');
   assert.equal(app.captionOptions.overwrite,false);
 });
+
+test('captionErrorMessage picks Chinese only for zh-CN and English for en-US/ja-JP', () => {
+  const { app } = harness();
+  const bilingual = 'Connection failed / 连接失败';
+  app.locale = 'zh-CN';
+  assert.equal(app.captionErrorMessage(bilingual), '连接失败');
+  app.locale = 'en-US';
+  assert.equal(app.captionErrorMessage(bilingual), 'Connection failed');
+  app.locale = 'ja-JP';
+  assert.equal(app.captionErrorMessage(bilingual), 'Connection failed');
+
+  const withDetail = 'Invalid result JSON / 生成记录 JSON 无效: sample.json: unexpected EOF';
+  app.locale = 'zh-CN';
+  assert.equal(app.captionErrorMessage(withDetail), '生成记录 JSON 无效: sample.json: unexpected EOF');
+  app.locale = 'ja-JP';
+  assert.equal(app.captionErrorMessage(withDetail), 'Invalid result JSON: sample.json: unexpected EOF');
+
+  const withJaFilename = 'Invalid result JSON / 生成记录 JSON 无效: テスト.json: unexpected EOF';
+  app.locale = 'ja-JP';
+  assert.equal(app.captionErrorMessage(withJaFilename), 'Invalid result JSON: テスト.json: unexpected EOF');
+
+  for (const jaMessage of [
+    '画像 / フォルダが見つかりません',
+    'フォルダ / 画像が見つかりません',
+    'API / 認証に失敗しました',
+  ]) {
+    app.locale = 'ja-JP';
+    assert.equal(app.captionErrorMessage(jaMessage), jaMessage);
+  }
+});

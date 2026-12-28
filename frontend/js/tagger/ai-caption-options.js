@@ -245,8 +245,18 @@ window.captionOptionsMixin = {
       } catch (_) {}
     }
     const separator = text.indexOf(' / ');
-    if (this.locale === 'zh-CN' && !text.startsWith('HTTP ') && separator >= 0 && /[\u3400-\u9fff]/.test(text.slice(separator + 3))) {
-      return text.slice(separator + 3);
+    if (!text.startsWith('HTTP ') && separator > 0) {
+      const english = text.slice(0, separator);
+      const chinese = text.slice(separator + 3);
+      const chineseHead = chinese.split(/[:：\n]/, 1)[0];
+      if (!/[\u3040-\u30ff\u3400-\u9fff]/.test(english)
+        && /[\u3400-\u9fff]/.test(chineseHead)
+        && !/[\u3040-\u30ff]/.test(chineseHead)) {
+        if (this.locale === 'zh-CN') return chinese;
+        const detailMatch = chinese.match(/^[^:：\n]+[:：]\s*([\s\S]+)$/);
+        if (detailMatch && !/[:：]\s*\S/.test(english)) return `${english}: ${detailMatch[1]}`;
+        return english;
+      }
     }
     return text;
   },

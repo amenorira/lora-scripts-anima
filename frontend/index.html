@@ -556,7 +556,7 @@
           <div class="home-changelog-header">
             <div class="home-changelog-heading">
               <h2 class="home-changelog-title" x-text="t('home.changelog')">Changelog</h2>
-              <span class="home-changelog-lang-note" x-show="locale === 'ja-JP' && homeChangelogEffectiveLocale === 'en-US'" x-text="t('home.englishFallback')">EN</span>
+              <span class="home-changelog-lang-note" x-show="homeChangelogEffectiveLocale === 'en-US' && locale !== 'en-US'" x-text="t('home.englishFallback')">EN</span>
             </div>
             <div class="home-changelog-actions">
               <button type="button" class="home-changelog-action-btn" x-show="homeScrolledPastHero" @click="scrollHomeToTop()" x-text="t('home.backToTop')">Back to top</button>
