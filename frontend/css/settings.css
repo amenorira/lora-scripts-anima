@@ -36,5 +36,12 @@
 .settings-row-note {
   display: block; margin-top: 7px; color: var(--text-tertiary);
 }
+.settings-row-meta {
+  display: flex; flex-wrap: wrap; gap: 6px 16px;
+  margin-top: 8px;
+  font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--text-tertiary);
+}
 .settings-row-action { flex-shrink: 0; }
 .settings-row-action--select { width: 168px; }
+.settings-row-action--btns { display: inline-flex; align-items: center; gap: 8px; }

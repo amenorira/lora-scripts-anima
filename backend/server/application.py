@@ -75,20 +75,23 @@ async def lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def _application_lifespan(app: FastAPI):
-    from backend.server.ui_state import sync_download_source
+    from backend.server.ui_state import sync_download_source, sync_update_check_interval
     try:
         await asyncio.to_thread(sync_download_source)
+        await asyncio.to_thread(sync_update_check_interval)
     except Exception as exc:
         from backend.log import log
-        log.warning("Failed to hydrate download source from UI state / 从界面配置同步下载源失败: %s", exc)
+        log.warning("Failed to hydrate UI state settings / 从界面配置同步设置失败: %s", exc)
     from backend.regularization.service import recover
     await asyncio.to_thread(recover)
 
+    from backend.core.updater import update_scheduler
     from backend.server.startup_warmup import warmup_manager
     warmup_manager.start(
         enable_tensorboard=os.environ.get("ANIMA_DISABLE_TENSORBOARD") != "1",
         tensorboard_port=int(os.environ.get("ANIMA_TENSORBOARD_PORT", "0")),
     )
+    update_scheduler.start()
     try:
         await task_monitor.start()
         from backend.regularization import service as regularization
@@ -104,14 +107,17 @@ async def _application_lifespan(app: FastAPI):
         yield
     finally:
         try:
-            await task_monitor.stop()
+            await update_scheduler.stop()
         finally:
             try:
-                await warmup_manager.stop()
+                await task_monitor.stop()
             finally:
-                from backend.server.routes.system import shutdown_tk_executor
+                try:
+                    await warmup_manager.stop()
+                finally:
+                    from backend.server.routes.system import shutdown_tk_executor
 
-                shutdown_tk_executor()
+                    shutdown_tk_executor()
 
 
 app = FastAPI(lifespan=lifespan)

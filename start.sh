@@ -3,6 +3,7 @@
 # Run: bash start.sh [--backend auto|cuda|rocm] [--venv DIR] [--skip-runtime-sync] [--quiet] [gui args...]
 
 export ANIMA_STARTUP_STARTED_AT="$(date +%s.%N)"
+ORIG_ARGS=("$@")
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -215,6 +216,59 @@ case ":${PYTHONPATH:-}:" in
     *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
 esac
 
+_write_updater_error() {
+    local msg="$1"
+    local cache_dir="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/updater"
+    mkdir -p "$cache_dir" 2>/dev/null || return 0
+    local py_bin=""
+    if [ -x "$VENV_PYTHON" ]; then
+        py_bin="$VENV_PYTHON"
+    elif command -v python3 >/dev/null 2>&1; then
+        py_bin="$(command -v python3)"
+    fi
+    if [ -n "$py_bin" ]; then
+        "$py_bin" -c 'import json, sys, time, pathlib; p = pathlib.Path(sys.argv[1]); p.write_text(json.dumps({"message": sys.argv[2], "timestamp": time.time(), "launcher": "start.sh"}, ensure_ascii=False, indent=2), encoding="utf-8")' \
+            "$cache_dir/last-update-error.json" "$msg" 2>/dev/null || true
+    fi
+}
+
+_abort_update_reload() {
+    _write_updater_error "$1"
+    _console_message "$2"
+    _console_message "[Notice] Automatic restart was skipped. Resolve the error above and run start.sh again. / 已中止自动重启，请解决上方错误后重新运行 start.sh。"
+    exit 1
+}
+
+_apply_git_update_and_reload() {
+    if ! command -v git >/dev/null 2>&1; then
+        _abort_update_reload "git executable not found" "[ERROR] git is required to apply updates. / 应用更新需要 git。"
+    fi
+    if [ ! -e "$SCRIPT_DIR/.git" ]; then
+        _abort_update_reload "not a git repository" "[ERROR] Current directory is not a Git repository. / 当前目录不是 Git 仓库。"
+    fi
+    local branch upstream
+    branch="$(git -C "$SCRIPT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    upstream="$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)"
+    if [ -z "$branch" ] || [ "$upstream" != "origin/$branch" ]; then
+        _abort_update_reload "branch '$branch' does not track origin/$branch" "[ERROR] Branch does not track origin/$branch. / 当前分支未追踪 origin/$branch。"
+    fi
+    local staged changed
+    staged="$(git -c core.quotepath=false -C "$SCRIPT_DIR" diff --cached --name-only 2>/dev/null || true)"
+    changed="$(git -c core.quotepath=false -C "$SCRIPT_DIR" diff --name-only HEAD -- 2>/dev/null | grep -Ev '^(\.venv|bootstrap-backups|cache|config|git|huggingface|logs|models|output|py310|python|venv|wd14_tagger_model)(/|$)' || true)"
+    if [ -n "$staged" ] || [ -n "$changed" ]; then
+        _abort_update_reload "working tree has local modifications" "[ERROR] Working tree has local modifications; update aborted. / 检测到本地未提交修改，已中止更新。"
+    fi
+    _console_message "[Update] Updating branch $branch. Keep this terminal open; the trainer will restart here automatically. / 正在更新 $branch 分支，请保持此终端开启，完成后将在此自动重启。"
+    if ! git -C "$SCRIPT_DIR" fetch --progress --no-tags origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+        _abort_update_reload "git fetch failed" "[ERROR] Failed to fetch remote branch. / 拉取远端分支失败。"
+    fi
+    if ! git -C "$SCRIPT_DIR" merge --ff-only --no-edit "refs/remotes/origin/${branch}"; then
+        _abort_update_reload "git merge --ff-only failed" "[ERROR] Fast-forward merge failed. / 快速合并失败。"
+    fi
+    _console_message "[Done] Update complete; restarting the trainer... / 更新完成，正在重新启动训练器……"
+    exec bash "$SCRIPT_DIR/start.sh" "${ORIG_ARGS[@]}"
+}
+
 # -- Fast launch path (single Python process; falls back cleanly on exit 24) --
 FAST_CACHE_FILE="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/startup_env_ok.json"
 if [ "$USE_SYSTEM_PYTHON" != "1" ] \
@@ -224,8 +278,11 @@ if [ "$USE_SYSTEM_PYTHON" != "1" ] \
     && [ "$SKIP_FAST_STARTUP" != "1" ] \
     && [ -x "$VENV_PYTHON" ] \
     && [ -f "$FAST_CACHE_FILE" ]; then
-    ANIMA_FAST_LAUNCH=1 "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+    ANIMA_FAST_LAUNCH=1 ANIMA_MANAGED_LAUNCHER=1 ANIMA_LAUNCHER_KIND=start.sh "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
     FAST_RC=$?
+    if [ "$FAST_RC" -eq 25 ]; then
+        _apply_git_update_and_reload
+    fi
     if [ "$FAST_RC" -ne 24 ]; then
         exit "$FAST_RC"
     fi
@@ -462,4 +519,9 @@ fi
 ensure_musubi_shared_runtime
 
 # -- Launch --
-ANIMA_FAST_LAUNCH="" "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+ANIMA_FAST_LAUNCH="" ANIMA_MANAGED_LAUNCHER=1 ANIMA_LAUNCHER_KIND=start.sh "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+GUI_RC=$?
+if [ "$GUI_RC" -eq 25 ]; then
+    _apply_git_update_and_reload
+fi
+exit "$GUI_RC"

@@ -197,6 +197,22 @@ def sync_download_source(entries: dict[str, Any] | None = None) -> str:
     return set_download_source(raw.get("downloadSource") if isinstance(raw, dict) else None)
 
 
+def sync_update_check_interval(entries: dict[str, Any] | None = None) -> str:
+    """Apply persisted ``anima-ui-settings.updateCheckInterval`` to the updater."""
+    from backend.core.updater import set_update_check_interval
+
+    if entries is None:
+        with _lock:
+            _, _, _, entries, _ = _read_state_locked()
+    raw = entries.get(UI_SETTINGS_KEY) if isinstance(entries, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = None
+    return set_update_check_interval(raw.get("updateCheckInterval") if isinstance(raw, dict) else None)
+
+
 def load_ui_state() -> dict[str, Any]:
     """Load persisted UI state entries for the frontend."""
     with _lock:
@@ -314,4 +330,5 @@ def patch_ui_state(
 
     if replace or UI_SETTINGS_KEY in set_map or UI_SETTINGS_KEY in rem_list:
         sync_download_source(next_stored)
+        sync_update_check_interval(next_stored)
     return result

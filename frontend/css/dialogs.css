@@ -167,6 +167,125 @@ dialog.modal-overlay::backdrop { background: transparent; }
   padding: 12px 22px; border-top: 1px solid var(--border-default);
   display: flex; justify-content: flex-end; gap: 8px;
 }
+
+/* ── Built-in Updater Modal ──────────────────────────────── */
+.updater-modal {
+  width: min(540px, calc(100vw - 32px));
+  max-width: 540px;
+}
+.updater-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.updater-ver-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+.updater-ver-label {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.updater-ver-value {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.updater-ver-value.is-target {
+  color: var(--accent);
+}
+.updater-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.updater-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.updater-check-icon {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.updater-check-icon.ok { color: var(--success); }
+.updater-check-icon.warn { color: var(--warning); }
+.updater-check-icon.err { color: var(--danger); }
+.updater-note {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-raised);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-line;
+}
+.updater-note.is-warn {
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--border-default));
+  background: color-mix(in srgb, var(--warning) 6%, var(--bg-surface));
+  color: var(--text-primary);
+}
+.updater-note.is-err {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border-default));
+  background: color-mix(in srgb, var(--danger) 7%, var(--bg-surface));
+  color: var(--text-primary);
+}
+.updater-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.updater-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+.updater-step.is-active {
+  color: var(--text-primary);
+  font-weight: 550;
+}
+.updater-step.is-done {
+  color: var(--text-secondary);
+}
+.updater-step-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 10px;
+}
+.updater-step.is-active .updater-step-dot {
+  border-color: var(--accent);
+  border-top-color: transparent;
+  animation: spin 0.72s linear infinite;
+}
+.updater-step.is-done .updater-step-dot {
+  border-color: var(--success);
+  background: var(--success);
+  color: #fff;
+}
 .btn-icon.preview-close { flex-shrink: 0; }
 :is(.btn-icon, .preview-icon-button).preview-close:hover:not(:disabled),
 :is(.btn-icon, .preview-icon-button).preview-close:focus-visible:not(:disabled) { background: var(--danger-solid, #cf3030); color: #fff; }

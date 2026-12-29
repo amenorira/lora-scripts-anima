@@ -85,6 +85,7 @@ document.addEventListener('alpine:init', () => {
     confirmPreviewBeforeTraining: true,
     desktopNotifications: false,
     downloadSource: 'auto',
+    updateCheckInterval: '6h',
     selectedGpuIndex: null,
 
     // Backend connectivity
@@ -152,6 +153,7 @@ document.addEventListener('alpine:init', () => {
       this.resolveTheme();
 
       this.loadUISettings();
+      if (typeof this.initUpdater === 'function') this.initUpdater();
 
       window.addEventListener('hashchange', () => this.handleRoute());
 
@@ -573,7 +575,11 @@ document.addEventListener('alpine:init', () => {
         this.renderEnvironment();
       } else if (route === 'home') {
         void this.loadHomeChangelog(true);
-      } else if (route === 'docs') {
+      }
+      if (typeof this.refreshUpdaterStatus === 'function') {
+        void this.refreshUpdaterStatus({ handleNotices: false });
+      }
+      if (route === 'docs') {
         void this.loadDocsPage();
       } else if (route === 'tagger' || route === 'ai-captioning') {
         this.renderTaggerResourceBar();
@@ -693,6 +699,9 @@ document.addEventListener('alpine:init', () => {
         if (typeof s.confirmPreviewBeforeTraining === 'boolean') this.confirmPreviewBeforeTraining = s.confirmPreviewBeforeTraining;
         if (typeof s.desktopNotifications === 'boolean') this.desktopNotifications = s.desktopNotifications;
         this.downloadSource = normalizeDownloadSource(s.downloadSource);
+        if (typeof window.normalizeUpdateCheckInterval === 'function') {
+          this.updateCheckInterval = window.normalizeUpdateCheckInterval(s.updateCheckInterval);
+        }
         if (typeof s.weakNetworkMode === 'boolean') {
           this.weakNetworkMode = s.weakNetworkMode;
         } else {
@@ -724,6 +733,7 @@ document.addEventListener('alpine:init', () => {
         desktopNotifications: this.desktopNotifications,
         weakNetworkMode: this.weakNetworkMode,
         downloadSource: this.downloadSource,
+        updateCheckInterval: this.updateCheckInterval,
       }));
       this.resolveTheme();
       this.toast(this.t('common.saved'));
@@ -735,6 +745,28 @@ document.addEventListener('alpine:init', () => {
       this.downloadSource = next;
       this.saveUISettings();
       void window.ANIMA_UI_STATE?.flush?.();
+    },
+
+    setUpdateCheckInterval(value) {
+      const next = typeof window.normalizeUpdateCheckInterval === 'function'
+        ? window.normalizeUpdateCheckInterval(value)
+        : '6h';
+      if (next === this.updateCheckInterval) return;
+      this.updateCheckInterval = next;
+      if (next === 'off') {
+        this.updaterManualReveal = false;
+      }
+      this.saveUISettings();
+      const flushPromise = window.ANIMA_UI_STATE?.flush?.();
+      if (flushPromise && typeof flushPromise.finally === 'function') {
+        void flushPromise.finally(() => {
+          if (typeof this.refreshUpdaterStatus === 'function') {
+            void this.refreshUpdaterStatus({ handleNotices: false });
+          }
+        });
+      } else if (typeof this.refreshUpdaterStatus === 'function') {
+        void this.refreshUpdaterStatus({ handleNotices: false });
+      }
     },
 
     async setDesktopNotifications(enabled, input) {
@@ -1116,7 +1148,7 @@ document.addEventListener('alpine:init', () => {
     confirmationDialog: window.confirmationDialogMixin,
     monitorCore: window.monitorCoreMixin, monitorRender: window.monitorRenderMixin,
     environmentCore: window.environmentCoreMixin, environmentRender: window.environmentRenderMixin,
-    docs: window.docsMixin, homeChangelog: window.homeChangelogMixin, trainingCore: window.trainingCoreMixin,
+    docs: window.docsMixin, homeChangelog: window.homeChangelogMixin, updater: window.updaterMixin, trainingCore: window.trainingCoreMixin,
     datasetRepeat: window.datasetRepeatMixin, trainingLrPreview: window.trainingLrPreviewMixin,
     trainingShapePreview: window.trainingShapePreviewMixin, trainingToml: window.trainingTomlMixin,
     trainingControl: window.trainingControlMixin,
