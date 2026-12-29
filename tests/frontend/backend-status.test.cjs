@@ -325,7 +325,8 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   // Stale controlTask for a different task must be ignored
   app.controlTask = 'train-1';
   assert.equal(app.backendStatusTriggerClass.paused, false);
-  assert.equal(app.backendStatusLabel, 'common.trainingInProgress');
+  assert.equal(app.backendStatusLabel, 'common.backendStatusTraining');
+  assert.equal(app.backendPopoverTitle, 'common.trainingInProgress');
   app.controlTask = 'train-2';
   app.controlState.state = 'running';
 
@@ -459,9 +460,49 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   app.backendTrackedTasks = {};
   app.regularizationActive = true;
   assert.equal(app.backendActiveTaskCount, 1);
-  assert.equal(app.backendStatusLabel, 'common.regularizationInProgress');
+  assert.equal(app.backendStatusLabel, 'common.backendStatusRegularization');
+  assert.equal(app.backendPopoverTitle, 'common.regularizationInProgress');
   assert.equal(app.backendStatusTriggerClass.training, true);
   assert.equal(app.backendStatusTasks.length, 1);
+
+  // Single tracked task uses compact sidebar label while preserving full popover title
+  app.regularizationActive = false;
+  for (const [kind, shortKey, fullKey] of [
+    ['model-download', 'common.backendStatusModelDownload', 'common.backendTaskModelDownload'],
+    ['regularization', 'common.backendStatusRegularization', 'common.backendTaskRegularization'],
+    ['tagger', 'common.backendStatusTagger', 'common.backendTaskTagger'],
+    ['lora_resize_analyze', 'common.backendStatusLoraResize', 'common.backendTaskLoraResize'],
+    ['lora_resize_execute', 'common.backendStatusLoraResize', 'common.backendTaskLoraResize'],
+    ['flash-attn-install', 'common.backendStatusEnvInstall', 'common.backendTaskEnvInstall'],
+    ['custom-kind', 'custom-kind', 'custom-kind'],
+  ]) {
+    app.backendTrackedTasks = {
+      t1: { taskId: 't1', kind, status: 'RUNNING', data: {} },
+    };
+    assert.equal(app.backendStatusLabel, shortKey);
+    assert.equal(app.backendPopoverTitle, fullKey);
+  }
+
+  // Only FINISHED tracked tasks fall back to connected label & title
+  app.backendTrackedTasks = {
+    done1: { taskId: 'done1', kind: 'model-download', status: 'FINISHED', data: {} },
+  };
+  assert.equal(app.backendStatusLabel, 'common.backendStatusConnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendConnected');
+
+  // Idle / delayed / connecting / offline compact sidebar labels vs full popover titles
+  app.backendTrackedTasks = {};
+  assert.equal(app.backendStatusLabel, 'common.backendStatusConnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendConnected');
+  app.realtimeState = 'degraded';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDelayed');
+  assert.equal(app.backendPopoverTitle, 'common.backendDelayed');
+  app.realtimeState = 'connecting';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDelayed');
+  assert.equal(app.backendPopoverTitle, 'common.backendDelayed');
+  app.realtimeState = 'offline';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDisconnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendDisconnected');
 });
 
 test('handleRealtimeBackendStatusEvent ignores task.* replay, handles clock skew & CANCELLED, cleans up on timer, and clears stale training completion', () => {

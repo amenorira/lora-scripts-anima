@@ -315,8 +315,8 @@
               popovertarget="backendStatusPopover"
               :aria-expanded="backendStatusPopoverOpen ? 'true' : 'false'"
               aria-controls="backendStatusPopover"
-              :aria-label="sidebarCollapsed ? backendStatusLabel : null"
-              :title="backendStatusLabel"
+              :aria-label="sidebarCollapsed ? backendPopoverTitle : null"
+              :title="backendPopoverTitle"
               @click="onBackendStatusTriggerClick($event)">
         <span class="backend-status-dot backend-status-dot-inline" aria-hidden="true"></span>
         <span class="backend-status-ring" aria-hidden="true">

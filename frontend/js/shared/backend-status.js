@@ -492,6 +492,15 @@
       return kind;
     },
 
+    _trackedTaskShortTitle(kind) {
+      if (kind === 'model-download') return this.t('common.backendStatusModelDownload');
+      if (kind === 'regularization') return this.t('common.backendStatusRegularization');
+      if (kind === 'tagger') return this.t('common.backendStatusTagger');
+      if (kind === 'lora_resize_analyze' || kind === 'lora_resize_execute') return this.t('common.backendStatusLoraResize');
+      if (Object.prototype.hasOwnProperty.call(INSTALL_KIND_LABELS, kind)) return this.t('common.backendStatusEnvInstall');
+      return kind;
+    },
+
     _formatTrackedTaskItem(entry) {
       const data = entry.data || {};
       const kind = entry.kind;
@@ -665,7 +674,7 @@
       return pct > 0 ? RING_CIRCUMFERENCE * (1 - pct / 100) : RING_CIRCUMFERENCE;
     },
 
-    get backendStatusLabel() {
+    get backendStatusFullLabel() {
       if (this.realtimeState === 'offline') return this.t('common.backendDisconnected');
       if (this.realtimeState === 'degraded' || this.realtimeState === 'connecting') return this.t('common.backendDelayed');
       if (this.trainingActive) {
@@ -679,11 +688,25 @@
       return this.t('common.backendConnected');
     },
 
+    get backendStatusLabel() {
+      if (this.realtimeState === 'offline') return this.t('common.backendStatusDisconnected');
+      if (this.realtimeState === 'degraded' || this.realtimeState === 'connecting') return this.t('common.backendStatusDelayed');
+      if (this.trainingActive) {
+        const ctrl = this._backendOwnedControlState();
+        return this.t(ctrl && ctrl.state === 'paused' ? 'control.paused' : 'common.backendStatusTraining');
+      }
+      if (this.regularizationActive) return this.t('common.backendStatusRegularization');
+      for (const entry of Object.values(this.backendTrackedTasks || {})) {
+        if (entry && entry.status !== 'FINISHED') return this._trackedTaskShortTitle(entry.kind);
+      }
+      return this.t('common.backendStatusConnected');
+    },
+
     get backendPopoverTitle() {
       if (this.realtimeState === 'online' && !this.trainingActive && this.backendActiveTaskCount > 1) {
         return this.t('common.backendTaskInProgress');
       }
-      return this.backendStatusLabel;
+      return this.backendStatusFullLabel;
     },
 
     get backendStatusTriggerClass() {

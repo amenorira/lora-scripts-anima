@@ -251,7 +251,7 @@ html[data-app-boot="ready"] .right-panel {
   font-size: 12px;
   font-weight: 500;
   letter-spacing: -0.02em;
-  line-height: 1;
+  line-height: 1.35;
   color: var(--text-sidebar-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -616,7 +616,7 @@ html[data-app-boot="ready"] .right-panel {
   background: transparent;
   font-family: inherit;
   font-size: 11.5px;
-  line-height: 1;
+  line-height: 1.35;
   text-align: left;
   user-select: none;
   white-space: nowrap;
@@ -687,7 +687,7 @@ html[data-app-boot="ready"] .right-panel {
   flex: 1;
   min-width: 0;
   font-weight: 550;
-  line-height: 1;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
 }
