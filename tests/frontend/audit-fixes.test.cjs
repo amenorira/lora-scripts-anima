@@ -1066,9 +1066,11 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   assert.equal(app.formErrors.resolution, 'step:16');
   app = makeApp({ model_train_type: 'moss-image-lora', resolution: '1008,1024' });
   assert.equal(app.validateForm(), true);
-  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1000,1024' });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  assert.equal(app.validateForm(), true);
   app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024,1024' });
   assert.equal(app.validateForm(), true);
   app = makeApp({ model_train_type: 'sdxl-lora', resolution: '1008,1024' });
@@ -1113,7 +1115,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   app = makeApp({ model_train_type: 'moss-image-lora', network_module: 'networks.lora_generic', enable_loraplus: true, loraplus_text_encoder_lr_ratio: 4 });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
-  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'amecore.lora_krea2', enable_loraplus: true });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
   app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'loha', enable_loraplus: true });
@@ -1140,7 +1142,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
       train_data_dir: 'train',
       dataset_cache_dir: './cache',
       caption_extension: '.txt',
-      network_module: form.model_train_type === 'krea2-lora' ? 'networks.lora_krea2' : 'networks.lora',
+      network_module: form.model_train_type === 'krea2-lora' ? 'amecore.lora_krea2' : 'networks.lora',
       learning_rate: '1e-4',
       output_name: 'test',
       output_dir: './output',
@@ -1157,7 +1159,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
     ['sdxl-lora', '1008,1024', '1024,1024'],
     ['anima-lora', '1000,1024', '1008,1024'],
     ['moss-image-lora', '1000,1024', '1008,1024'],
-    ['krea2-lora', '1024', '1024,1024'],
+    ['krea2-lora', '1000,1024', '1024,1024'],
   ]) {
     let ra = realApp({ model_train_type: profile, resolution: badRes });
     assert.equal(ra.validateForm(), false, profile);
@@ -1165,12 +1167,12 @@ test('frontend validation matches backend contract for timestep, resolution, bas
     ra = realApp({ model_train_type: profile, resolution: okRes });
     assert.equal(ra.validateForm(), true, profile);
   }
-  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'amecore.lora_krea2', enable_loraplus: true });
   assert.equal(realKreaLoraPlus.validateForm(), false);
   assert.equal(realKreaLoraPlus.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
   const realKreaRatioMin = realApp({
     model_train_type: 'krea2-lora',
-    network_module: 'networks.lora_krea2',
+    network_module: 'amecore.lora_krea2',
     enable_loraplus: true,
     loraplus_lr_ratio: 0,
   });
@@ -1219,7 +1221,8 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   });
   assert.equal(Object.keys(muonSdxl._muonOptionErrors()).length, 0);
 
-  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing and skips hidden train_norm under Muon.
+  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing, checks train_norm under Muon/paired optimizers,
+  // and uses Krea-specific base_weights quantization conflict key (no MOSS convrot_int8_text_encoder leak).
   const kreaH2dMissingCp = realApp({
     model_train_type: 'krea2-lora',
     blocks_to_swap: 4,
@@ -1228,14 +1231,28 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   });
   assert.equal(kreaH2dMissingCp.validateForm(), false);
   assert.equal(kreaH2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
-  const kreaMuonHiddenNorm = makeApp({
+  const kreaMuonNorm = makeApp({
     model_train_type: 'krea2-lora',
     optimizer_type: 'torch.optim.Muon',
     network_module: 'lycoris.kohya',
     lycoris_algo: 'lora',
     train_norm: true,
   });
-  assert.equal(Object.keys(kreaMuonHiddenNorm._muonOptionErrors()).length, 0);
+  assert.equal(kreaMuonNorm._muonOptionErrors().train_norm, 'field.muonNonMatrixConflict');
+  const kreaPairedNorm = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'vendor.lora_muon.LoRA_Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    train_norm: true,
+  });
+  assert.equal(kreaPairedNorm._kreaOptionErrors().optimizer_type, 'field.krea_paired_optimizerHint');
+  const kreaBaseWeightsQuant = makeApp({
+    model_train_type: 'krea2-lora',
+    base_weights: 'a.safetensors',
+    fp8_scaled: true,
+  });
+  assert.equal(kreaBaseWeightsQuant._kreaOptionErrors().base_weights, 'field.base_weightsKreaQuantConflict');
   const kreaMuonScalar = makeApp({
     model_train_type: 'krea2-lora',
     optimizer_type: 'torch.optim.Muon',

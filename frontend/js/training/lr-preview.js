@@ -1,18 +1,9 @@
-// Scheduler preview for sd-scripts and Musubi; composed into the training UI by app.js.
+// Scheduler preview for sd-scripts and ameCORE; composed into the training UI by app.js.
 window.trainingLrPreviewMixin = {
   lrPreviewComponent: 'unet',
 
   lrPreviewComponents(values) {
     const source = values || this.form || {};
-    if (source.model_train_type === 'krea2-lora') {
-      const supportsLoraPlus = source.network_module === 'networks.lora_krea2'
-        || (source.network_module === 'lycoris.kohya' && source.lycoris_algo === 'lora');
-      if (supportsLoraPlus && source.enable_loraplus) {
-        return [{ value: 'unet', label: this.t('lrPreview.loraDownComponent') },
-          { value: 'unet_plus', label: this.t('lrPreview.loraUpComponent') }];
-      }
-      return [{ value: 'unet', label: 'DiT' }];
-    }
     const options = [];
     if (source.network_train_text_encoder_only !== true) options.push({ value: 'unet', label: 'DiT / U-Net' });
     if (source.network_train_unet_only !== true) options.push({ value: 'text', label: this.t('lrPreview.textEncoderComponent') });
@@ -30,18 +21,16 @@ window.trainingLrPreviewMixin = {
     const p = Math.max(0, Math.min(1, progress));
     if (scheduler === 'constant') return 1;
     if (scheduler === 'rex') {
-      // Musubi RexLR uses one-based warmup and a special completion step.
-      // These branches use shared absolute rates, while decay scales each group.
-      const absoluteRateScale = params.rexAbsoluteRateScale ?? 1;
+      // RexLR uses one-based warmup and a special completion step.
       const step = Math.round(p * totalSteps);
       const warmupSteps = Math.round(warmupFraction * totalSteps);
-      if (warmupSteps === 1 && step === 1) return minRatio * absoluteRateScale;
+      if (warmupSteps === 1 && step === 1) return minRatio;
       if (warmupSteps > 1 && step >= 1 && step <= warmupSteps - 1) {
-        return (minRatio + (1 - minRatio) * (step - 1) / (warmupSteps - 1)) * absoluteRateScale;
+        return minRatio + (1 - minRatio) * (step - 1) / (warmupSteps - 1);
       }
       const remaining = totalSteps - warmupSteps;
       const after = step - warmupSteps;
-      if (after >= remaining || after === -1 || remaining <= 0) return minRatio * absoluteRateScale;
+      if (after >= remaining || after === -1 || remaining <= 0) return minRatio;
       const z = (remaining - ((after % remaining + remaining) % remaining)) / remaining;
       return minRatio + (1 - minRatio) * z / (0.1 + 0.9 * z);
     }
@@ -143,36 +132,31 @@ window.trainingLrPreviewMixin = {
 
   _buildLrPreview(values) {
     const source = values || this.form || {};
-    const isKrea2 = source.model_train_type === 'krea2-lora';
     const scheduler = String(source.lr_scheduler || 'constant');
     const schedulerLabel = this._fieldOptionLabel('lr_scheduler', scheduler, scheduler);
     const optimizerLabel = this._fieldOptionLabel('optimizer_type', source.optimizer_type, source.optimizer_type);
     const baseRateText = String(source.learning_rate ?? '').trim();
-    const unetRateText = isKrea2 ? '' : String(source.unet_lr ?? '').trim();
-    const trainTextEncoder = !isKrea2 && source.network_train_unet_only !== true;
+    const unetRateText = String(source.unet_lr ?? '').trim();
+    const trainTextEncoder = source.network_train_unet_only !== true;
     const textEncoderRateText = String(source.text_encoder_lr ?? '').trim();
     const components = this.lrPreviewComponents(source);
     const selectedComponent = components.find(option => option.value === this.lrPreviewComponent)?.value || components[0]?.value;
-    const loraUp = isKrea2 && selectedComponent === 'unet_plus';
-    const chartUnet = selectedComponent === 'unet' || selectedComponent === 'unet_plus';
+    const chartUnet = selectedComponent === 'unet';
     const chartComponent = chartUnet
-      ? (isKrea2 ? components.find(option => option.value === selectedComponent)?.label : this.t('lrPreview.unetComponent'))
+      ? this.t('lrPreview.unetComponent')
       : (trainTextEncoder ? this.t('lrPreview.textEncoderComponent') : this.t('lrPreview.learningRateAxis'));
     const chartRateText = chartUnet
       ? (unetRateText || baseRateText)
       : (textEncoderRateText || baseRateText);
-    const groupRateScale = loraUp ? this._lrPreviewNumber(source.loraplus_lr_ratio, 0) : 1;
-    const chartRate = this._lrPreviewNumber(chartRateText, 0) * groupRateScale;
-    const totalSteps = isKrea2 && source.krea_training_duration_mode === 'steps'
-      ? Math.max(0, Number(source.max_train_steps) || 0)
-      : this.stepEstimate && Number(this.stepEstimate.total_steps || 0) > 0
+    const chartRate = this._lrPreviewNumber(chartRateText, 0);
+    const totalSteps = this.stepEstimate && Number(this.stepEstimate.total_steps || 0) > 0
       ? Number(this.stepEstimate.total_steps || 0)
       : 0;
-    // Both trainers multiply the scheduler duration by the process count.
+    // Trainers multiply the scheduler duration by the process count.
     const estimatedSteps = !totalSteps && scheduler === 'inverse_sqrt' ? 10000 : 0;
     const schedulerSteps = (totalSteps || estimatedSteps) * Math.max(1,
       Number(this.stepEstimate?.gpu_processes) || (Array.isArray(source.gpu_ids) ? source.gpu_ids.length : 1));
-    const warmup = this._lrPreviewWarmup(scheduler === 'piecewise_constant' || (isKrea2 && scheduler === 'constant')
+    const warmup = this._lrPreviewWarmup(scheduler === 'piecewise_constant'
       ? { lr_warmup_steps: 0 } : source, schedulerSteps);
     const cycles = String(source.lr_scheduler_num_cycles ?? '').trim();
     const power = String(source.lr_scheduler_power ?? '').trim();
@@ -180,10 +164,9 @@ window.trainingLrPreviewMixin = {
     const optimizer = String(source.optimizer_type || '').toLowerCase();
     const internal = optimizer.endsWith('schedulefree') || optimizer.endsWith('.emosens')
       || /automagic[345]?$/.test(optimizer)
-      || (optimizer === 'adafactor' && source[isKrea2 ? 'krea_adafactor_relative_step' : 'adafactor_relative_step'] === true);
+      || (optimizer === 'adafactor' && source.adafactor_relative_step === true);
     const params = {
       scheduler, warmupFraction: warmup.fraction,
-      rexAbsoluteRateScale: 1 / groupRateScale,
       warmupType: source.warmup_type ?? 'linear',
       decayType: source.decay_type ?? 'cosine',
       stepRules: scheduler === 'piecewise_constant' ? this._parseStepRules(source.step_rules) : null,
@@ -198,8 +181,7 @@ window.trainingLrPreviewMixin = {
         ? (Math.floor(warmup.fraction * schedulerSteps) || 10000)
         : this._lrPreviewNumber(source.lr_scheduler_timescale, NaN),
     };
-    const stepCountRequiredNote = this.t(isKrea2
-      ? 'lrPreview.kreaStepCountRequiredNote' : 'lrPreview.stepCountRequiredNote');
+    const stepCountRequiredNote = this.t('lrPreview.stepCountRequiredNote');
     const decaySteps = this._lrPreviewNumber(source.lr_decay_steps ?? 0, NaN);
     params.decayFraction = decaySteps < 1
       ? (schedulerSteps > 0 ? Math.floor(decaySteps * schedulerSteps) / schedulerSteps : decaySteps)
@@ -207,7 +189,7 @@ window.trainingLrPreviewMixin = {
     let unavailable = '';
     if (internal) unavailable = this.t('lrPreview.internalNote');
     else if (!['constant', 'constant_with_warmup', 'linear', 'cosine', 'cosine_with_restarts', 'polynomial',
-      'inverse_sqrt', 'cosine_with_min_lr', 'warmup_stable_decay', 'piecewise_constant', ...(isKrea2 ? ['rex'] : [])].includes(scheduler)) {
+      'inverse_sqrt', 'cosine_with_min_lr', 'warmup_stable_decay', 'piecewise_constant', 'rex'].includes(scheduler)) {
       unavailable = this.t('lrPreview.unsupportedNote');
     } else if (!(chartRate > 0) || (scheduler === 'constant' && warmup.visible)
       || (scheduler === 'polynomial' && (!(params.endRatio > 0 && params.endRatio < 1)
@@ -301,7 +283,7 @@ window.trainingLrPreviewMixin = {
     });
     const notes = [];
     if (unavailable) notes.push(unavailable);
-    if (!unavailable && !isKrea2) notes.push(this.t('lrPreview.baseGroupNote'));
+    if (!unavailable) notes.push(this.t('lrPreview.baseGroupNote'));
     if (endpointJump) notes.push(this.t('lrPreview.endpointJumpNote'));
     if (!totalSteps && !unavailable) {
       notes.push(this.t('lrPreview.noStepNote'));
@@ -321,8 +303,7 @@ window.trainingLrPreviewMixin = {
       component: selectedComponent,
       componentLabel: chartComponent,
       components,
-      rateSource: loraUp ? 'learning_rate × loraplus_lr_ratio'
-        : chartUnet ? (unetRateText ? 'unet_lr' : 'learning_rate') : (textEncoderRateText ? 'text_encoder_lr' : 'learning_rate'),
+      rateSource: chartUnet ? (unetRateText ? 'unet_lr' : 'learning_rate') : (textEncoderRateText ? 'text_encoder_lr' : 'learning_rate'),
       chartLabel: `${this.t('lrPreview.learningRateAxis')} (${chartComponent})`,
       totalSteps,
       totalStepsText: totalSteps > 0 ? Number(totalSteps).toLocaleString() : '',

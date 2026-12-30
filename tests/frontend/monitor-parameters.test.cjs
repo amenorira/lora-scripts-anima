@@ -23,10 +23,10 @@ test('saved configurations select the correct source and network for each traini
     ['anima-lora', 'networks.lora_anima'],
     ['sdxl-lora', 'networks.lora'],
     ['moss-image-lora', 'networks.lora_generic'],
-    ['krea2-lora', 'networks.lora_krea2'],
+    ['krea2-lora', 'amecore.lora_krea2'],
   ]) {
     const a = app({model_train_type: profile, network_module: module, network_dim: 16, network_alpha: 8,
-      [profile === 'krea2-lora' ? 'dit' : 'pretrained_model_name_or_path']: 'D:\\models\\' + profile + '.safetensors',
+      pretrained_model_name_or_path: 'D:\\models\\' + profile + '.safetensors',
       train_data_dir: 'D:\\datasets\\train', max_train_epochs: 5});
     const html = a._parametersConsoleHtml(translate(a), {run_dir: 'output/' + profile});
     assert.ok(html.includes(profile + '.safetensors'));
@@ -39,14 +39,13 @@ test('saved configurations select the correct source and network for each traini
 });
 
 test('Krea steps, LyCORIS algorithm and dataset config retain their actual meaning', () => {
-  const a = app({dit: 'krea.safetensors', pretrained_model_name_or_path: 'legacy.safetensors',
+  const a = app({model_train_type: 'krea2-lora', pretrained_model_name_or_path: 'krea.safetensors',
     dataset_config: 'D:\\train\\dataset.toml', train_data_dir: 'unused-folder',
     network_module: 'lycoris.kohya', 'network_args.algo': 'lokr', 'network_args.factor': 8,
     network_dim: 16, network_alpha: 16,
     max_train_epochs: 0, max_train_steps: 1200});
   const html = a._parametersConsoleHtml(translate(a), {run_dir: 'output/krea'});
   assert.ok(html.includes('krea.safetensors'));
-  assert.ok(!html.includes('legacy.safetensors'));
   assert.ok(html.includes('dataset.toml'));
   assert.ok(!html.includes('unused-folder'));
   assert.equal(row(a, 'lycoris_algo'), 'LoKr');

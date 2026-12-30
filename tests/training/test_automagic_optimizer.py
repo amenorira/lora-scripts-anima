@@ -9,11 +9,6 @@ from unittest.mock import patch
 
 from backend.training.config.adapter import adapt_config
 from backend.training.config.config_import import import_native_training_form
-from backend.training.config.musubi_krea2 import (
-    _build_krea2_optimizer_args,
-    build_krea2_train_config,
-    validate_krea2_config,
-)
 from backend.training.config.optimizer_contracts import (
     AUTOMAGIC4_OPTIMIZER_TYPE,
     AUTOMAGIC5_BETA1_DEFAULT,
@@ -81,10 +76,11 @@ class AutomagicConfigTests(unittest.TestCase):
                 max_grad_norm=0,
                 mixed_precision='bf16',
             )
-            self.assertEqual(validate_krea2_config({**krea_base, 'gpu_ids': [0]}), [])
-            # Top-level validate_training_config must also forward explicit gpu_ids to Krea 2.
-            mgpu_errors = validate_training_config(dict(krea_base), gpu_ids=[0, 1])
-            self.assertTrue(any('one GPU' in error for error in mgpu_errors), mgpu_errors)
+            self.assertEqual(validate_training_config(dict(krea_base), gpu_ids=[0]), [])
+            krea_native, _ = adapt_config(dict(krea_base), gpu_ids=[0])
+            krea_args = parse_optimizer_args(krea_native)[0]
+            self.assertIs(krea_args['fused'], True)
+            self.assertIs(krea_args['fused_guard'], True)
             for changes, gpu_ids, expected in (
                 ({'gradient_accumulation_steps': 2}, [0], 'gradient_accumulation_steps'),
                 ({'max_grad_norm': 1}, [0], 'max_grad_norm'),
@@ -92,41 +88,49 @@ class AutomagicConfigTests(unittest.TestCase):
                 ({}, [0, 1], 'one GPU'),
             ):
                 with self.subTest(profile='krea2-lora', changes=changes, gpu_ids=gpu_ids):
-                    errors = validate_krea2_config({**krea_base, **changes, 'gpu_ids': gpu_ids})
+                    form = {**krea_base, **changes}
+                    errors = validate_training_config(dict(form), gpu_ids=gpu_ids)
                     self.assertTrue(any(expected in error for error in errors), errors)
+                    native, _ = adapt_config(dict(form), gpu_ids=gpu_ids)
+                    args = parse_optimizer_args(native)[0]
+                    self.assertIs(args['fused'], False)
+                    self.assertNotIn('fused_guard', args)
 
-            # Direct build_krea2_train_config strips injected fused_guard=True.
-            built = build_krea2_train_config(
+            # Manual fused_guard=True is stripped by adapt_config when automagic_fused=False.
+            built, _ = adapt_config(
                 {**krea_base, 'automagic_fused': False, 'optimizer_args_custom': 'fused_guard=True'},
-                root / 'dataset.toml', root, root / 'log',
+                gpu_ids=[0],
             )
             self.assertNotIn('fused_guard', parse_optimizer_args(built)[0])
 
-        # Krea2Trainer.get_optimizer parses spaced optimizer_args and strips spaced fused_guard.
-        musubi_src = str(Path(__file__).resolve().parents[2] / 'vendor/musubi-tuner/src')
-        with patch.object(sys, 'path', [musubi_src, *sys.path]):
-            from backend.training.execution import krea2_train
+        # ameCORE optimizer builder validates fused conflicts and injects fused_guard only when safe.
+        from amecore.config import TrainConfig
+        from amecore.network.optimizers import _validate_and_normalize_kwargs
 
-            captured = {}
+        safe_cfg = TrainConfig(
+            optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE,
+            optimizer_args=[' fused = True ', ' fused_guard = False ', ' beta2 = 0.98 '],
+            gradient_accumulation_steps=1,
+            max_grad_norm=0.0,
+            mixed_precision='bf16',
+        )
+        normalized = _validate_and_normalize_kwargs(
+            safe_cfg, AUTOMAGIC5_OPTIMIZER_TYPE, safe_cfg.parsed_optimizer_args(), num_processes=1
+        )
+        self.assertIs(normalized['fused'], True)
+        self.assertIs(normalized['fused_guard'], True)
+        self.assertEqual(normalized['beta2'], 0.98)
 
-            def _fake_super_get_optimizer(_self, args, trainable_params):
-                captured['args'] = list(args.optimizer_args)
-                return ('opt', 'name', None, lambda: None, lambda: None)
-
-            trainer = krea2_train.Krea2Trainer()
-            trainer._optimizer_processes = 1
-            fake_args = SimpleNamespace(
-                optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE,
-                optimizer_args=[' fused = True ', ' fused_guard = False ', ' beta2 = 0.98 '],
-                gradient_accumulation_steps=1,
-                max_grad_norm=0,
-                mixed_precision='bf16',
-            )
-            with patch.object(krea2_train.Krea2NetworkTrainer, 'get_optimizer', _fake_super_get_optimizer):
-                trainer.get_optimizer(fake_args, [])
-            self.assertEqual(
-                captured['args'],
-                [' fused = True ', ' beta2 = 0.98 ', 'fused_guard=True'],
+        unsafe_cfg = TrainConfig(
+            optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE,
+            optimizer_args=['fused=True', 'fused_guard=True'],
+            gradient_accumulation_steps=2,
+            max_grad_norm=0.0,
+            mixed_precision='bf16',
+        )
+        with self.assertRaisesRegex(ValueError, 'fused'):
+            _validate_and_normalize_kwargs(
+                unsafe_cfg, AUTOMAGIC5_OPTIMIZER_TYPE, unsafe_cfg.parsed_optimizer_args(), num_processes=1
             )
 
     def test_beta2_defaults_to_short_run_value_and_respects_custom_override(self):
@@ -145,9 +149,9 @@ class AutomagicConfigTests(unittest.TestCase):
                 args = parse_optimizer_args(adapt_config(override)[0])[0]
                 self.assertEqual(args['beta2'], 0.999)
 
-                krea_args = parse_optimizer_args({
-                    'optimizer_args': _build_krea2_optimizer_args({'optimizer_type': optimizer}),
-                })[0]
+                krea_args = parse_optimizer_args(
+                    adapt_config({'model_train_type': 'krea2-lora', 'optimizer_type': optimizer})[0]
+                )[0]
                 self.assertEqual(krea_args['beta2'], AUTOMAGIC_BETA2_DEFAULT)
 
     def test_v5_defaults_overrides_constraints_and_legacy_rejection(self):
@@ -168,9 +172,15 @@ class AutomagicConfigTests(unittest.TestCase):
             self.assertEqual(sd_args[key], value, key)
         self.assertNotIn('move_decay', sd_args)
 
-        krea_args = parse_optimizer_args({
-            'optimizer_args': _build_krea2_optimizer_args({'optimizer_type': AUTOMAGIC5_OPTIMIZER_TYPE}),
-        })[0]
+        krea_args = parse_optimizer_args(
+            adapt_config(valid_training_config(
+                'krea2-lora',
+                network_module='amecore.lora_krea2',
+                text_encoder='qwen3vl.safetensors',
+                resolution='1024,1024',
+                optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE,
+            ))[0]
+        )[0]
         for key, value in expected_defaults.items():
             self.assertEqual(krea_args[key], value, key)
         self.assertNotIn('move_decay', krea_args)
@@ -194,10 +204,10 @@ class AutomagicConfigTests(unittest.TestCase):
                     self.assertNotIn('move_decay', parse_optimizer_args(adapt_config(sd_hidden)[0])[0])
 
                     krea_case = {**krea_hidden, 'automagic_move_decay': hidden_val}
-                    self.assertEqual(validate_krea2_config(dict(krea_case)), [])
+                    self.assertEqual(validate_training_config(dict(krea_case)), [])
                     self.assertNotIn(
                         'move_decay',
-                        parse_optimizer_args({'optimizer_args': _build_krea2_optimizer_args(krea_case)})[0],
+                        parse_optimizer_args(adapt_config(dict(krea_case))[0])[0],
                     )
 
             sd_custom_md = valid_training_config(
@@ -214,9 +224,9 @@ class AutomagicConfigTests(unittest.TestCase):
                 'automagic_move_decay': 0.95,
                 'optimizer_args_custom': 'move_decay=0.8',
             }
-            self.assertEqual(validate_krea2_config(dict(krea_custom_md)), [])
+            self.assertEqual(validate_training_config(dict(krea_custom_md)), [])
             self.assertEqual(
-                parse_optimizer_args({'optimizer_args': _build_krea2_optimizer_args(krea_custom_md)})[0]['move_decay'],
+                parse_optimizer_args(adapt_config(dict(krea_custom_md))[0])[0]['move_decay'],
                 0.8,
             )
 
@@ -239,12 +249,13 @@ class AutomagicConfigTests(unittest.TestCase):
         )
         self.assertEqual(validate_training_config(override_form.copy()), [])
         sd_overridden = parse_optimizer_args(adapt_config(override_form)[0])[0]
-        krea_overridden = parse_optimizer_args({
-            'optimizer_args': _build_krea2_optimizer_args({
+        krea_overridden = parse_optimizer_args(
+            adapt_config({
+                'model_train_type': 'krea2-lora',
                 'optimizer_type': AUTOMAGIC5_OPTIMIZER_TYPE,
                 'optimizer_args_custom': custom_lines,
-            }),
-        })[0]
+            })[0]
+        )[0]
         for key, value in expected_overrides.items():
             self.assertEqual(sd_overridden[key], value, key)
             self.assertEqual(krea_overridden[key], value, key)
@@ -294,7 +305,7 @@ class AutomagicConfigTests(unittest.TestCase):
                         valid_training_config(optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE, **updates)
                     )
                     self.assertTrue(any(expected in error for error in sd_errors), sd_errors)
-                    krea_errors = validate_krea2_config({**krea_base, **updates})
+                    krea_errors = validate_training_config({**krea_base, **updates})
                     self.assertTrue(any(expected in error for error in krea_errors), krea_errors)
 
     def test_v5_toml_and_yaml_round_trip_across_profiles_without_leaking_fused_guard(self):
@@ -341,33 +352,34 @@ class AutomagicConfigTests(unittest.TestCase):
             krea_form = {
                 **krea2_config(root),
                 **v5_values,
-                'krea_optimizer_eps': 1e-20,
-                'krea_optimizer_weight_decay': 0.01,
+                'eps': 1e-20,
+                'weight_decay': 0.01,
             }
-            self.assertEqual(validate_krea2_config({**krea_form, 'gpu_ids': [0]}), [])
-            native_krea = build_krea2_train_config(krea_form, root / 'dataset.toml', root, root / 'log')
-            self.assertNotIn('fused_guard=True', native_krea['optimizer_args'])
+            self.assertEqual(validate_training_config(dict(krea_form), gpu_ids=[0]), [])
+            native_krea, _ = adapt_config(dict(krea_form), gpu_ids=[0])
+            self.assertIn('fused_guard=True', native_krea['optimizer_args'])
             imported_krea = import_native_training_form(native_krea, profile_id='krea2-lora')
+            self.assertNotIn('fused_guard', imported_krea.get('optimizer_args_custom', ''))
             self.assertEqual(imported_krea['optimizer_args_custom'], 'kahan_bits=16')
             for key in ('automagic_beta1', 'automagic_move_decay', 'automagic_snr_decay',
                         'automagic_lr_rate', 'automagic_dir_decay', 'automagic_auto_pools',
                         'automagic_fused', 'automagic_use_triton'):
                 self.assertEqual(imported_krea[key], v5_values[key], key)
             self.assertEqual(
-                _build_krea2_optimizer_args(imported_krea),
+                adapt_config(imported_krea, gpu_ids=[0])[0]['optimizer_args'],
                 native_krea['optimizer_args'],
             )
             krea_yaml = extract_training_form(parse_training_config_text(dump_training_config(
                 build_training_config(krea_form, profile_id='krea2-lora')
             )))
             self.assertEqual(
-                build_krea2_train_config(krea_yaml, root / 'dataset.toml', root, root / 'log')['optimizer_args'],
+                adapt_config(krea_yaml, gpu_ids=[0])[0]['optimizer_args'],
                 native_krea['optimizer_args'],
             )
 
     def test_resolve_automagic_triton_and_preflight_soft_downgrade(self):
         from backend.training.core_registry import get_profile
-        from backend.training.execution import krea2_preflight, sd_scripts_preflight, supervisor
+        from backend.training.execution import sd_scripts_preflight, supervisor
         from backend.training.execution.preparation import resolve_automagic_triton
 
         rocm_caps = {'backend': 'rocm', 'capabilities': {'triton': {'supported': True, 'installed': True}}}
@@ -398,47 +410,38 @@ class AutomagicConfigTests(unittest.TestCase):
         async def _inline_to_thread(func, /, *args, **kwargs):
             return func(*args, **kwargs)
 
-        # sd-scripts preflight rewrites use_triton=False with warning instead of blocking launch.
-        for caps in (rocm_caps, cuda_no_triton):
-            with self.subTest(sd_preflight=caps['backend']):
-                cfg = valid_training_config(
+        # Unified preflight rewrites use_triton=False with warning for both Anima and Krea 2.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile_configs = (
+                ('anima-lora', valid_training_config(
                     'anima-lora',
                     optimizer_type=AUTOMAGIC5_OPTIMIZER_TYPE,
                     automagic_use_triton=True,
-                )
-                with patch.object(sd_scripts_preflight, 'get_accelerator_capabilities', return_value=caps), \
-                     patch.object(sd_scripts_preflight, '_settled_to_thread', side_effect=_inline_to_thread), \
-                     patch.object(supervisor, 'is_rocm_backend', return_value=caps['backend'] == 'rocm'), \
-                     patch.object(sd_scripts_preflight, '_registered_dataset_subsets',
-                                  return_value=[{'is_reg': False, 'image_count': 4, 'image_paths': []}]), \
-                     patch.object(sd_scripts_preflight, 'estimate_training_steps',
-                                  return_value={'total_steps': 100, 'gpu_processes': 1}):
-                    settings, err = _run_inline(
-                        sd_scripts_preflight.prepare_settings(cfg, [0], get_profile('anima-lora'))
-                    )
-                self.assertIsNone(err)
-                self.assertIs(parse_optimizer_args(settings.config)[0]['use_triton'], False)
-                self.assertTrue(any('PyTorch' in w for w in settings.warnings), settings.warnings)
-
-        # Krea 2 preflight stays ok=True and surfaces Triton fallback warning.
-        with tempfile.TemporaryDirectory() as directory:
-            krea_cfg = {
-                **krea2_config(Path(directory)),
-                'optimizer_type': AUTOMAGIC5_OPTIMIZER_TYPE,
-                'learning_rate': '1e-4',
-                'automagic_use_triton': True,
-                'gpu_ids': [0],
-            }
-            fake_cache = {'image_count': 2, 'ready': True, 'conflicts': []}
-            for caps in (rocm_caps, cuda_no_triton):
-                with self.subTest(krea_preflight=caps['backend']), \
-                     patch.object(krea2_preflight, 'shared_runtime_status', return_value={'ok': True, 'errors': []}), \
-                     patch.object(krea2_preflight, 'get_accelerator_capabilities', return_value=caps), \
-                     patch.object(krea2_preflight, 'dataset_groups', return_value=[]), \
-                     patch.object(krea2_preflight, 'get_krea2_cache_status', return_value=fake_cache):
-                    result = krea2_preflight.krea2_preflight(krea_cfg, require_cache=True)
-                self.assertTrue(result['ok'], result['errors'])
-                self.assertTrue(any('PyTorch' in w for w in result['warnings']), result['warnings'])
+                )),
+                ('krea2-lora', {
+                    **krea2_config(root),
+                    'optimizer_type': AUTOMAGIC5_OPTIMIZER_TYPE,
+                    'learning_rate': '1e-4',
+                    'automagic_use_triton': True,
+                }),
+            )
+            for profile_id, base_cfg in profile_configs:
+                for caps in (rocm_caps, cuda_no_triton):
+                    with self.subTest(profile=profile_id, backend=caps['backend']), \
+                         patch.object(sd_scripts_preflight, 'get_accelerator_capabilities', return_value=caps), \
+                         patch.object(sd_scripts_preflight, '_settled_to_thread', side_effect=_inline_to_thread), \
+                         patch.object(supervisor, 'is_rocm_backend', return_value=caps['backend'] == 'rocm'), \
+                         patch.object(sd_scripts_preflight, '_registered_dataset_subsets',
+                                      return_value=[{'is_reg': False, 'image_count': 4, 'image_paths': []}]), \
+                         patch.object(sd_scripts_preflight, 'estimate_training_steps',
+                                      return_value={'total_steps': 100, 'gpu_processes': 1}):
+                        settings, err = _run_inline(
+                            sd_scripts_preflight.prepare_settings(dict(base_cfg), [0], get_profile(profile_id))
+                        )
+                    self.assertIsNone(err)
+                    self.assertIs(parse_optimizer_args(settings.config)[0]['use_triton'], False)
+                    self.assertTrue(any('PyTorch' in w for w in settings.warnings), settings.warnings)
 
 
 class Automagic5RuntimeTests(unittest.TestCase):

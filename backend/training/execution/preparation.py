@@ -10,8 +10,6 @@ from backend import constants
 from backend.async_utils import settled_to_thread as _settled_to_thread
 from backend.log import log
 from backend.monitor.run_registry import write_output_dir_reference
-from backend.training.cache.krea2_cache import mark_cache_manifest, prepare_cache_manifest
-from backend.training.config.krea2_network import KREA2_PRESET_FILENAME
 from backend.training.config.optimizer_contracts import (
     AUTOMAGIC5_OPTIMIZER_TYPE,
     is_bitsandbytes_8bit_optimizer,
@@ -236,7 +234,6 @@ class TrainingPreparation:
         self.task_id = task.task_id
         self.owned_run_paths: list[Path] = []
         self.owned_autosave: Path | None = None
-        self.owned_cache_manifest: dict | None = None
         self.launched = False
 
     async def resolve_run_paths(self, config, form, timestamp, default_name):
@@ -257,13 +254,6 @@ class TrainingPreparation:
         run_files.cleanup_autosave(str(directory), keep=50)
         self.owned_autosave = directory / f"{timestamp}_{self.task_id[:12]}{suffix}.toml"
         return self.owned_autosave
-
-    async def prepare_cache_manifest(self, config: dict) -> None:
-        def write_manifest():
-            prepare_cache_manifest(config)
-            self.owned_cache_manifest = config
-
-        await _settled_to_thread(write_manifest)
 
     def launch(self, *args, **kwargs):
         if self.task.stop_requested:
@@ -290,16 +280,8 @@ async def prepare_training(helper, *args, task_manager, launcher):
         result = training_error(f"Failed to prepare training / 训练准备失败: {exc}", code="preparationFailed", details=str(exc))
     finally:
         if not preparation.launched:
-            try:
-                if preparation.owned_cache_manifest is not None:
-                    try:
-                        await _settled_to_thread(mark_cache_manifest, preparation.owned_cache_manifest, "failed")
-                    except Exception as exc:
-                        log.exception("Failed to settle Krea 2 cache manifest / 无法结算 Krea 2 缓存记录")
-                        result = training_error(f"Failed to settle Krea 2 cache / 无法结算 Krea 2 缓存: {exc}", code="cacheFinalizeFailed", details=str(exc))
-            finally:
-                discard_preparation(preparation)
-                task_manager.release_reserved(task)
+            discard_preparation(preparation)
+            task_manager.release_reserved(task)
     return result
 
 
@@ -314,7 +296,7 @@ def discard_preparation(task) -> None:
     created = list(dict.fromkeys(task.owned_run_paths))
     generated = {
         "config.toml", "training.yaml", "dataset.toml", "sample_prompts.txt",
-        "prompts.txt", "prompts.json", "cache-request.json", KREA2_PRESET_FILENAME,
+        "prompts.txt", "prompts.json",
         "run_info.txt", "output_dir.txt", "preview_loras.json", "task_meta.json",
     }
     for directory in reversed(created):

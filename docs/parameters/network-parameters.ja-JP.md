@@ -23,7 +23,7 @@
 
 - **Anima・SDXL**：`sd-scripts` のネイティブモジュール（`networks.lora_anima` / `networks.lora`、`networks.loha`、`networks.lokr`）または `lycoris.kohya`（LoCon・LoHa・LoKr）。
 - **MOSS-Image**：対象はすべて線形層で、ネイティブの `networks.lora_generic`・`networks.loha`・`networks.lokr` を使用。3 方式ともランク / モジュールドロップアウト、[LoRA+](lora-plus.ja-JP.md)、正規表現による層別の Rank / 学習率上書き（`network_reg_dims` / `network_reg_lrs`）、および任意の [DiT テキスト投影層と Refiner](#moss-text-embedder) に対応し、Qwen テキストエンコーダは凍結されます。
-- **Krea 2**：ネイティブ LoRA（`networks.lora_krea2`）または LyCORIS（LoCon・LoHa・LoKr）で最大 264 個の DiT Linear 層を学習。絞り込み手順は [Krea 2 の学習対象と絞り込み](#krea-targets)を参照してください。
+- **Krea 2**：ネイティブ LoRA（`amecore.lora_krea2`）または LyCORIS（LoCon・LoHa・LoKr）で最大 264 個の DiT Linear 層を学習。絞り込み手順は [Krea 2 の学習対象と絞り込み](#krea-targets)を参照してください。
 
 方式同士を比較する際は、まず[構造プレビュー](matrix-preview.ja-JP.md)で総学習パラメータ数をそろえ、同一プロンプト・同一シードで再現度と汎化性能を見比べてください（手順は[タイムステップガイド](timesteps.ja-JP.md#comparison-method)を参照）。
 
@@ -127,7 +127,7 @@ LyCORIS には、アダプタの適用経路を制御する `dora_wd`（DoRA 重
 - **バイパスモード（`bypass_mode`）**：ベース重みと合成せず、別分岐で `W(x) + ΔW(x)` を計算します。量子化されたベース重みを順伝播で直接合成できない場合に必須となります。
 - **量子化と方式の制約**：
   - **Anima（LyCORIS）**：Linear / Conv の LoCon・LoHa・LoKr は、`bypass_mode` がオフであれば DoRA を有効化できます。
-  - **Krea 2（LyCORIS）**：`DiT の FP8 動的量子化`（`fp8_base`）または `ConvRot INT8`（`convrot_int8`）を有効にすると、強制的に `bypass_mode=true` になります。DoRA を使うには両方の量子化と `bypass_mode` をオフにし、LyCORIS LoCon では通常の `dropout` も `0` に保ってください（正の値を指定するとバイパス経路に切り替わります）。
+  - **Krea 2（LyCORIS）**：`DiT Scaled FP8`（`fp8_scaled`）または `ConvRot INT8`（`convrot_int8`）を有効にすると、強制的に `bypass_mode=true` になります。DoRA を使うには両方の量子化と `bypass_mode` をオフにし、LyCORIS LoCon では通常の `dropout` も `0` に保ってください。
 
 <a name="dropout"></a>
 ## ネットワークとキャプションのドロップアウト
@@ -144,7 +144,7 @@ LyCORIS には、アダプタの適用経路を制御する `dora_wd`（DoRA 重
 
 **テキストエンコーダ出力キャッシュとの排他制約**：`caption_tag_dropout_rate > 0`（または SDXL で `caption_dropout_rate > 0`）を設定すると、毎ステップ異なるタグの組み合わせを再エンコードする必要があるため、画面の**「テキストエンコーダの出力をキャッシュ」は自動的にオフで固定**され、VRAM 使用量とステップ時間が増加します。
 
-Anima / SDXL の LyCORIS LoKr では、順伝播経路によって有効なドロップアウトも異なります（Krea 2 の LyCORIS LoKr 画面で設定できるのは `module_dropout` のみです）。
+LyCORIS LoKr では、順伝播経路によって有効なドロップアウトも異なります。
 
 | LyCORIS LoKr の計算経路 | 通常の特徴 `dropout` | `rank_dropout` | `module_dropout` |
 | --- | --- | --- | --- |
@@ -159,18 +159,18 @@ Krea 2 の既定 Rank / Alpha は `32 / 32` で、DiT の全 264 個の Linear �
 ネイティブ LoRA と LyCORIS（LoCon・LoKr・LoHa）は共通の「学習対象層」セレクタを使います。
 
 - **全 Linear（264 層）**：バックボーンに加え、入出力・時間投影・テキスト融合投影を含む全線形層。
-- **バックボーン Attention（140 層）**：主ブロックの Attention 投影のみに絞り、ファイルサイズを最小化。
 - **バックボーン Attention + MLP（224 層）**：主ブロックの主要変換層を網羅し、周辺投影とテキスト融合層を除外。
+- **バックボーン Attention（140 層）**：主ブロックの Attention 投影のみに絞り、ファイルサイズを最小化。
 - **カスタム正規表現**：1 行 1 パターンで元の Linear 層名に文字列全体で完全一致させ（`fullmatch`、`^` と `$` の記述は不要）、**除外パターンが包含パターンより優先**されます。たとえば `blocks\.[0-9]+\.attn\..*` を含めればバックボーン Attention のみを選択でき、`.*` を含めて `txtfusion\..*` を除外すればテキスト融合層だけを外せます。一致する層が 0 件の場合は起動前にエラーで停止します。
 
 | Krea 2 のネットワーク方式 | ドロップアウトと LoRA+ の対応 |
 | --- | --- |
-| ネイティブ LoRA | `rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応 |
+| ネイティブ LoRA（`amecore.lora_krea2`） | `rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応 |
 | LyCORIS LoCon | 通常の `dropout`・`rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応。[DoRA](#dora-bypass) 使用時は通常の `dropout` を `0` に設定 |
 | LyCORIS LoHa | `rank_dropout`・`module_dropout` に対応 |
-| LyCORIS LoKr | 現在の経路では `module_dropout` のみ提供 |
+| LyCORIS LoKr | `bypass_mode` に応じて有効なドロップアウトが切り替わります（上表参照） |
 
-設定の保存・移行には `training.yaml` を使用してください（実行フォルダ内の対象プリセットは起動時に自動生成されます）。「全 Linear（264 層）」選択時は、従来のネイティブ LoRA 向けに「ネットワークの追加引数」で `exclude_patterns=['.*\.mlp\..*','first','last\.linear','tmlp\..*','txtmlp\..*','tproj\.1','txtfusion\..*']` を指定する書き方も互換維持されていますが（`include_patterns` は除外された層を戻す用途のみ）、新規設定では対象セレクタを直接使い、ネイティブ LoRA 用の引数を LyCORIS に混在させないでください。詳細は [Krea 2 の上流ガイド](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/docs/krea2.md#lora-target-layers--loraの対象レイヤー)を参照してください。
+設定の保存・移行には `training.yaml` を使用してください。選択した対象プリセットまたはカスタム正規表現はネイティブ LoRA と LyCORIS の双方へ一貫して適用されます。
 
 <a name="moss-text-embedder"></a>
 ## MOSS のテキスト投影層と Refiner

@@ -127,7 +127,7 @@ class DatasetDiagnosticsTests(CrossDriveSandbox):
 
             # Unsupported & legacy states
             krea_data = client.get("/api/monitor/dataset-diagnostics", params={"run_dir": "output/api_krea"}).json()["data"]
-            self.assertEqual((krea_data["available"], krea_data["reason"]), (False, "unsupported_engine"))
+            self.assertEqual((krea_data["available"], krea_data["reason"]), (False, "not_recorded"))
 
             legacy_data = client.get("/api/monitor/dataset-diagnostics", params={"run_dir": "output/api_legacy"}).json()["data"]
             self.assertEqual((legacy_data["available"], legacy_data["reason"]), (False, "not_recorded"))

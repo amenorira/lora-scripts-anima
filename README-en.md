@@ -67,7 +67,7 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
   git switch --track origin/dev
   ```
   Use `git switch main` or `git switch dev` afterward. Run `git fetch --unshallow` for full commit history or `git fetch --tags` for tags.
-- **Rebuilding `venv`**: If `venv` was created with an incompatible Python version, or if you copied the project folder to a machine with a different GPU vendor (for example NVIDIA → AMD), rename or delete `venv` and rerun the launcher to rebuild cleanly (the launcher warns and stops instead of mixing packages in place). Krea 2 and `sd-scripts` share the main `venv` (common dependencies in [requirements.txt](requirements.txt), vendor-specific packages managed by `tools/runtime_profiles.py`); any legacy `venv/cores/musubi` folder can be removed manually once training works.
+- **Rebuilding `venv`**: If `venv` was created with an incompatible Python version, or if you copied the project folder to a machine with a different GPU vendor (for example NVIDIA → AMD), rename or delete `venv` and rerun the launcher to rebuild cleanly (the launcher warns and stops instead of mixing packages in place). `ameCORE` and `sd-scripts` share the main `venv` (common dependencies in [requirements.txt](requirements.txt), vendor-specific packages managed by `tools/runtime_profiles.py`).
 
 </details>
 
@@ -78,11 +78,11 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 | SDXL | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | [LoCon / LoHa / LoKr](https://github.com/KohakuBlueleaf/LyCORIS) | ≥ 8 GB |
 | Anima | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | LoCon / LoHa / LoKr | ~6.5 GB+ (bf16 + gradient checkpointing) |
 | MOSS-Image | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | — | ~9–10 GB (ConvRot INT8; ~5.2 GB with block swap) / ~13.5 GB (bf16) |
-| Krea 2 RAW DiT | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | LoRA | LoCon / LoHa / LoKr | Scaled FP8 / ConvRot INT8 & block swap |
+| Krea 2 RAW DiT | ameCORE | LoRA | LoCon / LoHa / LoKr | Scaled FP8 / ConvRot INT8 & block swap |
 
 - **One-click base model downloads**: Under **Environment → Models**, check required components and download base models, VAEs, text encoders, and preview LoRAs for Anima, Krea 2, and MOSS-Image into `models/` with resume support.
 - **MOSS-Image**: Optionally trains DiT text projection and refiner layers while keeping the Qwen text encoder frozen.
-- **Krea 2**: Generate image latent caches and Qwen3-VL text encoder caches directly from the training page before running (written to `.krea2-cache` under the dataset directory).
+- **Krea 2**: Powered by the built-in **ameCORE** training runtime, supporting online or disk latent and Qwen3-VL text caches, live run controls, preview sampling, and dataset diagnostics.
 - See the [Memory and Speed Guide](docs/parameters/memory-optimization.en-US.md) for measured VRAM and step-time benchmarks across GPUs and block-swap settings.
 
 ## Features and Interface Tour
@@ -115,8 +115,8 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 ### 2. Live Monitoring, Run Controls, and Sample / Dataset Diagnostics
 
 - **Resource and loss monitoring**: Live NVIDIA / AMD GPU utilization, VRAM, temperature, power, and CPU / RAM metrics alongside loss trend analysis, live logs, and bundled TensorBoard.
-- **Live run controls**: Pause/resume `sd-scripts` runs (SDXL / Anima / MOSS-Image), save weights or training state on demand, and trigger manual preview sampling at any step; checkpoint resuming is supported across all four model types.
-- **Sample comparison and dataset diagnostics**: Browse and pin preview samples side by side across epochs; use per-sample loss logs (`sd-scripts`) to compare residuals and per-epoch slopes within matching noise intervals, spotting hard-to-learn, mislabeled, or poorly cropped images with direct links to the Tag Editor.
+- **Live run controls**: Pause/resume `sd-scripts` and `ameCORE` runs (SDXL / Anima / MOSS-Image / Krea 2), save weights or training state on demand, trigger manual preview sampling at any step, and resume from saved checkpoints across all four model types.
+- **Sample comparison and dataset diagnostics**: Browse and pin preview samples side by side across epochs; use per-sample loss logs to compare residuals and per-epoch slopes within matching noise intervals, spotting hard-to-learn, mislabeled, or poorly cropped images with direct links to the Tag Editor.
 
 | Sample browser and generation metadata | Side-by-side comparison across training stages |
 | --- | --- |
@@ -134,10 +134,9 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 
 ### 4. Runtime, Acceleration, and Desktop Experience (Sidebar: **Environment**)
 
-- **Runtime and models**: Check Python / PyTorch / GPU backend (CUDA / ROCm) versions and `sd-scripts`, `LyCORIS`, and `musubi-tuner` readiness; download base models and offline tag dictionaries with resume support.
+- **Runtime and models**: Check Python / PyTorch / GPU backend (CUDA / ROCm) versions and `sd-scripts`, `ameCORE`, and `LyCORIS` readiness; download base models and offline tag dictionaries with resume support.
 - **Attention and training acceleration**:
-  - **Anima / MOSS-Image**: `attn_mode` defaults to `torch` (PyTorch SDPA; AMD ROCm provides FlashAttention acceleration via built-in SDPA / AOTriton, with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled automatically during Windows ROCm training). On NVIDIA CUDA, you can optionally install standalone FlashAttention 2, xFormers, or **MOSS Text Acceleration (FLA + Conv1D)** from the Environment page (AMD ROCm automatically uses native PyTorch fallback).
-  - **Krea 2**: Attention backend defaults to `SDPA` (works on both NVIDIA CUDA and AMD ROCm) and can also be switched to `FlashAttention` or `xFormers` on NVIDIA CUDA (`xFormers` requires split attention enabled).
+  - **Anima / MOSS-Image / Krea 2**: Share `attn_mode` (`torch` / `flash` / `xformers`) and `split_attn`, defaulting to `torch` (PyTorch SDPA; AMD ROCm provides FlashAttention acceleration via built-in SDPA / AOTriton, with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled automatically during Windows ROCm training). On NVIDIA CUDA, you can optionally install standalone FlashAttention 2, xFormers, or **MOSS Text Acceleration (FLA + Conv1D)** from the Environment page (AMD ROCm automatically uses native PyTorch fallback).
   - **SDXL**: Supports `sdpa` (default on AMD ROCm) and `xformers` (NVIDIA CUDA) in the performance section.
 - **Internationalization and desktop themes**: Chinese, English, and Japanese UI and built-in guides (auto-detects browser language and saves your choice), light / dark / ComfyUI themes, and a real-time backend connection indicator.
 
@@ -223,9 +222,9 @@ To require a password on the LAN, start with `.\start.bat --listen --auth "usern
 lora-scripts-anima/
 ├── models/ / train/ / output/  ← Models, datasets, and training outputs (protected user data)
 ├── config/ / logs/             ← Local settings, autosaves, and runtime logs
+├── amecore/                    ← Built-in training runtime engine (Krea 2)
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image training engine (pinned upstream snapshot)
-│   ├── musubi-tuner/           ← Krea 2 training core (pinned upstream snapshot)
 │   ├── lycoris/                ← LyCORIS adapter backend (pinned upstream snapshot)
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 adaptive optimizer
 │   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 adaptive optimizers
@@ -259,7 +258,6 @@ lora-scripts-anima/
 ## Acknowledgements
 
 - [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts) — Anima / SDXL / MOSS-Image training engine
-- [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner) — Krea 2 training core
 - [KohakuBlueleaf/LyCORIS](https://github.com/KohakuBlueleaf/LyCORIS) — LoCon / LoHa / LoKr training algorithms and adapter support
 - [Akegarasu/lora-scripts](https://github.com/Akegarasu/lora-scripts) — Early design reference
 

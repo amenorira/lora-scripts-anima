@@ -13,10 +13,25 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from backend.constants import SD_SCRIPTS_DIR, VENDOR_ROOT
+from backend.constants import REPO_ROOT, SD_SCRIPTS_DIR, VENDOR_ROOT
 
 
-MUSUBI_TUNER_DIR = VENDOR_ROOT / "musubi-tuner"
+AMECORE_DIR = REPO_ROOT / "amecore"
+AMECORE_REPO = "amenorira/lora-scripts-anima"
+
+
+def _amecore_version() -> dict[str, str | None]:
+    """Read the standalone ameCORE VERSION file without importing torch."""
+    version: str | None = None
+    try:
+        text = (AMECORE_DIR / "VERSION").read_text(encoding="utf-8").strip()
+        version = text or None
+    except OSError:
+        pass
+    return {
+        "version": version,
+        "repo": AMECORE_REPO,
+    }
 
 
 def _vendor_version(name: str) -> dict[str, str | None]:
@@ -60,6 +75,7 @@ class TrainingEngine:
     uses_sd_scripts_hooks: bool
     description: str
     python_executable: Path | None = None
+    builtin: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,7 +94,7 @@ class TrainingProfile:
 
 @dataclass(frozen=True)
 class TrainingAdapter:
-    """A first-class adaptation core, optionally mounted on an engine."""
+    """A first-class adaptation core, optionally mounted on one or more engines."""
 
     id: str
     host_engine_id: str
@@ -86,6 +102,11 @@ class TrainingAdapter:
     description: str
     network_module: str | None = None
     mounted: bool = False
+    supported_engines: tuple[str, ...] = ()
+
+    def supports_engine(self, engine_id: str) -> bool:
+        targets = self.supported_engines or (self.host_engine_id,)
+        return engine_id in targets
 
 
 ENGINES: dict[str, TrainingEngine] = {
@@ -97,16 +118,14 @@ ENGINES: dict[str, TrainingEngine] = {
         uses_sd_scripts_hooks=True,
         description="SDXL, Anima and MOSS-Image trainer runtime.",
     ),
-    "musubi_tuner": TrainingEngine(
-        id="musubi_tuner",
-        label="musubi-tuner",
-        root=MUSUBI_TUNER_DIR,
-        pythonpath=(MUSUBI_TUNER_DIR / "src",),
+    "amecore": TrainingEngine(
+        id="amecore",
+        label="ameCORE",
+        root=AMECORE_DIR,
+        pythonpath=(),
         uses_sd_scripts_hooks=False,
-        description=(
-            "musubi-tuner Krea 2 runtime using the shared main GPU (CUDA/ROCm)/PyTorch environment; "
-            "the root requirements.txt pins the shared stack without reading vendor requirement files."
-        ),
+        description="Built-in ame's Composable Optimized Runtime Engine for Krea 2 and future architectures.",
+        builtin=True,
     ),
 }
 
@@ -132,12 +151,12 @@ PROFILES: dict[str, TrainingProfile] = {
     ),
     "krea2-lora": TrainingProfile(
         id="krea2-lora",
-        engine_id="musubi_tuner",
+        engine_id="amecore",
         label="Krea 2 LoRA",
-        trainer_file="./backend/training/execution/krea2_train.py",
-        adapter_id="musubi_lora",
+        trainer_file="./amecore/cli.py",
+        adapter_id="amecore_native",
         group="krea2",
-        description="musubi-tuner Krea 2 RAW DiT LoRA profile.",
+        description="ameCORE Krea 2 RAW DiT LoRA / LyCORIS profile.",
     ),
     "moss-image-lora": TrainingProfile(
         id="moss-image-lora",
@@ -157,29 +176,24 @@ ADAPTERS: dict[str, TrainingAdapter] = {
         host_engine_id="sd_scripts",
         label="sd-scripts native LoRA",
         description="Native sd-scripts LoRA/LoHa/LoKr network modules.",
+        supported_engines=("sd_scripts",),
+    ),
+    "amecore_native": TrainingAdapter(
+        id="amecore_native",
+        host_engine_id="amecore",
+        label="ameCORE native LoRA",
+        description="Built-in ameCORE native LoRA network module.",
+        network_module="amecore.lora_krea2",
+        supported_engines=("amecore",),
     ),
     "lycoris": TrainingAdapter(
         id="lycoris",
         host_engine_id="sd_scripts",
         label="LyCORIS",
-        description="Independent LyCORIS adapter core mounted into sd-scripts via lycoris.kohya.",
+        description="Independent LyCORIS adapter core mounted via lycoris.kohya.",
         network_module="lycoris.kohya",
         mounted=True,
-    ),
-    "musubi_lora": TrainingAdapter(
-        id="musubi_lora",
-        host_engine_id="musubi_tuner",
-        label="musubi Krea 2 LoRA",
-        description="Krea 2 LoRA network implemented by musubi-tuner.",
-        network_module="networks.lora_krea2",
-    ),
-    "musubi_lycoris": TrainingAdapter(
-        id="musubi_lycoris",
-        host_engine_id="musubi_tuner",
-        label="Krea 2 LyCORIS",
-        description="Krea 2 LoKr / LoHa through musubi-tuner's LyCORIS compatibility entry.",
-        network_module="lycoris.kohya",
-        mounted=True,
+        supported_engines=("sd_scripts", "amecore"),
     ),
 }
 
@@ -229,34 +243,27 @@ def resolve_training_profile(config: dict[str, Any]) -> TrainingProfile:
             "训练配置档与训练核心不匹配"
         )
 
-    # The UI exposes LyCORIS separately. This adapter uses the sd-scripts runtime.
     requested_adapter = str(config.get("adapter_id") or "")
+    requested_network = config.get("network_module")
     if profile.id == "moss-image-lora" and (
-        requested_adapter == "lycoris" or config.get("network_module") == "lycoris.kohya"
+        requested_adapter == "lycoris" or requested_network == "lycoris.kohya"
     ):
         raise TrainingProfileError("MOSS-Image currently supports native sd-scripts networks only / MOSS 暂不支持 LyCORIS")
+
     adapter_id = requested_adapter or profile.adapter_id
-    if profile.engine_id == "sd_scripts" and config.get("network_module") == "lycoris.kohya":
+    if requested_network == "lycoris.kohya":
         if requested_adapter and requested_adapter != "lycoris":
             raise TrainingProfileError(
                 "lycoris.kohya requires the LyCORIS adapter / lycoris.kohya 必须使用 LyCORIS 适配器核心"
             )
         adapter_id = "lycoris"
-    if profile.id == "krea2-lora":
-        inferred_adapter = "musubi_lycoris" if config.get("network_module") == "lycoris.kohya" else "musubi_lora"
-        if requested_adapter and requested_adapter not in {"musubi_lora", "musubi_lycoris"}:
-            raise TrainingProfileError(
-                "Krea 2 requires a musubi adapter / Krea 2 必须使用 musubi 适配器核心"
-            )
-        adapter_id = requested_adapter or inferred_adapter
 
     adapter = get_adapter(adapter_id)
-    if adapter.host_engine_id != profile.engine_id:
+    if not adapter.supports_engine(profile.engine_id):
         raise TrainingProfileError(
             f"Adapter {adapter_id} cannot run on {profile.engine_id} / 适配器核心与训练引擎不兼容"
         )
     if adapter.network_module:
-        requested_network = config.get("network_module")
         if requested_network in (None, "", adapter.network_module):
             config["network_module"] = adapter.network_module
         else:
@@ -280,24 +287,15 @@ def profile_payload() -> dict[str, Any]:
         item = asdict(engine)
         item["root"] = str(engine.root)
         item["pythonpath"] = [str(path) for path in engine.pythonpath]
-        if engine.id == "musubi_tuner":
-            # Keep the Environment tab honest: a source tree alone is not
-            # enough if a manual sd-scripts install restored transformers 4.54.
-            from backend.training.execution.musubi_runtime import shared_runtime_status
-
-            runtime = shared_runtime_status(verify_imports=False)
-            item["python_executable"] = None
-            item["runtime_ready"] = runtime["ok"]
-            item["runtime_errors"] = runtime["errors"]
-            item["runtime_versions"] = runtime["versions"]
-            item["version"] = _vendor_version("musubi-tuner")
-        elif engine.python_executable is not None:
+        if engine.python_executable is not None:
             item["python_executable"] = str(engine.python_executable)
             item["runtime_ready"] = engine.python_executable.is_file()
         else:
             item["python_executable"] = None
             item["runtime_ready"] = True
         item["available"] = engine.root.is_dir() and item["runtime_ready"]
+        if engine.id == "amecore":
+            item["version"] = _amecore_version()
         engine_availability[engine.id] = item["available"]
         engines.append(item)
 
@@ -310,8 +308,11 @@ def profile_payload() -> dict[str, Any]:
     adapters = []
     for adapter in ADAPTERS.values():
         item = asdict(adapter)
-        item["available"] = engine_availability[adapter.host_engine_id]
-        if adapter.id in {"lycoris", "musubi_lycoris"}:
+        item["supported_engines"] = list(adapter.supported_engines or (adapter.host_engine_id,))
+        item["available"] = any(
+            engine_availability.get(engine_id, False) for engine_id in item["supported_engines"]
+        )
+        if adapter.id == "lycoris":
             item["version"] = _vendor_version("lycoris")
         adapters.append(item)
 

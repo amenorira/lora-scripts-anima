@@ -23,7 +23,7 @@ Available network modules by model type:
 
 - **Anima, SDXL**: Native `sd-scripts` modules (`networks.lora_anima` / `networks.lora`, `networks.loha`, `networks.lokr`) or `lycoris.kohya` (LoCon, LoHa, LoKr).
 - **MOSS-Image**: Linear-only native modules (`networks.lora_generic`, `networks.loha`, `networks.lokr`). All three support rank/module dropout, [LoRA+](lora-plus.en-US.md), regex-based per-layer Rank/learning-rate overrides (`network_reg_dims` / `network_reg_lrs`), and optional [DiT text projection and refiner blocks](#moss-text-embedder); the Qwen text encoder stays frozen.
-- **Krea 2**: Native LoRA (`networks.lora_krea2`) or LyCORIS (LoCon, LoHa, LoKr) across up to 264 DiT Linear layers; see [Krea 2 target filtering](#krea-targets).
+- **Krea 2**: Native LoRA (`amecore.lora_krea2`) or LyCORIS (LoCon, LoHa, LoKr) across up to 264 DiT Linear layers; see [Krea 2 target filtering](#krea-targets).
 
 When comparing algorithms, match total trainable parameters in the [structure preview](matrix-preview.en-US.md) first, then evaluate checkpoints with identical prompts and seeds ([comparison workflow](timesteps.en-US.md#comparison-method)).
 
@@ -127,7 +127,7 @@ LyCORIS exposes `dora_wd` (DoRA weight decomposition) and `bypass_mode` (bypass 
 - **Bypass mode (`bypass_mode`)**: Computes adapter output on a separate branch `W(x) + ΔW(x)` without merging into base weights; required when quantized base weights cannot be reconstructed directly during forward passes.
 - **Quantization and algorithm constraints**:
   - **Anima (LyCORIS)**: Linear and Conv LoCon, LoHa, and LoKr all support DoRA when `bypass_mode` is off.
-  - **Krea 2 (LyCORIS)**: Enabling `DiT FP8 dynamic quantization` (`fp8_base`) or `ConvRot INT8` (`convrot_int8`) forces `bypass_mode=true`. To use DoRA on Krea 2, turn off both quantizations and `bypass_mode`, and keep ordinary `dropout = 0` on LyCORIS LoCon (positive ordinary dropout enables bypass mode).
+  - **Krea 2 (LyCORIS)**: Enabling `DiT Scaled FP8` (`fp8_scaled`) or `ConvRot INT8` (`convrot_int8`) forces `bypass_mode=true`. To use DoRA on Krea 2, turn off both quantizations and `bypass_mode`, and keep ordinary `dropout = 0` on LyCORIS LoCon.
 
 <a name="dropout"></a>
 ## Network and caption dropout
@@ -144,7 +144,7 @@ Dropout randomly masks features, low-rank channels, adapter branches, or text co
 
 **Interaction with text-encoder caching**: Setting `caption_tag_dropout_rate > 0` (or `caption_dropout_rate > 0` on SDXL) requires re-encoding randomized captions every step, so the UI **automatically disables and locks `Cache text encoder outputs`**, keeping the text encoder in VRAM and increasing step time.
 
-In Anima and SDXL LyCORIS LoKr, active dropout types also depend on the forward path (Krea 2's LyCORIS LoKr UI exposes `module_dropout` only):
+In LyCORIS LoKr, active dropout types also depend on the forward path:
 
 | LyCORIS LoKr forward path | Ordinary feature `dropout` | `rank_dropout` | `module_dropout` |
 | --- | --- | --- | --- |
@@ -159,18 +159,18 @@ Krea 2 defaults to Rank / Alpha `32 / 32` across all 264 DiT Linear layers (main
 Native LoRA and LyCORIS (LoCon, LoKr, LoHa) share the same target-layer selector:
 
 - **All Linear (264 layers)**: Covers main blocks plus input/output, timestep, and text-fusion projections.
-- **Main Attention (140 layers)**: Targets backbone attention projections only for the smallest adapter footprint.
-- **Main Attention + MLP (224 layers)**: Covers core backbone blocks while omitting peripheral and text-fusion projections.
-- **Custom regex**: One full-match regex (`fullmatch`, no need to write `^` or `$`) per line against original Linear layer names, with **exclusions taking priority over inclusions**. For example, including `blocks\.[0-9]+\.attn\..*` selects main attention, while including `.*` and excluding `txtfusion\..*` drops text fusion. An empty match fails validation before launch.
+- **Backbone Attention + MLP (224 layers)**: Covers core backbone blocks while omitting peripheral and text-fusion projections.
+- **Backbone Attention (140 layers)**: Targets backbone attention projections only for the smallest adapter footprint.
+- **Custom regex**: One full-match regex (`fullmatch`, no need to write `^` or `$`) per line against original Linear layer names, with **exclusions taking priority over inclusions**. For example, including `blocks\.[0-9]+\.attn\..*` selects backbone attention, while including `.*` and excluding `txtfusion\..*` drops text fusion. An empty match fails validation before launch.
 
 | Krea 2 network mode | Dropout and LoRA+ support |
 | --- | --- |
-| Native LoRA | `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md) |
+| Native LoRA (`amecore.lora_krea2`) | `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md) |
 | LyCORIS LoCon | Ordinary `dropout`, `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md); [DoRA](#dora-bypass) requires ordinary `dropout = 0` |
 | LyCORIS LoHa | `rank_dropout` and `module_dropout` |
-| LyCORIS LoKr | `module_dropout` only on the current path |
+| LyCORIS LoKr | Active dropout types depend on `bypass_mode` (see table above) |
 
-Export portable presets via `training.yaml` (runtime target presets are generated automatically). Under **All Linear (264 layers)**, legacy native LoRA configurations still accept `exclude_patterns=['.*\.mlp\..*','first','last\.linear','tmlp\..*','txtmlp\..*','tproj\.1','txtfusion\..*']` in **Custom network arguments** (`include_patterns` only restores excluded layers); new runs should use the target selector directly and avoid passing native arguments into LyCORIS. See the [Krea 2 upstream target guide](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/docs/krea2.md#lora-target-layers--loraの対象レイヤー).
+Export portable presets via `training.yaml`; the selected target preset or custom regex rules are applied consistently across native LoRA and LyCORIS.
 
 <a name="moss-text-embedder"></a>
 ## MOSS text projection and refiner blocks

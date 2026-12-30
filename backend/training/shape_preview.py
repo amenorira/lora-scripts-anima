@@ -23,7 +23,7 @@ _BLOCK_GROUP_RE = re.compile(r"((?:blocks|layers)\.)\d+")
 @lru_cache(maxsize=1)
 def _supported_networks():
     from backend.training.config.moss_image import NETWORK_MODULES as MOSS_NETWORK_MODULES
-    from backend.training.config.krea2_network import KREA2_NETWORK_MODULES
+    from backend.training.config.krea2 import NETWORK_MODULES as KREA2_NETWORK_MODULES
 
     return {
         "anima-lora": {"networks.lora_anima", "networks.loha", "networks.lokr", "lycoris.kohya"},
@@ -156,21 +156,6 @@ def _capture_options(constructor):
     return wrapped
 
 
-@lru_cache(maxsize=1)
-def _krea2_base_config():
-    source = ROOT / "vendor/musubi-tuner/src/musubi_tuner/krea2/krea2_utils.py"
-    for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "single_mmdit_large_wide" for target in node.targets
-        ):
-            return {kw.arg: ast.literal_eval(kw.value) for kw in node.value.keywords}
-    raise ValueError("Krea 2 architecture configuration was not found")
-
-
-def _krea2_config():
-    return dict(_krea2_base_config())
-
-
 def inspect_network(form):
     """Keep constructor chatter out of the console in the isolated preview worker."""
     previous_level = logging.root.manager.disable
@@ -199,11 +184,6 @@ def _inspect_network(form):
     from unittest.mock import patch
 
     from backend.training.config.adapter import adapt_config
-    from backend.training.config.krea2_network import (
-        build_krea2_network_args,
-        build_krea2_network_preset,
-        validate_krea2_network,
-    )
     from backend.training.config.storage_paths import resolve_training_path
 
     supported = _supported_networks()
@@ -215,9 +195,10 @@ def _inspect_network(form):
         )
     is_krea2 = train_type == "krea2-lora"
     if is_krea2:
-        config = dict(form)
-        errors = validate_krea2_network(config)
-        if errors:
+        try:
+            config, _ = adapt_config(form)
+        except ValueError as exc:
+            errors = [line.strip() for line in str(exc).splitlines() if line.strip()]
             fields = list(dict.fromkeys(
                 item.split(":", 1)[0].strip() for item in errors if ":" in item
             ))
@@ -225,10 +206,7 @@ def _inspect_network(form):
                 "shapePreviewInvalidKrea2Network",
                 "; ".join(errors),
                 fields=", ".join(fields) if fields else "; ".join(errors),
-            )
-        config["network_args"] = build_krea2_network_args(config, "krea2-preview")
-        if config.get("network_module") == "lycoris.kohya":
-            config["network_dropout"] = config.get("dropout", 0) if config.get("lycoris_algo") == "lora" else 0
+            ) from exc
         config["network_train_unet_only"] = True
         config["network_train_text_encoder_only"] = False
     else:
@@ -255,17 +233,18 @@ def _inspect_network(form):
             "File size estimation requires safetensors / 文件大小估算仅支持 safetensors",
         )
 
-    for path in (ROOT / "vendor", ROOT / "vendor/sd-scripts", ROOT / "vendor/musubi-tuner/src"):
+    for path in (ROOT, ROOT / "vendor", ROOT / "vendor/sd-scripts"):
         if str(path) not in sys.path:
             sys.path.insert(0, str(path))
     import torch
     from torch._subclasses.fake_tensor import FakeTensorMode
 
-    # Use the qualified Musubi package: the same worker also loads sd-scripts'
-    # top-level networks package, which must not shadow Krea's native module.
-    import_name = "musubi_tuner.networks.lora_krea2" if module_name == "networks.lora_krea2" else module_name
-    network_module = importlib.import_module(import_name)
-    options_module = importlib.import_module("musubi_tuner.networks.lora") if module_name == "networks.lora_krea2" else network_module
+    network_module = importlib.import_module(module_name)
+    options_module = (
+        importlib.import_module(network_module.LoRANetwork.__module__)
+        if module_name == "amecore.lora_krea2"
+        else network_module
+    )
     kwargs = dict(item.split("=", 1) for item in config.get("network_args", []) if "=" in item)
     rank = int(config.get("network_dim", 4))
     alpha = float(config.get("network_alpha", 1))
@@ -279,9 +258,9 @@ def _inspect_network(form):
     # This isolated shape-only worker needs no random weight values.
     with FakeTensorMode(), patch.object(torch.nn.init, "trunc_normal_", lambda tensor, *args, **kwargs: tensor):
         if is_krea2:
-            from musubi_tuner.krea2.krea2_mmdit import SingleMMDiTConfig, SingleStreamDiT
+            from amecore.models.krea2.mmdit import SingleStreamDiT, single_mmdit_large_wide
 
-            model = SingleStreamDiT(SingleMMDiTConfig(**_krea2_config()))
+            model = SingleStreamDiT(single_mmdit_large_wide)
         elif train_type == "moss-image-lora":
             from library.moss_image_models import MOSS_IMAGE_CONFIG, MossImage
 
@@ -308,6 +287,15 @@ def _inspect_network(form):
             text_encoders.append(encoder)
             originals.update({id(m): (f"qwen3.{name}", m) for name, m in encoder.named_modules()})
         with ExitStack() as stack:
+            krea2_selected = None
+            if is_krea2:
+                from amecore.models.krea2.plugin import build_krea2_lycoris_preset, select_krea2_targets
+
+                krea2_selected = select_krea2_targets(
+                    config.get("krea_target_mode", "all"),
+                    include=config.get("krea_target_include"),
+                    exclude=config.get("krea_target_exclude"),
+                )
             if module_name == "lycoris.kohya":
                 # Presets mutate these class attributes; restore them even on failure.
                 cls = network_module.LycorisNetworkKohya
@@ -316,13 +304,24 @@ def _inspect_network(form):
                             "MODULE_ALGO_MAP", "NAME_ALGO_MAP", "USE_FNMATCH", "TARGET_EXCLUDE_NAME"):
                     stack.enter_context(patch.object(cls, key, copy.deepcopy(getattr(cls, key))))
                 if is_krea2:
-                    stack.enter_context(patch.dict(network_module.PRESET, {kwargs["preset"]: build_krea2_network_preset(config)}))
+                    preset_key = kwargs.setdefault("preset", "krea2-preview")
+                    stack.enter_context(patch.dict(network_module.PRESET, {preset_key: build_krea2_lycoris_preset(krea2_selected)}))
             for class_name in ("LoRAModule", "LoConModule", "LoHaModule", "LohaModule", "LoKrModule", "LokrModule"):
                 cls = getattr(options_module, class_name, None)
                 if cls is not None:
                     stack.enter_context(patch.object(cls, "__init__", _capture_options(cls.__init__)))
-            factory = network_module.create_arch_network if module_name == "networks.lora_krea2" else network_module.create_network
-            network = factory(1.0, rank, alpha, None, text_encoders, model, **kwargs)
+            if module_name == "amecore.lora_krea2":
+                network = network_module.LoRANetwork(
+                    model,
+                    prefix="lora_unet",
+                    multiplier=1.0,
+                    lora_dim=rank,
+                    alpha=alpha,
+                    target_names=krea2_selected,
+                    target_modules=("Linear",),
+                )
+            else:
+                network = network_module.create_network(1.0, rank, alpha, None, text_encoders, model, **kwargs)
         groups = {}
         header = {}
         offset = 0
@@ -337,7 +336,8 @@ def _inspect_network(form):
         for adapter in adapters:
             original = getattr(adapter, "org_module", None)
             if original is None:
-                original = adapter.org_module_ref[0]
+                ref = getattr(adapter, "org_module_ref", None) or getattr(adapter, "_org_module_ref", None)
+                original = ref[0] if ref else None
             if isinstance(original, (list, tuple)):
                 original = original[0]
             name, original = originals[id(original)]

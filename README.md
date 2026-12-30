@@ -67,7 +67,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
   git switch --track origin/dev
   ```
   后续可用 `git switch main` / `git switch dev` 切换；需要完整历史或标签时运行 `git fetch --unshallow` 或 `git fetch --tags`。
-- **重建虚拟环境**：若现有 `venv` 由不兼容的 Python 版本创建，或将项目目录复制到不同显卡厂商的机器（如从 NVIDIA 机器复制到 AMD 机器）导致后端不匹配，重命名或删除项目下的 `venv` 目录后重新运行启动脚本即可重建干净环境（启动器会发出警告并停止启动，不会原地混装）。Krea 2 与 `sd-scripts` 共用主 `venv`（公共依赖见[项目依赖清单](requirements.txt)，厂商专属包由 `tools/runtime_profiles.py` 按后端管理），旧版遗留的 `venv/cores/musubi` 在确认训练正常后可手动删除。
+- **重建虚拟环境**：若现有 `venv` 由不兼容的 Python 版本创建，或将项目目录复制到不同显卡厂商的机器（如从 NVIDIA 机器复制到 AMD 机器）导致后端不匹配，重命名或删除项目下的 `venv` 目录后重新运行启动脚本即可重建干净环境（启动器会发出警告并停止启动，不会原地混装）。`ameCORE` 与 `sd-scripts` 共用主 `venv`（公共依赖见[项目依赖清单](requirements.txt)，厂商专属包由 `tools/runtime_profiles.py` 按后端管理）。
 
 </details>
 
@@ -78,11 +78,11 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 | SDXL | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | [LoCon / LoHa / LoKr](https://github.com/KohakuBlueleaf/LyCORIS) | ≥ 8 GB |
 | Anima | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | LoCon / LoHa / LoKr | ≈ 6.5 GB 起（bf16 + 梯度检查点） |
 | MOSS-Image | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | — | ≈ 9–10 GB（ConvRot INT8，块交换可降至 ≈ 5.2 GB）/ ≈ 13.5 GB（bf16） |
-| Krea 2 RAW DiT | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | LoRA | LoCon / LoHa / LoKr | 支持缩放 FP8 / ConvRot INT8 与块交换 |
+| Krea 2 RAW DiT | ameCORE | LoRA | LoCon / LoHa / LoKr | 支持缩放 FP8 / ConvRot INT8 与块交换 |
 
 - **基础模型一键下载**：启动后可在侧栏 **环境管理 → 模型库** 按组件核对并断点下载 Anima、Krea 2、MOSS-Image 所需主模型、VAE、文本编码器与预览加速 LoRA（默认保存至 `models/`）。
 - **MOSS-Image**：可选训练 DiT 的文本输入投影与细化层，Qwen 文本编码器保持冻结。
-- **Krea 2**：训练前直接在训练界面内一键生成图像潜变量（latent）与 Qwen3-VL 文本编码缓存（自动写入数据集下的 `.krea2-cache`）。
+- **Krea 2**：由内置训练核心 **ameCORE** 驱动，支持在线或磁盘缓存潜变量与 Qwen3-VL 文本特征，原生兼容实时运行控制、预览采样与训练集诊断。
 - 不同显卡与块交换配置的实测数据见[显存与速度实测指南](docs/parameters/memory-optimization.zh-CN.md)。
 
 ## 核心功能与界面一览
@@ -115,8 +115,8 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 ### 2. 实时监控、运行控制与样本 / 训练集诊断
 
 - **硬件与曲线监控**：实时采集 NVIDIA / AMD GPU 利用率、显存、温度、功耗及 CPU / RAM 占用，集成 Loss 趋势分析、实时日志与内置 TensorBoard。
-- **训练中运行控制**：`sd-scripts`（SDXL / Anima / MOSS-Image）训练途中可随时暂停 / 恢复、立即保存权重或训练状态、手动触发预览采样；全部四种模型均支持从存档续训。
-- **样本对比与训练集诊断**：按批次浏览并固定不同阶段的预览图进行横排对比；基于逐样本 Loss 记录（`sd-scripts`）按同时间步区间的**残差**与每轮下降斜率定位难学、漏标错标或裁切不当的异常图片，支持单图审片并直达标签编辑器。
+- **训练中运行控制**：`sd-scripts` 与 `ameCORE`（SDXL / Anima / MOSS-Image / Krea 2）训练途中均可随时暂停 / 恢复、立即保存权重或训练状态、手动触发预览采样，并支持从存档续训。
+- **样本对比与训练集诊断**：按批次浏览并固定不同阶段的预览图进行横排对比；基于逐样本 Loss 记录按同时间步区间的**残差**与每轮下降斜率定位难学、漏标错标或裁切不当的异常图片，支持单图审片并直达标签编辑器。
 
 | 训练样本浏览与生成信息 | 不同训练阶段的样本固定对比 |
 | --- | --- |
@@ -134,10 +134,9 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 ### 4. 环境管理、注意力加速与桌面体验（侧栏「环境管理」）
 
-- **运行环境与模型库**：查看 Python / PyTorch / GPU 后端（CUDA / ROCm）及 `sd-scripts`、`LyCORIS`、`musubi-tuner` 就绪状态，一键下载基础模型与离线标签词典。
+- **运行环境与模型库**：查看 Python / PyTorch / GPU 后端（CUDA / ROCm）及 `sd-scripts`、`ameCORE`、`LyCORIS` 就绪状态，一键下载基础模型与离线标签词典。
 - **注意力与训练加速**：
-  - **Anima / MOSS-Image**：`attn_mode` 默认使用 `torch`（PyTorch SDPA；AMD ROCm 已通过内置 SDPA / AOTriton 提供 FlashAttention 加速，Windows ROCm 训练时自动启用 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`）。NVIDIA CUDA 用户如需独立加速包，可在环境管理页一键安装 FlashAttention 2、xFormers 或 **MOSS 文本加速（FLA + Conv1D）**（AMD ROCm 自动回退纯 PyTorch 原生实现，可正常训练）。
-  - **Krea 2**：注意力实现默认使用 `SDPA`（NVIDIA CUDA / AMD ROCm 通用），NVIDIA CUDA 下也可切换为 `FlashAttention` 或 `xFormers`（使用 `xFormers` 时需启用拆分注意力）。
+  - **Anima / MOSS-Image / Krea 2**：共用 `attn_mode`（`torch` / `flash` / `xformers`）与 `split_attn`，默认使用 `torch`（PyTorch SDPA；AMD ROCm 已通过内置 SDPA / AOTriton 提供 FlashAttention 加速，Windows ROCm 训练时自动启用 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`）。NVIDIA CUDA 用户如需独立加速包，可在环境管理页一键安装 FlashAttention 2、xFormers 或 **MOSS 文本加速（FLA + Conv1D）**（AMD ROCm 自动回退纯 PyTorch 原生实现，可正常训练）。
   - **SDXL**：可在性能优化中按环境启用 `sdpa`（AMD ROCm 默认）或 `xformers`（NVIDIA CUDA）。
 - **多语言与桌面主题**：支持简体中文、English、日本語界面与内置参数说明（自动识别浏览器语言并保存偏好），提供浅色、深色、ComfyUI 三种主题及后端连接状态指示。
 
@@ -223,9 +222,9 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 lora-scripts-anima/
 ├── models/ / train/ / output/  ← 模型、训练集与训练输出目录（受保护用户数据）
 ├── config/ / logs/             ← 本地配置草稿与运行日志
+├── amecore/                    ← 内置高性能训练核心（Krea 2）
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image 训练引擎（固定上游快照）
-│   ├── musubi-tuner/           ← Krea 2 训练核心（固定上游快照）
 │   ├── lycoris/                ← LyCORIS 适配器后端（固定上游快照）
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 自适应优化器
 │   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 自适应优化器
@@ -259,7 +258,6 @@ lora-scripts-anima/
 ## 致谢
 
 - [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts) — Anima / SDXL / MOSS-Image 训练引擎
-- [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner) — Krea 2 训练核心
 - [KohakuBlueleaf/LyCORIS](https://github.com/KohakuBlueleaf/LyCORIS) — LoCon / LoHa / LoKr 训练算法与适配器支持
 - [Akegarasu/lora-scripts](https://github.com/Akegarasu/lora-scripts) — 早期设计参考
 

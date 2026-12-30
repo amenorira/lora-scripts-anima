@@ -194,7 +194,6 @@ window.subsetWorkbenchMixin = {
       this.currentRoute
       && this.currentRoute.startsWith('train-')
       && this._trainFormMountedRoute === this.currentRoute
-      && this.form?.model_train_type !== 'krea2-lora'
     );
   },
 
@@ -507,7 +506,6 @@ window.subsetWorkbenchMixin = {
 
   // ── Workbench Modal Lifecycle & Selection ──────────────
   openSubsetWorkbench(subsetName = '') {
-    if (this.form?.model_train_type === 'krea2-lora') return;
     clearTimeout(this._subsetOrbPeekTimer);
     this._subsetOrbPeekTimer = null;
     this.subsetOrbPeekOpen = false;
@@ -570,7 +568,7 @@ window.subsetWorkbenchMixin = {
   },
 
   subsetWorkbenchSupportsOffsets() {
-    return ['anima-lora', 'moss-image-lora'].includes(this.form?.model_train_type);
+    return ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form?.model_train_type);
   },
 
   subsetWorkbenchShareRatio(subset) {

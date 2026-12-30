@@ -55,16 +55,11 @@ def inspect_prompt_tags(config: dict) -> dict:
             "Invalid caption extension / 标注扩展名无效",
             code="promptTagsInvalidCaptionExtension",
         )
-    if config.get("model_train_type") == "krea2-lora":
-        from backend.training.datasets.krea2_dataset import dataset_groups
+    from backend.training.datasets.step_estimator import _registered_dataset_subsets
 
-        groups = [(path, images) for path, _, images in dataset_groups(config)]
-    else:
-        from backend.training.datasets.step_estimator import _registered_dataset_subsets
-
-        payload = dict(config, train_data_dir=str(root), enable_reg_data=False, reg_data_dir="")
-        groups = [(root / subset["name"], [Path(image) for image in subset["image_paths"]])
-                  for subset in _registered_dataset_subsets(payload)]
+    payload = dict(config, train_data_dir=str(root), enable_reg_data=False, reg_data_dir="")
+    groups = [(root / subset["name"], [Path(image) for image in subset["image_paths"]])
+              for subset in _registered_dataset_subsets(payload)]
     combined: Counter = Counter()
     combined_leading: Counter = Counter()
     subsets = []

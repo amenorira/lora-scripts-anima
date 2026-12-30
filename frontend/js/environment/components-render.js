@@ -165,7 +165,7 @@ window.environmentComponentsRenderMixin = {
   },
 
   // ═══════════════════════════════════════════════════════
-  //  训练核心行（sd-scripts / LyCORIS / musubi-tuner）
+  //  训练核心行（sd-scripts / LyCORIS / ameCORE）
   // ═══════════════════════════════════════════════════════
   // 行头右侧：版本号（mono，链 GitHub）+ 状态徽标。
   _coreVersionInfo(meta) {
@@ -245,28 +245,40 @@ window.environmentComponentsRenderMixin = {
     return this._renderRow('lycoris', state, open, head, body);
   },
 
-  _renderMusubiRow(T) {
+  _renderAmecoreRow(T) {
     const registry = this.trainingCores;
     const error = this.trainingCoresError;
-    const engine = registry?.engines?.find(item => item.id === 'musubi_tuner');
+    const engine = registry?.engines?.find(item => item.id === 'amecore');
     const available = !!engine?.available;
     const state = error ? 'err' : !registry ? 'loading' : available ? 'ok' : 'muted';
-    const open = this._envCardOpen('musubi');
-    const parts = this._renderCoreHeadParts(T, engine?.version || null, available, error, !!registry);
-    const head = this._renderRowHead('musubi', open, {
-      name: 'musubi-tuner',
-      desc: T('musubiDesc'),
-      version: parts.version, badge: parts.badge,
-      detailKey: 'musubi', detailLabel: T('details'),
+    const open = this._envCardOpen('amecore');
+    const badge = error ? `<span class="env-badge env-badge-err">${T('loadFailed')}</span>`
+      : !registry ? `<span class="env-badge env-badge-loading">${T('loadingShort')}</span>`
+      : available ? `<span class="env-badge env-badge-ok">${T('coreReady')}</span>`
+      : `<span class="env-badge env-badge-muted">${T('coreNotReady')}</span>`;
+    const meta = engine?.version && typeof engine.version === 'object' ? engine.version : null;
+    const rawVer = String(meta?.version || (typeof engine?.version === 'string' ? engine.version : '') || '').trim();
+    const ver = rawVer.replace(/^v/i, '');
+    const version = available && ver
+      ? `<span class="env-row-version"><code>v${this.esc(ver)}</code></span>` : '';
+    const head = this._renderRowHead('amecore', open, {
+      name: engine?.label || 'ameCORE',
+      desc: T('amecoreDesc'),
+      version, badge,
+      detailKey: 'amecore', detailLabel: T('details'),
     });
     let body = '';
     if (error) body += this._renderErrorBar(T, error, null);
     if (engine) {
-      body += this._renderCoreRepositoryDetails(T, engine.version, 'kohya-ss/musubi-tuner');
-      const runtimeErrors = Array.isArray(engine.runtime_errors) ? engine.runtime_errors : [];
-      if (runtimeErrors.length) body += `<div class="env-msg env-msg-err"><pre>${this.esc(runtimeErrors.join('\n'))}</pre></div>`;
+      const repo = meta?.repo || 'amenorira/lora-scripts-anima';
+      const safeRepoUrl = `https://github.com/${String(repo).split('/').map(encodeURIComponent).join('/')}`;
+      const item = (key, html) => `<div><dt>${this.esc(T(key))}</dt><dd>${html}</dd></div>`;
+      body += `<dl class="env-repo-details">`
+        + item('amecoreFullNameLabel', this.esc("ame's Composable Optimized Runtime Engine"))
+        + item('repositoryLabel', `<a href="${this.escapeAttr(safeRepoUrl)}" target="_blank" rel="noopener" class="env-link">${this.esc(repo)} &#8599;</a>`)
+        + `</dl>`;
     }
-    return this._renderRow('musubi', state, open, head, body);
+    return this._renderRow('amecore', state, open, head, body);
   },
 
   _renderMossAccelRow(T) {

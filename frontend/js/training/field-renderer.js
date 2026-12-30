@@ -4,18 +4,18 @@
 // Indicator defaults come from the registry, independently of imported form defaults.
 (() => {
 window.FILLED_INDICATOR_KEYS = new Set([
-  'pretrained_model_name_or_path', 'dit', 'vae', 'qwen3', 'text_encoder', 'train_data_dir', 'dataset_cache_dir',
+  'pretrained_model_name_or_path', 'vae', 'qwen3', 'text_encoder', 'train_data_dir',
   'output_name', 'output_dir',
 ]);
 window.DEFAULT_DIM_KEYS = new Set([
-  'pretrained_model_name_or_path', 'dit', 'vae', 'qwen3', 'text_encoder',
+  'pretrained_model_name_or_path', 'vae', 'qwen3', 'text_encoder',
   'train_data_dir', 'output_name', 'output_dir',
 ]);
 
 // 表单和训练记录共用名称/选项标签，显示历史值时不依赖当前表单内容。
 window.trainingFieldDisplay = {
   suffix(profile) {
-    return { 'moss-image-lora': '_moss', 'anima-lora': '_anima', 'sdxl-lora': '_sdxl' }[profile] || '';
+    return { 'moss-image-lora': '_moss', 'anima-lora': '_anima', 'sdxl-lora': '_sdxl', 'krea2-lora': '_krea2' }[profile] || '';
   },
   label(field, profile, t) {
     const base = field.descKey || field.desc_key || ('field.' + field.key);
@@ -81,9 +81,6 @@ const _SELECT_STATIC_BADGES = {
   adamw_fused: {
     true: [['noForeach', 'warn']],
   },
-  krea_adamw_fused: {
-    true: [['noForeach', 'warn']],
-  },
   compile_mode: {
     'reduce-overhead': [['cudaGraph', 'accent']],
     'max-autotune': [['cudaGraph', 'accent'], ['slowCompile', 'warn']],
@@ -94,9 +91,6 @@ const _SELECT_STATIC_BADGES = {
   },
   mars_type: {
     lion: [['lowLr', 'warn']],
-  },
-  krea_split_attn: {
-    false: [['noXformers', 'warn']],
   },
   preview_sampler: {
     heun: [['secondOrder2x', 'warn']],
@@ -195,8 +189,8 @@ window.trainingFieldRenderer = {
       return mk('notInstalled', 'warn');
     };
     const v = String(value ?? '');
-    if (fieldKey === 'attn_mode' || fieldKey === 'krea_attention_backend') {
-      if (v === 'flash' || v === 'flash_attn') {
+    if (fieldKey === 'attn_mode') {
+      if (v === 'flash') {
         const st = envStatusBadge('flash_attn');
         return st ? [st] : (disabledReason ? [mk('unsupported', '')] : []);
       }
@@ -491,8 +485,7 @@ window.trainingFieldRenderer = {
       return null;
     }
     if (field.key === 'learning_rate' && values?.optimizer_type === 'AdaFactor') {
-      const prefix = values.model_train_type === 'krea2-lora' ? 'krea_' : '';
-      return values[`${prefix}adafactor_relative_step`] === true || values[`${prefix}adafactor_warmup_init`] === true
+      return values.adafactor_relative_step === true || values.adafactor_warmup_init === true
         ? 'field.learning_rateHint_adafactor_relative'
         : 'field.learning_rateHint_adafactor_manual';
     }
@@ -537,19 +530,6 @@ window.trainingFieldRenderer = {
       trainType
     );
   },
-
-  kreaSampleModeText() {
-    if (this.form.model_train_type !== 'krea2-lora' || !this.form.enable_krea_samples) return '';
-    const errors = this._kreaOptionErrors();
-    if (errors.turbo_dit || errors.turbo_lora || errors.convrot_int8) {
-      return this.t('krea2.sampleModeConflict');
-    }
-    const precision = this.form.convrot_int8 ? 'ConvRot INT8' : this.form.fp8_base ? 'FP8' : 'BF16';
-    const key = String(this.form.turbo_dit || '').trim() ? 'sampleModeTurboDit'
-      : String(this.form.turbo_lora || '').trim() ? 'sampleModeTurboLora' : 'sampleModeRaw';
-    return this.t('krea2.' + key).replace('{precision}', precision);
-  },
-
 
   _renderOutputNameQuickAction(field) {
     if (field.readonly || field.key !== 'output_name' || field.type !== 'text') return '';
@@ -681,8 +661,8 @@ window.trainingFieldRenderer = {
     } else if (field.type === 'select') {
       const selectAlign = field.layout === 'stacked' ? 'left' : 'right';
       const dynamicSelectKeys = [
-        'foreach', 'adamw_fused', 'krea_adamw_fused',
-        'attn_mode', 'krea_attention_backend', 'optimizer_type',
+        'foreach', 'adamw_fused',
+        'attn_mode', 'optimizer_type',
         'lycoris_kernel_backend', 'convrot_int8_bwd',
         'compile_backend', 'dynamo_backend',
       ];
@@ -827,7 +807,7 @@ window.trainingFieldRenderer = {
       const toggleHtml = toggleKey
         ? `<label class="toggle"><input type="checkbox" aria-label="${fieldAriaLabel}"${labelAttrs} :checked="form.${toggleKey}" @change="setField('${toggleKeyJs}', $event.target.checked)"><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`
         : '';
-      const promptAction = ['positive_prompts', 'krea_sample_prompts'].includes(dataKey)
+      const promptAction = dataKey === 'positive_prompts'
         ? `<button type="button" class="btn btn-preview btn-sm" data-dialog-opens="promptWorkbenchDialog" @click="openPromptWorkbench('${keyJs}')"><span x-text="t('promptWorkbench.open')"></span></button>` : '';
       const headerInfoHtml = inlineQuickAction
         ? `<div class="field-info-group">${infoHtml}${inlineQuickAction}</div>`
@@ -863,9 +843,6 @@ window.trainingFieldRenderer = {
     const hintHtml = field.hintKeyBy
       ? `<div class="field-hint" x-show="${hintExpr}" x-text="${hintExpr}">${this.esc(hint)}</div>`
       : (hint ? `<div class="field-hint">${this.trainingText(this._resolveFieldHintKey(field, this.form, trainType))}</div>` : '');
-    const kreaSampleModeHtml = trainType === 'krea2-lora' && dataKey === 'enable_krea_samples'
-      ? `<div class="field-hint" data-krea-sample-mode role="status" aria-live="polite" x-show="form.enable_krea_samples" x-text="kreaSampleModeText()">${this.esc(this.kreaSampleModeText())}</div>`
-      : '';
     return `<div class="field${condClass}${nestedClass}${staticReadonlyClass}" :class="{ 'field-changed': ${changedExpr}, 'field-filled': ${_filledExpr} }" data-field-row="${this.escapeAttr(dataKey)}"${condAttrs}${readonlyAttrs}${nestLevelAttr}>
       <div class="field-row${field.layout === 'stacked' && !isFullWidth ? ' is-stacked' : ''}">
         ${controlSection}
@@ -873,7 +850,6 @@ window.trainingFieldRenderer = {
       </div>
       ${fullWidthRow}
       ${hintHtml}
-      ${kreaSampleModeHtml}
       <template x-if="formErrors && formErrors.${dataKey}"><div class="field-error"><span x-html="fieldErrorHtml('${keyJs}')"></span></div></template>
       ${this._getEnvHint(dataKey)}
       ${this._getOutputPathHint(dataKey)}
@@ -937,8 +913,7 @@ window.trainingFieldRenderer = {
     };
     switch (dataKey) {
       case 'attn_mode':
-      case 'krea_attention_backend':
-        if (value === 'flash' || value === 'flash_attn') {
+        if (value === 'flash') {
           return component('flash_attn', 'environment.envHintFlashUnsupported', 'environment.envHintFlashNotInstalled');
         }
         return value === 'xformers' ? this._envHintKey('xformers', true, blockedOnly) : '';
@@ -1000,7 +975,6 @@ window.trainingFieldRenderer = {
       case 'network_module':
         return this._shapePreviewEntry();
       case 'attn_mode':
-      case 'krea_attention_backend':
       case 'xformers':
       case 'compile':
       case 'torch_compile':

@@ -57,11 +57,12 @@ test('MOSS preserves one structured prompt and refuses tag insertion',async()=>{
 });
 test('closing cancels stale scans and commits to the original field only',async()=>{
   const pending=deferred();const a=app(()=>pending.promise);
-  a.form.krea_sample_prompts='krea';const loading=a.openPromptWorkbench('krea_sample_prompts');
+  a.form={model_train_type:'krea2-lora',positive_prompts:'krea'};
+  const loading=a.openPromptWorkbench('positive_prompts');
   a.updatePromptWorkbenchItem('edited');a.closePromptWorkbench();
   pending.resolve(response({tags:[{tag:'late',count:1}],subsets:[]}));await loading;
-  assert.equal(a.promptWorkbenchData,null);assert.equal(a.form.krea_sample_prompts,'edited');
-  assert.equal(a.form.positive_prompts,'one, shared\ntwo, shared');
+  assert.equal(a.promptWorkbenchData,null);assert.equal(a.form.positive_prompts,'edited');
+  assert.equal(await a.openPromptWorkbench('unsupported_field'),undefined);
 });
 
 test('an old closing-animation completion cannot release a reopened workbench',async()=>{

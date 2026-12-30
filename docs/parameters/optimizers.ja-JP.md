@@ -70,7 +70,7 @@
 | オプティマイザ | 仕組みと用途 | Anima 開始 LR | 他のモデル種別の開始 LR | 主な制約・補足 |
 | --- | --- | ---: | --- | --- |
 | `Muon` | 2 次元行列のモメンタムを Newton-Schulz 反復で直交化 | `2e-5` | MOSS / Krea 2：`1e-4`（SDXL 非対応） | 2 次元パラメータ専用。LyCORIS では `use_scalar` と `train_norm` をオフにする |
-| `LoRA-Muon` | `lora_down` / `lora_up` をペアにして低ランク多様体上でスペクトル更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 非対応） | Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、**Krea 2 の LoCon**（`use_scalar` と DoRA オフ）のみ対応。LoRA+ 非対応 |
+| `LoRA-Muon` | `lora_down` / `lora_up` をペアにして低ランク多様体上でスペクトル更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 非対応） | Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、**Krea 2 の LoCon**（`use_scalar`、DoRA、`train_norm` オフ）のみ対応。LoRA+ 非対応 |
 | `LoRA-RITE` | 等価な A/B 因子表現の尺度差を打ち消す低ランクプリコンディショニング | `1e-4` | Krea 2：`1e-4`（SDXL / MOSS 非対応） | 対応ネットワークは `LoRA-Muon` と同じ。内部クリッピングを使い `max_grad_norm=0` に固定。LoRA+ 非対応 |
 | `SOAP` | 勾配共分散の固有基底で回転した座標系で Adam 型更新を実行 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | プリコンディショナの行列でメモリと計算が増加。本ツールは対象軸の上限を `256`、`weight_decay=0` に設定 |
 
@@ -84,14 +84,14 @@
 
 学習率が低すぎると顔立ちや衣装の特徴が十分に定着せず、高すぎると損失の発散、色飽和、早い段階でのポーズ・背景の固定化が起きます。オプティマイザやネットワーク倍率を変えたら[上表の開始値](#optimizer-type)から始め、プロンプトとシードを揃えて複数のチェックポイントを比較してください。
 
-- **コンポーネント別の学習率**：`unet_lr`（DiT / U-Net）と `text_encoder_lr` は空欄なら `learning_rate` を使い、入力すると該当グループを上書きします。Krea 2 の重み減衰・`betas`・`eps` は対応する `krea_*` 欄で設定します。
+- **コンポーネント別の学習率**：`unet_lr`（DiT / U-Net）と `text_encoder_lr` は空欄なら `learning_rate` を使い、入力すると該当グループを上書きします。
 - **`network_alpha / network_dim` との関係**：この比率は順伝播の LoRA 倍率を決めます。MOSS-Image の既定は `rank=16, alpha=1`（`1e-4`）、Anima と Krea 2 は `rank=32, alpha=32`（倍率 `1.0`）です。上流の `alpha=1` 設定を `alpha=dim` へ移す場合は学習率を下げて再調整してください。
 - **Lion の重み減衰**：Lion の開始学習率は AdamW の約 1/3〜1/10 です。本ツールは既定の `weight_decay=0` を維持しますが、元論文の設定を再現する場合は `weight_decay` を約 3〜10 倍に引き上げてください。
 
 <a name="scheduler-warmup"></a>
 ### 学習率スケジューラとウォームアップ（lr_scheduler / lr_warmup_steps）
 
-新規設定の既定スケジューラは、SDXL が `cosine_with_restarts`、Anima・MOSS-Image・Krea 2 が `constant` です。ウォームアップを試す場合は `constant_with_warmup` または `cosine` を使い、最初は総更新ステップ数の `5%` 以内に抑えます（Krea 2 と `warmup_stable_decay` では `[0, 1)` の割合指定も可能です）。
+新規設定の既定スケジューラは、SDXL が `cosine_with_restarts`、Anima・MOSS-Image・Krea 2 が `constant` です。ウォームアップを試す場合は `constant_with_warmup` または `cosine` を使い、最初は総更新ステップ数の `5%` 以内に抑えます（`[0, 1)` の割合指定も可能です）。
 
 **オプティマイザによるスケジュール固定と自動切り替え：**
 
@@ -100,7 +100,7 @@
 
 | スケジューラ | 曲線の特徴と使いどころ | 専用項目・注意点 |
 | --- | --- | --- |
-| `constant` / `constant_with_warmup` | 学習率を一定に維持。短時間の学習でこまめに保存し最良のエポックを選ぶ運用向き | Krea 2 の `constant` はウォームアップ不可。必要な場合は `constant_with_warmup` を選択 |
+| `constant` / `constant_with_warmup` | 学習率を一定に維持。短時間の学習でこまめに保存し最良のエポックを選ぶ運用向き | `constant` はウォームアップを行わないため、必要な場合は `constant_with_warmup` を選択 |
 | `cosine` | ウォームアップ後、余弦曲線で `0` まで滑らかに減衰。総ステップ数が決まっており終盤を落ち着かせたい場合の定番 | 追加項目なし |
 | `cosine_with_min_lr` | 下限を維持する余弦減衰。終盤の学習停止を防ぎたい場合に使用 | `lr_scheduler_min_lr_ratio`（下限比 `0〜1`）、`lr_scheduler_num_cycles` |
 | `cosine_with_restarts` | `lr_scheduler_num_cycles` 回に分けて周期的に再スタート（`1` は通常の余弦減衰と同じ） | 再スタート時に学習率が跳ね上がるため自動ステップ幅方式には不向き |
@@ -108,9 +108,8 @@
 | `piecewise_constant` | 指定した累積ステップごとに倍率を段階切り替え | `step_rules` に `倍率:終了ステップ,...,最終倍率` を入力（例：`1:1000,0.5:1600,0.1` は 0〜999 ステップが 100%、1000〜1599 ステップが 50%、1600 ステップ以降が 10%）。`lr_warmup_steps` は `0` 固定 |
 | `linear` / `polynomial` | 直線またはべき乗曲線で減衰（sd-scripts の `polynomial` 終点は `1e-7`） | `lr_scheduler_power` で指数を指定（既定 `1.0`） |
 | `inverse_sqrt` | ウォームアップ後 `1 / √(1 + Δstep / timescale)` で減衰 | `lr_scheduler_timescale` はウォームアップ数に連動、なしでは既定 `100`（上流既定 `10000` は 1 万ステップ以上の長期学習向け） |
-| `rex`（Krea 2 専用） | 下限から基本値へウォームアップ後、REX 逆数曲線で終盤にかけて下限へ収束 | `lr_scheduler_min_lr_ratio` 空欄時は `0.01`（基本値の 1%）。総ステップ数の確定が必要 |
 
-スケジューラ欄の下にある **学習率の曲線を表示** を押すと、ウォームアップ範囲や開始・中間・終了時点の学習率を確認できます。DiT とテキストエンコーダを併用する場合や Krea 2 の LoRA+ 有効時は、サイドバーで対象を切り替えて比較できます。グラフは外部スケジューラの出力を示し、オプティマイザ内部の適応ステップ幅は学習中に別途計算されます。
+スケジューラ欄の下にある **学習率の曲線を表示** を押すと、ウォームアップ範囲や開始・中間・終了時点の学習率を確認できます。バックボーンとテキストエンコーダを同時に学習する場合は、サイドバーで対象を切り替えて比較できます。グラフは外部スケジューラの出力を示し、オプティマイザ内部の適応ステップ幅は学習中に別途計算されます。
 
 ![ComfyUI テーマの学習率曲線：10,000 ステップ、ウォームアップ 500 ステップ、cosine 減衰](../images/lr-preview.ja-JP.jpg)
 
@@ -167,7 +166,7 @@
 <a name="foreach"></a>
 ### テンソルの一括更新（foreach）
 
-`AdamW`、`StableAdamW`、`ADOPT`、`CAME`、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree`、および Krea 2 の `Lion` で使用できます。
+`AdamW`、`StableAdamW`、`ADOPT`、`CAME`、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree`、および `Lion` で使用できます。
 
 - **自動**（`auto`、既定）：各オプティマイザの本来の既定動作に従います。
 - **有効**（`true`）：複数テンソルをまとめて処理し GPU カーネル呼び出しを減らします。高速化しやすい反面、更新時のピーク VRAM がわずかに増えます。
@@ -256,7 +255,7 @@
 
 | パラメータ | 既定 | 変更する場面 |
 | --- | --- | --- |
-| `use_stableadamw`（画面表示は `prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw`） | オン | 更新 RMS を制限し `max_grad_norm=0` に固定。ステップ幅の異常を調べる際のみオフと比較 |
+| `use_stableadamw`（画面表示は `prodigyplus_use_stableadamw`） | オン | 更新 RMS を制限し `max_grad_norm=0` に固定。ステップ幅の異常を調べる際のみオフと比較 |
 | `factored` / `factored_fp32` | オン / オン | 二次統計を行・列へ分解し FP32 で保持して省メモリ化。NaN や `D` の停滞時は `factored` オフと比較 |
 | `split_groups` / `split_groups_mean` | オン / オフ | 既定では DiT とテキストエンコーダなどグループ別に `D` を推定。`split_groups_mean` オンで調和平均を共有 |
 | `weight_decay_by_lr` | オン | 減衰係数に自動ステップ幅を乗算。切り替えた場合は `weight_decay` を再確認 |
@@ -275,7 +274,7 @@ RAdam の分散補正と Schedule-Free の重み平均化を組み合わせ、**
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree のウォームアップ（warmup_steps）
 
-外部の `lr_warmup_steps` は使われず、専用の `warmup_steps`（`schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`、既定 `50`）で内部ウォームアップを指定します。長時間学習では総ステップ数の `3%〜5%` に増やすか、ウォームアップ不要の [`RAdamScheduleFree`](#radam-schedulefree-options) を選んでください。
+外部の `lr_warmup_steps` は使われず、専用の `warmup_steps`（`schedulefree_warmup_steps`、既定 `50`）で内部ウォームアップを指定します。長時間学習では総ステップ数の `3%〜5%` に増やすか、ウォームアップ不要の [`RAdamScheduleFree`](#radam-schedulefree-options) を選んでください。
 
 <a name="adafactor-options"></a>
 ### AdaFactor の設定
@@ -370,12 +369,12 @@ AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://git
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | `≥ 0` / `≥ 0` / `> 0` | 正規化下限、Gram 正則化下限、逆平方根の減衰係数 |
 | `gauge_rebalance`（`alpha` / `interval` / `power_steps`） | `False`（`1.0` / `1` / `2`） | 切り替えと詳細 | 定期的に `down/up` のスペクトルノルムを均等化。長期学習で因子の偏りを検証する場合に有効化 |
 
-**対応範囲と制約**：**Anima の `networks.lora_anima`、Krea 2 の `networks.lora_krea2`、および Krea 2 の `lycoris.kohya` LoCon（`use_scalar` と DoRA オフ）**のみ対応します。Anima の LoCon、SDXL、MOSS-Image、LoHa/LoKr、[LoRA+](#loraplus) は非対応です。内部の行列演算とモメンタム状態は自動で FP32 を維持し、通常の外部スケジューラが使えます。
+**対応範囲と制約**：**Anima の `networks.lora_anima`、Krea 2 の `amecore.lora_krea2`、および Krea 2 の `lycoris.kohya` LoCon（`use_scalar`、DoRA、`train_norm` オフ）**のみ対応します。Anima の LoCon、SDXL、MOSS-Image、LoHa/LoKr、[LoRA+](#loraplus) は非対応です。内部の行列演算とモメンタム状態は自動で FP32 を維持し、通常の外部スケジューラが使えます。
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE の設定
 
-因子のスケールを除いた勾配と低ランク行列のプリコンディショニングにより、等価な A/B 因子表現によらず一貫した更新を行います。対応範囲は `LoRA-Muon` と同じく **Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、Krea 2 の LoCon（`use_scalar` と DoRA オフ）**で、LoRA+ は非対応です。
+因子のスケールを除いた勾配と低ランク行列のプリコンディショニングにより、等価な A/B 因子表現によらず一貫した更新を行います。対応範囲は `LoRA-Muon` と同じく **Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、Krea 2 の LoCon（`use_scalar`、DoRA、`train_norm` オフ）**で、LoRA+ は非対応です。
 
 - **学習率**：Anima・Krea 2 とも `1e-4` から始め、`5e-5〜2e-4` の範囲でチェックポイントを比較します。
 - **`clip_unmagnified_grad`**（既定 `1.0`）：スケール除去後の内部勾配ノルムを制限します（`0` で無効）。画面の `max_grad_norm` は自動で `0` に固定されます。
@@ -429,7 +428,7 @@ AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://git
 <a name="evidence"></a>
 ## 実装と参考資料
 
-既定値、自動推奨規則、引数契約は `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py`、`backend/training/fields/krea2_fields.py` に定義されています。`LoRA-Muon` の出典は `vendor/lora_muon/SOURCE.md` を参照してください。主な上流実装と論文：
+既定値、自動推奨規則、引数契約は `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py`、`backend/training/config/krea2.py` に定義されています。`LoRA-Muon` の出典は `vendor/lora_muon/SOURCE.md` を参照してください。主な上流実装と論文：
 
 - [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)、[sd-scripts Anima 学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
 - [pytorch-optimizer 実装](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8)、[bitsandbytes 実装](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29)、[Transformers スケジューラ実装](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)

@@ -26,8 +26,6 @@ _WATCHED_FILES = (
     ("requirements_txt", ("requirements.txt",)),
     ("runtime_profiles_py", ("tools", "runtime_profiles.py")),
     ("ensure_runtime_py", ("tools", "ensure_runtime.py")),
-    ("ensure_musubi_runtime_py", ("tools", "ensure_musubi_runtime.py")),
-    ("musubi_runtime_py", ("backend", "training", "execution", "musubi_runtime.py")),
     ("launch_utils_py", ("backend", "launch_utils.py")),
 )
 

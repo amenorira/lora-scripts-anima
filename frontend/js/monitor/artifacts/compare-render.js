@@ -1064,9 +1064,6 @@ window.monitorCompareRenderMixin = {
     if (Array.isArray(params.uncond_skip_layers) && params.uncond_skip_layers.length) add('sampleUncondSkipLayers', params.uncond_skip_layers.join(', '));
     add('sampleBaseModel', weightPath(params.base_model));
     if (Array.isArray(params.loras) && params.loras.length) add('sampleExtraLoras', params.loras.map(lora => weightPath(lora) + (lora?.multiplier != null ? ' × ' + lora.multiplier : '')).join('\n'));
-    if (params.model_variant?.turbo_dit) add('sampleTurboModel', weightPath(params.model_variant.turbo_dit));
-    if (params.model_variant?.turbo_lora) add('sampleTurboLora', weightPath(params.model_variant.turbo_lora)
-      + (params.model_variant.turbo_lora_multiplier != null ? ' × ' + params.model_variant.turbo_lora_multiplier : ''));
     if (entries.length) html += '<dl class="preview-generation-grid">' + entries.map(([label, value]) => '<dt>' + this.esc(label) + '</dt><dd>' + this.esc(value) + '</dd>').join('') + '</dl>';
     html += '<p class="preview-generation-file">' + this.esc(preview.name) + '</p>';
     return html;

@@ -594,7 +594,7 @@ window.monitorHistoryRenderMixin = {
     const rendered = highlightedHtml.split(/(\r\n|\r|\n)/);
     const html = [];
     const promptScalar = line => {
-      const match = line.match(/^([ ]*)((?:-[ ]+)?)(?:positive_prompts|negative_prompts|krea_sample_prompts):[ \t]+(\S.*)$/);
+      const match = line.match(/^([ ]*)((?:-[ ]+)?)(?:positive_prompts|negative_prompts):[ \t]+(\S.*)$/);
       if (!match) return null;
       const value = match[3];
       const keyIndent = match[1].length + match[2].length;
@@ -614,7 +614,7 @@ window.monitorHistoryRenderMixin = {
     for (let i = 0; i < parts.length; i += 2) {
       const line = parts[i];
       let lineHtml = rendered[i];
-      const promptKey = /^[ \t]*(?:-[ \t]+)?<span class="yaml-key">(?:positive_prompts|negative_prompts|krea_sample_prompts)<\/span>/.test(lineHtml);
+      const promptKey = /^[ \t]*(?:-[ \t]+)?<span class="yaml-key">(?:positive_prompts|negative_prompts)<\/span>/.test(lineHtml);
       const scalar = (format === 'yaml' || format === 'yml') && promptKey ? promptScalar(line) : null;
       if (scalar) {
         while (i + 2 < parts.length) {
@@ -749,12 +749,12 @@ window.monitorHistoryRenderMixin = {
       const display = model.byField;
       const source = (...keys) => keys.map(key => display.get(key)).find(param => present(param?.raw));
       const sources = [
-        [source('dit', 'pretrained_model_name_or_path')],
+        [source('pretrained_model_name_or_path')],
         [source('dataset_config', 'train_data_dir'), true],
         [source('network_weights')],
       ].filter(([param]) => param);
       const dimFromWeights = String(p.dim_from_weights).toLowerCase() === 'true';
-      const stepsMode = p.krea_training_duration_mode === 'steps' || !(Number(p.max_train_epochs) > 0);
+      const stepsMode = !(Number(p.max_train_epochs) > 0);
       const items = ['model_train_type', 'network_module', ...(p.network_module === 'lycoris.kohya' ? ['lycoris_algo'] : []),
         ...(dimFromWeights ? ['dim_from_weights'] : ['network_dim', 'network_alpha']),
         'learning_rate', 'optimizer_type', stepsMode ? 'max_train_steps' : 'max_train_epochs',

@@ -18,11 +18,15 @@ def infer_training_profile(params: dict, metadata: dict | None = None) -> str | 
             )
         return explicit
     trainer = PurePosixPath(str(extra.get("trainer_file", "")).replace("\\", "/")).name
-    if trainer == "krea2_train_network.py":
-        return "krea2-lora"
     for profile_id, profile in PROFILES.items():
         if trainer and trainer == PurePosixPath(profile.trainer_file).name:
             return profile_id
+    if (
+        params.get("arch") == "krea2"
+        or params.get("network_module") == "amecore.lora_krea2"
+        or "krea_target_mode" in params
+    ):
+        return "krea2-lora"
     if params.get("network_module") == "networks.lora_generic" or "moss_max_token_length" in params:
         return "moss-image-lora"
     if "qwen3" in params or "qwen3_max_token_length" in params:
@@ -47,40 +51,27 @@ def import_native_training_form(params: dict, *, profile_id: str | None = None) 
         for key, value in {"timestep_sampling": "sigmoid", "weighting_scheme": "uniform",
                            "logit_mean": 0.0, "logit_std": 1.0}.items():
             form.setdefault(key, value)
-    if imported_type == "krea2-lora":
-        from backend.training.config.krea2_options import normalize_krea2_legacy_form
-        from backend.training.config.musubi_krea2 import extract_krea2_optimizer_form
-        form = extract_krea2_optimizer_form(form)
-        if form.get("optimizer_type") == "AdaFactor":
-            form.setdefault("krea_adafactor_relative_step", True)
-            form.setdefault("krea_adafactor_scale_parameter", True)
-        elif form.get("optimizer_type") == "schedulefree.AdamWScheduleFree":
-            form.setdefault("krea_schedulefree_warmup_steps", 0)
-        normalize_krea2_legacy_form(form)
-        if "split_attn" in form:
-            form.setdefault("krea_split_attn", "true" if form.pop("split_attn") else "false")
-    else:
-        form = extract_optimizer_form(form)
-        if str(form.get("optimizer_type") or "").lower() == "adafactor":
-            form.setdefault("adafactor_relative_step", True)
-            form.setdefault("adafactor_scale_parameter", True)
-        elif str(form.get("optimizer_type") or "").lower() == "adamwschedulefree":
-            form.setdefault("schedulefree_warmup_steps", 0)
-        # Native TOML carries the schedule directly, without the desktop preview toggle.
-        if (form.get("sample_prompts") or form.get("prompt_file")) and "enable_preview" not in form:
-            from backend.training.config.option_contracts import sample_interval_mode
+    form = extract_optimizer_form(form)
+    if str(form.get("optimizer_type") or "").lower() == "adafactor":
+        form.setdefault("adafactor_relative_step", True)
+        form.setdefault("adafactor_scale_parameter", True)
+    elif str(form.get("optimizer_type") or "").lower() == "adamwschedulefree":
+        form.setdefault("schedulefree_warmup_steps", 0)
+    # Native TOML carries the schedule directly, without the desktop preview toggle.
+    if (form.get("sample_prompts") or form.get("prompt_file")) and "enable_preview" not in form:
+        from backend.training.config.option_contracts import sample_interval_mode
 
-            interval = sample_interval_mode(form)
-            form["enable_preview"] = bool(form.get("sample_at_first") or interval != "none")
-            form["sample_interval_mode"] = interval
-        if (imported_type in ("anima-lora", "moss-image-lora") and not form.get("enable_preview")
-                and (form.get("cache_text_encoder_outputs") or form.get("cache_text_encoder_outputs_to_disk"))
-                and form.get("sample_prompts") and form.get("logging_dir")):
-            log = PurePosixPath(str(form["logging_dir"]).replace("\\", "/"))
-            prompt = PurePosixPath(str(form["sample_prompts"]).replace("\\", "/"))
-            if prompt == log / ".run-control" / "manual-preview.json":
-                # A cached run without scheduled prompts creates its own reference embedding.
-                form.pop("sample_prompts")
+        interval = sample_interval_mode(form)
+        form["enable_preview"] = bool(form.get("sample_at_first") or interval != "none")
+        form["sample_interval_mode"] = interval
+    if (imported_type in ("anima-lora", "moss-image-lora", "krea2-lora") and not form.get("enable_preview")
+            and (form.get("cache_text_encoder_outputs") or form.get("cache_text_encoder_outputs_to_disk"))
+            and form.get("sample_prompts") and form.get("logging_dir")):
+        log = PurePosixPath(str(form["logging_dir"]).replace("\\", "/"))
+        prompt = PurePosixPath(str(form["sample_prompts"]).replace("\\", "/"))
+        if prompt == log / ".run-control" / "manual-preview.json":
+            # A cached run without scheduled prompts creates its own reference embedding.
+            form.pop("sample_prompts")
     form = extract_network_form(form, model_train_type=imported_type)
     from backend.training.preview.config import normalize_form
 

@@ -17,7 +17,7 @@ window.trainingProfiles = {
     return ({
       'anima-lora': 'networks.lora_anima',
       'moss-image-lora': 'networks.lora_generic',
-      'krea2-lora': 'networks.lora_krea2',
+      'krea2-lora': 'amecore.lora_krea2',
     })[trainType] || 'networks.lora';
   },
 
@@ -487,18 +487,6 @@ window.trainingProfiles = {
         values.weighting_scheme = 'logit_normal';
       }
     }
-    if (trainType === 'krea2-lora') {
-      if (typeof values.network_args_custom === 'string') {
-        values.network_args_custom = values.network_args_custom.split(/\r?\n/).filter(line => {
-          const match = line.match(/^\s*loraplus_lr_ratio\s*=\s*([^\s]+)\s*$/);
-          if (!match || !Number.isFinite(Number(match[1])) || Number(match[1]) <= 0) return true;
-          values.enable_loraplus = true;
-          values.loraplus_lr_ratio = Number(match[1]);
-          return false;
-        }).join('\n');
-      }
-      return values;
-    }
     if (Object.hasOwn(values, 'prompt_file')) {
       const file = String(values.prompt_file || '').trim();
       if (file) values.sample_prompts = file;
@@ -597,14 +585,6 @@ window.trainingProfiles = {
     } catch (e) {}
   },
 
-  _applyKrea2ModelDefaults(target = this.form, defaults = this._buildFormDefaults('krea2-lora')) {
-    ['dit', 'vae', 'text_encoder'].forEach(key => {
-      if (target[key] === undefined || target[key] === null || String(target[key]).trim() === '') {
-        target[key] = defaults[key];
-      }
-    });
-  },
-
   _selectFieldOptions(field) {
     if (Array.isArray(field?.options) && field.options.length) return field.options;
     if (Array.isArray(field?.groups) && field.groups.length) {
@@ -645,28 +625,6 @@ window.trainingProfiles = {
         }
       });
     });
-  },
-
-  _deriveKrea2CacheDir(trainDataDir) {
-    const raw = String(trainDataDir ?? '').trim();
-    if (!raw) return '';
-    const lastBackslash = raw.lastIndexOf('\\');
-    const lastSlash = raw.lastIndexOf('/');
-    const separator = lastBackslash > lastSlash ? '\\' : '/';
-    const base = raw.replace(/[\\/]+$/, '');
-    if (!base) return separator + '.krea2-cache';
-    return `${base}${separator}.krea2-cache`;
-  },
-
-  _syncKrea2CacheDir() {
-    if (!this.form || this.form.model_train_type !== 'krea2-lora') return false;
-    const cacheDir = this._deriveKrea2CacheDir(this.form.train_data_dir);
-    const changed = this.form.dataset_cache_dir !== cacheDir;
-    if (changed) this.form.dataset_cache_dir = cacheDir;
-    if (this.formDefaults && this.formDefaults.dataset_cache_dir !== cacheDir) {
-      this.formDefaults.dataset_cache_dir = cacheDir;
-    }
-    return changed;
   },
 };
 })();

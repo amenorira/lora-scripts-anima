@@ -232,18 +232,18 @@ test('single-field reset and reset-all respect GPU backend capabilities across C
   linuxRocmAnima.resetField('cuda_allow_tf32');
   assert.equal(linuxRocmAnima.form.cuda_allow_tf32, false);
 
-  // 4. Windows ROCm Krea 2: reset-all restores AdamW (not adamw8bit).
+  // 4. Windows ROCm Krea 2: reset-all restores AdamW (not AdamW8bit).
   const rocmKrea = makeTrainingApp('krea2-lora', { capabilities: winRocmCaps });
   rocmKrea.setField('optimizer_type', 'AdaFactor');
   rocmKrea._performResetAllParams();
   assert.equal(rocmKrea.form.optimizer_type, 'AdamW');
   assert.equal(rocmKrea.formDefaults.optimizer_type, 'AdamW');
 
-  // 5. NVIDIA CUDA Krea 2: reset-all restores adamw8bit.
+  // 5. NVIDIA CUDA Krea 2: reset-all restores AdamW8bit.
   const cudaKrea = makeTrainingApp('krea2-lora', { capabilities: cudaCaps });
   cudaKrea.setField('optimizer_type', 'AdamW');
   cudaKrea._performResetAllParams();
-  assert.equal(cudaKrea.form.optimizer_type, 'adamw8bit');
+  assert.equal(cudaKrea.form.optimizer_type, 'AdamW8bit');
 
   // 6. CPU-only environment: avoids xformers, TF32/cuDNN, and 8-bit AdamW.
   const cpuSdxl = makeTrainingApp('sdxl-lora', { capabilities: cpuCaps });
@@ -525,11 +525,11 @@ test('UI foolproofing disables unsupported select options and one-way locks togg
   assert.equal(rocmSdxl.form.xformers, false);
   assert.equal(rocmSdxl._capabilityReadonlyReasonKey('xformers'), 'environment.envHintXformersUnsupported');
 
-  // 3. Windows ROCm Krea 2: krea_attention_backend flash_attn/xformers, convrot_int8_bwd int8, compile_backend inductor disabled; import auto-adjusts them.
+  // 3. Windows ROCm Krea 2: attn_mode flash/xformers, convrot_int8_bwd int8, compile_backend inductor disabled; import auto-adjusts them.
   const rocmKrea = makeTrainingApp('krea2-lora', { capabilities: winRocmCaps });
-  const kreaAttn = Object.fromEntries(rocmKrea._trainingSelectConfig(rocmKrea.findFieldDef('krea_attention_backend')).options.map(o => [o.v, o]));
-  assert.equal(!!kreaAttn.sdpa.disabled, false);
-  assert.equal(kreaAttn.flash_attn.disabled, true);
+  const kreaAttn = Object.fromEntries(rocmKrea._trainingSelectConfig(rocmKrea.findFieldDef('attn_mode')).options.map(o => [o.v, o]));
+  assert.equal(!!kreaAttn.torch.disabled, false);
+  assert.equal(kreaAttn.flash.disabled, true);
   assert.equal(kreaAttn.xformers.disabled, true);
   const kreaBwd = Object.fromEntries(rocmKrea._trainingSelectConfig(rocmKrea.findFieldDef('convrot_int8_bwd')).options.map(o => [o.v, o]));
   assert.equal(!!kreaBwd.bf16.disabled, false);
@@ -540,12 +540,12 @@ test('UI foolproofing disables unsupported select options and one-way locks togg
   assert.equal(!!kreaCompileBackend.eager.disabled, false);
   rocmKrea._applyImportedFlatConfig({
     model_train_type: 'krea2-lora',
-    krea_attention_backend: 'xformers',
+    attn_mode: 'xformers',
     convrot_int8: true,
     convrot_int8_bwd: 'int8',
     compile: true,
   });
-  assert.equal(rocmKrea.form.krea_attention_backend, 'sdpa');
+  assert.equal(rocmKrea.form.attn_mode, 'torch');
   assert.equal(rocmKrea.form.convrot_int8_bwd, 'bf16');
   assert.equal(rocmKrea.form.compile, false);
 
@@ -553,7 +553,7 @@ test('UI foolproofing disables unsupported select options and one-way locks togg
   const toastMsg = rocmKrea.t('common.importedWithCapabilityAdjustments')
     .replace('{items}', rocmKrea._formatImportCapabilityAdjustments());
   assert.match(toastMsg, /自动调整/);
-  assert.match(toastMsg, /krea_attention_backend → sdpa/);
+  assert.match(toastMsg, /attn_mode → torch/);
   assert.match(toastMsg, /compile → false/);
   assert.match(toastMsg, /convrot_int8_bwd → bf16/);
 

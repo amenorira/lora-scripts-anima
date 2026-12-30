@@ -104,11 +104,11 @@ def state_resume_status(path: Path, run_dir: Path | None = None) -> str:
         elif "scheduler.bin" not in files:
             # The original configuration may be on a different drive from the state.
             from backend.monitor.run_registry import read_run_config
-            from backend.training.config.krea2_optimizers import INTERNAL_OPTIMIZERS
+            from backend.training.config.optimizer_contracts import INTERNAL_SCHEDULER_OPTIMIZERS
 
             optimizer = read_run_config(run_dir or path.parent).get("optimizer_type")
             if isinstance(optimizer, str) and optimizer and not (
-                optimizer.lower().endswith("schedulefree") or optimizer in INTERNAL_OPTIMIZERS
+                optimizer.lower().endswith("schedulefree") or optimizer in INTERNAL_SCHEDULER_OPTIMIZERS
             ):
                 return "incomplete"
         if "optimizer.bin" in files and ("model.safetensors" in files or "pytorch_model.bin" in files):

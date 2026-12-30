@@ -28,7 +28,7 @@
   - 历史日志和 tag 不改动。以下 `<版本>` 均复用同一次生成结果，`VERSION` 不带 `v`，日志标题、tag、Release 名均带 `v`。
   - 更新检测和版本先后以 Git 提交关系为准，兼容历史 SemVer、十进制时间及按天计秒 CalVer；禁止对混合格式的 tag 按字符串、数字或 `packaging.Version` 排序（纯数字的 5 位时间段可能有歧义）。
   1. 在 dev 用 venv Python 执行 `tools/dev/generate_version.py`，保存版本号；若 tag 已存在，至少等一秒再生成，禁止覆盖。
-  2. 更新 `VERSION`、`CHANGELOG.md`、`CHANGELOG-en.md` 和 `CHANGELOG-ja.md`，以 `chore: 发布 v<版本> 版本` 提交，并在该提交打 tag `v<版本>`。
+  2. 更新 `VERSION`、`CHANGELOG.md`、`CHANGELOG-en.md` 和 `CHANGELOG-ja.md`（若本次发布改动了 `amecore/`，同步将同一次生成的 `<版本>` 写入 `amecore/VERSION`；若 `amecore/` 无改动，则保持 `amecore/VERSION` 不变），以 `chore: 发布 v<版本> 版本` 提交，并在该提交打 tag `v<版本>`。
   3. 将 dev 合并到 main（合并信息：`merge: 发布 v<版本>`），推送两分支和 tag；再在 dev 执行 `git merge --ff-only main` 并推送，保持分支齐平。
   4. 执行 `gh release create v<版本> --verify-tag --title v<版本> --notes-file <发布说明文件>`。正文使用自然语言，首行必须为：
      `**English release notes:** [CHANGELOG-en.md](https://github.com/amenorira/lora-scripts-anima/blob/main/CHANGELOG-en.md) · 日本語更新履歴：[CHANGELOG-ja.md](https://github.com/amenorira/lora-scripts-anima/blob/main/CHANGELOG-ja.md) · 中文更新日志：[CHANGELOG.md](https://github.com/amenorira/lora-scripts-anima/blob/main/CHANGELOG.md)`

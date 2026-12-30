@@ -183,7 +183,6 @@ class NetworkConfigTests(unittest.TestCase):
 
         # Both native networks.lokr and lycoris.kohya(lokr) reject bool/non-finite/decimal/0/<-1, allow -1/8/""/None/omitted.
         from backend.training.config.option_contracts import validate_lokr_factor
-        from backend.training.config.krea2_network import build_krea2_network_args, validate_krea2_network
         for bad in (True, False, float("nan"), float("inf"), 1.5, "1.5", 0, -2):
             self.assertIsNotNone(validate_lokr_factor(bad)[1], bad)
         for ok_val in (-1, 1, 8, "4", "", None):
@@ -201,13 +200,17 @@ class NetworkConfigTests(unittest.TestCase):
             errs = validate_training_config({"model_train_type": "sdxl-lora", **mod_cfg})
             self.assertFalse(any("lokr_factor" in e for e in errs), (mod_cfg, "omitted", errs))
         krea_empty_factor = {
+            "model_train_type": "krea2-lora",
             "network_module": "lycoris.kohya",
             "lycoris_algo": "lokr",
+            "lycoris_preset": "full",
             "lokr_factor": "",
         }
-        self.assertEqual(validate_krea2_network(krea_empty_factor), [])
-        self.assertEqual(krea_empty_factor["lokr_factor"], -1)
-        self.assertIn("factor=-1", build_krea2_network_args(krea_empty_factor, "preset.toml"))
+        self.assertFalse(any("lokr_factor" in e for e in validate_training_config(dict(krea_empty_factor))))
+        krea_adapted, _ = adapt_config(dict(krea_empty_factor))
+        self.assertIn("algo=lokr", krea_adapted["network_args"])
+        self.assertFalse(any(item.startswith("preset=") for item in krea_adapted["network_args"]))
+        self.assertFalse(any(item.startswith("factor=") for item in krea_adapted["network_args"]))
 
         # Resolution step: 16 for Anima/MOSS, 32 for SDXL.
         self.assertTrue(any("resolution" in e for e in validate_training_config({

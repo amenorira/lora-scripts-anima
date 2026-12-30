@@ -94,7 +94,7 @@ def cleanup_autosave(autosave_dir: str, keep: int = 50) -> None:
 def write_run_info(run_dir: str, config: dict, train_type: str, timestamp: str, is_resume: bool) -> None:
     """写入人类可读的训练摘要 run_info.txt"""
     try:
-        model_path = config.get("pretrained_model_name_or_path") or config.get("dit", "?")
+        model_path = config.get("pretrained_model_name_or_path", "?")
         model_name = os.path.basename(model_path) if model_path else "?"
         dataset = config.get("train_data_dir") or config.get("dataset_config", "?")
         lines = [

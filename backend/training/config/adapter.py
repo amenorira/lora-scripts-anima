@@ -67,7 +67,7 @@ LYCORIS_KOHYA_UI_FIELDS = (
 def _filter_model_fields(source: dict[str, Any]) -> None:
     """移除其他训练类型的字段，避免历史表单残留进入 TOML。"""
     profile = PROFILES.get(str(source.get("model_train_type", "")))
-    if profile is None or profile.engine_id != "sd_scripts":
+    if profile is None or profile.engine_id not in ("sd_scripts", "amecore"):
         return
     for key in list(source):
         if not field_applies_to_profile(_FIELDS_BY_KEY.get(key, {}), profile.id):
@@ -239,7 +239,16 @@ def _write_lycoris_scope_preset_file(preset_name: str, exclude_name: list[str]) 
     return str(path)
 
 
+_RAW_TEXT_FIELDS: frozenset[str] = frozenset({
+    "krea_target_include",
+    "krea_target_exclude",
+    "multiline_caption_separator",
+})
+
+
 def _normalize_field_str(key: str, value: str) -> str:
+    if key in _RAW_TEXT_FIELDS:
+        return value
     return (
         normalize_training_path(value, posix=True)
         if key in TRAINING_PATH_FIELDS
@@ -247,7 +256,7 @@ def _normalize_field_str(key: str, value: str) -> str:
     )
 
 
-def _adapt_network_args(source: dict[str, Any], *, is_moss: bool) -> None:
+def _adapt_network_args(source: dict[str, Any], *, is_moss: bool, is_krea2: bool = False) -> None:
     _merge_custom_args(source, "network_args_custom", "network_args")
     train_text_embedder = source.pop("train_text_embedder", None)
     merged_network_args: list[str] = []
@@ -277,7 +286,7 @@ def _adapt_network_args(source: dict[str, Any], *, is_moss: bool) -> None:
         network_args = list(source.get("network_args") or [])
         for arg_key in LORAPLUS_RATIO_KEYS:
             value = source.pop(arg_key, None)
-            if is_moss and arg_key == "loraplus_text_encoder_lr_ratio":
+            if (is_moss or is_krea2) and arg_key == "loraplus_text_encoder_lr_ratio":
                 continue
             if not _is_empty_value(value):
                 _set_key_value_arg(network_args, arg_key, value)
@@ -348,6 +357,10 @@ def _adapt_network_args(source: dict[str, Any], *, is_moss: bool) -> None:
             excluded.add("wd_on_output")
         if source.get("model_train_type") != "anima-lora":
             excluded.add("train_llm_adapter")
+        if is_krea2:
+            excluded.add("lycoris_preset")
+            if source.get("fp8_scaled") or source.get("convrot_int8"):
+                source["bypass_mode"] = True
         for arg_map in (LYCORIS_KOHYA_SPECIFIC_ARG_MAP, LYCORIS_COMMON_ARG_MAP, LYCORIS_KOHYA_ONLY_ARG_MAP):
             _merge_network_fields(source, network_args, arg_map, excluded)
         if scope_excludes:
@@ -401,12 +414,21 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         raise ValueError("\n".join(option_errors))
     normalize_sd_options(source)
     is_moss = source.get("model_train_type") == "moss-image-lora"
+    is_krea2 = source.get("model_train_type") == "krea2-lora"
     if is_moss:
         from backend.training.config.moss_image import validate_config
 
         source.pop("vae_use_2d", None)
         _filter_model_fields(source)
         source.setdefault("network_module", "networks.lora_generic")
+        errors = validate_config(source)
+        if errors:
+            raise ValueError("\n".join(errors))
+    elif is_krea2:
+        from backend.training.config.krea2 import NATIVE_NETWORK_MODULE, validate_config
+
+        _filter_model_fields(source)
+        source.setdefault("network_module", NATIVE_NETWORK_MODULE)
         errors = validate_config(source)
         if errors:
             raise ValueError("\n".join(errors))
@@ -446,7 +468,7 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         source["persistent_data_loader_workers"] = False
 
     # ── 1–4. 合并与规范化 network_args ─────────────────────
-    _adapt_network_args(source, is_moss=is_moss)
+    _adapt_network_args(source, is_moss=is_moss, is_krea2=is_krea2)
 
     validate_network_preset(source)
 
@@ -551,8 +573,8 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
                 "consider switching to eager / Windows 上 inductor 后端可能不稳定，建议切换为 eager"
             )
 
-    # MOSS 已在专属校验前过滤；其他训练类型保留归一化后的过滤时机。
-    if not is_moss:
+    # MOSS / Krea 2 已在专属校验前过滤；其他训练类型保留归一化后的过滤时机。
+    if not is_moss and not is_krea2:
         _filter_model_fields(source)
 
     # Filter after optimizer normalization, which may force a constant scheduler.

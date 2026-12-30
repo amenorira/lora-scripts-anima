@@ -105,12 +105,13 @@ SCHEDULEFREE_OPTIMIZERS = frozenset(
         PRODIGYPLUS_OPTIMIZER_TYPE,
     }
 )
+INTERNAL_SCHEDULER_OPTIMIZERS = (
+    AUTOMAGIC_OPTIMIZERS | SCHEDULEFREE_OPTIMIZERS | {EMOSENS_OPTIMIZER_TYPE}
+)
 SCHEDULEFREE_AUTO_FOREACH_OPTIMIZERS = frozenset(
     {
         ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
-        "schedulefree.AdamWScheduleFree",
         RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
-        "schedulefree.RAdamScheduleFree",
     }
 )
 # 项目默认与上游库构造默认不一致的优化器：当表单留空且自定义参数未指定时，后端显式写出项目默认值。
@@ -264,12 +265,6 @@ for _key, _defaults in OPTIMIZER_ARGUMENT_DEFAULTS.items():
         _defaults[AUTOMAGIC4_OPTIMIZER_TYPE] = _defaults[AUTOMAGIC_OPTIMIZER_TYPE]
         if _key not in AUTOMAGIC_V34_MERGED_ARG_MAP:
             _defaults[AUTOMAGIC5_OPTIMIZER_TYPE] = _defaults[AUTOMAGIC_OPTIMIZER_TYPE]
-
-# Krea selects pytorch_optimizer.Lion and module-prefixed ScheduleFree classes.
-for _key in ("betas", "weight_decay"):
-    OPTIMIZER_ARGUMENT_DEFAULTS[_key][PYTORCH_LION_OPTIMIZER_TYPE] = OPTIMIZER_ARGUMENT_DEFAULTS[_key]["Lion"]
-    OPTIMIZER_ARGUMENT_DEFAULTS[_key]["schedulefree.AdamWScheduleFree"] = OPTIMIZER_ARGUMENT_DEFAULTS[_key][ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE]
-    OPTIMIZER_ARGUMENT_DEFAULTS[_key]["schedulefree.RAdamScheduleFree"] = OPTIMIZER_ARGUMENT_DEFAULTS[_key][RADAM_SCHEDULEFREE_OPTIMIZER_TYPE]
 
 
 def is_bitsandbytes_8bit_optimizer(value: object) -> bool:
@@ -1186,7 +1181,7 @@ def validate_optimizer_contract(
         )
 
     krea_pair_network = config.get("model_train_type") == "krea2-lora" and (
-        config.get("network_module") == "networks.lora_krea2" or (
+        config.get("network_module") == "amecore.lora_krea2" or (
             config.get("network_module") == "lycoris.kohya" and config.get("lycoris_algo") == "lora"))
     if optimizer_type == LORA_MUON_OPTIMIZER_TYPE and not krea_pair_network and (
         config.get("model_train_type") != "anima-lora"

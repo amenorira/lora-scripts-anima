@@ -39,8 +39,9 @@ class TrainingTomlParseTests(unittest.TestCase):
             meta = _read_run_meta(config.parent, "anima_train.py")
             self.assertEqual((meta["output_name"], meta["model"], meta["total_steps"]),
                              ("demo#1", "a#b.safetensors", "1000"))
-            config.write_text("dit = 'models/krea#1.safetensors'", encoding="utf-8")
-            self.assertEqual(_read_run_meta(config.parent, "krea2.py")["model"], "krea#1.safetensors")
+            config.write_text("pretrained_model_name_or_path = 'models/krea#1.safetensors'", encoding="utf-8")
+            krea_meta = _read_run_meta(config.parent, "./amecore/cli.py")
+            self.assertEqual((krea_meta["model"], krea_meta["train_type"]), ("krea#1.safetensors", "krea2-lora"))
             config.write_text('output_name = "unfinished', encoding="utf-8")
             self.assertEqual(_read_run_meta(config.parent, "anima_train.py")["output_name"], "")
 

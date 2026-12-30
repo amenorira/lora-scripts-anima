@@ -29,45 +29,40 @@ With a base learning rate of `2e-5` (raising the base rate scales both groups to
 <div id="ratio-guidance"></div>
 
 - **When to enable**: Try LoRA+ when facial identity, outfit details, or brushwork converge slowly at a safe base learning rate (such as `2e-5–1e-4`), and raising the global learning rate degrades base-model structure or causes artifacts.
-- **Recommended ratio (`2.0–4.0`)**: Compare the default `2.0` against an equal-rate (`1.0`) baseline with the same base learning rate and seed. Krea 2 also accepts positive ratios in `0.01–1.0` when you want `lora_up` below the base rate.
+- **Recommended ratio (`2.0–4.0`)**: Compare the default `2.0` against an equal-rate (`1.0`) baseline with the same base learning rate and seed.
 - **Avoid extreme ratios such as `16` at typical LoRA rates**: The paper and `sd-scripts` examples tested `16` on language models or tiny base learning rates (`~1e-5`). At standard image LoRA rates (`5e-5–1e-4`), `16×` pushes `lora_up` to `8e-4–1.6e-3`, frequently causing early color blowout, locked poses/backgrounds, or weaker response to non-trigger prompt tokens.
 
 <a name="parameters"></a>
 ## Trainer parameters and effective learning rates
 
-When **Enable LoRA+** is off, no ratios are exported. When on, the dedicated form fields take priority (for SDXL, Anima, and MOSS-Image, duplicate `loraplus_*` entries in **Custom network arguments** are stripped automatically; Krea 2 migrates legacy global ratios into the form field on import). Krea 2 exposes only the global ratio—when enabling LoRA+ there, set Rank and Alpha manually and turn off **Infer LoRA rank from existing weights**.
+When **Enable LoRA+** is off, no ratios are exported. When on, the dedicated form fields take priority and duplicate `loraplus_*` entries in **Custom network arguments** are stripped automatically.
 
 <a name="loraplus-lr-ratio"></a>
 ### `loraplus_lr_ratio`
 
-Global ratio (default `2.0`), inherited whenever component-specific ratios are left blank.
-
-| Model type | UI minimum | Step |
-| --- | --- | --- |
-| SDXL, Anima, MOSS-Image | `1.0` | `0.5` |
-| Krea 2 | `0.01` | `0.1` |
+Global ratio (default `2.0`, UI minimum `1.0`, step `0.5`), inherited whenever component-specific ratios are left blank.
 
 <a name="loraplus-unet-lr-ratio"></a>
 ### `loraplus_unet_lr_ratio`
 
-Overrides the UNet / DiT backbone ratio on the `sd-scripts` path, falling back to `loraplus_lr_ratio` when empty (Anima and MOSS-Image retain the `unet` parameter name for their DiT backbone). Inactive when training only the text encoder.
+Overrides the UNet / DiT backbone ratio, falling back to `loraplus_lr_ratio` when empty (Anima, MOSS-Image, and Krea 2 retain the `unet` parameter name for their DiT backbone). Inactive when training only the text encoder.
 
 <a name="loraplus-text-encoder-lr-ratio"></a>
 ### `loraplus_text_encoder_lr_ratio`
 
-Overrides the text-encoder LoRA ratio on the `sd-scripts` path, falling back to `loraplus_lr_ratio` when empty. Active only when the text encoder is trained—**Train UNet only** / **Train DiT only** and **Cache text encoder outputs** leave it inactive, and MOSS-Image and Krea 2 keep their text encoders frozen. Check both trigger strength and prompt flexibility after changing it.
+Overrides the text-encoder LoRA ratio, falling back to `loraplus_lr_ratio` when empty. Active only when the text encoder is trained—**Train UNet only** / **Train DiT only** and **Cache text encoder outputs** leave it inactive, and MOSS-Image and Krea 2 keep their text encoders frozen. Check both trigger strength and prompt flexibility after changing it.
 
 <a name="effective-lr"></a>
 ### Ratio fallback and effective learning rate
 
-The `sd-scripts` path resolves each component's base learning rate first (`unet_lr` / `text_encoder_lr`, falling back to `learning_rate`; Krea 2 uses `learning_rate` directly for the DiT) and then applies **component ratio → global ratio**:
+The trainer resolves each component's base learning rate first (`unet_lr` / `text_encoder_lr`, falling back to `learning_rate`) and then applies **component ratio → global ratio**:
 
 | Component | Base learning-rate source | Ratio precedence |
 | --- | --- | --- |
 | UNet / DiT backbone | `unet_lr` (falls back to `learning_rate`) | `loraplus_unet_lr_ratio` → `loraplus_lr_ratio` |
 | Text encoder | `text_encoder_lr` (falls back to `learning_rate`) | `loraplus_text_encoder_lr_ratio` → `loraplus_lr_ratio` |
 
-Presets downloaded from the app use YAML, while generated `sd-scripts` runtime TOML combines active ratios into one `network_args` list:
+Presets downloaded from the app use YAML, while generated runtime TOML combines active ratios into one `network_args` list:
 
 ```toml
 network_args = [
@@ -112,7 +107,7 @@ Watch upper bounds with Automagic3 / Automagic4: a starting rate of `1e-4` with 
 | `networks.lora` | `lora_up` | Standard SDXL LoRA |
 | `networks.lora_anima` | `lora_up` | Native Anima LoRA |
 | `networks.lora_generic` | `lora_up` | Native MOSS-Image LoRA |
-| `networks.lora_krea2` | `lora_up` | Native Krea 2 LoRA |
+| `amecore.lora_krea2` | `lora_up` | Native Krea 2 LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` LoHa group mapping |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` LoKr group mapping |
 | `lycoris.kohya` (LoCon / `lora` only) | `lora_up` et al. | LyCORIS (SDXL, Anima, and Krea 2) supports LoRA+ only in LoCon mode (MOSS-Image does not offer LyCORIS) |

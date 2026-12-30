@@ -70,7 +70,7 @@ The tables below list all 24 optimizers organized by the UI dropdown's five grou
 | Optimizer | Mechanism and role | Anima start LR | Other model types | Key constraints and notes |
 | --- | --- | ---: | --- | --- |
 | `Muon` | Newton-Schulz momentum orthogonalization on 2D matrices | `2e-5` | MOSS / Krea 2: `1e-4` (SDXL unsupported) | 2D parameters only; disable `use_scalar` and `train_norm` under LyCORIS |
-| `LoRA-Muon` | Paired `lora_down` / `lora_up` spectral descent on the low-rank manifold | `0.02` | Krea 2: `0.1` (SDXL / MOSS unsupported) | Supports Anima native LoRA, Krea 2 native LoRA, and **Krea 2 LoCon** (`use_scalar` and DoRA off); incompatible with LoRA+ |
+| `LoRA-Muon` | Paired `lora_down` / `lora_up` spectral descent on the low-rank manifold | `0.02` | Krea 2: `0.1` (SDXL / MOSS unsupported) | Supports Anima native LoRA, Krea 2 native LoRA, and **Krea 2 LoCon** (`use_scalar`, DoRA, and `train_norm` off); incompatible with LoRA+ |
 | `LoRA-RITE` | Scale-invariant low-rank preconditioning across equivalent A/B factor pairs | `1e-4` | Krea 2: `1e-4` (SDXL / MOSS unsupported) | Same network support as `LoRA-Muon`; uses internal clipping and locks `max_grad_norm=0`; incompatible with LoRA+ |
 | `SOAP` | Runs Adam-style updates in a rotated gradient-covariance eigenbasis | `2e-5` | SDXL / MOSS / Krea 2: `1e-4` | Preconditioner matrices add VRAM and compute; caps preconditioned axis size at `256` and defaults `weight_decay=0` |
 
@@ -84,14 +84,14 @@ The tables below list all 24 optimizers organized by the UI dropdown's five grou
 
 Too low a learning rate leaves facial features, outfits, or style traits underfit; too high a rate triggers loss spikes, color blowout, or early memorization of training poses and backgrounds. After switching optimizers or network scaling, start from the [table above](#optimizer-type) and compare checkpoints across epochs with fixed prompts and seeds.
 
-- **Component overrides**: `unet_lr` (DiT / U-Net) and `text_encoder_lr` fall back to `learning_rate` when blank, and override their respective parameter groups when populated. Krea 2 uses dedicated `krea_*` fields for weight decay, betas, and eps with the same semantics described below.
+- **Component overrides**: `unet_lr` (DiT / U-Net) and `text_encoder_lr` fall back to `learning_rate` when blank, and override their respective parameter groups when populated.
 - **`network_alpha / network_dim` scaling**: this ratio scales the forward output of the LoRA branch. MOSS-Image defaults to `rank=16, alpha=1` at `1e-4`, whereas Anima and Krea 2 default to `rank=32, alpha=32` (scale `1.0`). Lower the learning rate when migrating an upstream `alpha=1` recipe to `alpha=dim`.
 - **Lion weight decay**: Lion's starting rate is roughly 1/3 to 1/10 of AdamW's. This trainer keeps its own `weight_decay` default (`0`); raise `weight_decay` by roughly 3–10× only if reproducing the original Lion paper recipe.
 
 <a name="scheduler-warmup"></a>
 ### Learning rate scheduler and warmup (lr_scheduler / lr_warmup_steps)
 
-Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constant` on Anima, MOSS-Image, and Krea 2. When testing warmup, start with `constant_with_warmup` or `cosine` and keep warmup within `5%` of total optimizer steps (Krea 2 and `warmup_stable_decay` also accept fractional ratios in `[0, 1)`).
+Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constant` on Anima, MOSS-Image, and Krea 2. When testing warmup, start with `constant_with_warmup` or `cosine` and keep warmup within `5%` of total optimizer steps (fractional ratios in `[0, 1)` are also accepted).
 
 **Optimizer-owned scheduling and automatic rules:**
 
@@ -100,7 +100,7 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 
 | Scheduler | Curve behavior and when to use | Dedicated controls and notes |
 | --- | --- | --- |
-| `constant` / `constant_with_warmup` | Holds the base rate flat (after optional warmup); ideal for short runs where you pick the best saved checkpoint | Krea 2 rejects nonzero warmup on `constant`; switch to `constant_with_warmup` instead |
+| `constant` / `constant_with_warmup` | Holds the base rate flat (after optional warmup); ideal for short runs where you pick the best saved checkpoint | `constant` does not apply warmup; switch to `constant_with_warmup` when warmup is needed |
 | `cosine` | Smooth single-cycle cosine decay to `0`; standard choice when total steps are fixed and you want gentle late-stage settling | No extra fields |
 | `cosine_with_min_lr` | Cosine decay with a floor to prevent near-zero updates at the end | `lr_scheduler_min_lr_ratio` (`0–1` floor) and `lr_scheduler_num_cycles` |
 | `cosine_with_restarts` | Periodic cosine restarts controlled by `lr_scheduler_num_cycles` (`1` matches single cosine) | Sudden upward jumps at restarts; avoid with adaptive step-size optimizers |
@@ -108,9 +108,8 @@ Default schedulers for new configs: `cosine_with_restarts` on SDXL, and `constan
 | `piecewise_constant` | Stepwise multiplier changes at exact cumulative step boundaries | `step_rules` uses `multiplier:end_step,...,final_multiplier` (e.g. `1:1000,0.5:1600,0.1` for 100% at 0–999, 50% at 1000–1599, 10% from 1600+); locks `lr_warmup_steps=0` |
 | `linear` / `polynomial` | Linear or power-law decay after warmup (`polynomial` ends at `1e-7` on sd-scripts) | `lr_scheduler_power` sets the exponent (default `1.0`) |
 | `inverse_sqrt` | `1 / √(1 + Δstep / timescale)` decay after warmup | `lr_scheduler_timescale` follows warmup steps, or defaults to `100` without warmup (upstream `10000` targets 10k+ step runs) |
-| `rex` (Krea 2 only) | Warms up from the minimum floor to the base rate, then decays along a reciprocal REX curve | `lr_scheduler_min_lr_ratio` defaults to `0.01` (1% of base) when blank; requires a known total step count |
 
-Click **View learning-rate curve** below the scheduler field to inspect warmup spans, decay bends, and start/halfway/end readouts. When training multiple components (DiT + text encoder, or Krea 2 LoRA+ Down/Up groups), switch components in the preview sidebar. The curve shows the external scheduler output; the optimizer computes its internal adaptive step size separately during training.
+Click **View learning-rate curve** below the scheduler field to inspect warmup spans, decay bends, and start/halfway/end readouts. When training both backbone and text encoder, switch components in the preview sidebar. The curve shows the external scheduler output; the optimizer computes its internal adaptive step size separately during training.
 
 ![Learning-rate curve in the ComfyUI theme: 10,000 steps, 500 warmup steps, and cosine decay](../images/lr-preview.en-US.png)
 
@@ -167,7 +166,7 @@ Available for `AdamW8bit`, `PagedAdamW8bit`, `Lion8bit`, and `PagedLion8bit` (de
 <a name="foreach"></a>
 ### Batched tensor updates (foreach)
 
-Available for `AdamW`, `StableAdamW`, `ADOPT`, `CAME`, `Adan`, `MARS`, `RAdamScheduleFree`, `AdamWScheduleFree`, and Krea 2's `Lion`:
+Available for `AdamW`, `StableAdamW`, `ADOPT`, `CAME`, `Adan`, `MARS`, `RAdamScheduleFree`, `AdamWScheduleFree`, and `Lion`:
 
 - **Auto** (`auto`, default): follows each optimizer's built-in default.
 - **Enabled** (`true`): batches multi-tensor operations to cut GPU kernel launch overhead; faster per step, with slightly higher transient peak VRAM.
@@ -256,7 +255,7 @@ Combines Prodigy step-size estimation with Schedule-Free iterate averaging (used
 
 | Parameter | Default | When to change |
 | --- | --- | --- |
-| `use_stableadamw` (`prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw` in UI) | On | Clips update RMS and locks `max_grad_norm=0`; disable only when diagnosing suppressed step sizes |
+| `use_stableadamw` (`prodigyplus_use_stableadamw` in UI) | On | Clips update RMS and locks `max_grad_norm=0`; disable only when diagnosing suppressed step sizes |
 | `factored` / `factored_fp32` | On / On | Row/column second-moment approximation in FP32 to save VRAM; disable `factored` when investigating NaNs or stalled `D` |
 | `split_groups` / `split_groups_mean` | On / Off | Estimates `D` per parameter group (e.g. DiT vs text encoder) by default; `split_groups_mean` shares their harmonic mean |
 | `weight_decay_by_lr` | On | Scales decay by the adaptive step size; reassess `weight_decay` if toggled |
@@ -275,7 +274,7 @@ BF16 stochastic rounding follows the library default without a separate form tog
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree warmup (warmup_steps)
 
-`AdamWScheduleFree` ignores external `lr_warmup_steps` and uses internal `warmup_steps` (`schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`), defaulting to `50` to stabilize early second-moment cold start. Raise to `3%–5%` of total steps on long runs, or choose warmup-free [`RAdamScheduleFree`](#radam-schedulefree-options).
+`AdamWScheduleFree` ignores external `lr_warmup_steps` and uses internal `warmup_steps` (`schedulefree_warmup_steps`), defaulting to `50` to stabilize early second-moment cold start. Raise to `3%–5%` of total steps on long runs, or choose warmup-free [`RAdamScheduleFree`](#radam-schedulefree-options).
 
 <a name="adafactor-options"></a>
 ### AdaFactor options
@@ -370,12 +369,12 @@ Plain Muon updates `lora_down` and `lora_up` independently, making optimization 
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | `≥ 0` / `≥ 0` / `> 0` | Matrix-sign floor, Gram regularization floor, and inverse-root damping |
 | `gauge_rebalance` (`alpha` / `interval` / `power_steps`) | `False` (`1.0` / `1` / `2`) | Toggle + controls | Periodically equalizes `down/up` spectral norms; enable for separate comparisons if long runs show factor imbalance |
 
-**Compatibility limits**: supports **Anima native `networks.lora_anima`, Krea 2 native `networks.lora_krea2`, and Krea 2 `lycoris.kohya` LoCon (`use_scalar` and DoRA off)**; unsupported on Anima LoCon, SDXL, MOSS-Image, LoHa/LoKr, and [LoRA+](#loraplus). Internal matrix math and momentum stay in FP32 automatically, and standard external schedulers apply.
+**Compatibility limits**: supports **Anima native `networks.lora_anima`, Krea 2 native `amecore.lora_krea2`, and Krea 2 `lycoris.kohya` LoCon (`use_scalar`, DoRA, and `train_norm` off)**; unsupported on Anima LoCon, SDXL, MOSS-Image, LoHa/LoKr, and [LoRA+](#loraplus). Internal matrix math and momentum stay in FP32 automatically, and standard external schedulers apply.
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE options
 
-LoRA-RITE removes factor-scale distortion and preconditions low-rank updates so equivalent A/B factorizations produce consistent updates. Network support matches `LoRA-Muon`: **Anima native LoRA, Krea 2 native LoRA, and Krea 2 LoCon (`use_scalar` and DoRA off)**; incompatible with LoRA+.
+LoRA-RITE removes factor-scale distortion and preconditions low-rank updates so equivalent A/B factorizations produce consistent updates. Network support matches `LoRA-Muon`: **Anima native LoRA, Krea 2 native LoRA, and Krea 2 LoCon (`use_scalar`, DoRA, and `train_norm` off)**; incompatible with LoRA+.
 
 - **Learning rate**: start Anima and Krea 2 at `1e-4` and sweep `5e-5–2e-4`.
 - **`clip_unmagnified_grad`** (default `1.0`): clips unmagnified internal gradient norms (`0` disables); global `max_grad_norm` is locked to `0`.
@@ -429,7 +428,7 @@ Both upstream packages default to `0.01`, so this trainer explicitly writes `0` 
 <a name="evidence"></a>
 ## Evidence and references
 
-Defaults, auto-value rules, and argument contracts live in `backend/training/fields/optimizer_metadata.py`, `backend/training/config/optimizer_contracts.py`, `backend/training/fields/field_registry.py`, and `backend/training/fields/krea2_fields.py`; `LoRA-Muon` provenance is documented in `vendor/lora_muon/SOURCE.md`. Upstream references:
+Defaults, auto-value rules, and argument contracts live in `backend/training/fields/optimizer_metadata.py`, `backend/training/config/optimizer_contracts.py`, `backend/training/fields/field_registry.py`, and `backend/training/config/krea2.py`; `LoRA-Muon` provenance is documented in `vendor/lora_muon/SOURCE.md`. Upstream references:
 
 - [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md); [sd-scripts Anima training docs](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
 - [pytorch-optimizer](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8); [bitsandbytes optimizers](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29); [Transformers schedulers](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)

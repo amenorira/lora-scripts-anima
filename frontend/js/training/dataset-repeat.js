@@ -488,7 +488,6 @@ window.datasetRepeatMixin = {
   },
 
   async confirmPendingDatasetRepeatBeforeStart() {
-    if (this.form.model_train_type === 'krea2-lora') return true;
     if (!this.datasetRepeatHasDraft()) return true;
     if (typeof this.openConfirm !== 'function') return true;
 

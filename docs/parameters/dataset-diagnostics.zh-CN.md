@@ -1,7 +1,7 @@
 <a name="guide-title"></a>
 # 训练集诊断
 
-支持 **SDXL**、**Anima**、**MOSS-Image**（Krea 2 / `musubi-tuner` 暂不输出 `loss.jsonl`）。
+支持 **SDXL**、**Anima**、**MOSS-Image** 与 **Krea 2（ameCORE）**。
 
 训练每步都会为样本随机抽取噪声时间步，不同噪声水平下的原始 Loss 天然相差数倍。诊断面板沿用 Kohya `sd-scripts` 的逐样本残差思路（参见上游 [`loss.jsonl` 与残差分析](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#analyzing-the-loss-log--loss-%E3%83%AD%E3%82%B0%E3%81%AE%E5%88%86%E6%9E%90)），将每次采样归入**对应的时间步区间**内横向对比：
 
@@ -87,7 +87,7 @@
 <a name="residual"></a>
 ## 计算口径与上游差异
 
-本功能读取 `sd-scripts` `--run_control` 写入的 `loss.jsonl`，并在上游 [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) 基础上做了以下增强：
+本功能读取 `sd-scripts` `--run_control` 与 `ameCORE` 写入的 `loss.jsonl`，并在上游 [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) 基础上做了以下增强：
 
 <a name="residual-bins"></a>
 ### 残差基准（10 等宽区间）
@@ -114,5 +114,5 @@
 <a name="timestep-deweighting"></a>
 ### 时间步权重还原与日志刷盘
 
-- **时间步权重还原**：`loss.jsonl` 记录的 `loss` 含有 `--weighting_scheme`（见[时间步](timesteps.zh-CN.md#weighting)）和蒙版权重，不含样本 `loss_weight`（如 `--prior_loss_weight`）与 `--min_snr_gamma`。在 **Anima** 与 **MOSS-Image** 下启用 `sigma_sqrt` 或 `cosmap` 时，诊断会先除以对应时间步权重还原未加权 Loss，再统计区间均值与残差。
+- **时间步权重还原**：`loss.jsonl` 记录的 `loss` 含有 `--weighting_scheme`（见[时间步](timesteps.zh-CN.md#weighting)）和蒙版权重，不含样本 `loss_weight`（如 `--prior_loss_weight`）与 `--min_snr_gamma`。在 **Anima**、**MOSS-Image** 与 **Krea 2** 下启用 `sigma_sqrt` 或 `cosmap` 时，诊断会先除以对应时间步权重还原未加权 Loss，再统计区间均值与残差。
 - **刷盘与多卡限制**：日志约每 5 秒随 `status.json` 同步落盘；多卡训练仅记录主进程（rank 0）抽到的样本。完整字段定义见上游 [`run_control.md#lossjsonl`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#lossjsonl)。

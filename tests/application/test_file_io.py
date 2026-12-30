@@ -177,7 +177,8 @@ class AtomicReplacementTests(unittest.TestCase):
 
 class SharedReaderTests(unittest.TestCase):
     def test_concurrent_cache_writers_own_different_complete_temporary_files(self):
-        from backend.training.cache.krea2_cache import write_manifest
+        def write_manifest(path: Path, payload: dict) -> None:
+            file_io.atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "manifest.json"

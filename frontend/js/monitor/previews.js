@@ -656,13 +656,8 @@ window.monitorPreviewsMixin = {
       if (changed(key)) parts.push((key === 'flow_shift' ? 'shift ' : '') + String(params[key] ?? '—'));
     });
     if (changed('base_model')) parts.push(this._sampleWeightLabel(params.base_model) || '—');
-    if (changed('model_variant')) {
-      const variant = params.model_variant;
-      if (variant && typeof variant === 'object') {
-        const model = this._sampleWeightLabel(variant.turbo_dit), lora = this._sampleWeightLabel(variant.turbo_lora);
-        if (model) parts.push(model);
-        if (lora) parts.push(lora + ' × ' + (variant.turbo_lora_multiplier ?? 1));
-      } else if (variant != null) parts.push(String(variant));
+    if (changed('model_variant') && params.model_variant != null && typeof params.model_variant !== 'object') {
+      parts.push(String(params.model_variant));
     }
     if (changed('loras') && Array.isArray(params.loras)) {
       const loras = params.loras.map(lora => { const name = this._sampleWeightLabel(lora); return name ? name + ' × ' + (lora.multiplier ?? 1) : ''; }).filter(Boolean);

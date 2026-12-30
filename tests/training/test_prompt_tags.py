@@ -37,13 +37,15 @@ class PromptTagTests(unittest.TestCase):
     def test_replaced_file_with_same_size_and_timestamp_is_read_again(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "a.jpg").touch()
-            caption = root / "a.txt"
+            subset = root / "1_subject"
+            subset.mkdir()
+            (subset / "a.jpg").touch()
+            caption = subset / "a.txt"
             caption.write_bytes(b"red")
             config = {"train_data_dir": directory, "model_train_type": "krea2-lora"}
             before = caption.stat()
             self.assertEqual(prompt_tags.inspect_prompt_tags(config)["tags"][0]["tag"], "red")
-            replacement = root / "new.txt"
+            replacement = subset / "new.txt"
             replacement.write_bytes(b"sky")
             os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
             if not before.st_ino or replacement.stat().st_ino == before.st_ino:

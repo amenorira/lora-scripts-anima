@@ -81,30 +81,36 @@ def normalize_sd_options(config: dict) -> None:
     if config.get("timestep_sampling") != "truncated_logit_normal":
         config.pop("timestep_cutoff", None)
         config.pop("timestep_uniform_ratio", None)
+    if config.get("min_timestep") in (None, "") and config.get("max_timestep") in (None, ""):
+        config.pop("preserve_distribution_shape", None)
+    if str(config.get("krea_target_mode") or "all").strip().lower() != "custom":
+        config.pop("krea_target_include", None)
+        config.pop("krea_target_exclude", None)
 
 
 def validate_sd_option_dependencies(config: dict) -> list[str]:
     errors = []
-    if (config.get("model_train_type") in ("sdxl-lora", "moss-image-lora")
+    if (config.get("model_train_type") in ("sdxl-lora", "moss-image-lora", "krea2-lora")
             and (config.get("cache_text_encoder_outputs") is True
                  or config.get("cache_text_encoder_outputs_to_disk") is True)
             and (config.get("network_train_unet_only") is not True
                  or config.get("network_train_text_encoder_only") is True)):
-        label = "MOSS-Image" if config.get("model_train_type") == "moss-image-lora" else "SDXL"
+        labels = {"moss-image-lora": "MOSS-Image", "krea2-lora": "Krea 2"}
+        label = labels.get(config.get("model_train_type"), "SDXL")
         errors.append(
             f"cache_text_encoder_outputs: {label} Text Encoder caching requires training only the backbone; "
             "disable both Text Encoder caches to train text encoders / "
             f"{label} 文本编码器缓存要求仅训练主干；训练文本编码器时请关闭内存和磁盘文本缓存"
         )
-    if config.get("block_swap_h2d_only") and config.get("model_train_type") not in ("anima-lora", "moss-image-lora"):
-        errors.append("block_swap_h2d_only: supported only for Anima / MOSS LoRA profiles / 仅支持 Anima / MOSS 适配器训练")
+    if config.get("block_swap_h2d_only") and config.get("model_train_type") not in ("anima-lora", "moss-image-lora", "krea2-lora"):
+        errors.append("block_swap_h2d_only: supported only for Anima / MOSS / Krea 2 LoRA profiles / 仅支持 Anima / MOSS / Krea 2 适配器训练")
     try:
         epoch_dropout = float(config.get("caption_dropout_every_n_epochs") or 0) > 0
     except (TypeError, ValueError):
         epoch_dropout = False  # Numeric validation reports invalid values.
     if (config.get("cache_text_encoder_outputs") or config.get("cache_text_encoder_outputs_to_disk")) and epoch_dropout:
         errors.append("caption_dropout_every_n_epochs: requires disabling both Text Encoder caches / 按轮丢弃标注需要关闭内存和磁盘文本缓存")
-    if config.get("model_train_type") in ("anima-lora", "moss-image-lora"):
+    if config.get("model_train_type") in ("anima-lora", "moss-image-lora", "krea2-lora"):
         if config.get("model_train_type") == "moss-image-lora":
             try:
                 text_encoder_swapping = float(config.get("text_encoder_blocks_to_swap") or 0) > 0

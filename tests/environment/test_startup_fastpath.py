@@ -42,8 +42,6 @@ class StartupFastpathTests(unittest.TestCase):
             (root / "requirements.txt").write_text("fastapi==0.115.0\n", encoding="utf-8")
             (root / "tools" / "runtime_profiles.py").write_text("# profiles\n", encoding="utf-8")
             (root / "tools" / "ensure_runtime.py").write_text("# ensure\n", encoding="utf-8")
-            (root / "tools" / "ensure_musubi_runtime.py").write_text("# musubi\n", encoding="utf-8")
-            (root / "backend" / "training" / "execution" / "musubi_runtime.py").write_text("# musubi core\n", encoding="utf-8")
             (root / "backend" / "launch_utils.py").write_text("# launch\n", encoding="utf-8")
             venv_root = Path(tmp) / "venv"
             venv_root.mkdir()
@@ -104,8 +102,6 @@ class StartupFastpathTests(unittest.TestCase):
                     (root / "requirements.txt", "fastapi==0.116.0\nuvicorn\n"),
                     (root / "tools" / "runtime_profiles.py", "# profiles v2\n"),
                     (root / "tools" / "ensure_runtime.py", "# ensure v2\n"),
-                    (root / "tools" / "ensure_musubi_runtime.py", "# musubi v2\n"),
-                    (root / "backend" / "training" / "execution" / "musubi_runtime.py", "# musubi core v2\n"),
                     (root / "backend" / "launch_utils.py", "# launch v2\n"),
                     (marker, '{"backend": "rocm"}\n'),
                 ):

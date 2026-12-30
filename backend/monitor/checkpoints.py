@@ -223,9 +223,9 @@ def _parse_log_checkpoint_losses(run_dir: str) -> dict[str, float]:
     re_save = re.compile(
         r'saving\s+checkpoint.*?[/\\](?P<name>[\w.-]+?)(?:-step(?P<step>\d{8})|-(?P<epoch>\d{6}))\.safetensors'
     )
-    # 也匹配最终存档（无数字后缀的 safetensors）
+    # 也匹配最终存档（无数字后缀的 safetensors，兼容双语日志后缀）
     re_final = re.compile(
-        r'saving\s+checkpoint.*?[/\\](?P<name>[\w.-]+)\.safetensors\s*$'
+        r'saving\s+checkpoint.*?[/\\](?P<name>[\w.-]+)\.safetensors(?=\s|$)'
     )
 
     losses: dict[str, float] = {}

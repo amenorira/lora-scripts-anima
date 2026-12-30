@@ -2,7 +2,6 @@ import unittest
 
 
 from backend.training.config.adapter import adapt_config
-from backend.training.config.musubi_krea2 import _build_krea2_optimizer_args, _normalize_krea2_defaults
 from backend.training.config.optimizer_contracts import (
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADOPT_OPTIMIZER_TYPE,
@@ -24,9 +23,8 @@ from backend.training.config.optimizer_contracts import (
     STABLE_ADAMW_OPTIMIZER_TYPE,
     parse_optimizer_args,
 )
-from backend.training.fields.field_registry import FIELDS
-from backend.training.fields.krea2_fields import KREA2_FIELDS
-from backend.training.fields.optimizer_metadata import SD_SCRIPTS_PROFILE, KREA2_PROFILE, optimizer_selectors
+from backend.training.fields.field_registry import FIELDS, field_applies_to_profile
+from backend.training.fields.optimizer_metadata import SD_SCRIPTS_PROFILE, optimizer_selectors
 from backend.training.config.validation import validate_training_config
 from tests.helpers import valid_training_config
 
@@ -88,15 +86,35 @@ class OptimizerValidationTests(unittest.TestCase):
         self.assertTrue(any("unsupported argument" in error for error in errors), errors)
 
     def test_retires_ademamix_and_exposes_new_optimizers(self):
-        for profile in (SD_SCRIPTS_PROFILE, KREA2_PROFILE):
-            selectors = optimizer_selectors(profile)
-            self.assertFalse(any("ademamix" in item.lower() for item in selectors), selectors)
-            self.assertIn(AUTOMAGIC4_OPTIMIZER_TYPE, selectors)
-            self.assertIn(AUTOMAGIC5_OPTIMIZER_TYPE, selectors)
-        self.assertIn(ADOPT_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))
-        self.assertIn(MARS_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))
-        self.assertIn(RADAM_SCHEDULEFREE_OPTIMIZER_TYPE, optimizer_selectors(SD_SCRIPTS_PROFILE))
-        self.assertIn("schedulefree.RAdamScheduleFree", optimizer_selectors(KREA2_PROFILE))
+        selectors = optimizer_selectors(SD_SCRIPTS_PROFILE)
+        self.assertFalse(any("ademamix" in item.lower() for item in selectors), selectors)
+        for expected in (
+            AUTOMAGIC4_OPTIMIZER_TYPE,
+            AUTOMAGIC5_OPTIMIZER_TYPE,
+            ADOPT_OPTIMIZER_TYPE,
+            MARS_OPTIMIZER_TYPE,
+            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+            MUON_OPTIMIZER_TYPE,
+            LORA_MUON_OPTIMIZER_TYPE,
+            LORARITE_OPTIMIZER_TYPE,
+        ):
+            self.assertIn(expected, selectors)
+
+        opt_field = next(field for field in FIELDS if field["key"] == "optimizer_type")
+        krea_options = {
+            opt["v"]
+            for group in opt_field["groups"]
+            for opt in group["options"]
+            if field_applies_to_profile(opt, "krea2-lora")
+        }
+        for expected in (
+            AUTOMAGIC5_OPTIMIZER_TYPE,
+            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
+            MUON_OPTIMIZER_TYPE,
+            LORA_MUON_OPTIMIZER_TYPE,
+            LORARITE_OPTIMIZER_TYPE,
+        ):
+            self.assertIn(expected, krea_options)
 
     def test_normalizes_weight_decay_fallbacks_and_krea_prodigy_warmup(self):
         for opt, expected_wd in ((MUON_OPTIMIZER_TYPE, 0.0), (STABLE_ADAMW_OPTIMIZER_TYPE, 0.0),
@@ -119,9 +137,13 @@ class OptimizerValidationTests(unittest.TestCase):
         self.assertNotIn("foreach", radam_args)
         self.assertIs(radam_args["silent_sgd_phase"], True)
 
-        krea_prodigy = {"optimizer_type": "prodigyopt.Prodigy", "lr_scheduler": "cosine", "lr_warmup_steps": 50}
-        _normalize_krea2_defaults(krea_prodigy)
-        krea_args, _ = parse_optimizer_args({"optimizer_args": _build_krea2_optimizer_args(krea_prodigy)})
+        krea_prodigy, _ = adapt_config({
+            "model_train_type": "krea2-lora",
+            "optimizer_type": PRODIGY_OPTIMIZER_TYPE,
+            "lr_scheduler": "cosine",
+            "lr_warmup_steps": 50,
+        })
+        krea_args, _ = parse_optimizer_args(krea_prodigy)
         self.assertIs(krea_args["safeguard_warmup"], True)
 
         self.assertEqual(OPTIMIZER_LEARNING_RATES[("Lion", "Lion8bit", "PagedLion8bit")]["krea2-lora"], "2e-5")
@@ -133,29 +155,19 @@ class OptimizerValidationTests(unittest.TestCase):
         self.assertEqual(OPTIMIZER_LEARNING_RATES[(CAME_OPTIMIZER_TYPE,)]["krea2-lora"], "1e-4")
 
     def test_short_run_betas_soap_precondition_dim_and_inverse_sqrt_timescale_defaults(self):
-        krea_selectors = {
-            ADOPT_OPTIMIZER_TYPE: ADOPT_OPTIMIZER_TYPE,
-            LORARITE_OPTIMIZER_TYPE: LORARITE_OPTIMIZER_TYPE,
-            ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: "schedulefree.AdamWScheduleFree",
-            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: "schedulefree.RAdamScheduleFree",
-        }
         for opt, expected_betas in PROJECT_BETAS_OVERRIDES.items():
-            with self.subTest(optimizer=opt):
-                adapted, _ = adapt_config({"model_train_type": "anima-lora", "optimizer_type": opt})
-                self.assertEqual(parse_optimizer_args(adapted)[0]["betas"], expected_betas)
+            for train_type in ("anima-lora", "krea2-lora"):
+                with self.subTest(optimizer=opt, train_type=train_type):
+                    adapted, _ = adapt_config({"model_train_type": train_type, "optimizer_type": opt})
+                    self.assertEqual(parse_optimizer_args(adapted)[0]["betas"], expected_betas)
 
-                overridden, _ = adapt_config({
-                    "model_train_type": "anima-lora",
-                    "optimizer_type": opt,
-                    "betas": "0.9, 0.99",
-                    "optimizer_args_custom": "betas=(0.9, 0.999)",
-                })
-                self.assertEqual(parse_optimizer_args(overridden)[0]["betas"], (0.9, 0.999))
-
-                krea_args, _ = parse_optimizer_args({
-                    "optimizer_args": _build_krea2_optimizer_args({"optimizer_type": krea_selectors[opt]}),
-                })
-                self.assertEqual(krea_args["betas"], expected_betas)
+                    overridden, _ = adapt_config({
+                        "model_train_type": train_type,
+                        "optimizer_type": opt,
+                        "betas": "0.9, 0.99",
+                        "optimizer_args_custom": "betas=(0.9, 0.999)",
+                    })
+                    self.assertEqual(parse_optimizer_args(overridden)[0]["betas"], (0.9, 0.999))
 
         soap_default, _ = adapt_config({"model_train_type": "anima-lora", "optimizer_type": SOAP_OPTIMIZER_TYPE})
         self.assertEqual(parse_optimizer_args(soap_default)[0]["max_precondition_dim"], SOAP_MAX_PRECONDITION_DIM_DEFAULT)
@@ -167,29 +179,21 @@ class OptimizerValidationTests(unittest.TestCase):
         })
         self.assertEqual(parse_optimizer_args(soap_override)[0]["max_precondition_dim"], 512)
 
-        for registry in (FIELDS, KREA2_FIELDS):
-            timescale_field = next(field for field in registry if field["key"] == "lr_scheduler_timescale")
-            self.assertEqual(timescale_field["default"], INVERSE_SQRT_TIMESCALE_DEFAULT)
+        timescale_field = next(field for field in FIELDS if field["key"] == "lr_scheduler_timescale")
+        self.assertEqual(timescale_field["default"], INVERSE_SQRT_TIMESCALE_DEFAULT)
 
-    def test_prodigy_safeguard_warmup_behavior_by_engine(self):
-        adapted, _ = adapt_config({
-            "model_train_type": "anima-lora",
-            "optimizer_type": "Prodigy",
-            "lr_scheduler": "cosine",
-            "lr_warmup_steps": 50,
-            "optimizer_args_custom": "safeguard_warmup=False",
-        })
-        parsed, _ = parse_optimizer_args(adapted)
-        self.assertIs(parsed["safeguard_warmup"], True)
-
-        krea_args, _ = parse_optimizer_args({
-            "optimizer_args": _build_krea2_optimizer_args({
-                "optimizer_type": "prodigyopt.Prodigy",
-                "lr_warmup_steps": 50,
-                "optimizer_args_custom": "safeguard_warmup=False",
-            }),
-        })
-        self.assertIs(krea_args["safeguard_warmup"], False)
+    def test_prodigy_safeguard_warmup_enforced_across_profiles(self):
+        for train_type in ("anima-lora", "krea2-lora"):
+            with self.subTest(train_type=train_type):
+                adapted, _ = adapt_config({
+                    "model_train_type": train_type,
+                    "optimizer_type": PRODIGY_OPTIMIZER_TYPE,
+                    "lr_scheduler": "cosine",
+                    "lr_warmup_steps": 50,
+                    "optimizer_args_custom": "safeguard_warmup=False",
+                })
+                parsed, _ = parse_optimizer_args(adapted)
+                self.assertIs(parsed["safeguard_warmup"], True)
 
     def test_training_package_lazy_exports(self):
         import backend.training as training

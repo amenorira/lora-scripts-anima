@@ -23,14 +23,14 @@ Keep the selected model type's default distribution for an initial baseline, ver
 | --- | --- | --- | --- |
 | Anima | `sigmoid` | `sigmoid_scale=1.0` | `uniform` (loss multiplier `1`; centered on mid noise while covering both ends) |
 | MOSS-Image | `truncated_logit_normal` | `logit_mean=-1.09`, `logit_std=0.95`, `discrete_flow_shift=1.0`, `timestep_cutoff=0.95`, `timestep_uniform_ratio=0.01` | `uniform` (matches pre-training sampling; upstream also notes `shift + discrete_flow_shift=3` as a simple approximation) |
-| Krea 2 | `shift` | `sigmoid_scale=1.0`, `discrete_flow_shift=2.5`, `min_timestep=0`, `max_timestep=1000` | `none` (loss multiplier `1`; moderately shifted toward mid-to-high noise) |
+| Krea 2 | `krea2_shift` | `sigmoid_scale=1.0`, [`min_timestep`](#krea-range) / [`max_timestep`](#krea-range) blank | `uniform` (loss multiplier `1`; derives high-noise shift automatically from bucket resolution) |
 | SDXL | Uniform `0–999` | [`min_timestep`](#sdxl-range) / [`max_timestep`](#sdxl-range) blank | Unweighted by default; optionally enable [`min_snr_gamma`](#sdxl-loss) |
 
 | Common tuning goal | Control to adjust | Starting guidance |
 | --- | --- | --- |
-| Bias overall training toward high noise (composition) or low noise (detail) | [`discrete_flow_shift`](#flow-shift) | `> 1` favors high noise; `< 1` favors low noise (Krea 2 defaults to `2.5`) |
+| Bias overall training toward high noise (composition) or low noise (detail) | [`discrete_flow_shift`](#flow-shift) | `> 1` favors high noise; `< 1` favors low noise (active in `shift`, `sigma`, and `truncated_logit_normal`) |
 | Spread samples toward both extremes or concentrate near the middle | [`sigmoid_scale`](#sigmoid-scale) | Default `1.0`; raise to spread out, lower to concentrate |
-| Give full-body vs close-up subsets different noise emphasis | [`subset_timestep_offsets`](#subset-offsets) | `-0.5` to `+0.5` (supported in selected Anima / MOSS-Image modes) |
+| Give full-body vs close-up subsets different noise emphasis | [`subset_timestep_offsets`](#subset-offsets) | `-0.5` to `+0.5` (supported in selected Anima / MOSS-Image / Krea 2 modes) |
 | Emphasize low- or mid-noise errors without changing sampling frequency | [`weighting_scheme`](#weighting) | `sigma_sqrt` (low-noise focus) or `cosmap` (mid-noise focus) |
 
 <a name="terminology"></a>
@@ -96,20 +96,20 @@ Confirm that source images and training resolution preserve fine detail, and tha
 | `uniform` | Draws evenly across the entire timestep span, raising both high- and low-noise shares | Anima, MOSS-Image, Krea 2 |
 | `shift` | Applies fixed nonlinear [`discrete_flow_shift`](#flow-shift) to `sigmoid` samples | Anima, MOSS-Image, Krea 2 |
 | `sigma` | Draws from the scheduler's 1000-entry discrete noise table; pairs with [`logit_normal`](#logit-normal) or [`mode`](#mode) index densities | Anima, MOSS-Image, Krea 2 |
-| `truncated_logit_normal` | Truncates and rescales logit-normal samples, mixes uniform samples, and maps onto the discrete grid (MOSS-Image default) | Anima, MOSS-Image |
+| `truncated_logit_normal` | Truncates and rescales logit-normal samples, mixes uniform samples, and maps onto the discrete grid (MOSS-Image default) | Anima, MOSS-Image, Krea 2 |
 | `flux_shift` / `krea2_shift` | Computes high-noise shift automatically from each bucket's latent token count (ignores fixed `discrete_flow_shift`) | `flux_shift`: Anima, MOSS-Image, Krea 2; `krea2_shift`: Krea 2 only |
 | `logsnr` | Samples LogSNR from a normal distribution and converts it to timesteps | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="Sigmoid timestep sampling equation">
   <div class="doc-equation-kicker">Base sigmoid sampling</div>
   <div class="doc-equation-expression"><var>z</var> ∼ N(0, 1) , <var>t</var> = <span class="doc-math-fn">sigmoid</span>(<var>s</var> · <var>z</var><span class="doc-math-close">)</span></div>
-  <p><var>s</var> is <code>sigmoid_scale</code> (default 1.0). In <code>sigma</code> mode, Anima/MOSS shifts the discrete noise table by <code>discrete_flow_shift</code>, whereas Krea 2 uses an unshifted evenly spaced table.</p>
+  <p><var>s</var> is <code>sigmoid_scale</code> (default 1.0). In <code>sigma</code> mode, the 1000-point discrete noise table is shifted by <code>discrete_flow_shift</code>.</p>
 </div>
 
 <a name="truncated-logit-normal"></a>
 ### truncated_logit_normal: truncation and uniform mixing
 
-Available for Anima and MOSS-Image. Draws from `logit_mean` and `logit_std`, truncates at the upper cutoff, rescales across the full noise span, and maps onto the 1000-point grid:
+Available for Anima, MOSS-Image, and Krea 2. Draws from `logit_mean` and `logit_std`, truncates at the upper cutoff, rescales across the full noise span, and maps onto the 1000-point grid:
 
 - **`timestep_cutoff`**: `(0, 1]`, default `0.95`; rescaling after truncation preserves full high-noise coverage.
 - **`timestep_uniform_ratio`**: `[0, 1]`, default `0.01` (`1%` uniform grid samples; `1` makes all samples uniform).
@@ -137,7 +137,7 @@ Available for Krea 2. Higher LogSNR corresponds to stronger image signal and low
 <a name="flow-shift"></a>
 ## High/low-noise shift (discrete_flow_shift)
 
-`discrete_flow_shift` (`> 0`) skews timesteps toward one end. Defaults to `1.0` on Anima / MOSS-Image (used in `shift`, `sigma`, and `truncated_logit_normal`) and `2.5` on Krea 2 (used in `shift` only):
+`discrete_flow_shift` (`> 0`, default `1.0`) skews timesteps toward one end in `shift`, `sigma`, and `truncated_logit_normal` modes:
 
 - **`> 1`**: maps samples to higher timesteps, increasing high-noise share.
 - **`= 1`**: leaves the base distribution unshifted.
@@ -152,7 +152,7 @@ Available for Krea 2. Higher LogSNR corresponds to stronger image signal and low
 <a name="subset-offsets"></a>
 ## Per-subset sampling offsets (subset_timestep_offsets)
 
-Per-subset offsets tailor noise emphasis per folder: **negative offsets increase low-noise sampling (fine detail); positive offsets increase high-noise sampling (global layout)**. Supported on **Anima and MOSS-Image** with `sigmoid`, `shift`, `flux_shift`, `truncated_logit_normal`, and `sigma + logit_normal` (ignored by `uniform` and other `sigma` schemes).
+Per-subset offsets tailor noise emphasis per folder: **negative offsets increase low-noise sampling (fine detail); positive offsets increase high-noise sampling (global layout)**. Supported on **Anima, MOSS-Image, and Krea 2** with `sigmoid`, `shift`, `flux_shift`, `krea2_shift`, `truncated_logit_normal`, `logsnr`, and `sigma + logit_normal` (ignored by `uniform` and other `sigma` schemes).
 
 **How to configure in the UI:**
 
@@ -164,8 +164,9 @@ Nonzero offsets persist in `training.yaml` exports and are written at launch int
 
 **Where the offset enters the formula:**
 
-- **`sigmoid` / `shift` / `flux_shift`**: `t = sigmoid(sigmoid_scale × (z + offset))` before any flow-shift remapping (`sigmoid_scale` scales both `z` and `offset`).
+- **`sigmoid` / `shift` / `flux_shift` / `krea2_shift`**: `t = sigmoid(sigmoid_scale × (z + offset))` before any flow-shift remapping (`sigmoid_scale` scales both `z` and `offset`).
 - **`sigma + logit_normal` / `truncated_logit_normal`**: applied as `logit_mean - offset`, preserving the convention that positive offsets favor higher noise.
+- **`logsnr`**: applied as `logit_mean - 2 × offset`, likewise keeping positive offsets shifted toward higher noise.
 
 <a name="weighting"></a>
 ## Sampling density and loss weighting (weighting_scheme)
@@ -174,7 +175,7 @@ Nonzero offsets persist in `training.yaml` exports and are written at launch int
 
 | Scheme | What it changes | Practical effect |
 | --- | --- | --- |
-| `uniform` (Anima/MOSS) / `none` (Krea 2) | Loss multiplier fixed at `1` | Baseline default; relies purely on the chosen sampling curve |
+| `uniform` | Loss multiplier fixed at `1` | Baseline default; relies purely on the chosen sampling curve |
 | `sigma_sqrt` | Raises loss weights at low noise | Sharpens low-noise detail supervision; weights climb steeply near `σ → 0`, so watch update stability |
 | `cosmap` | Raises relative weights around mid noise | Dampens extreme high- and low-noise gradients in favor of mid-noise structure |
 | `logit_normal` | `sigma` index sampling density | Active only when `timestep_sampling=sigma`; shaped by `logit_mean` / `logit_std` |
@@ -192,12 +193,12 @@ Controls discrete-table index density when `timestep_sampling=sigma` and `weight
 
 - **`logit_mean`**: `0` is symmetric; **higher values favor low noise, lower values favor high noise** (defaults to `0` on Anima / Krea 2, `-1.09` on MOSS-Image).
 - **`logit_std`**: lower values concentrate samples; higher values spread toward the endpoints (defaults to `1.0` on Anima / Krea 2, `0.95` on MOSS-Image).
-- These same two fields also drive Anima / MOSS-Image [`truncated_logit_normal`](#truncated-logit-normal) and Krea 2 [`logsnr`](#logsnr) directly.
+- These same two fields also drive [`truncated_logit_normal`](#truncated-logit-normal) and Krea 2 [`logsnr`](#logsnr) directly.
 
 <a name="mode"></a>
 ### mode and mode_scale
 
-Reshapes discrete index sampling when `timestep_sampling=sigma` and `weighting_scheme=mode` (loss multiplier `1`). `mode_scale=0` samples indices uniformly; raising it to the default `1.29` concentrates indices near the middle of the table (which is further shifted by `discrete_flow_shift` on Anima / MOSS-Image). Keep `1.29` initially.
+Reshapes discrete index sampling when `timestep_sampling=sigma` and `weighting_scheme=mode` (loss multiplier `1`). `mode_scale=0` samples indices uniformly; raising it to the default `1.29` concentrates indices near the middle of the table (which is further shifted by `discrete_flow_shift`). Keep `1.29` initially.
 
 <a name="compatibility"></a>
 ## Parameter activation matrix and misconceptions
@@ -205,10 +206,10 @@ Reshapes discrete index sampling when `timestep_sampling=sigma` and `weighting_s
 | Parameter | `sigmoid` | `uniform` | `shift` | `sigma` | `truncated_logit_normal` | `flux_shift` / `krea2_shift` | `logsnr` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sigmoid_scale` | Used | Ignored | Used | Ignored | Ignored | Used | Ignored |
-| `discrete_flow_shift` | Ignored | Ignored | Used | Anima/MOSS only | Used | Ignored | Ignored |
+| `discrete_flow_shift` | Ignored | Ignored | Used | Used | Used | Ignored | Ignored |
 | `logit_mean` / `logit_std` | Ignored | Ignored | Ignored | `logit_normal` only | Used directly | Ignored | Used directly |
 | `mode_scale` | Ignored | Ignored | Ignored | `mode` only | Ignored | Ignored | Ignored |
-| `subset_timestep_offsets` | Used | Ignored | Used | Anima/MOSS + `logit_normal` | Used | `flux_shift` only | Ignored |
+| `subset_timestep_offsets` | Used | Ignored | Used | `logit_normal` only | Used | Used | Used |
 | `sigma_sqrt` / `cosmap` | Used | Used | Used | Used | Used | Used | Used |
 
 <a name="common-mistakes"></a>
@@ -219,13 +220,12 @@ Reshapes discrete index sampling when `timestep_sampling=sigma` and `weighting_s
 - **Training vs inference samplers**: training timestep settings do not restrict which sampler or step count you choose during inference in ComfyUI or other frontends.
 
 <a name="krea-range"></a>
-## Krea 2 timestep range and stratified buckets
+## Krea 2 timestep range and distribution shape
 
-Krea 2 provides range bounds and stratified bucket sampling alongside flow-matching controls:
+Krea 2 provides range bounds alongside flow-matching controls:
 
-- **`min_timestep` / `max_timestep`** (default `0` / `1000`, requiring `0 ≤ min < max ≤ 1000`): limits sampled noise timesteps directly under continuous samplers (`sigmoid`, `shift`, `uniform`, `flux_shift`, `krea2_shift`, `logsnr`); under `sigma`, limits scheduler table indices (Krea 2's sigma table runs in reverse, so higher indices correspond to lower noise).
-- **Preserve timestep distribution shape** (`preserve_distribution_shape`, off by default, unused by `sigma`): when off, linearly rescales the distribution into `[min_timestep, max_timestep]`; when on, rejection-samples the original distribution and keeps only in-range values (shown as a truncated curve segment in the preview). Note: if a very narrow range exhausts retries before filling a batch, the trainer falls back to the unclipped distribution and may draw out-of-range timesteps.
-- **Timestep sampling buckets** (`num_timestep_buckets`, blank/disabled by default, minimum `2`, unused by `sigma`): partitions cumulative probability into equal-mass strata and cycles through them, reducing small-batch sampling variance while preserving the overall distribution shape.
+- **`min_timestep` / `max_timestep`** (blank by default, spanning `0` to `1000`, requiring `0 ≤ min < max ≤ 1000`): limits sampled noise timesteps consistently across all sampling modes.
+- **Preserve timestep distribution shape** (`preserve_distribution_shape`, shown when `min_timestep` or `max_timestep` is filled, off by default): when off, linearly rescales the distribution into `[min_timestep, max_timestep]`; when on, rejection-samples the original distribution and keeps only in-range values (shown as a truncated and renormalized curve segment in the preview). If an extremely narrow range leaves unresolved slots after max retries, those remaining samples are clamped to the `[min_timestep, max_timestep]` boundary.
 
 <a name="sdxl-range"></a>
 ## SDXL timestep range and loss enhancements
@@ -260,7 +260,7 @@ SDXL samples classic diffusion timesteps (`0–999` uniformly by default) and ex
 <a name="evidence"></a>
 ## Evidence and references
 
-Analytical preview curves and parameter contracts live in `frontend/js/training/timestep-model.js`, `frontend/js/training/timestep-preview.js`, `backend/training/datasets/sd_dataset_config.py`, `backend/training/fields/field_registry.py`, and `backend/training/config/musubi_krea2.py`; runtime sampling and weighting implementations live in `vendor/sd-scripts/library/flux_train_utils.py`, `vendor/sd-scripts/library/anima_train_utils.py`, `vendor/sd-scripts/anima_train_network.py`, and `vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py`. Further reading:
+Analytical preview curves and parameter contracts live in `frontend/js/training/timestep-model.js`, `frontend/js/training/timestep-preview.js`, `backend/training/datasets/sd_dataset_config.py`, `backend/training/fields/field_registry.py`, and `backend/training/config/krea2.py`; runtime sampling and weighting implementations live in `vendor/sd-scripts/library/flux_train_utils.py`, `vendor/sd-scripts/library/anima_train_utils.py`, `vendor/sd-scripts/anima_train_network.py`, and `amecore/objectives/timesteps.py`. Further reading:
 
 - [Anima model card](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md); [MOSS-Image upstream training guide](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
 - [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206); [Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)

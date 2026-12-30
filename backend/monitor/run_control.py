@@ -214,7 +214,13 @@ class TrainingControl:
         choices = manifest.get("preview_prompts") or []
         cached = args.get("cache_text_encoder_outputs") or args.get("cache_text_encoder_outputs_to_disk")
         # SDXL retains its encoders for sampling even when dataset embeddings are cached.
-        external_encoder = cached and manifest.get("script") in ("anima_train_network.py", "moss_image_train_network.py")
+        external_encoder = bool(
+            cached
+            and (
+                manifest.get("script") in ("anima_train_network.py", "moss_image_train_network.py")
+                or (manifest.get("engine") == "amecore" and manifest.get("arch") == "krea2")
+            )
+        )
         new_prompt = not external_encoder or bool(choices) or bool(manifest.get("manual_preview_cache"))
         if ready:
             allowed = ["stop", "resume"] if state == "paused" else ["stop", "save", "save_state"]

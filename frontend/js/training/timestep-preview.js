@@ -34,13 +34,13 @@ window.trainingTimestepPreview = {
   },
 
   timestepOffsetSupported() {
-    return ['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)
-      && (['sigmoid', 'shift', 'flux_shift', 'truncated_logit_normal'].includes(String(this.form.timestep_sampling || ''))
+    return ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form.model_train_type)
+      && (['sigmoid', 'shift', 'flux_shift', 'krea2_shift', 'truncated_logit_normal', 'logsnr'].includes(String(this.form.timestep_sampling || ''))
         || (this.form.timestep_sampling === 'sigma' && this.form.weighting_scheme === 'logit_normal'));
   },
 
   timestepOffsetSubsets(estimate = this.stepEstimate) {
-    if (!['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)) return [];
+    if (!['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form.model_train_type)) return [];
     if (this._subsetTimestepEstimateStale()) return [];
     return ((estimate && estimate.subsets) || []).filter(subset => !subset.is_reg);
   },
@@ -100,7 +100,7 @@ window.trainingTimestepPreview = {
   },
 
   _reconcileSubsetTimestepOffsets(estimate = this.stepEstimate) {
-    if (!this.form || !['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)) return;
+    if (!this.form || !['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form.model_train_type)) return;
     if (this._subsetTimestepEstimateStale()) return;
     const validNames = new Set(this.timestepOffsetSubsets(estimate).map(subset => subset.name));
     const current = this.form.subset_timestep_offsets;

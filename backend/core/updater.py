@@ -53,9 +53,7 @@ _PROTECTED_USER_ROOTS = frozenset({
 _DEPENDENCY_WATCH_PATHS = (
     "requirements.txt",
     "tools/ensure_runtime.py",
-    "tools/ensure_musubi_runtime.py",
     "tools/runtime_profiles.py",
-    "backend/training/execution/musubi_runtime.py",
 )
 
 _GIT_TIMEOUT_SECONDS = 25.0

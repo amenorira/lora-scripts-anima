@@ -24,13 +24,16 @@ def get_sample_prompts(config: dict, *, require_scheduled: bool = False):
 
     positive_prompts = config.get('positive_prompts', None)
     negative_prompts = config.get('negative_prompts', '')
-    is_moss = config.get('model_train_type') == 'moss-image-lora'
-    sample_width = config.get('sample_width', 1024 if is_moss else 512)
-    sample_height = config.get('sample_height', 1024 if is_moss else 512)
-    sample_cfg = config.get('sample_cfg', 3.0 if is_moss else 7)
+    train_type = config.get('model_train_type')
+    is_moss = train_type == 'moss-image-lora'
+    is_krea2 = train_type == 'krea2-lora'
+    sample_width = config.get('sample_width', 1024 if (is_moss or is_krea2) else 512)
+    sample_height = config.get('sample_height', 1024 if (is_moss or is_krea2) else 512)
+    sample_cfg = config.get('sample_cfg', 3.0 if is_moss else (4.5 if is_krea2 else 7))
     sample_seed = config.get('sample_seed', 2333)
-    sample_steps = config.get('sample_steps', 50 if is_moss else 24)
-    sample_flow_shift = config.get('sample_flow_shift', 5.0 if is_moss else 3.0)
+    sample_steps = config.get('sample_steps', 50 if is_moss else (28 if is_krea2 else 24))
+    raw_flow_shift = config.get('sample_flow_shift', 5.0 if is_moss else (None if is_krea2 else 3.0))
+    sample_flow_shift = None if raw_flow_shift in (None, "") else raw_flow_shift
     randomly_choice_prompt = config.get('randomly_choice_prompt', False)
 
     if randomly_choice_prompt:
@@ -51,13 +54,34 @@ def get_sample_prompts(config: dict, *, require_scheduled: bool = False):
     positive_prompts = compose_preview_prompts(config, positive_prompts)
     reserved = compose_preview_prompts(config, config.get("reserved_prompts") or "")
 
-    if is_moss:
-        entries = [{
-            "prompt": prompt, "negative_prompt": negative_prompts or "",
-            "width": sample_width, "height": sample_height,
-            "scale": sample_cfg, "sample_steps": steps,
-            "seed": sample_seed, "flow_shift": sample_flow_shift,
-        } for prompt, steps in ((positive_prompts, sample_steps), (reserved, 0)) if prompt and prompt.strip()]
+    if is_moss or is_krea2:
+        if is_moss:
+            prompt_pairs = [
+                (prompt, steps)
+                for prompt, steps in ((positive_prompts, sample_steps), (reserved, 0))
+                if prompt and prompt.strip()
+            ]
+        else:
+            prompt_pairs = [
+                (line.strip(), steps)
+                for text, steps in ((positive_prompts or "", sample_steps), (reserved, 0))
+                for line in text.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+        entries = []
+        for prompt, steps in prompt_pairs:
+            entry = {
+                "prompt": prompt,
+                "negative_prompt": negative_prompts or "",
+                "width": sample_width,
+                "height": sample_height,
+                "scale": sample_cfg,
+                "sample_steps": steps,
+                "seed": sample_seed,
+            }
+            if sample_flow_shift is not None:
+                entry["flow_shift"] = sample_flow_shift
+            entries.append(entry)
         if require_scheduled:
             require_scheduled_prompt(entries)
         return json.dumps(entries, ensure_ascii=False) if entries else ""
@@ -83,7 +107,7 @@ def write_manual_preview_cache(control_dir: Path, options: dict) -> Path:
     # sampler skips zero-step entries, including this empty reference prompt.
     fields = {"width": "sample_width", "height": "sample_height", "scale": "sample_cfg",
               "seed": "sample_seed", "flow_shift": "sample_flow_shift", "negative_prompt": "negative_prompts"}
-    template = {key: options[src] for key, src in fields.items() if options.get(src) is not None}
+    template = {key: options[src] for key, src in fields.items() if options.get(src) not in (None, "")}
     template.update(prompt="", sample_steps=0)
     path = control_dir / "manual-preview.json"
     control_dir.mkdir(parents=True, exist_ok=True)
@@ -131,7 +155,7 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
             entries = await _settled_to_thread(read_prompt_entries, resolved_prompt_file, moss=model_train_type == "moss-image-lora")
             if scheduled_moss:
                 require_scheduled_prompt(entries)
-            if (model_train_type in ("anima-lora", "moss-image-lora")
+            if (model_train_type in ("anima-lora", "moss-image-lora", "krea2-lora")
                     and (config.get("cache_text_encoder_outputs") or config.get("cache_text_encoder_outputs_to_disk"))):
                 sample_prompts_arg = json.dumps(entries, ensure_ascii=False, allow_nan=False)
             else:
@@ -153,9 +177,11 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
     config["logging_dir"] = str(internal_run_dir / "log")
 
     if sample_prompts_arg:
-        prompts_path = internal_run_dir / ("prompts.json" if prompt_file or model_train_type == "moss-image-lora" else "prompts.txt")
+        prompts_path = internal_run_dir / (
+            "prompts.json" if prompt_file or model_train_type in ("moss-image-lora", "krea2-lora") else "prompts.txt"
+        )
         config["sample_prompts"] = str(prompts_path)
-    elif (not config.get("sample_prompts") and model_train_type in ("anima-lora", "moss-image-lora")
+    elif (not config.get("sample_prompts") and model_train_type in ("anima-lora", "moss-image-lora", "krea2-lora")
           and len(gpu_ids or []) <= 1
           and (config.get("cache_text_encoder_outputs") or config.get("cache_text_encoder_outputs_to_disk"))):
         config["sample_prompts"] = str(write_manual_preview_cache(internal_run_dir / "log" / ".run-control", settings.ui_config))
@@ -196,7 +222,12 @@ async def prepare_run(config, gpu_ids, timestamp, form_snapshot, reserved_task, 
     if error is not None:
         return error
 
-    extra_args = ["--dataset_config", str(dataset_config_file)] if dataset_config_file is not None else None
+    extra_args_list: list[str] = []
+    if profile.engine_id == "amecore":
+        extra_args_list.extend(["--arch", profile.group])
+    if dataset_config_file is not None:
+        extra_args_list.extend(["--dataset_config", str(dataset_config_file)])
+    extra_args = extra_args_list or None
     result = reserved_task.launch(
         str(toml_file),
         profile.trainer_file,

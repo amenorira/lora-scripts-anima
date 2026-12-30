@@ -67,7 +67,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
   git switch --track origin/dev
   ```
   以降は `git switch main` / `git switch dev` で切り替えられます。完全な履歴は `git fetch --unshallow`、タグは `git fetch --tags` で取得できます。
-- **`venv` の作り直し**：非対応バージョンの Python で作成した `venv` がある場合や、プロジェクトフォルダを別メーカーの GPU 環境（例：NVIDIA → AMD）へコピーしてバックエンドが不一致となった場合は、`venv` フォルダの名前を変更または削除して起動スクリプトを再実行してください（既存環境への混在インストールは行わず、警告を表示して起動を停止します）。Krea 2 と `sd-scripts` はメインの `venv` を共有するため（共通依存は [依存パッケージ一覧](requirements.txt)、ベンダー別パッケージは `tools/runtime_profiles.py` で管理）、メイン環境での動作を確認した後は旧版の `venv/cores/musubi` を手動で削除できます。
+- **`venv` の作り直し**：非対応バージョンの Python で作成した `venv` がある場合や、プロジェクトフォルダを別メーカーの GPU 環境（例：NVIDIA → AMD）へコピーしてバックエンドが不一致となった場合は、`venv` フォルダの名前を変更または削除して起動スクリプトを再実行してください（既存環境への混在インストールは行わず、警告を表示して起動を停止します）。`ameCORE` と `sd-scripts` はメインの `venv` を共有します（共通依存は [依存パッケージ一覧](requirements.txt)、ベンダー別パッケージは `tools/runtime_profiles.py` で管理）。
 
 </details>
 
@@ -78,11 +78,11 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 | SDXL | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | [LoCon / LoHa / LoKr](https://github.com/KohakuBlueleaf/LyCORIS) | 8 GB 以上 |
 | Anima | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | LoCon / LoHa / LoKr | 約 6.5 GB〜（bf16 + 勾配チェックポイント） |
 | MOSS-Image | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | LoRA / LoHa / LoKr | — | 約 9〜10 GB（ConvRot INT8、ブロックスワップで約 5.2 GB まで削減可）/ 約 13.5 GB（bf16） |
-| Krea 2 RAW DiT | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | LoRA | LoCon / LoHa / LoKr | スケール付き FP8 / ConvRot INT8・ブロックスワップ対応 |
+| Krea 2 RAW DiT | ameCORE | LoRA | LoCon / LoHa / LoKr | スケール付き FP8 / ConvRot INT8・ブロックスワップ対応 |
 
 - **ベースモデルのワンクリック取得**：起動後、サイドバー **環境 → モデル** からコンポーネント単位で配置状況を確認し、Anima・Krea 2・MOSS-Image のメインモデル、VAE、テキストエンコーダ、プレビュー用 LoRA を `models/` へレジューム対応で直接ダウンロードできます。
 - **MOSS-Image**：Qwen テキストエンコーダを凍結したまま、DiT のテキスト入力射影層とリファイナ層を任意で学習対象に含められます。
-- **Krea 2**：学習開始前に学習フォームから直接、画像潜在変数（latent）と Qwen3-VL テキストエンコーダのキャッシュを生成できます（データセット配下の `.krea2-cache` に保存）。
+- **Krea 2**：内蔵学習エンジン **ameCORE** で動作し、オンライン / ディスクの潜在変数・Qwen3-VL テキストキャッシュ、リアルタイム実行制御、プレビューサンプリング、データセット診断に対応します。
 - GPU やブロックスワップ別の実測値は [VRAM と速度の実測ガイド](docs/parameters/memory-optimization.ja-JP.md) を参照してください。
 
 ## 主な機能と画面ツアー
@@ -115,8 +115,8 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 ### 2. リアルタイム監視・実行制御・サンプル / データセット診断
 
 - **リソースと損失の監視**：NVIDIA / AMD GPU の使用率・VRAM・温度・消費電力、CPU / RAM 使用率、損失推移の診断、リアルタイムログ、内蔵 TensorBoard を統合しています。
-- **学習中の実行制御**：`sd-scripts`（SDXL / Anima / MOSS-Image）の学習中はいつでも一時停止・再開、重みや学習状態の即時保存、手動プレビュー生成を実行できます。保存済み状態からの再開は全 4 モデルに対応します。
-- **サンプル比較とデータセット診断**：段階ごとのサンプルを固定して並べ比べられるほか、`sd-scripts` のサンプル別損失ログに基づき同じノイズ区間での**残差**とエポックごとの傾きから学習しにくい画像やタグ・トリミング不備を特定し、タグ編集へ直接移動できます。
+- **学習中の実行制御**：`sd-scripts` と `ameCORE`（SDXL / Anima / MOSS-Image / Krea 2）の学習中はいつでも一時停止・再開、重みや学習状態の即時保存、手動プレビュー生成を実行でき、保存済み状態からの再開も全 4 モデルに対応します。
+- **サンプル比較とデータセット診断**：段階ごとのサンプルを固定して並べ比べられるほか、サンプル別損失ログに基づき同じノイズ区間での**残差**とエポックごとの傾きから学習しにくい画像やタグ・トリミング不備を特定し、タグ編集へ直接移動できます。
 
 | 学習サンプル一覧と生成情報 | 学習段階ごとのサンプル比較 |
 | --- | --- |
@@ -134,10 +134,9 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 ### 4. 実行環境・Attention 高速化・デスクトップ体験（サイドバー「環境」）
 
-- **実行環境とモデル**：Python / PyTorch / GPU バックエンド（CUDA / ROCm）や `sd-scripts`、`LyCORIS`、`musubi-tuner` の準備状態を確認し、ベースモデルやオフライン辞書をレジューム対応で直接取得できます。
+- **実行環境とモデル**：Python / PyTorch / GPU バックエンド（CUDA / ROCm）や `sd-scripts`、`ameCORE`、`LyCORIS` の準備状態を確認し、ベースモデルやオフライン辞書をレジューム対応で直接取得できます。
 - **Attention と学習の高速化**：
-  - **Anima / MOSS-Image**：`attn_mode` の既定値は `torch`（PyTorch SDPA。AMD ROCm では組み込みの SDPA / AOTriton による FlashAttention 高速化に対応し、Windows ROCm 学習時は `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` を自動で有効化します）。NVIDIA CUDA 環境では「環境」画面から外部 FlashAttention 2・xFormers や **MOSS テキスト高速化（FLA + Conv1D）** を追加導入できます（AMD ROCm の MOSS 学習は自動で PyTorch ネイティブ実装にフォールバックします）。
-  - **Krea 2**：Attention バックエンドの既定値は `SDPA`（NVIDIA CUDA / AMD ROCm 両対応）で、NVIDIA CUDA 環境では `FlashAttention` または `xFormers`（分割 Attention が必要）も選択できます。
+  - **Anima / MOSS-Image / Krea 2**：`attn_mode`（`torch` / `flash` / `xformers`）と `split_attn` を共通で使用し、既定値は `torch` です（PyTorch SDPA。AMD ROCm では組み込みの SDPA / AOTriton による FlashAttention 高速化に対応し、Windows ROCm 学習時は `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` を自動で有効化します）。NVIDIA CUDA 環境では「環境」画面から外部 FlashAttention 2・xFormers や **MOSS テキスト高速化（FLA + Conv1D）** を追加導入できます（AMD ROCm の MOSS 学習は自動で PyTorch ネイティブ実装にフォールバックします）。
   - **SDXL**：パフォーマンス設定で `sdpa`（AMD ROCm 既定）または `xformers`（NVIDIA CUDA）を有効化できます。
 - **多言語 UI とテーマ**：日本語・中国語・英語の UI と内蔵ガイド（ブラウザ言語の自動検出と設定保存に対応）、ライト・ダーク・ComfyUI の 3 テーマ、バックエンド接続状態の表示を備えています。
 
@@ -223,9 +222,9 @@ LAN 内でパスワードを求める場合は `.\start.bat --listen --auth "ユ
 lora-scripts-anima/
 ├── models/ / train/ / output/  ← モデル・学習データ・出力先（保護対象のユーザーデータ）
 ├── config/ / logs/             ← ローカル設定・自動保存・実行ログ
+├── amecore/                    ← 内蔵学習ランタイムエンジン（Krea 2）
 ├── vendor/
 │   ├── sd-scripts/             ← Anima / SDXL / MOSS-Image 学習エンジン（上流の固定スナップショット）
-│   ├── musubi-tuner/           ← Krea 2 学習エンジン（上流の固定スナップショット）
 │   ├── lycoris/                ← LyCORIS アダプタバックエンド（上流の固定スナップショット）
 │   ├── emo_optimizer/          ← EmoSens v3.9.3 適応型オプティマイザ
 │   ├── automagic_optimizer/    ← Automagic3 / Automagic4 / Automagic5 適応型オプティマイザ
@@ -259,7 +258,6 @@ lora-scripts-anima/
 ## 謝辞
 
 - [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts) — Anima / SDXL / MOSS-Image 学習エンジン
-- [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner) — Krea 2 学習エンジン
 - [KohakuBlueleaf/LyCORIS](https://github.com/KohakuBlueleaf/LyCORIS) — LoCon / LoHa / LoKr の学習アルゴリズムとアダプタ
 - [Akegarasu/lora-scripts](https://github.com/Akegarasu/lora-scripts) — 早期設計の参考
 

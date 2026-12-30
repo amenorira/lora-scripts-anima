@@ -428,25 +428,6 @@ _pip_install() {
 }
 
 # -- Install function --
-ensure_musubi_shared_runtime() {
-    if [ ! -f "$RUNTIME_PYTHON" ]; then
-        _console_message "[ERROR] Python runtime is required before Krea 2 runtime synchronization. / 同步 Krea 2 运行时前需要可用的 Python 运行时。"
-        exit 1
-    fi
-
-    # The root requirements.txt is the single authority for the shared
-    # training stack. The hot path only reads metadata, so normal GUI
-    # launches do not download/rewrite packages or import Qwen3-VL.
-    if "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check; then
-        return
-    fi
-
-    _console_message "[Sync] Synchronizing shared training dependencies... / 正在同步共享训练依赖……"
-    _ensure_pip_mirror "$RUNTIME_PYTHON"
-    _pip_install "$RUNTIME_PYTHON" --upgrade-strategy only-if-needed -r "$SCRIPT_DIR/requirements.txt" || { _console_message "[ERROR] shared training dependencies install failed. / 共享训练依赖安装失败。"; exit 1; }
-    "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports || { _console_message "[ERROR] Shared musubi runtime verification failed. / musubi 共享运行时校验失败。"; exit 1; }
-}
-
 do_install() {
     _console_message ""
     _console_message "[Install] Starting installation... / 开始安装……"
@@ -471,8 +452,6 @@ do_install() {
     _console_message "[2/2] Installing project dependencies... / 正在安装项目依赖……"
     _pip_install "$VENV_PYTHON" -r requirements.txt
     if [ $? -ne 0 ]; then _console_message "[ERROR] Project dependencies install failed. / 项目依赖安装失败。"; exit 1; fi
-
-    ensure_musubi_shared_runtime
 
     _console_message ""
     _console_message "[Done] Installation complete! / 安装完成！"
@@ -514,9 +493,6 @@ if [ "$RUNTIME_RC" -ne 0 ]; then
     _console_message "[ERROR] GPU runtime synchronization failed. / GPU 运行时同步失败。"
     exit "$RUNTIME_RC"
 fi
-
-# -- Shared Krea 2 dependency convergence --
-ensure_musubi_shared_runtime
 
 # -- Launch --
 ANIMA_FAST_LAUNCH="" ANIMA_MANAGED_LAUNCHER=1 ANIMA_LAUNCHER_KIND=start.sh "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"

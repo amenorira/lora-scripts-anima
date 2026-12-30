@@ -1,4 +1,4 @@
-"""Common training controls shared by sd-scripts and Musubi profiles.
+"""Common training controls shared across training profiles.
 
 Only equivalent UI metadata belongs here. Profiles explicitly retain their
 defaults, export targets, supported options and optimizer-specific rules.

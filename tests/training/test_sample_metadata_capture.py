@@ -1,7 +1,6 @@
 import os
 import builtins
 import json
-from multiprocessing import Value
 from pathlib import Path
 import sys
 import tempfile
@@ -114,17 +113,6 @@ class SampleMetadataCaptureTests(unittest.TestCase):
         self.assertEqual(first["sample"]["metadata_source"], "filename")
         self.assertEqual(second["sample"]["metadata_source"], "recorded")
 
-    def in_training_frame(self, callback, *, epoch=3, step=200, path=None, name=None,
-                          frame_args=None, frame_accelerator=None, source=None):
-        default_name, default_path = "_run_training_loop", metadata._KREA_TRAINER
-        name = name or default_name
-        namespace = {}
-        exec(compile(f"def {name}(args, accelerator, current_epoch, global_step, callback):\n    return callback()\n",
-                     str(path or default_path), "exec"), namespace)
-        return namespace[name](frame_args if frame_args is not None else self.args,
-                               frame_accelerator if frame_accelerator is not None else self.accelerator,
-                               source if source is not None else Value("i", epoch), step, callback)
-
     def test_step_capture_observes_actual_sd_script_epoch_without_changing_sampler_args(self):
         sampler = self.fake_native()
         self.args._anima_preview_epoch = 3
@@ -134,23 +122,9 @@ class SampleMetadataCaptureTests(unittest.TestCase):
                          {("step", 200, 3, "Epoch 3 · Step 200")})
         self.assertEqual({sample["batch_status"] for sample in samples}, {"complete"})
         manifest = next((self.root / "sample" / ".anima-preview" / "batches").glob("*.json"))
-        import json
         batch = json.loads(manifest.read_text(encoding="utf-8"))["batch"]
         self.assertIsNone(batch["epoch"], "the sampler's step-trigger argument is preserved")
         self.assertEqual(batch["current_epoch"], 3)
-
-    def test_krea_step_wrapper_preserves_trigger_and_reads_current_epoch(self):
-        observed = []
-
-        def sample_images(self, accelerator, args, epoch, steps, sample_parameters):
-            observed.append(dict(metadata._BATCH.get()["batch"]))
-            return "success"
-
-        sampler = metadata._wrap_batch(sample_images, "krea2")
-        result = self.in_training_frame(lambda: sampler(SimpleNamespace(), self.accelerator, self.args, None, 200, [{}]))
-        self.assertEqual(result, "success")
-        self.assertIsNone(observed[0]["epoch"])
-        self.assertEqual((observed[0]["current_epoch"], observed[0]["step"]), (3, 200))
 
     def test_native_capture_uses_effective_cfg_flow_and_saved_dimensions(self):
         for architecture in ("anima", "moss_image"):

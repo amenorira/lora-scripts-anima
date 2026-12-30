@@ -346,10 +346,10 @@ test('subset orb states, segmented ring, edge snapping, persistence and workbenc
     t: key => key.split('.').reduce((value, part) => value?.[part], dictionary) ?? key,
   });
 
-  // Visibility: training route + non-krea2-lora only
+  // Visibility: training route across all profiles (including Krea 2 ameCORE)
   assert.equal(app.subsetOrbVisible(), true);
   app.form.model_train_type = 'krea2-lora';
-  assert.equal(app.subsetOrbVisible(), false);
+  assert.equal(app.subsetOrbVisible(), true);
   app.form.model_train_type = 'anima-lora';
   app.currentRoute = 'history';
   assert.equal(app.subsetOrbVisible(), false);

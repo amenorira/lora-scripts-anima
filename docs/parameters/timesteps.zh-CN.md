@@ -23,14 +23,14 @@
 | --- | --- | --- | --- |
 | Anima | `sigmoid` | `sigmoid_scale=1.0` | `uniform`（Loss 乘数为 `1`，聚焦中噪声并兼顾两端） |
 | MOSS-Image | `truncated_logit_normal` | `logit_mean=-1.09`、`logit_std=0.95`、`discrete_flow_shift=1.0`、`timestep_cutoff=0.95`、`timestep_uniform_ratio=0.01` | `uniform`（复现预训练采样；上游亦提供 `shift + discrete_flow_shift=3` 简化近似） |
-| Krea 2 | `shift` | `sigmoid_scale=1.0`、`discrete_flow_shift=2.5`、`min_timestep=0`、`max_timestep=1000` | `none`（Loss 乘数为 `1`，整体适度偏向中高噪声） |
+| Krea 2 | `krea2_shift` | `sigmoid_scale=1.0`，[`min_timestep`](#krea-range) / [`max_timestep`](#krea-range) 留空 | `uniform`（Loss 乘数为 `1`，按分桶分辨率自动推导高噪偏移） |
 | SDXL | 均匀抽取 `0～999` | [`min_timestep`](#sdxl-range) / [`max_timestep`](#sdxl-range) 留空 | 默认无重加权；可按需开启 [`min_snr_gamma`](#sdxl-loss) |
 
 | 常见调整目标 | 优先使用的参数 | 参考起点 |
 | --- | --- | --- |
-| 整体偏向高噪声（稳构图）或低噪声（修细节） | [`discrete_flow_shift`](#flow-shift) | `> 1` 偏高噪，`< 1` 偏低噪（Krea 2 默认 `2.5`） |
+| 整体偏向高噪声（稳构图）或低噪声（修细节） | [`discrete_flow_shift`](#flow-shift) | `> 1` 偏高噪，`< 1` 偏低噪（需配合 `shift`、`sigma` 或 `truncated_logit_normal`） |
 | 同时增加高、低两端采样或收窄到中段 | [`sigmoid_scale`](#sigmoid-scale) | 默认 `1.0`；调大向两端展开，调小向中段集中 |
-| 为全身图、特写图等不同子集分配不同噪声侧重 | [`subset_timestep_offsets`](#subset-offsets) | `-0.5～+0.5`（仅 Anima / MOSS-Image 指定模式支持） |
+| 为全身图、特写图等不同子集分配不同噪声侧重 | [`subset_timestep_offsets`](#subset-offsets) | `-0.5～+0.5`（Anima / MOSS-Image / Krea 2 指定模式支持） |
 | 不改抽样频率，仅放大低噪声或中噪声误差权重 | [`weighting_scheme`](#weighting) | `sigma_sqrt`（重低噪）或 `cosmap`（重中噪） |
 
 <a name="terminology"></a>
@@ -96,20 +96,20 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 | `uniform` | 在完整时间步范围内等概率均匀抽取，显著提高高噪与低噪两端占比 | Anima、MOSS-Image、Krea 2 |
 | `shift` | 先按 `sigmoid` 抽样，再施加固定 [`discrete_flow_shift`](#flow-shift) 非线性偏移 | Anima、MOSS-Image、Krea 2 |
 | `sigma` | 从训练调度器的 1000 点离散噪声表抽取；可配合 [`logit_normal`](#logit-normal) 或 [`mode`](#mode) 改变索引密度 | Anima、MOSS-Image、Krea 2 |
-| `truncated_logit_normal` | 截断 logit-normal 重缩放后混入少量均匀样本并映射到离散网格（MOSS-Image 默认） | Anima、MOSS-Image |
+| `truncated_logit_normal` | 截断 logit-normal 重缩放后混入少量均匀样本并映射到离散网格（MOSS-Image 默认） | Anima、MOSS-Image、Krea 2 |
 | `flux_shift` / `krea2_shift` | 按当前分桶 Latent 网格大小自动推导高噪偏移（像素越多越偏高噪，忽略固定 `discrete_flow_shift`） | `flux_shift`：Anima、MOSS-Image、Krea 2；`krea2_shift`：仅 Krea 2 |
 | `logsnr` | 按正态分布抽取对数信噪比（LogSNR）再换算为时间步 | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="Sigmoid 时间步采样公式">
   <div class="doc-equation-kicker">sigmoid 基础采样</div>
   <div class="doc-equation-expression"><var>z</var> ∼ N(0, 1) ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(<var>s</var> · <var>z</var><span class="doc-math-close">)</span></div>
-  <p><var>s</var> 为 <code>sigmoid_scale</code>（默认 1.0）。<code>sigma</code> 路径在 Anima/MOSS 下会将 <code>discrete_flow_shift</code> 应用于噪声表，Krea 2 的 <code>sigma</code> 使用未偏移等距表。</p>
+  <p><var>s</var> 为 <code>sigmoid_scale</code>（默认 1.0）。<code>sigma</code> 路径会对 1000 点离散噪声表施加 <code>discrete_flow_shift</code> 偏移。</p>
 </div>
 
 <a name="truncated-logit-normal"></a>
 ### truncated_logit_normal：截断与均匀混合
 
-仅 Anima 与 MOSS-Image 可用。按 `logit_mean` 和 `logit_std` 生成分布后在上限处截断并重新缩放到完整噪声范围，再混入均匀样本映射到 1000 点网格：
+Anima、MOSS-Image 与 Krea 2 均可用。按 `logit_mean` 和 `logit_std` 生成分布后在上限处截断并重新缩放到完整噪声范围，再混入均匀样本映射到 1000 点网格：
 
 - **`timestep_cutoff`**：范围 `(0, 1]`，默认 `0.95`；截断后重缩放仍完整覆盖高噪声端。
 - **`timestep_uniform_ratio`**：范围 `[0, 1]`，默认 `0.01`（混入 `1%` 均匀网格样本；设为 `1` 则退化为纯均匀抽样）。
@@ -137,7 +137,7 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 <a name="flow-shift"></a>
 ## 高低噪声偏移（discrete_flow_shift）
 
-`discrete_flow_shift` 将时间步分布整体推向高噪或低噪一侧（须 `> 0`）。Anima / MOSS-Image 默认 `1.0`（在 `shift`、`sigma`、`truncated_logit_normal` 下生效）；Krea 2 默认 `2.5`（仅在 `shift` 下生效）：
+`discrete_flow_shift` 将时间步分布整体推向高噪或低噪一侧（默认 `1.0`，须 `> 0`，在 `shift`、`sigma`、`truncated_logit_normal` 下生效）：
 
 - **`> 1`**：将同一基础抽样值映射到更大的时间步，增加高噪声采样占比。
 - **`= 1`**：不施加固定偏移，保留原分布。
@@ -152,7 +152,7 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 <a name="subset-offsets"></a>
 ## 子集采样偏移（subset_timestep_offsets）
 
-子集采样偏移允许为不同内容或画质的训练子集分配各自的噪声侧重：**负值增加低噪声采样（侧重细节），正值增加高噪声采样（侧重整体结构）**。仅 **Anima 与 MOSS-Image** 在 `sigmoid`、`shift`、`flux_shift`、`truncated_logit_normal` 及 `sigma + logit_normal` 模式下支持（`uniform` 与其余 `sigma` 方案不生效）。
+子集采样偏移允许为不同内容或画质的训练子集分配各自的噪声侧重：**负值增加低噪声采样（侧重细节），正值增加高噪声采样（侧重整体结构）**。**Anima、MOSS-Image 与 Krea 2** 在 `sigmoid`、`shift`、`flux_shift`、`krea2_shift`、`truncated_logit_normal`、`logsnr` 及 `sigma + logit_normal` 模式下均支持（`uniform` 与其余 `sigma` 方案不生效）。
 
 **界面操作步骤：**
 
@@ -164,8 +164,9 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 
 **各模式下的偏移计算位置：**
 
-- **`sigmoid` / `shift` / `flux_shift`**：`t = sigmoid(sigmoid_scale × (z + offset))`（后两者再叠加各自的 shift 映射；`sigmoid_scale` 会同时放大偏移量）。
+- **`sigmoid` / `shift` / `flux_shift` / `krea2_shift`**：`t = sigmoid(sigmoid_scale × (z + offset))`（后三者再叠加各自的 shift 映射；`sigmoid_scale` 会同时放大偏移量）。
 - **`sigma + logit_normal` / `truncated_logit_normal`**：内部按 `logit_mean - offset` 代入，因此保持“正偏移偏高噪、负偏移偏低噪”的统一方向。
+- **`logsnr`**：内部按 `logit_mean - 2 × offset` 代入，同样保持正偏移偏高噪、负偏移偏低噪。
 
 <a name="weighting"></a>
 ## 采样频率与 Loss 加权（weighting_scheme）
@@ -174,7 +175,7 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 
 | 选项 | 作用机制 | 调参含义 |
 | --- | --- | --- |
-| `uniform`（Anima/MOSS）/ `none`（Krea 2） | Loss 乘数恒为 `1` | 初次训练默认选择，完全按当前采样分布学习 |
+| `uniform` | Loss 乘数恒为 `1` | 初次训练默认选择，完全按当前采样分布学习 |
 | `sigma_sqrt` | 低噪端放大误差权重 | 强化低噪细节监督；`σ → 0` 时权重急剧增大，若梯度不稳可配合 `StableAdamW` 或裁剪 |
 | `cosmap` | 凸起提高中噪声误差权重 | 压低极高噪与极低噪两端权重，稳定中段主体造型训练 |
 | `logit_normal` | 改变 `sigma` 路径索引采样密度 | 仅 `timestep_sampling=sigma` 时生效，由 `logit_mean` / `logit_std` 控制 |
@@ -192,12 +193,12 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 
 - **`logit_mean`**：`0` 时索引对称；**调大偏向低噪声，调小偏向高噪声**（Anima / Krea 2 默认 `0`，MOSS-Image 默认 `-1.09`）。
 - **`logit_std`**：越小越集中，越大越向两端展开（Anima / Krea 2 默认 `1.0`，MOSS-Image 默认 `0.95`）。
-- 同名字段也直接用于 Anima / MOSS-Image 的 [`truncated_logit_normal`](#truncated-logit-normal) 与 Krea 2 的 [`logsnr`](#logsnr)。
+- 同名字段也直接用于 [`truncated_logit_normal`](#truncated-logit-normal) 与 Krea 2 的 [`logsnr`](#logsnr)。
 
 <a name="mode"></a>
 ### mode 与 mode_scale
 
-仅在 `timestep_sampling=sigma` 且 `weighting_scheme=mode` 时改变索引抽样频率（Loss 乘数为 `1`）。`mode_scale=0` 为等概率抽取；增至默认 `1.29` 时向噪声表中段集中（Anima / MOSS-Image 下表本身还受 `discrete_flow_shift` 偏移影响）。初次测试保持 `1.29`。
+仅在 `timestep_sampling=sigma` 且 `weighting_scheme=mode` 时改变索引抽样频率（Loss 乘数为 `1`）。`mode_scale=0` 为等概率抽取；增至默认 `1.29` 时向噪声表中段集中（表本身还受 `discrete_flow_shift` 偏移影响）。初次测试保持 `1.29`。
 
 <a name="compatibility"></a>
 ## 参数生效矩阵与常见误区
@@ -205,10 +206,10 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 | 参数 | `sigmoid` | `uniform` | `shift` | `sigma` | `truncated_logit_normal` | `flux_shift` / `krea2_shift` | `logsnr` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sigmoid_scale` | 生效 | 忽略 | 生效 | 忽略 | 忽略 | 生效 | 忽略 |
-| `discrete_flow_shift` | 忽略 | 忽略 | 生效 | 仅 Anima/MOSS | 生效 | 忽略 | 忽略 |
+| `discrete_flow_shift` | 忽略 | 忽略 | 生效 | 生效 | 生效 | 忽略 | 忽略 |
 | `logit_mean` / `logit_std` | 忽略 | 忽略 | 忽略 | 仅 `logit_normal` | 直接生效 | 忽略 | 直接生效 |
 | `mode_scale` | 忽略 | 忽略 | 忽略 | 仅 `mode` | 忽略 | 忽略 | 忽略 |
-| `subset_timestep_offsets` | 生效 | 忽略 | 生效 | Anima/MOSS + `logit_normal` | 生效 | 仅 `flux_shift` | 忽略 |
+| `subset_timestep_offsets` | 生效 | 忽略 | 生效 | 仅 `logit_normal` | 生效 | 生效 | 生效 |
 | `sigma_sqrt` / `cosmap` | 生效 | 生效 | 生效 | 生效 | 生效 | 生效 | 生效 |
 
 <a name="common-mistakes"></a>
@@ -219,13 +220,12 @@ Anima、MOSS-Image 和 Krea 2 均采用流匹配（Flow Matching）。设 VAE �
 - **训练与推理采样器解耦**：训练时间步分布不影响导出 LoRA 后在 ComfyUI 等推理端自由选择采样器与步数。
 
 <a name="krea-range"></a>
-## Krea 2 时间步范围与分层抽样
+## Krea 2 时间步范围与分布形状保持
 
-Krea 2 除流匹配采样与加权外，还提供范围裁剪与分层抽样控制：
+Krea 2 除流匹配采样与加权外，还提供时间步范围裁剪控制：
 
-- **`min_timestep` / `max_timestep`**（默认 `0` / `1000`，须满足 `0 ≤ min < max ≤ 1000`）：在直接采样模式（`sigmoid`、`shift`、`uniform`、`flux_shift`、`krea2_shift`、`logsnr`）下限制允许抽取的噪声时间步；在 `sigma` 模式下限制调度表索引范围（Krea 2 噪声表按逆序排列，索引越大对应噪声越低）。
-- **保留时间步分布形状**（`preserve_distribution_shape`，默认关闭，`sigma` 模式不使用）：关闭时将原采样分布线性压缩映射到 `[min_timestep, max_timestep]` 内；开启时从原分布重采样并仅保留落在该范围内的时间步（在分布预览中表现为截取原曲线片段）。注意：开启后若范围过窄导致多次重试仍凑不足单批样本，训练器会回退至原始分布并可能采到范围外的时间步。
-- **时间步分层桶数**（`num_timestep_buckets`，默认留空关闭，最小填 `2`，`sigma` 模式不使用）：将累积采样概率等分为指定数量的区间并轮流从各桶抽样，在保持目标分布总体形状的同时降低小批次下的抽样方差。
+- **`min_timestep` / `max_timestep`**（默认留空，对应 `0` / `1000`，须满足 `0 ≤ min < max ≤ 1000`）：在所有采样模式下统一限制允许抽取的噪声时间步区间。
+- **保留时间步分布形状**（`preserve_distribution_shape`，仅在填写了 `min_timestep` 或 `max_timestep` 时显示，默认关闭）：关闭时将原采样分布线性压缩映射到 `[min_timestep, max_timestep]` 内；开启时从原分布做拒绝采样并仅保留落在该区间内的时间步（在分布预览中表现为截取并重新归一化原曲线片段）。若区间极窄导致多轮重采样仍未凑满单批样本，剩余样本会截断到区间边界内。
 
 <a name="sdxl-range"></a>
 ## SDXL 时间步范围与损失增强
@@ -260,7 +260,7 @@ SDXL 使用传统扩散噪声时间步（默认均匀抽取 `0～999`），通�
 <a name="evidence"></a>
 ## 依据与参考资料
 
-项目预览曲线解析与配置契约见 `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py` 及 `backend/training/config/musubi_krea2.py`；底层训练采样与权重分发见 `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py` 及 `vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py`。延伸参考：
+项目预览曲线解析与配置契约见 `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py` 及 `backend/training/config/krea2.py`；底层训练采样与权重分发见 `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py` 及 `amecore/objectives/timesteps.py`。延伸参考：
 
 - [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)；[MOSS-Image 上游训练指南](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
 - [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206)；[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)

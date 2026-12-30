@@ -81,8 +81,8 @@ def _json_value(value, depth=0):
 
 def parse_sample_filename(name: str, *, frame_suffix=False) -> dict | None:
     stem = Path(name).stem
-    # Musubi's single-frame saver appends _000 after its optional seed. Native
-    # sd-scripts seeds use unpadded integers, so _000 cannot be its seed zero.
+    # Legacy single-frame savers may append _000 after an optional seed. Native
+    # sd-scripts/ameCORE seeds use unpadded integers, so _000 cannot be seed zero.
     if frame_suffix or stem.endswith("_000"):
         stem = re.sub(r"_\d{3}$", "", stem)
     match = _SAMPLE_NAME.fullmatch(stem)

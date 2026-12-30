@@ -263,18 +263,17 @@ test('undoing trigger fields purges phantom locked and soft-default dependent va
   ada.undoField('learning_rate');
   assert.equal(String(ada.form.learning_rate), '2e-5', 'Must not undo into phantom relative_step learning_rate=1e-4');
 
-  // Krea 2 lr_scheduler -> lr_warmup_steps lock chain.
+  // Krea 2 optimizer_type -> lr_scheduler lock chain.
   const krea = initReconciled('krea2-lora');
+  krea.setField('lr_scheduler', 'linear');
   krea.setField('lr_scheduler', 'cosine');
-  krea.setField('lr_warmup_steps', '0.05');
-  krea.setField('lr_warmup_steps', '0.1');
-  krea.setField('lr_scheduler', 'constant');
-  assert.equal(Number(krea.form.lr_warmup_steps), 0);
+  krea.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic5');
+  assert.equal(krea.form.lr_scheduler, 'constant');
   krea.setField('train_batch_size', 2);
+  krea.undoField('optimizer_type');
+  assert.equal(krea.form.lr_scheduler, 'cosine');
   krea.undoField('lr_scheduler');
-  assert.equal(String(krea.form.lr_warmup_steps), '0.1');
-  krea.undoField('lr_warmup_steps');
-  assert.equal(String(krea.form.lr_warmup_steps), '0.05', 'Must not undo into phantom constant warmup=0');
+  assert.equal(krea.form.lr_scheduler, 'linear', 'Must not undo into phantom Automagic constant scheduler');
 });
 
 test('optimizer workspace fields isolate undo per optimizer_type and filter cross-baseline soft defaults', () => {
@@ -336,13 +335,13 @@ test('optimizer workspace fields isolate undo per optimizer_type and filter cros
   app4.undoField('learning_rate');
   assert.equal(String(app4.form.learning_rate), '5e-6', 'Must not pull AdamW8bit learning_rate into Lion');
 
-  // Krea 2: adamw8bit -> CAME -> adamw8bit isolates krea_optimizer_betas.
+  // Krea 2: AdamW8bit -> CAME -> AdamW8bit isolates unified betas.
   const krea = initReconciled('krea2-lora');
-  const kreaInitBetas = krea.form.krea_optimizer_betas;
+  const kreaInitBetas = krea.form.betas;
   krea.setField('optimizer_type', 'pytorch_optimizer.CAME');
-  assert.equal(krea.form.krea_optimizer_betas, '0.9, 0.999, 0.9999');
-  krea.setField('optimizer_type', 'adamw8bit');
-  assert.equal(krea.form.krea_optimizer_betas, kreaInitBetas);
-  krea.undoField('krea_optimizer_betas');
-  assert.equal(krea.form.krea_optimizer_betas, kreaInitBetas);
+  assert.equal(krea.form.betas, '0.9, 0.999, 0.9999');
+  krea.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(krea.form.betas, kreaInitBetas);
+  krea.undoField('betas');
+  assert.equal(krea.form.betas, kreaInitBetas);
 });

@@ -24,7 +24,6 @@ from backend.utils.file_io import existing_ancestor
 
 _LAZY_IMPORTS = {
     "launch": ("backend.training.execution.launch", None),
-    "launch_krea2": ("backend.training.execution.launch_krea2", None),
     "preparation": ("backend.training.execution.preparation", None),
     "run_files": ("backend.training.execution.run_files", None),
     "run_train": ("backend.training", "run_train"),
@@ -54,7 +53,6 @@ router = APIRouter()
 @router.post("/training/prompt-tags")
 async def training_prompt_tags(request: Request):
     from backend.training.datasets.crop_preview import CropPreviewError
-    from backend.training.datasets.krea2_dataset import Krea2ResolutionError
     from backend.training.datasets.prompt_tags import inspect_prompt_tags
     from backend.training.datasets.step_estimator import StepEstimateError
 
@@ -63,7 +61,7 @@ async def training_prompt_tags(request: Request):
         return error
     try:
         return APIResponseSuccess(data=await asyncio.to_thread(inspect_prompt_tags, payload))
-    except (StepEstimateError, Krea2ResolutionError, CropPreviewError) as exc:
+    except (StepEstimateError, CropPreviewError) as exc:
         return APIResponseFail(
             message=str(exc),
             data={"errorCode": exc.code, "errorParams": getattr(exc, "params", {})},
@@ -77,7 +75,6 @@ async def training_prompt_tags(request: Request):
 @router.post("/training/crop-preview")
 async def training_crop_preview(request: Request, validate: bool = False):
     from backend.training.datasets.crop_preview import CropPreviewError, inspect_crops, validate_crops
-    from backend.training.datasets.krea2_dataset import Krea2ResolutionError
     from backend.training.datasets.step_estimator import StepEstimateError
 
     payload, error = await _read_json_object(request, with_error_code=True)
@@ -90,7 +87,7 @@ async def training_crop_preview(request: Request, validate: bool = False):
                 session_id = ""
             return APIResponseSuccess(data=await asyncio.to_thread(validate_crops, session_id))
         return APIResponseSuccess(data=await asyncio.to_thread(inspect_crops, payload))
-    except (StepEstimateError, Krea2ResolutionError, CropPreviewError) as exc:
+    except (StepEstimateError, CropPreviewError) as exc:
         return APIResponseFail(
             message=str(exc),
             data={"errorCode": exc.code, "errorParams": getattr(exc, "params", {})},
@@ -222,8 +219,7 @@ def _config_import_error(exc: ValueError) -> APIResponseFail:
 async def parse_training_toml(req: TrainingTomlParseRequest):
     """Parse a YAML application config or a legacy flat TOML config."""
     import tomllib
-    from backend.training.config.krea2_options import KREA2_PROFILE_ID
-    from backend.training.config.network_config import extract_network_form, validate_network_preset
+    from backend.training.config.network_config import validate_network_preset
     from backend.training.config.training_config import (
         TrainingConfigError,
         extract_training_form,
@@ -237,8 +233,6 @@ async def parse_training_toml(req: TrainingTomlParseRequest):
         try:
             document = parse_training_config_text(content, allowed_kinds={"training", "preset"})
             form = extract_training_form(document)
-            if form.get("model_train_type") == KREA2_PROFILE_ID:
-                form = extract_network_form(form)
             validate_network_preset(form)
             return APIResponseSuccess(
                 data={
@@ -423,54 +417,6 @@ async def training_cores():
     # this off FastAPI's event-loop thread to avoid stalling realtime updates.
     payload = await asyncio.to_thread(profile_payload)
     return APIResponseSuccess(data=payload)
-
-
-@router.post("/training/krea2/model-format")
-async def krea2_model_format(request: Request):
-    from backend.training.config.storage_paths import resolve_training_path
-    from backend.training.execution.krea2_preflight import inspect_krea2_checkpoint_format
-
-    payload, error = await _read_json_object(request)
-    if error:
-        return error
-    path = payload.get("path")
-    if not isinstance(path, str) or not path.strip():
-        return APIResponseFail(
-            message="Model path required / 请指定模型路径",
-            data={"errorCode": "trainingModelPathRequired", "errorParams": {}},
-        )
-    result = await asyncio.to_thread(inspect_krea2_checkpoint_format, resolve_training_path(path.strip()))
-    return APIResponseSuccess(data=result)
-
-
-@router.post("/training/krea2/cache-status")
-async def krea2_cache_status(request: Request):
-    from backend.training.cache.krea2_cache import get_krea2_cache_status
-    from backend.training.config.krea2_options import KREA2_PROFILE_ID
-    from backend.training.core_registry import TrainingProfileError, resolve_training_profile
-
-    config, error = await _read_json_object(request)
-    if error:
-        return error
-    try:
-        profile = resolve_training_profile(config)
-    except TrainingProfileError as exc:
-        return _profile_error_response(exc, config)
-    if profile.id != KREA2_PROFILE_ID:
-        return APIResponseFail(
-            message="Krea 2 profile required / 此接口仅支持 Krea 2 配置档",
-            data={"errorCode": "trainingKrea2ProfileRequired", "errorParams": {}},
-        )
-    return APIResponseSuccess(data=await asyncio.to_thread(get_krea2_cache_status, config))
-
-
-@router.post("/training/krea2/cache")
-async def create_krea2_cache(request: Request):
-    """Start the required latent and Qwen3-VL cache pipeline as one task."""
-    config, error = await _read_json_object(request)
-    if error:
-        return error
-    return await _prepare_training(_lazy("launch_krea2").prepare_cache, config)
 
 
 @router.post("/run")

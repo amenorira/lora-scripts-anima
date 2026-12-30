@@ -6,10 +6,8 @@ import functools
 import inspect
 import json
 import logging
-from multiprocessing.sharedctypes import SynchronizedBase
 import os
 from pathlib import Path
-import sys
 
 from backend.monitor.sample_metadata import SCHEMA_VERSION, parse_sample_filename, sample_item_record, write_prepared_sample_batch
 from tools.python_startup.import_hooks import watch_imports
@@ -20,44 +18,15 @@ _BATCH = ContextVar("anima_sample_batch", default=None)
 _IMAGE = ContextVar("anima_sample_image", default=None)
 _COUNTERS = {}
 _FLAG = "_anima_sample_metadata_hook"
-_ROOT = Path(__file__).resolve().parents[3]
-_KREA_TRAINER = (_ROOT / "vendor" / "musubi-tuner" / "src" / "musubi_tuner" / "training" / "trainer_base.py").resolve()
 
 
 def _current_training_epoch(trainer_args, accelerator, steps, architecture):
-    """Read the live trainer's shared epoch for a step trigger, or leave it unknown.
-
-    The sampler receives epoch=None for step events. Read the actual shared
-    counter only from a known synchronous training frame with the same call
-    arguments and global step. Never infer epochs from configured step counts.
-    """
+    """Read the live trainer's shared epoch for a step trigger, or leave it unknown."""
+    del accelerator, architecture
     if type(steps) is not int or steps <= 0:
         return None
-    if architecture != "krea2":
-        epoch = getattr(trainer_args, "_anima_preview_epoch", None)
-        return epoch if type(epoch) is int and epoch > 0 else None
-    frame = None
-    try:
-        frame = sys._getframe(1)
-        while frame is not None:
-            code = frame.f_code
-            if code.co_name == "_run_training_loop" and Path(code.co_filename).resolve() == _KREA_TRAINER:
-                values = frame.f_locals
-                global_step = values.get("global_step")
-                if values.get("args") is not trainer_args or values.get("accelerator") is not accelerator or type(global_step) is not int or global_step != steps:
-                    return None
-                source = values.get("current_epoch")
-                if not isinstance(source, SynchronizedBase):
-                    return None
-                epoch = source.value
-                return epoch if type(epoch) is int and epoch > 0 else None
-            frame = frame.f_back
-    except Exception:
-        # Observation must never interfere with training when internals differ.
-        return None
-    finally:
-        del frame
-    return None
+    epoch = getattr(trainer_args, "_anima_preview_epoch", None)
+    return epoch if type(epoch) is int and epoch > 0 else None
 
 
 def record_parameters(*, verified=False, **params):
@@ -91,7 +60,7 @@ def _weight_identity(path):
 
 def _preview_settings(args, architecture, document=None):
     settings = {"architecture": architecture, "loras": [], "sampler": "euler", "scheduler": "native"}
-    model = getattr(args, "dit", None) or getattr(args, "pretrained_model_name_or_path", None)
+    model = getattr(args, "pretrained_model_name_or_path", None)
     if model:
         settings["base_model"] = _weight_identity(model)
     config = os.environ.get("ANIMA_PREVIEW_LORAS_CONFIG")
@@ -116,8 +85,6 @@ def _native_params(values, architecture):
               "seed": prompt.get("seed"), "steps": prompt.get("sample_steps", 50 if architecture == "moss_image" else 30),
               "cfg_scale": prompt.get("scale", 3.0 if architecture == "moss_image" else 7.5),
               "flow_shift": prompt.get("flow_shift", 5.0 if architecture == "moss_image" else 3.0)}
-    if architecture == "krea2":
-        params.pop("flow_shift")
     raw_enum = prompt.get("enum")
     is_manual = bool(prompt.get("_anima_manual"))
     preset_index = prompt.get("_anima_preset_index")
@@ -189,41 +156,10 @@ def _wrap_kernel(function, architecture):
     return wrapped
 
 
-def _wrap_krea_inference(function):
-    if getattr(function, "_anima_sample_krea_metadata", False):
-        return function
-    signature = inspect.signature(function)
-
-    @functools.wraps(function)
-    def wrapped(*args, **kwargs):
-        try:
-            values = signature.bind(*args, **kwargs)
-            values.apply_defaults()
-            v, trainer_args = values.arguments, values.arguments["args"]
-            cfg = v["cfg_scale"] if v["cfg_scale"] is not None else 5.5
-            turbo_dit, turbo_lora = getattr(trainer_args, "turbo_dit", None), getattr(trainer_args, "turbo_lora", None)
-            record_parameters(verified=True, seed=int(v["generator"].initial_seed()), steps=v["sample_steps"],
-                              cfg_scale=cfg if v["do_classifier_free_guidance"] and cfg > 1 else 1.0,
-                              sampler="euler", scheduler="krea2_turbo_mu" if turbo_dit or turbo_lora else "krea2_raw_mu",
-                              model_variant={"turbo_dit": _weight_identity(turbo_dit), "turbo_lora": _weight_identity(turbo_lora),
-                                             "turbo_lora_multiplier": getattr(trainer_args, "turbo_lora_multiplier", 1.0)})
-        except Exception:
-            logger.warning("Krea sample parameters are unavailable / 无法记录 Krea 实际采样参数", exc_info=True)
-        return function(*args, **kwargs)
-
-    wrapped._anima_sample_krea_metadata = True
-    return wrapped
-
-
 def _sampling_due(args, epoch, steps, architecture="anima"):
-    if architecture != "krea2":
-        from library.sampling import should_sample_images
-        return should_sample_images(args, epoch, steps)
-    if steps == 0:
-        return bool(getattr(args, "sample_at_first", False))
-    epochs, interval = getattr(args, "sample_every_n_epochs", None), getattr(args, "sample_every_n_steps", None)
-    return bool((interval and interval > 0 and steps % interval == 0) or
-                (epochs and epochs > 0 and epoch is not None and epoch % epochs == 0))
+    del architecture
+    from library.sampling import should_sample_images
+    return should_sample_images(args, epoch, steps)
 
 
 def _wrap_batch(function, architecture):
@@ -235,17 +171,12 @@ def _wrap_batch(function, architecture):
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         values, trainer_args = bound.arguments, bound.arguments["args"]
-        gate = getattr(function, "__globals__", {}).get("should_sample_images") if architecture == "krea2" else None
-        due = gate(trainer_args, values["steps"], values["epoch"]) if callable(gate) else _sampling_due(trainer_args, values["epoch"], values["steps"], architecture)
-        if not due:
+        if not _sampling_due(trainer_args, values["epoch"], values["steps"], architecture):
+            return None
+        from library import sampling
+        if not sampling.has_sample_prompts(trainer_args):
             return None
         parameters = values.get("sample_parameters")
-        if architecture == "krea2" and parameters is None:
-            return None
-        if architecture != "krea2":
-            from library import sampling
-            if not sampling.has_sample_prompts(trainer_args):
-                return None
         accelerator = values["accelerator"]
         ordinal = _COUNTERS.get(architecture, 0) + 1
         _COUNTERS[architecture] = ordinal
@@ -313,7 +244,7 @@ def _patch_save_and_loader(image_module, sampling_module=None):
             if batch is not None and active is not None and isinstance(fp, (str, Path)):
                 try:
                     path = Path(fp).resolve()
-                    parsed = parse_sample_filename(path.name, frame_suffix=active["params"]["architecture"] == "krea2")
+                    parsed = parse_sample_filename(path.name, frame_suffix=False)
                     if parsed and path.is_relative_to(batch["root"]) and parsed["prompt_index"] == active["filename_index"]:
                         params = {**active["params"], "width": image.size[0], "height": image.size[1]}
                         # A negative seed is a request for randomization, never an actual seed.
@@ -363,47 +294,35 @@ def _patch_save_and_loader(image_module, sampling_module=None):
 
 
 def install_import_hook():
-    """Install only in explicitly enabled project training child processes."""
+    """Install only in explicitly enabled sd-scripts training child processes."""
     from backend.training.preview.compat import MODULES
 
     targets = {name: arch for arch, name in MODULES.items()}
-    targets["musubi_tuner.krea2_train_network"] = "krea2"
     arch = os.environ.get("ANIMA_TRAIN_ARCH")
     if arch:
         targets = {name: value for name, value in targets.items() if value == arch}
+    if not targets:
+        return
 
     def patch(name, module):
         architecture = targets[name]
         # Install after preview LoRA so its wrapper still sees the vendor globals.
-        if architecture != "krea2" and os.environ.get("ANIMA_PREVIEW_LORAS_CONFIG"):
+        if os.environ.get("ANIMA_PREVIEW_LORAS_CONFIG"):
             candidate = getattr(module, "sample_images", None)
             if callable(candidate) and not getattr(candidate, "_anima_preview_loras", False):
                 return False
         # Probe all interfaces before mutation. An incompatible target is attempted once.
         try:
-            if architecture == "krea2":
-                trainer = module.Krea2NetworkTrainer
-                batch_wrapper = _wrap_batch(trainer.sample_images, architecture)
-                image_wrapper = _wrap_image(trainer.sample_image_inference, architecture)
-                inference_wrapper = _wrap_krea_inference(trainer.do_inference)
-                image_module = sys.modules["PIL.Image"]
-                if not callable(image_module.Image.save):
-                    raise TypeError("PIL save interface changed")
-                trainer.sample_images = batch_wrapper
-                trainer.sample_image_inference = image_wrapper
-                trainer.do_inference = inference_wrapper
-                _patch_save_and_loader(image_module)
-            else:
-                kernel = "do_sample" if architecture == "anima" else "generate_latents"
-                batch_wrapper = _wrap_batch(module.sample_images, architecture)
-                image_wrapper = _wrap_image(module._sample_image_inference, architecture)
-                kernel_wrapper = _wrap_kernel(getattr(module, kernel), architecture)
-                if not callable(module.Image.Image.save) or not callable(module.sampling.get_sample_prompts):
-                    raise TypeError("Sample save/loader interface changed")
-                module.sample_images = batch_wrapper
-                module._sample_image_inference = image_wrapper
-                setattr(module, kernel, kernel_wrapper)
-                _patch_save_and_loader(module.Image, module.sampling)
+            kernel = "do_sample" if architecture == "anima" else "generate_latents"
+            batch_wrapper = _wrap_batch(module.sample_images, architecture)
+            image_wrapper = _wrap_image(module._sample_image_inference, architecture)
+            kernel_wrapper = _wrap_kernel(getattr(module, kernel), architecture)
+            if not callable(module.Image.Image.save) or not callable(module.sampling.get_sample_prompts):
+                raise TypeError("Sample save/loader interface changed")
+            module.sample_images = batch_wrapper
+            module._sample_image_inference = image_wrapper
+            setattr(module, kernel, kernel_wrapper)
+            _patch_save_and_loader(module.Image, module.sampling)
         except Exception:
             logger.warning("Sample metadata hook is unavailable / 采样参数记录未能启用: %s", name, exc_info=True)
 

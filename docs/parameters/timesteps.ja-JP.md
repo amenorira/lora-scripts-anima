@@ -23,14 +23,14 @@
 | --- | --- | --- | --- |
 | Anima | `sigmoid` | `sigmoid_scale=1.0` | `uniform`（損失倍率は `1`。中ノイズを中心に両端もカバー） |
 | MOSS-Image | `truncated_logit_normal` | `logit_mean=-1.09`, `logit_std=0.95`, `discrete_flow_shift=1.0`, `timestep_cutoff=0.95`, `timestep_uniform_ratio=0.01` | `uniform`（事前学習の分布を再現。上流では簡易近似として `shift + discrete_flow_shift=3` も案内） |
-| Krea 2 | `shift` | `sigmoid_scale=1.0`, `discrete_flow_shift=2.5`, `min_timestep=0`, `max_timestep=1000` | `none`（損失倍率は `1`。中〜高ノイズ側へ適度にシフト） |
+| Krea 2 | `krea2_shift` | `sigmoid_scale=1.0`、[`min_timestep`](#krea-range) / [`max_timestep`](#krea-range) 空欄 | `uniform`（損失倍率は `1`。バケット解像度から高ノイズシフトを自動算出） |
 | SDXL | `0〜999` の一様抽出 | [`min_timestep`](#sdxl-range) / [`max_timestep`](#sdxl-range) 空欄 | 既定は等重み。必要に応じて [`min_snr_gamma`](#sdxl-loss) を併用 |
 
 | 調整したい目的 | 優先して見る項目 | 開始の目安 |
 | --- | --- | --- |
-| 全体を高ノイズ（構図重視）または低ノイズ（細部重視）へ寄せる | [`discrete_flow_shift`](#flow-shift) | `> 1` で高ノイズ側、`< 1` で低ノイズ側（Krea 2 既定は `2.5`） |
+| 全体を高ノイズ（構図重視）または低ノイズ（細部重視）へ寄せる | [`discrete_flow_shift`](#flow-shift) | `> 1` で高ノイズ側、`< 1` で低ノイズ側（`shift`・`sigma`・`truncated_logit_normal` で有効） |
 | 両端のサンプリングを同時に増やす／中ノイズへ絞る | [`sigmoid_scale`](#sigmoid-scale) | 既定 `1.0`。上げると両端へ広がり、下げると中央へ集中 |
-| 全身画像とアップ画像などサブセット別に重点を分ける | [`subset_timestep_offsets`](#subset-offsets) | `-0.5〜+0.5`（Anima / MOSS-Image の対応モードのみ） |
+| 全身画像とアップ画像などサブセット別に重点を分ける | [`subset_timestep_offsets`](#subset-offsets) | `-0.5〜+0.5`（Anima / MOSS-Image / Krea 2 の対応モードで利用可能） |
 | 抽出頻度を変えずに低ノイズまたは中ノイズの誤差を重視する | [`weighting_scheme`](#weighting) | `sigma_sqrt`（低ノイズ重視）または `cosmap`（中ノイズ重視） |
 
 <a name="terminology"></a>
@@ -58,7 +58,7 @@ Anima、MOSS-Image、Krea 2 はフローマッチングを採用しています�
 
 ![ComfyUI テーマのタイムステップ分布プレビュー](../images/timestep-preview.ja-JP.jpg)
 
-フォームの **タイムステップのサンプリング**（Krea 2 では **タイムステップのサンプリング方法**）の下にある **タイムステップ分布を表示** を開くと、現在の設定による理論分布を確認し、基本分布・学習全体の分布・各サブセットを切り替えて比較できます。横軸は生成時のノイズ除去順に合わせて左端が高ノイズ `T ≈ 1000`、右端が低ノイズ `T ≈ 0` です。
+フォームの **タイムステップのサンプリング** の下にある **タイムステップ分布を表示** を開くと、現在の設定による理論分布を確認し、基本分布・学習全体の分布・各サブセットを切り替えて比較できます。横軸は生成時のノイズ除去順に合わせて左端が高ノイズ `T ≈ 1000`、右端が低ノイズ `T ≈ 0` です。
 
 | 表示要素 | 読み取り方 |
 | --- | --- |
@@ -96,20 +96,20 @@ Anima、MOSS-Image、Krea 2 はフローマッチングを採用しています�
 | `uniform` | 全範囲を均等に抽出し、高ノイズと低ノイズの両端を増やす | Anima、MOSS-Image、Krea 2 |
 | `shift` | `sigmoid` の抽出値に固定の [`discrete_flow_shift`](#flow-shift) を適用 | Anima、MOSS-Image、Krea 2 |
 | `sigma` | スケジューラの 1000 点離散ノイズ表から抽出。[`logit_normal`](#logit-normal) や [`mode`](#mode) で添字の抽出密度を変更可能 | Anima、MOSS-Image、Krea 2 |
-| `truncated_logit_normal` | logit-normal を打ち切り・再スケールし、少量の一様抽出を混ぜて離散グリッドへ写す（MOSS-Image 既定） | Anima、MOSS-Image |
+| `truncated_logit_normal` | logit-normal を打ち切り・再スケールし、少量の一様抽出を混ぜて離散グリッドへ写す（MOSS-Image 既定） | Anima、MOSS-Image、Krea 2 |
 | `flux_shift` / `krea2_shift` | 各バケットの latent グリッドサイズから高ノイズシフトを自動算出（固定の `discrete_flow_shift` は不使用） | `flux_shift`：Anima・MOSS-Image・Krea 2、`krea2_shift`：Krea 2 のみ |
 | `logsnr` | 正規分布から対数信号対雑音比（LogSNR）を抽出してタイムステップへ変換 | Krea 2 |
 
 <div class="doc-equation doc-equation-compact" role="group" aria-label="sigmoid によるタイムステップ抽出式">
   <div class="doc-equation-kicker">基本の Sigmoid サンプリング</div>
   <div class="doc-equation-expression"><var>z</var> ∼ N(0, 1) ， <var>t</var> = <span class="doc-math-fn">sigmoid</span>(<var>s</var> · <var>z</var><span class="doc-math-close">)</span></div>
-  <p><var>s</var> は <code>sigmoid_scale</code>（既定 1.0）です。<code>sigma</code> 経路では、Anima/MOSS はノイズ表に <code>discrete_flow_shift</code> を適用し、Krea 2 のトレーナはシフトなしの等間隔表を使います。</p>
+  <p><var>s</var> は <code>sigmoid_scale</code>（既定 1.0）です。<code>sigma</code> 経路では 1000 点の離散ノイズ表に <code>discrete_flow_shift</code> を適用します。</p>
 </div>
 
 <a name="truncated-logit-normal"></a>
 ### truncated_logit_normal：打ち切りと一様混合
 
-Anima と MOSS-Image で使用できます。`logit_mean` と `logit_std` の分布を上限で打ち切って全ノイズ範囲へ再スケールし、1000 点の学習グリッドへ写します。
+Anima・MOSS-Image・Krea 2 で使用できます。`logit_mean` と `logit_std` の分布を上限で打ち切って全ノイズ範囲へ再スケールし、1000 点の学習グリッドへ写します。
 
 - **`timestep_cutoff`**：範囲 `(0, 1]`、既定 `0.95`。打ち切り後の再スケールにより高ノイズ端までカバーされます。
 - **`timestep_uniform_ratio`**：範囲 `[0, 1]`、既定 `0.01`（`1%` の一様グリッド抽出を混合。`1` で全件一様抽出）。
@@ -137,7 +137,7 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 <a name="flow-shift"></a>
 ## 高・低ノイズのシフト（discrete_flow_shift）
 
-`discrete_flow_shift`（`> 0`）は分布全体を片側へ寄せます。既定値は Anima / MOSS-Image が `1.0`（`shift`、`sigma`、`truncated_logit_normal` で有効）、Krea 2 が `2.5`（`shift` のみで有効）です。
+`discrete_flow_shift`（`> 0`、既定 `1.0`）は `shift`・`sigma`・`truncated_logit_normal` モードで分布全体を片側へ寄せます。
 
 - **`> 1`**：同じ抽出値をより高いタイムステップへ写し、高ノイズの割合を増やします。
 - **`= 1`**：固定シフトを加えず基本分布を維持します。
@@ -152,7 +152,7 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 <a name="subset-offsets"></a>
 ## サブセット別オフセット（subset_timestep_offsets）
 
-サブセットごとにノイズのサンプリング重点を変えられます。**負の値は低ノイズ（細部重視）、正の値は高ノイズ（全体構造重視）を増やします**。**Anima と MOSS-Image** の `sigmoid`、`shift`、`flux_shift`、`truncated_logit_normal`、`sigma + logit_normal` で対応します（`uniform` と他の `sigma` 設定では無効）。
+サブセットごとにノイズのサンプリング重点を変えられます。**負の値は低ノイズ（細部重視）、正の値は高ノイズ（全体構造重視）を増やします**。**Anima・MOSS-Image・Krea 2** の `sigmoid`、`shift`、`flux_shift`、`krea2_shift`、`truncated_logit_normal`、`logsnr`、`sigma + logit_normal` で対応します（`uniform` と他の `sigma` 設定では無効）。
 
 **画面での設定手順：**
 
@@ -164,8 +164,9 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 
 **モードごとのオフセット適用位置：**
 
-- **`sigmoid` / `shift` / `flux_shift`**：`t = sigmoid(sigmoid_scale × (z + offset))` の後にシフト変換を行います（`sigmoid_scale` は乱数とオフセットの両方に掛かります）。
+- **`sigmoid` / `shift` / `flux_shift` / `krea2_shift`**：`t = sigmoid(sigmoid_scale × (z + offset))` の後にシフト変換を行います（`sigmoid_scale` は乱数とオフセットの両方に掛かります）。
 - **`sigma + logit_normal` / `truncated_logit_normal`**：内部で `logit_mean - offset` として適用されるため、正の値で高ノイズが増える向きに統一されています。
+- **`logsnr`**：内部で `logit_mean - 2 × offset` として適用され、同様に正の値で高ノイズが増えます。
 
 <a name="weighting"></a>
 ## サンプリング頻度と損失の重み付け（weighting_scheme）
@@ -174,7 +175,7 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 
 | 方式 | 変化する対象 | 調整の意味 |
 | --- | --- | --- |
-| `uniform`（Anima/MOSS）/ `none`（Krea 2） | 損失倍率を `1` に固定 | 初回の既定値。サンプリング分布どおりの比率で学習 |
+| `uniform` | 損失倍率を `1` に固定 | 初回の既定値。サンプリング分布どおりの比率で学習 |
 | `sigma_sqrt` | 低ノイズ側の損失重みを増幅 | 低ノイズの細部再現を重視。`σ → 0` で重みが急増するため更新の安定性に注意 |
 | `cosmap` | 中ノイズ付近の相対重みを増加 | 両端の極端なノイズ域の重みを抑え、中盤の構造学習を安定化 |
 | `logit_normal` | `sigma` 経路の抽出密度 | `timestep_sampling=sigma` のみ有効。`logit_mean` / `logit_std` で調整 |
@@ -192,12 +193,12 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 
 - **`logit_mean`**：`0` で対称になり、**大きくすると低ノイズ、小さくすると高ノイズ**が増えます（Anima / Krea 2 既定 `0`、MOSS-Image 既定 `-1.09`）。
 - **`logit_std`**：小さいほど集中し、大きいほど両端へ広がります（Anima / Krea 2 既定 `1.0`、MOSS-Image 既定 `0.95`）。
-- 同じ 2 項目は Anima / MOSS-Image の [`truncated_logit_normal`](#truncated-logit-normal) と Krea 2 の [`logsnr`](#logsnr) でも直接使用されます。
+- 同じ 2 項目は [`truncated_logit_normal`](#truncated-logit-normal) と Krea 2 の [`logsnr`](#logsnr) でも直接使用されます。
 
 <a name="mode"></a>
 ### mode と mode_scale
 
-`timestep_sampling=sigma` かつ `weighting_scheme=mode` のときに添字の抽出頻度を変えます（損失倍率は `1`）。`mode_scale=0` で均等抽出になり、既定の `1.29` へ上げるほど表の中央付近へ集中します（Anima / MOSS-Image では `discrete_flow_shift` による表自体のシフトも加わります）。初回は `1.29` を維持してください。
+`timestep_sampling=sigma` かつ `weighting_scheme=mode` のときに添字の抽出頻度を変えます（損失倍率は `1`）。`mode_scale=0` で均等抽出になり、既定の `1.29` へ上げるほど表の中央付近へ集中します（`discrete_flow_shift` による表自体のシフトも加わります）。初回は `1.29` を維持してください。
 
 <a name="compatibility"></a>
 ## パラメータの有効範囲とよくある誤解
@@ -205,10 +206,10 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 | パラメータ | `sigmoid` | `uniform` | `shift` | `sigma` | `truncated_logit_normal` | `flux_shift` / `krea2_shift` | `logsnr` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sigmoid_scale` | 有効 | 無効 | 有効 | 無効 | 無効 | 有効 | 無効 |
-| `discrete_flow_shift` | 無効 | 無効 | 有効 | Anima/MOSS のみ | 有効 | 無効 | 無効 |
+| `discrete_flow_shift` | 無効 | 無効 | 有効 | 有効 | 有効 | 無効 | 無効 |
 | `logit_mean` / `logit_std` | 無効 | 無効 | 無効 | `logit_normal` のみ | 直接使用 | 無効 | 直接使用 |
 | `mode_scale` | 無効 | 無効 | 無効 | `mode` のみ | 無効 | 無効 | 無効 |
-| `subset_timestep_offsets` | 有効 | 無効 | 有効 | Anima/MOSS + `logit_normal` | 有効 | `flux_shift` のみ | 無効 |
+| `subset_timestep_offsets` | 有効 | 無効 | 有効 | `logit_normal` のみ | 有効 | 有効 | 有効 |
 | `sigma_sqrt` / `cosmap` | 有効 | 有効 | 有効 | 有効 | 有効 | 有効 | 有効 |
 
 <a name="common-mistakes"></a>
@@ -219,13 +220,12 @@ Krea 2 専用です。LogSNR が高いほど元画像の信号が強く低ノイ
 - **学習設定と推論サンプラの独立性**：学習時のタイムステップ設定に関わらず、ComfyUI などの推論環境では用途に合わせて任意のサンプラとステップ数を選べます。
 
 <a name="krea-range"></a>
-## Krea 2 のタイムステップ範囲と層化バケット
+## Krea 2 のタイムステップ範囲と分布形状の保持
 
-Krea 2 ではフローマッチング設定に加え、抽出範囲の制限と層化バケット抽出を指定できます。
+Krea 2 ではフローマッチング設定に加え、タイムステップの抽出範囲制限を指定できます。
 
-- **`min_timestep` / `max_timestep`**（既定 `0` / `1000`、`0 ≤ min < max ≤ 1000` が必須）：直接抽出モード（`sigmoid`、`shift`、`uniform`、`flux_shift`、`krea2_shift`、`logsnr`）ではノイズのタイムステップ範囲を制限し、`sigma` モードではスケジューラ表の添字範囲を制限します（Krea 2 の表は逆順のため、添字が大きいほど低ノイズになります）。
-- **タイムステップ分布形状を保持**（`preserve_distribution_shape`、既定オフ、`sigma` では不使用）：オフのときは元の分布を `[min_timestep, max_timestep]` 内へ縮尺変換します。オンのときは元の分布から再抽出して範囲内の値だけを残します（プレビューでは曲線を範囲で切り取った形状になります）。範囲が極端に狭く再試行してもバッチ分の値が揃わない場合は元の分布へ戻り、範囲外の値も抽出される点に注意してください。
-- **タイムステップ抽出バケット数**（`num_timestep_buckets`、既定は空欄で無効、最小 `2`、`sigma` では不使用）：累積確率を指定数の区間に等分して順番に抽出し、選択した分布の全体形状を保ったまま小バッチ時の偏りを抑えます。
+- **`min_timestep` / `max_timestep`**（既定は空欄、`0` / `1000` 相当、`0 ≤ min < max ≤ 1000` が必須）：すべてのサンプリングモードで一貫して許可するノイズタイムステップ範囲を制限します。
+- **タイムステップ分布形状を保持**（`preserve_distribution_shape`、`min_timestep` または `max_timestep` を入力したときに表示、既定オフ）：オフのときは元の分布を `[min_timestep, max_timestep]` 内へ線形スケーリングします。オンのときは元の分布から棄却サンプリングを行い範囲内の値だけを残します（プレビューでは曲線を切り取って再正規化した形状になります）。範囲が極端に狭く最大リトライ後も未確定のスロットが残った場合は、残りのサンプルを `[min_timestep, max_timestep]` の境界内へクランプします。
 
 <a name="sdxl-range"></a>
 ## SDXL のタイムステップ範囲と損失・ノイズ設定
@@ -260,7 +260,7 @@ SDXL は従来の拡散タイムステップ（既定では `0〜999` を一様�
 <a name="evidence"></a>
 ## 実装と参考資料
 
-分布曲線の解析計算と設定契約は `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py`、`backend/training/config/musubi_krea2.py` にあり、学習時の抽出と重み付けは `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py`、`vendor/musubi-tuner/src/musubi_tuner/training/timesteps.py` で実装されています。主な参考資料：
+分布曲線の解析計算と設定契約は `frontend/js/training/timestep-model.js`、`frontend/js/training/timestep-preview.js`、`backend/training/datasets/sd_dataset_config.py`、`backend/training/fields/field_registry.py`、`backend/training/config/krea2.py` にあり、学習時の抽出と重み付けは `vendor/sd-scripts/library/flux_train_utils.py`、`vendor/sd-scripts/library/anima_train_utils.py`、`vendor/sd-scripts/anima_train_network.py`、`amecore/objectives/timesteps.py` で実装されています。主な参考資料：
 
 - [Anima 公式モデルカード](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)、[MOSS-Image 上流学習ガイド](https://github.com/kohya-ss/sd-scripts/blob/04ca541746b7667b27eab230db067579f682895e/docs/moss_image_train_network.md#72-training-settings--学習設定)
 - [Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)](https://arxiv.org/abs/2403.03206)、[Flow Matching for Generative Modeling](https://arxiv.org/abs/2210.02747)

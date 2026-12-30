@@ -17,7 +17,6 @@ from backend import constants, launch_utils
 from backend.monitor import hardware
 from backend.server.routes import system as system_routes
 from backend.training import checkpoint_state
-from backend.training.config.musubi_krea2 import KREA2_FIELDS, validate_krea2_config
 from backend.training.config.validation import validate_training_config
 
 
@@ -218,30 +217,27 @@ class SystemCloudRoutesTests(unittest.TestCase):
             "output_name": "valid_lora",
         }
         base_krea = {
-            **{f["key"]: f["default"] for f in KREA2_FIELDS if "default" in f},
             "model_train_type": "krea2-lora",
-            "dit": "./models/dit.safetensors",
+            "pretrained_model_name_or_path": "./models/dit.safetensors",
             "vae": "./models/vae.safetensors",
             "text_encoder": "./models/te.safetensors",
             "train_data_dir": "./train",
-            "dataset_cache_dir": "./train/.krea2-cache",
             "caption_extension": ".txt",
             "output_dir": "./output",
             "resolution": "1024,1024",
-            "network_module": "networks.lora_krea2",
+            "network_module": "amecore.lora_krea2",
             "network_dim": 16,
             "network_alpha": 16,
             "optimizer_type": "AdamW8bit",
-            "learning_rate": 1e-4,
-            "krea_training_duration_mode": "epochs",
+            "learning_rate": "1e-4",
             "max_train_epochs": 1,
             "output_name": "valid_krea",
         }
         self.assertEqual(validate_training_config(dict(base_sd)), [])
-        self.assertEqual(validate_krea2_config(dict(base_krea)), [])
+        self.assertEqual(validate_training_config(dict(base_krea)), [])
         for bad_name in ("bad/name", "bad:name", "bad*name", ".", "..", "a\nb"):
             sd_err = validate_training_config({**base_sd, "output_name": bad_name})
-            krea_err = validate_krea2_config({**base_krea, "output_name": bad_name})
+            krea_err = validate_training_config({**base_krea, "output_name": bad_name})
             self.assertTrue(any(e.startswith("output_name:") for e in sd_err), bad_name)
             self.assertTrue(any(e.startswith("output_name:") for e in krea_err), bad_name)
 

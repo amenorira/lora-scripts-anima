@@ -90,6 +90,7 @@ def _build_train_env(
     run_dir: str | None = None,
     engine_id: str = "sd_scripts",
     trainer_file: str = "",
+    profile_id: str = "",
 ) -> dict:
     """构建训练子进程的环境变量"""
     env = os.environ.copy()
@@ -116,8 +117,12 @@ def _build_train_env(
     env["ANIMA_RUN_DIR"] = run_dir or artifact_dir
     env["ANIMA_TRAIN_LOG_LOCK"] = str((locks_dir / f"{task_id}.lock").resolve())
     env["ANIMA_TASK_ID"] = task_id
-    env["ANIMA_TRAIN_ARCH"] = next(
-        (p.group for p in PROFILES.values() if Path(p.trainer_file).name == Path(trainer_file).name), ""
+    env["ANIMA_TRAIN_ENGINE"] = engine_id
+    resolved_profile = PROFILES.get(profile_id) if profile_id else None
+    env["ANIMA_TRAIN_ARCH"] = (
+        resolved_profile.group
+        if resolved_profile is not None
+        else next((p.group for p in PROFILES.values() if Path(p.trainer_file).name == Path(trainer_file).name), "")
     )
     env["ANIMA_SAMPLE_METADATA"] = "1"
     env["ANIMA_SAMPLE_SESSION"] = str(time.time_ns())
@@ -137,9 +142,8 @@ def _build_train_env(
         # sd-scripts needs the startup hook and vendored LyCORIS package.
         new_paths = [startup_hooks, vendor_root, repo_root]
     else:
-        # Musubi imports a package from vendor/musubi-tuner/src. Do not place
-        # vendor/ as a whole before it: sd-scripts also owns a top-level
-        # library package and can shadow musubi imports.
+        # Built-in ameCORE uses repo_root ahead of vendor_root (which stays available for lycoris)
+        # and writes TB/LR/run-control natively without sd-scripts monkey patches.
         env.pop("LORA_SCRIPTS_TRUE_LR_LOGGING", None)
         new_paths = [str(path) for path in engine_pythonpaths(engine_id)] + [startup_hooks, repo_root, vendor_root]
 
@@ -249,7 +253,7 @@ def _build_train_command(
         args.extend(["--multi_gpu", "--num_processes", str(len(validated_ids))])
         if sys.platform == "win32":
             args.extend(["--rdzv_backend", "c10d"])
-    if control_root:
+    if control_root and engine.uses_sd_scripts_hooks:
         args.append(str(Path(__file__).with_name("sd_scripts_entry.py")))
     args.append(str(script))
     if config_argument:
@@ -390,6 +394,7 @@ def run_train(
             run_dir=control_dir,
             engine_id=engine_id,
             trainer_file=trainer_file,
+            profile_id=str((run_metadata or {}).get("profile_id") or ""),
         )
         env.update(env_extra)
         explicit_hf_endpoint = bool(extra_env and "HF_ENDPOINT" in extra_env)
@@ -616,17 +621,19 @@ def _read_run_meta(run_dir: Path, trainer_file: str) -> dict:
     读取失败时返回空字段，不抛异常。
     """
     meta = {"output_name": "", "model": "", "train_type": "", "epochs": "", "total_steps": ""}
-    # 训练类型从 trainer_file 推断
+    # 训练类型从 trainer_file 或配置推断
     if "moss_image" in trainer_file:
         meta["train_type"] = "moss-image-lora"
     elif "anima" in trainer_file:
         meta["train_type"] = "anima-lora"
     elif "sdxl" in trainer_file:
         meta["train_type"] = "sdxl-lora"
-    elif "krea2" in trainer_file:
+    elif "krea2" in trainer_file or Path(trainer_file).name == "cli.py":
         meta["train_type"] = "krea2-lora"
     config = read_run_config(run_dir)
-    model = config.get("dit") or config.get("pretrained_model_name_or_path")
+    if not meta["train_type"] and config.get("arch") == "krea2":
+        meta["train_type"] = "krea2-lora"
+    model = config.get("pretrained_model_name_or_path")
     if model:
         meta["model"] = Path(str(model).replace("\\", "/")).name
     for key, field in (("output_name", "output_name"), ("max_train_epochs", "epochs"),

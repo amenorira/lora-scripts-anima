@@ -61,7 +61,6 @@
   "install_start": "Installing training dependencies. Large downloads may take some time. / 正在安装训练依赖，大文件下载可能需要一些时间。",
   "install_torch": "[1/2] Installing PyTorch and GPU acceleration runtime... / [1/2] 正在安装 PyTorch 与显卡加速运行时……",
   "install_project": "[2/2] Installing project dependencies... / [2/2] 正在安装项目依赖……",
-  "install_musubi": "Synchronizing shared training dependencies... / 正在同步共享训练依赖……",
   "install_done": "Installation complete. / 安装完成。",
   "runtime_sync_label": "GPU runtime synchronization",
   "venv_hardware_mismatch": "Virtual environment does not match this machine's GPU backend. See instructions above. / 当前虚拟环境与本机显卡后端不匹配，请按上方提示处理。",

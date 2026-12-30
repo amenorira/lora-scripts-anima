@@ -1150,30 +1150,7 @@ function Install-ProjectEnvironment {
     Invoke-NativeLive $venvPython @("-X", "utf8", "-m", "tools.ensure_runtime", "--bootstrap", "--backend", $script:GpuBackend) $script:RepositoryRoot (Get-Text "runtime_sync_label")
     Write-Text "install_project" -Color Cyan
     Invoke-PipInstall $venvPython @("install", "-r", "requirements.txt") $script:RepositoryRoot
-    Ensure-MusubiSharedRuntime $venvPython
     Write-Text "install_done" -Color Green
-}
-
-function Ensure-MusubiSharedRuntime {
-    param([string]$HostPython)
-
-    # The root requirements.txt is the single authority for the shared
-    # Krea 2 runtime; vendor requirement files are never read. The
-    # hot-path check is local/idempotent metadata only: healthy GUI
-    # launches do not invoke pip or import Qwen3-VL.
-    $checkOutput = @(Invoke-NativeCapture -FilePath $HostPython -Arguments @(
-        "-X", "utf8", "-m", "tools.ensure_musubi_runtime", "--check", "--quiet"
-    ) -WorkingDirectory $script:RepositoryRoot -AllowFailure)
-    if ($script:LastNativeExitCode -eq 0) { return }
-
-    Complete-InlineProgress
-    $checkOutput | Out-Host
-
-    Ensure-PipMirrorPrepared $HostPython
-    Write-Text "install_musubi" -Color Cyan
-    Invoke-PipInstall $HostPython @("install", "--upgrade-strategy", "only-if-needed", "-r", "requirements.txt") $script:RepositoryRoot
-    & $HostPython -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports
-    if ($LASTEXITCODE -ne 0) { throw "musubi shared runtime verification failed" }
 }
 
 function Invoke-MainBootstrap {
@@ -1230,7 +1207,6 @@ function Invoke-MainBootstrap {
     if ($runtimeExitCode -ne 0) {
         throw (Get-Text "process_failed" @((Get-Text "runtime_sync_label"), $runtimeExitCode))
     }
-    Ensure-MusubiSharedRuntime $venvPython
 
     $env:HF_HOME = Join-Path $script:RepositoryRoot "huggingface"
     $env:PYTHONUTF8 = "1"

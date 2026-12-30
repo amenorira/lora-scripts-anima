@@ -20,7 +20,7 @@ from pathlib import Path
 
 import torch
 
-from . import anima, moss_image
+from . import anima, krea2, moss_image
 from .adapters import PARTS, PreviewLoRAError, parse_adapter
 from .rebuild import EXTRA_PARTS, module_shape, parse_rebuild
 from .composition import composed_output_delta
@@ -54,7 +54,7 @@ def is_text_encoder_key(key):
 
 
 def module_index(model, architecture):
-    if architecture not in ("anima", "moss_image"):
+    if architecture not in ("anima", "moss_image", "krea2"):
         raise PreviewLoRAError(f"Unsupported architecture: {architecture}")
     modules = {}
     # torch.compile wraps modules with _orig_mod, which is not part of file keys.
@@ -73,7 +73,7 @@ def module_index(model, architecture):
             if alias in index and index[alias] != [(name, module)]:
                 raise PreviewLoRAError(f"Ambiguous LoRA alias: {alias}")
             index[alias] = [(name, module)]
-    adapter = moss_image if architecture == "moss_image" else anima
+    adapter = moss_image if architecture == "moss_image" else (krea2 if architecture == "krea2" else anima)
     for name in modules:
         if not name.endswith(".proj.q"):
             continue

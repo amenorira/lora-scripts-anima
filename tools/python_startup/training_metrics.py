@@ -261,9 +261,8 @@ def _replace(stack, obj, name, replacement):
     stack.callback(restore)
 
 
-def _attach_loss_recorder(stack, state, engine):
-    module_name = "library.logging_util" if engine == "sd_scripts" else "musubi_tuner.utils.train_utils"
-    module = sys.modules.get(module_name)
+def _attach_loss_recorder(stack, state):
+    module = sys.modules.get("library.logging_util")
     recorder_class = getattr(module, "LossRecorder", None)
     if recorder_class is None:
         return
@@ -404,9 +403,8 @@ def _attach_accelerator(stack, accelerator, state):
         _replace(stack, accelerator, "end_training", end_training)
 
 
-def _attach_checkpoint_saves(stack, trainer, engine, state):
-    name = "_save_model" if engine == "sd_scripts" else "on_post_save"
-    original = getattr(trainer, name, None)
+def _attach_checkpoint_saves(stack, trainer, state):
+    original = getattr(trainer, "_save_model", None)
     if not callable(original):
         return
 
@@ -419,38 +417,21 @@ def _attach_checkpoint_saves(stack, trainer, engine, state):
             state.checkpoint_pending = True
         return result
 
-    _replace(stack, trainer, name, save)
-
-
-def _loss_mean_capture():
-    """Capture musubi's weighted loss reduction only inside compute_loss."""
-    import torch
-    from torch.overrides import TorchFunctionMode
-
-    class Capture(TorchFunctionMode):
-        pair = None
-
-        def __torch_function__(self, func, types, args=(), kwargs=None):
-            result = func(*args, **(kwargs or {}))
-            if func in (torch.mean, torch.Tensor.mean) and result.ndim == 0:
-                self.pair = (result, args[0].detach())
-            return result
-
-    return Capture()
+    _replace(stack, trainer, "_save_model", save)
 
 
 @contextmanager
-def instrument_trainer(trainer, engine, grad_norm=True, *, grad_clipped=True, timestep_loss=True, timestep_count=True):
-    """Install scoped instance hooks, including actual subclass loss overrides."""
+def instrument_trainer(trainer, engine="sd_scripts", grad_norm=True, *, grad_clipped=True, timestep_loss=True, timestep_count=True):
+    """Install scoped instance hooks for sd-scripts trainers."""
     state = TrainingMetrics(grad_norm, grad_clipped=grad_clipped, timestep_loss=timestep_loss, timestep_count=timestep_count)
     with ExitStack() as stack:
-        if not state.grad_norm and not state.timestep_loss and not state.timestep_count:
+        if engine != "sd_scripts" or (not state.grad_norm and not state.timestep_loss and not state.timestep_count):
             yield state
             return
         if state.timestep_loss:
-            _observe(state, lambda: _attach_loss_recorder(stack, state, engine))
+            _observe(state, lambda: _attach_loss_recorder(stack, state))
         if state.timestep_count:
-            _observe(state, lambda: _attach_checkpoint_saves(stack, trainer, engine, state))
+            _observe(state, lambda: _attach_checkpoint_saves(stack, trainer, state))
         attached = False
         original_batch = trainer.process_batch
         batch_signature = inspect.signature(original_batch)
@@ -474,7 +455,7 @@ def instrument_trainer(trainer, engine, grad_norm=True, *, grad_clipped=True, ti
 
         _replace(stack, trainer, "process_batch", process_batch)
 
-        if (state.timestep_loss or state.timestep_count) and engine == "sd_scripts":
+        if state.timestep_loss or state.timestep_count:
             original_loss = trainer.post_process_loss
             timestep_scale = 1.0 if any(cls.__name__ == "AnimaNetworkTrainer" for cls in type(trainer).__mro__) else 1000.0
 
@@ -489,43 +470,11 @@ def instrument_trainer(trainer, engine, grad_norm=True, *, grad_clipped=True, ti
                 return result
 
             _replace(stack, trainer, "post_process_loss", post_process_loss)
-        elif state.timestep_loss or state.timestep_count:
-            original_loss = trainer.compute_loss
-
-            @functools.wraps(original_loss)
-            def compute_loss(*args, **kwargs):
-                if not state.in_training_batch:
-                    return original_loss(*args, **kwargs)
-                timesteps = kwargs.get("timesteps", args[2] if len(args) > 2 else None)
-                if not state.timestep_loss:
-                    result = original_loss(*args, **kwargs)
-                    _observe(state, lambda: state.observe_timesteps(timesteps, 1000.0))
-                    return result
-                capture = _observe(state, _loss_mean_capture)
-                if capture is None:
-                    return original_loss(*args, **kwargs)
-                with capture:
-                    result = original_loss(*args, **kwargs)
-
-                def collect():
-                    import torch
-
-                    if capture.pair is None or capture.pair[0] is not result[0]:
-                        raise ValueError("musubi loss no longer ends in the expected mean reduction")
-                    values = capture.pair[1]
-                    dimensions = tuple(range(1, values.ndim))
-                    per_sample = values.mean(dim=dimensions, dtype=torch.float32) if dimensions else values
-                    state.observe_loss(per_sample, timesteps, 1000.0)
-
-                _observe(state, collect)
-                return result
-
-            _replace(stack, trainer, "compute_loss", compute_loss)
 
         yield state
 
 
-def _patch_trainer(module, engine):
+def _patch_trainer(module, engine="sd_scripts"):
     cls = getattr(module, "NetworkTrainer", None)
     if cls is None or getattr(cls, _FLAG, False):
         return
@@ -547,12 +496,14 @@ def _patch_trainer(module, engine):
 
 
 def install_import_hook():
-    """Lazy loading keeps torch and training engines out of Python startup."""
-    targets = {"train_network": "sd_scripts", "musubi_tuner.training.trainer_base": "musubi_tuner"}
-    arch = os.environ.get("ANIMA_TRAIN_ARCH")
-    if arch:
-        engine = "musubi_tuner" if arch == "krea2" else "sd_scripts"
-        targets = {name: value for name, value in targets.items() if value == engine}
+    """Lazy loading keeps torch and training engines out of Python startup.
+
+    ameCORE writes all TensorBoard diagnostics natively via amecore/observer.py,
+    so this import hook only instruments sd-scripts' train_network module.
+    """
+    if os.environ.get("ANIMA_TRAIN_ENGINE") == "amecore" or os.environ.get("ANIMA_TRAIN_ARCH") == "krea2":
+        return
+    targets = {"train_network": "sd_scripts"}
 
     def patch(name, module):
         if not callable(getattr(getattr(module, "NetworkTrainer", None), "train", None)):
