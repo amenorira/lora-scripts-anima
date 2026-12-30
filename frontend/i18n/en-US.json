@@ -2481,12 +2481,7 @@
 		"largeOffsetWarning": "Offsets beyond ±0.5 strongly skew the distribution. Open Compare distributions to verify.",
 		"preview": "Compare distributions",
 		"previewSubset": "Preview this subset's timestep distribution",
-		"empty": "Choose a valid training directory to list numbered subsets such as 10_face.",
-		"subset": "Subset",
-		"samples": "Images × repeats",
 		"offset": "Offset",
-		"sampleFormat": "{images} × {repeats}",
-		"resetAll": "Reset all",
 		"stepHint": "Shift + click to step by 0.1"
 	},
 	"datasetRepeat": {
@@ -2497,10 +2492,7 @@
 		"loading": "Scanning the dataset…",
 		"noSubsets": "No numbered subset folders found here (for example, 10_face).",
 		"subset": "Subset",
-		"images": "Images",
 		"repeats": "Repeats",
-		"samples": "Samples",
-		"share": "Share",
 		"imagesCount": "{count} images",
 		"samplesCount": "{count} samples",
 		"stepDelta": "~{delta} steps",
@@ -2511,7 +2503,6 @@
 		"stepHint": "Shift + click to step by 5",
 		"apply": "Apply",
 		"applyTitle": "Apply renames (Enter)",
-		"reset": "Reset",
 		"resetTitle": "Discard edits (Esc)",
 		"undo": "Undo",
 		"invalidRow": "Repeats must be a whole number from 1 to 999.",
@@ -2539,6 +2530,22 @@
 			"requestFailed": "The request outcome is unknown. Check the dataset folders and subset offsets: {message}",
 			"failed": "Rename failed."
 		}
+	},
+	"subsetWorkbench": {
+		"title": "Subset configuration",
+		"orbLabel": "Subset configuration ({count} subsets)",
+		"locateDir": "Go to dataset directory",
+		"discard": "Discard",
+		"done": "Done",
+		"detailEnd": "Detail (low noise)",
+		"structureEnd": "Structure (high noise)",
+		"sliderHint": "Drag to adjust, double-click to reset",
+		"statusLocked": "Locked while training",
+		"statusScanning": "Scanning",
+		"statusPending": "Pending",
+		"statusOffset": "Offset active",
+		"resetAllOffsets": "Reset all offsets",
+		"folderRenamePreview": "Folder will be renamed to"
 	},
 	"shapePreview": {
 		"settingsSection": "Decomposition settings",

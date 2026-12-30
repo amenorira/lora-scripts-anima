@@ -299,6 +299,7 @@ window.trainingCoreMixin = {
     this.formHistoryIdx = 0;
 
     // Re-render form with new train type
+    if (v === 'krea2-lora' && this.subsetWorkbenchOpen) this.closeSubsetWorkbench?.();
     this._refreshTrainingOptionErrors();
     this.renderTrainingForm(v, null);
     this._scheduleProfileFieldWatchers(v);
@@ -313,6 +314,7 @@ window.trainingCoreMixin = {
         this.form.network_module = targetMod;
         this.updateToml();
       }
+      if (v !== 'krea2-lora') this.initSubsetOrb?.();
     });
   },
 
@@ -333,6 +335,9 @@ window.trainingCoreMixin = {
     this._cancelTrainingPreflight(true);
     this._cancelPendingPreviewTimers?.();
     this.stopSectionScroll();
+    this.disposeSubsetOrb?.();
+    if (this.subsetWorkbenchOpen) this.closeSubsetWorkbench?.();
+    if (this.timestepPreviewOpen) this.closeTimestepPreview?.();
   },
 
   _cancelPendingPreviewTimers() {
@@ -376,6 +381,8 @@ window.trainingCoreMixin = {
     this._conditionalMotionQueue = null;
     this._conditionalMotionEpoch += 1;
     this.stopSectionScroll();
+    this.disposeSubsetOrb?.();
+    if (this.subsetWorkbenchOpen) this.closeSubsetWorkbench?.();
 
     this._destroyTrainTypePanel();
     this._clearLycorisPanel?.();
@@ -412,6 +419,7 @@ window.trainingCoreMixin = {
     this.scheduleOutputPathInfo();
     this._syncTomlPreviewImmediate();
     this.scheduleKreaDitFormatCheck();
+    this.$nextTick?.(() => this.initSubsetOrb?.());
     if (!this.systemCapabilities && typeof this.loadSystemCapabilities === 'function') {
       this.loadSystemCapabilities().then(caps => {
         if (caps && this._trainFormMountedRoute === route) {
@@ -518,7 +526,7 @@ window.trainingCoreMixin = {
     const focused = this._trainFormFocusedControl?.deref();
     const anchor = scroller && scrollTop > 0
       ? (focused && root.contains(focused) && visible(focused) ? focused
-        : Array.from(root.querySelectorAll('[data-field-row], .dataset-subset-row, .subset-timestep-row, .card-header')).find(visible))
+        : Array.from(root.querySelectorAll('[data-field-row], .card-header')).find(visible))
       : null;
     // Consecutive changes before Alpine settles share the original position.
     const snapshot = this._trainingLocaleScrollSnapshot?.route === route
@@ -675,6 +683,7 @@ window.trainingCoreMixin = {
     this.scheduleStepEstimate();
     this._syncTomlPreviewImmediate();
     this._restoreTrainingScrollPosition?.(r, trainType);
+    this.$nextTick?.(() => this.initSubsetOrb?.());
   },
 
   _mutateTrainingPanels(callback) {
@@ -752,9 +761,6 @@ window.trainingCoreMixin = {
         if (f.key === 'network_module') {
           html += this._renderLycorisConfigRow();
         }
-        if (f.key === 'mode_scale') html += this.renderSubsetTimestepOffsets();
-        // 子集重复次数挂在数据集目录字段下：repeat 就是目录名的数字前缀。
-        if (f.key === 'train_data_dir') html += this.renderDatasetSubsets();
       });
 
       html += `</div></div>`;

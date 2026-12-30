@@ -2478,15 +2478,10 @@
 		"title": "サブセット別オフセット",
 		"directionHint": "負で低ノイズ（細部）、正で高ノイズ（構図）寄りになります。まず -0.5～+0.5 から試してください。",
 		"unsupportedHint": "現在のタイムステップサンプリングでは非対応です。sigmoid、shift、flux_shift、truncated_logit_normal、または sigma + logit_normal を使用してください。",
-		"largeOffsetWarning": "オフセットが ±0.5 を超えています。分布が大きく偏るため、右上の「分布を比較」で確認してください。",
+		"largeOffsetWarning": "オフセットが ±0.5 を超えています。分布が大きく偏るため、「分布を比較」で確認してください。",
 		"preview": "分布を比較",
 		"previewSubset": "このサブセットのタイムステップ分布を表示",
-		"empty": "有効な学習フォルダを選択すると、10_face などの番号付きサブセットを表示します。",
-		"subset": "サブセット",
-		"samples": "画像 × 繰り返し",
 		"offset": "オフセット",
-		"sampleFormat": "{images} × {repeats}",
-		"resetAll": "すべて 0 に戻す",
 		"stepHint": "Shift + クリックで 0.1 ずつ増減"
 	},
 	"datasetRepeat": {
@@ -2497,10 +2492,7 @@
 		"loading": "データセットを読み取り中…",
 		"noSubsets": "10_face などの番号付きサブセットフォルダがありません。",
 		"subset": "サブセット",
-		"images": "画像数",
 		"repeats": "繰り返し",
-		"samples": "サンプル数",
-		"share": "割合",
 		"imagesCount": "画像 {count} 枚",
 		"samplesCount": "{count} サンプル",
 		"stepDelta": "約 {delta} ステップ",
@@ -2511,7 +2503,6 @@
 		"stepHint": "Shift + クリックで 5 ずつ増減",
 		"apply": "適用",
 		"applyTitle": "名前変更を適用 (Enter)",
-		"reset": "リセット",
 		"resetTitle": "変更を破棄 (Esc)",
 		"undo": "元に戻す",
 		"invalidRow": "繰り返し回数は 1～999 の整数で指定してください。",
@@ -2539,6 +2530,22 @@
 			"requestFailed": "リクエストの結果を確認できません。データセットのフォルダとオフセットを確認してください：{message}",
 			"failed": "名前を変更できませんでした。"
 		}
+	},
+	"subsetWorkbench": {
+		"title": "サブセット設定",
+		"orbLabel": "サブセット設定（{count} 件）",
+		"locateDir": "データセット欄へ移動",
+		"discard": "変更を破棄",
+		"done": "完了",
+		"detailEnd": "細部（低ノイズ）",
+		"structureEnd": "構図（高ノイズ）",
+		"sliderHint": "ドラッグで調整、ダブルクリックで 0 に戻す",
+		"statusLocked": "学習中のためロック",
+		"statusScanning": "スキャン中",
+		"statusPending": "未適用",
+		"statusOffset": "オフセット中",
+		"resetAllOffsets": "オフセットをすべて戻す",
+		"folderRenamePreview": "フォルダ名を変更"
 	},
 	"shapePreview": {
 		"settingsSection": "分解設定",

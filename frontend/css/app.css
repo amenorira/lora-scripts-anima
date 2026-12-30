@@ -1606,7 +1606,7 @@ input[type="checkbox"]:focus-visible {
   position: relative;
   flex-shrink: 0;
 }
-:where(.field:not(.field-readonly), .subset-timestep-row, .tool-section-title, .field-menu-wrap):hover .btn-menu:not(:disabled),
+:where(.field:not(.field-readonly), .tool-section-title, .field-menu-wrap):hover .btn-menu:not(:disabled),
 .btn-menu[aria-expanded="true"] {
   opacity: 1;
   border-color: var(--border-default);

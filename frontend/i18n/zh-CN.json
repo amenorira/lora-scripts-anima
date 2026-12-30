@@ -2478,15 +2478,10 @@
 		"title": "子集采样偏移",
 		"directionHint": "负值偏低噪声（细节），正值偏高噪声（构图），建议从 -0.5 至 +0.5 试起",
 		"unsupportedHint": "当前时间步采样方式不支持子集偏移，需使用 sigmoid、shift、flux_shift、truncated_logit_normal 或 sigma + logit_normal",
-		"largeOffsetWarning": "当前偏移超出 ±0.5，分布会明显偏向一端，建议点右上角比较分布确认",
+		"largeOffsetWarning": "当前偏移超出 ±0.5，分布会明显偏向一端，建议打开比较分布确认",
 		"preview": "比较分布",
 		"previewSubset": "查看该子集的时间步分布",
-		"empty": "选择有效训练集目录后，这里会列出数字前缀子集（例如 10_face）。",
-		"subset": "子集",
-		"samples": "图数 × 重复",
 		"offset": "偏移",
-		"sampleFormat": "{images} × {repeats}",
-		"resetAll": "全部归零",
 		"stepHint": "Shift + 点击增减 0.1"
 	},
 	"datasetRepeat": {
@@ -2497,10 +2492,7 @@
 		"loading": "正在扫描训练集……",
 		"noSubsets": "这里没有 10_face 这样以数字开头的子集目录。",
 		"subset": "子集",
-		"images": "图片",
 		"repeats": "重复",
-		"samples": "样本数",
-		"share": "占比",
 		"imagesCount": "{count} 张图",
 		"samplesCount": "{count} 样本",
 		"stepDelta": "约 {delta} 步",
@@ -2511,7 +2503,6 @@
 		"stepHint": "Shift + 点击增减 5",
 		"apply": "应用",
 		"applyTitle": "应用重命名 (Enter)",
-		"reset": "重置",
 		"resetTitle": "放弃修改 (Esc)",
 		"undo": "撤销",
 		"invalidRow": "重复次数必须是 1～999 的整数。",
@@ -2539,6 +2530,22 @@
 			"requestFailed": "请求结果无法确认，请检查数据集目录和子集偏移：{message}",
 			"failed": "重命名失败。"
 		}
+	},
+	"subsetWorkbench": {
+		"title": "子集配置",
+		"orbLabel": "子集配置（{count} 个子集）",
+		"locateDir": "选择训练集目录",
+		"discard": "放弃修改",
+		"done": "完成",
+		"detailEnd": "细节（低噪）",
+		"structureEnd": "构图（高噪）",
+		"sliderHint": "拖动调整，双击归零",
+		"statusLocked": "训练中已锁定",
+		"statusScanning": "扫描中",
+		"statusPending": "待应用",
+		"statusOffset": "已设偏移",
+		"resetAllOffsets": "偏移全部归零",
+		"folderRenamePreview": "目录名将改为"
 	},
 	"shapePreview": {
 		"settingsSection": "分解设置",

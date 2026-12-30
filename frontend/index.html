@@ -57,6 +57,7 @@
   <link rel="stylesheet" href="anima-ui/css/loop-marquee.css">
   <link rel="stylesheet" href="anima-ui/css/crop-preview.css">
   <link rel="stylesheet" href="anima-ui/css/prompt-workbench.css">
+  <link rel="stylesheet" href="anima-ui/css/subset-workbench.css">
   <link rel="stylesheet" href="anima-ui/css/themes/light.css">
   <link rel="stylesheet" href="anima-ui/css/themes/dark.css">
   <link rel="stylesheet" href="anima-ui/css/themes/comfy.css">
@@ -132,6 +133,7 @@
   <script src="anima-ui/js/training/network-panel.js" defer></script>
   <script src="anima-ui/js/training/core.js" defer></script>
   <script src="anima-ui/js/training/dataset-repeat.js" defer></script>
+  <script src="anima-ui/js/training/subset-workbench.js" defer></script>
   <script src="anima-ui/js/training/lr-preview.js" defer></script>
   <script src="anima-ui/js/training/shape-preview.js" defer></script>
   <script src="anima-ui/js/training/crop-preview-grid.js" defer></script>
@@ -1126,6 +1128,80 @@
 
       <!-- Route: Training pages (basic/master/anima) -->
       <div class="route-training-view" :hidden="!(currentRoute && currentRoute.startsWith('train-'))" x-cloak>
+        <!-- Floating Subset Orb (dataset repeats & per-subset timestep offsets) -->
+        <div class="subset-orb-host"
+             :hidden="!subsetOrbVisible() || !subsetOrbReady"
+             :class="{ 'is-dragging': subsetOrbDragging, 'is-snapping': subsetOrbSnapping }"
+             :style="{ transform: 'translate3d(' + subsetOrbLeft + 'px, ' + subsetOrbTop + 'px, 0)' }"
+             @mouseenter="subsetOrbHoverEnter()"
+             @mouseleave="subsetOrbHoverLeave()"
+             x-cloak>
+          <button type="button" id="subsetOrbBtn" class="subset-orb-btn"
+                  :class="{
+                    'is-empty': subsetOrbState() === 'empty',
+                    'is-locked': subsetOrbState() === 'locked',
+                    'is-loading': subsetOrbState() === 'loading'
+                  }"
+                  :aria-label="subsetOrbAriaLabel()"
+                  aria-haspopup="dialog"
+                  :aria-expanded="subsetWorkbenchOpen ? 'true' : 'false'"
+                  @pointerdown="handleSubsetOrbPointerDown($event)"
+                  @click="handleSubsetOrbClick($event)">
+            <span class="subset-orb-ring-wrap" aria-hidden="true" x-html="subsetOrbRingHtml()"></span>
+            <span class="subset-orb-center" aria-hidden="true">
+              <svg class="subset-orb-lock-icon" x-show="subsetOrbState() === 'locked'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span x-show="subsetOrbState() !== 'locked'" x-text="subsetOrbCenterText()"></span>
+            </span>
+            <span class="subset-orb-dot"
+                  x-show="!!subsetOrbBadgeTone()"
+                  :class="subsetOrbBadgeTone() ? 'is-' + subsetOrbBadgeTone() : ''"
+                  aria-hidden="true"></span>
+          </button>
+
+          <div class="orb-peek"
+               :class="subsetOrbPeekPlacement"
+               x-show="subsetOrbPeekOpen && !subsetOrbDragging && !subsetWorkbenchOpen"
+               x-transition:enter="train-section-menu--enter"
+               x-transition:enter-start="train-section-menu--enter-start"
+               x-transition:enter-end="train-section-menu--enter-end"
+               x-transition:leave="train-section-menu--leave"
+               x-transition:leave-start="train-section-menu--leave-start"
+               x-transition:leave-end="train-section-menu--leave-end"
+               role="status" x-cloak>
+            <div class="orb-peek-head">
+              <span class="orb-peek-title" x-text="t('subsetWorkbench.title')"></span>
+              <span class="orb-peek-status"
+                    x-show="!!subsetOrbStatusKey()"
+                    :class="subsetOrbBadgeTone() ? 'is-' + subsetOrbBadgeTone() : ''"
+                    x-text="subsetOrbStatusKey() ? t(subsetOrbStatusKey()) : ''"></span>
+            </div>
+            <template x-if="datasetRepeatShowList()">
+              <div>
+                <div class="orb-peek-metrics">
+                  <span x-text="datasetRepeatImagesLabel()"></span>
+                  <span :class="{ 'orb-peek-metric-accent': datasetRepeatDirtyCount() > 0 }" x-text="datasetRepeatSamplesLabel()"></span>
+                  <span class="orb-peek-metric-accent" x-show="datasetRepeatStepDelta() !== 0" x-text="datasetRepeatStepDeltaLabel()"></span>
+                </div>
+                <div class="orb-peek-list"
+                     :class="{ 'has-share': datasetRepeatHasMultiple(), 'has-offset': subsetOrbPeekHasOffset() }">
+                  <template x-for="item in subsetOrbPeekItems()" :key="item.name">
+                    <div class="orb-peek-row">
+                      <span class="orb-peek-swatch" :style="{ background: item.color }"></span>
+                      <span class="orb-peek-name" :class="{ 'is-dirty': item.dirty, 'is-invalid': item.invalid }" x-text="item.displayName"></span>
+                      <span class="orb-peek-images" x-text="item.imagesText"></span>
+                      <span class="orb-peek-share" x-show="datasetRepeatHasMultiple()" x-text="item.shareText"></span>
+                      <span class="orb-peek-offset" :class="{ 'is-warn': item.offsetWarn }" x-show="subsetOrbPeekHasOffset()" x-text="item.offsetText"></span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
+            <template x-if="!datasetRepeatShowList()">
+              <div class="orb-peek-empty" x-text="datasetRepeatEmptyText()"></div>
+            </template>
+          </div>
+        </div>
+
         <div class="train-rail-anchor">
         <aside class="train-rail" :hidden="sectionNavList.length === 0" x-cloak
                :style="{ top: sectionRailTop + 'px' }"
@@ -2745,6 +2821,316 @@
     <div class="modal-footer picker-footer">
       <span class="picker-count" x-show="pickerCountText()" x-text="pickerCountText()"></span>
       <button class="btn btn-ghost btn-sm" @click="closeFilePickerModal()" x-text="t('common.cancel')">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ── Subset Configuration Workbench ──────────────────── -->
+<dialog id="subsetWorkbenchDialog" class="modal-overlay modal-overlay--morph" data-dialog-fast-open data-dialog-scale-panel x-dialog="subsetWorkbenchOpen"
+        @click.self="closeSubsetWorkbench()" @dialog-close="closeSubsetWorkbench()"
+        :aria-label="t('subsetWorkbench.title')" x-cloak>
+  <div class="modal subset-wb-modal modal-workbench modal-workbench--subsets"
+       :class="{ 'is-single': datasetRepeatShowList() && !datasetRepeatHasMultiple() }">
+    <div class="modal-header subset-wb-header">
+      <div class="subset-wb-header-text">
+        <div class="subset-wb-title" x-text="t('subsetWorkbench.title')">Subset configuration</div>
+        <div class="subset-wb-path" :title="form.train_data_dir || ''"
+             x-text="String(form.train_data_dir || '').trim() || t('datasetRepeat.selectDir')"></div>
+      </div>
+      <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeSubsetWorkbench()" :aria-label="t('common.close')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div class="subset-wb-content">
+      <div class="subset-wb-failure" role="alert" x-show="datasetRepeatFailureText()" x-text="datasetRepeatFailureText()"></div>
+
+      <div class="subset-wb-empty" x-show="!datasetRepeatShowList()">
+        <p x-text="datasetRepeatEmptyText()"></p>
+        <button type="button" class="btn btn-secondary btn-sm"
+                x-show="!String(form.train_data_dir || '').trim()"
+                @click="subsetWorkbenchLocateDir()"
+                x-text="t('subsetWorkbench.locateDir')"></button>
+      </div>
+
+      <div class="subset-wb-body" x-show="datasetRepeatShowList()" :class="{ 'is-single': !datasetRepeatHasMultiple() }">
+        <!-- Master list (hidden automatically when only one subset exists) -->
+        <aside class="subset-wb-master" x-show="datasetRepeatHasMultiple()">
+          <div class="subset-wb-summary">
+            <div class="subset-wb-summary-nums">
+              <span x-text="datasetRepeatImagesLabel()"></span>
+              <span :class="{ 'subset-wb-summary-accent': datasetRepeatDirtyCount() > 0 }" x-text="datasetRepeatSamplesLabel()"></span>
+              <span class="subset-wb-summary-accent" x-show="datasetRepeatStepDelta() !== 0" x-text="datasetRepeatStepDeltaLabel()"></span>
+            </div>
+            <div class="subset-wb-share-bar" aria-hidden="true">
+              <template x-for="(subset, idx) in datasetRepeatSubsets()" :key="'bar-' + subset.name">
+                <span class="subset-wb-share-seg"
+                      :class="{ 'is-active': subsetWorkbenchSelectedSubset()?.name === subset.name }"
+                      :style="{ width: subsetWorkbenchShareRatio(subset) + '%', background: subsetColorForIndex(idx) }"></span>
+              </template>
+            </div>
+          </div>
+
+          <div class="subset-wb-list" role="listbox" :aria-label="t('datasetRepeat.subset')">
+            <template x-for="(subset, idx) in datasetRepeatSubsets()" :key="subset.name">
+              <button type="button" class="subset-wb-item" role="option"
+                      :aria-selected="subsetWorkbenchSelectedSubset()?.name === subset.name ? 'true' : 'false'"
+                      :class="{
+                        'is-selected': subsetWorkbenchSelectedSubset()?.name === subset.name,
+                        'is-dirty': datasetRepeatParse(subset).state === 'dirty',
+                        'is-invalid': datasetRepeatParse(subset).state === 'invalid'
+                      }"
+                      :title="datasetRepeatRowTitle(subset)"
+                      @click="selectSubsetWorkbenchItem(subset.name)">
+                <span class="subset-wb-item-dot" :style="{ background: subsetColorForIndex(idx) }"></span>
+                <span class="subset-wb-item-main">
+                  <span class="subset-wb-item-name">
+                    <span class="subset-wb-item-prefix" x-text="datasetRepeatDisplayPrefix(subset)"></span><span x-text="datasetRepeatDisplayRest(subset)"></span>
+                  </span>
+                  <span class="subset-wb-item-meta">
+                    <span x-text="subset.image_count + ' × ' + datasetRepeatParse(subset).repeats"></span>
+                    <span x-text="datasetRepeatShare(subset)"></span>
+                  </span>
+                </span>
+                <span class="subset-wb-item-badges">
+                  <span class="subset-wb-invalid-mark" x-show="datasetRepeatParse(subset).state === 'invalid'" aria-hidden="true">!</span>
+                  <span class="subset-wb-offset-badge"
+                        x-show="subsetWorkbenchOffsetBadge(subset.name)"
+                        :class="{ 'is-warn': Math.abs(subsetTimestepOffsetNumber(subset.name)) > 0.5 }"
+                        x-text="subsetWorkbenchOffsetBadge(subset.name)"></span>
+                </span>
+              </button>
+            </template>
+          </div>
+        </aside>
+
+        <!-- Detail configuration panel -->
+        <div class="subset-wb-detail">
+          <template x-for="selected in (subsetWorkbenchSelectedSubset() ? [subsetWorkbenchSelectedSubset()] : [])" :key="selected.name">
+            <div>
+              <div class="subset-wb-detail-head">
+                <div class="subset-wb-detail-title">
+                  <span class="subset-wb-item-dot" :style="{ background: subsetColorForName(selected.name) }"></span>
+                  <span class="subset-wb-detail-name" :title="selected.name" x-text="selected.name"></span>
+                </div>
+                <div class="subset-wb-detail-stats">
+                  <span x-text="subsetWorkbenchImagesText(selected)"></span>
+                  <span x-text="subsetWorkbenchSamplesText(selected)"></span>
+                  <span x-show="datasetRepeatHasMultiple()" x-text="datasetRepeatShare(selected)"></span>
+                </div>
+              </div>
+
+              <!-- Field 1: Dataset Repeats -->
+              <div class="field"
+                   :class="{
+                     'field-changed': datasetRepeatParse(selected).state === 'dirty',
+                     'field-readonly': datasetRepeatReadOnly()
+                   }">
+                <div class="field-row">
+                  <div class="field-info">
+                    <span class="field-key" x-text="t('datasetRepeat.repeats')"></span>
+                    <div class="field-desc">
+                      <div class="subset-wb-rename-preview" x-show="datasetRepeatParse(selected).state === 'dirty' && datasetRepeatParse(selected).nextName">
+                        <span x-text="t('subsetWorkbench.folderRenamePreview')"></span>
+                        <span class="subset-wb-rename-old" x-text="selected.name"></span>
+                        <span class="subset-wb-rename-arrow" aria-hidden="true">→</span>
+                        <span class="subset-wb-rename-new" x-text="datasetRepeatParse(selected).nextName"></span>
+                      </div>
+                      <div class="subset-wb-field-error" x-show="datasetRepeatParse(selected).state === 'invalid'" x-text="t('datasetRepeat.invalidRow')"></div>
+                      <div x-show="datasetRepeatParse(selected).state === 'clean' || (datasetRepeatParse(selected).state === 'dirty' && !datasetRepeatParse(selected).nextName)"
+                           x-text="t('datasetRepeat.hint')"></div>
+                    </div>
+                  </div>
+                  <div class="field-control">
+                    <div class="stepper subset-wb-field-stepper"
+                         :class="{ 'is-invalid': datasetRepeatParse(selected).state === 'invalid' }"
+                         :title="t('datasetRepeat.stepHint')">
+                      <button type="button" @click="stepDatasetRepeat(selected, -1, $event)" :disabled="datasetRepeatReadOnly()">−</button>
+                      <input type="text" inputmode="numeric" autocomplete="off"
+                             :aria-label="t('datasetRepeat.repeats')"
+                             :value="datasetRepeatInputValue(selected)"
+                             @focus="$event.target.select()"
+                             @input="setDatasetRepeatDraft(selected, $event.target.value)"
+                             @keydown="handleDatasetRepeatKeydown(selected, $event)"
+                             :disabled="datasetRepeatReadOnly()">
+                      <button type="button" @click="stepDatasetRepeat(selected, 1, $event)" :disabled="datasetRepeatReadOnly()">+</button>
+                    </div>
+                  </div>
+                  <div class="field-menu-wrap" x-data="actionMenu" x-id="['subset-repeat-menu']" @keydown="key($event)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
+                    <button type="button" class="btn-menu" x-ref="trigger" :aria-label="t('common.fieldActions')" :title="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="$id('subset-repeat-menu')" @click="toggle()" :disabled="datasetRepeatReadOnly()">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+                    </button>
+                    <div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('subset-repeat-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak>
+                      <button type="button" role="menuitem" tabindex="-1" @click="setDatasetRepeatDraft(selected, String(selected.repeats)); close()" :disabled="datasetRepeatReadOnly() || datasetRepeatParse(selected).state === 'clean'">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                        <span x-text="t('common.resetField')"></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Field 2: Per-subset Timestep Offset (Anima / MOSS only) -->
+              <div class="field"
+                   x-show="subsetWorkbenchSupportsOffsets()"
+                   :class="{
+                     'field-changed': timestepOffsetSupported() && subsetTimestepOffsetNumber(selected.name) !== 0,
+                     'field-readonly': !timestepOffsetSupported() || datasetRepeatApplying
+                   }">
+                <div class="field-row">
+                  <div class="field-info">
+                    <span class="field-key">
+                      <span x-text="t('timestepOffset.title')"></span>
+                      <button type="button" class="field-doc-link" @click.stop="openParameterDoc('timesteps','subset-offsets')" :title="t('docs.openGuide')">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                        <span x-text="t('docs.openGuide')"></span>
+                      </button>
+                    </span>
+                    <div class="field-desc">
+                      <span x-show="!timestepOffsetSupported()" x-text="t('timestepOffset.unsupportedHint')"></span>
+                      <span class="subset-wb-field-warn" x-show="timestepOffsetSupported() && Math.abs(subsetTimestepOffsetNumber(selected.name)) > 0.5" x-text="t('timestepOffset.largeOffsetWarning')"></span>
+                      <span x-show="timestepOffsetSupported() && Math.abs(subsetTimestepOffsetNumber(selected.name)) <= 0.5" x-text="t('timestepOffset.directionHint')"></span>
+                    </div>
+                  </div>
+                  <div class="field-control">
+                    <button type="button" class="btn-icon subset-wb-preview-btn" data-dialog-opens="timestepPreviewDialog"
+                            @click="openTimestepPreview(selected.name)"
+                            :disabled="!timestepOffsetSupported() || datasetRepeatApplying"
+                            :title="t('timestepOffset.previewSubset')"
+                            :aria-label="t('timestepOffset.previewSubset')">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19V3"/></svg>
+                    </button>
+                    <div class="stepper subset-wb-field-stepper"
+                         :class="{ 'is-warn': timestepOffsetSupported() && Math.abs(subsetTimestepOffsetNumber(selected.name)) > 0.5 }"
+                         :title="t('timestepOffset.stepHint')">
+                      <button type="button" @click="stepSubsetTimestepOffset(selected.name, -0.05, $event)" :disabled="!timestepOffsetSupported() || datasetRepeatApplying">−</button>
+                      <input type="text" inputmode="decimal" autocomplete="off" placeholder="0"
+                             :aria-label="t('timestepOffset.offset')"
+                             :value="subsetTimestepOffsetInputValue(selected.name)"
+                             @focus="$event.target.select()"
+                             @input="setSubsetTimestepOffsetDraft(selected.name, $event.target.value)"
+                             @blur="commitSubsetTimestepOffsetDraft(selected.name)"
+                             @keydown="handleSubsetTimestepKeydown(selected.name, $event)"
+                             :disabled="!timestepOffsetSupported() || datasetRepeatApplying">
+                      <button type="button" @click="stepSubsetTimestepOffset(selected.name, 0.05, $event)" :disabled="!timestepOffsetSupported() || datasetRepeatApplying">+</button>
+                    </div>
+                  </div>
+                  <div class="field-menu-wrap" x-data="actionMenu" x-id="['subset-offset-menu']" @keydown="key($event)" @pointerenter="hoverEnter($event)" @pointerleave="hoverLeave()" @focusout="focusOut($event)">
+                    <button type="button" class="btn-menu" x-ref="trigger" :aria-label="t('common.fieldActions')" :title="t('common.fieldActions')" aria-haspopup="menu" :aria-expanded="open" :aria-controls="$id('subset-offset-menu')" @click="toggle()" :disabled="!timestepOffsetSupported() || datasetRepeatApplying">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+                    </button>
+                    <div class="field-menu-popup" x-ref="menu" x-show="open" :class="{ 'is-positioned': positioned }" :inert="!open" :id="$id('subset-offset-menu')" role="menu" :aria-label="t('common.fieldActions')" x-cloak>
+                      <button type="button" role="menuitem" tabindex="-1" @click="undoSubsetTimestepOffset(selected.name); close()" :disabled="!timestepOffsetSupported() || datasetRepeatApplying">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                        <span x-text="t('common.undoField')"></span>
+                      </button>
+                      <button type="button" role="menuitem" tabindex="-1" @click="resetSubsetTimestepOffset(selected.name); close()" :disabled="!timestepOffsetSupported() || datasetRepeatApplying">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                        <span x-text="t('common.resetField')"></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Bipolar direction slider (-1.0 ← 0 → +1.0) -->
+                <div class="subset-wb-slider-block" :class="{ 'is-disabled': !timestepOffsetSupported() || datasetRepeatApplying }">
+                  <div class="subset-wb-slider-track"
+                       role="slider"
+                       :tabindex="timestepOffsetSupported() && !datasetRepeatApplying ? 0 : -1"
+                       :title="t('subsetWorkbench.sliderHint')"
+                       :aria-label="t('timestepOffset.offset')"
+                       aria-valuemin="-1"
+                       aria-valuemax="1"
+                       :aria-valuenow="subsetTimestepOffsetNumber(selected.name)"
+                       :aria-disabled="!timestepOffsetSupported() || datasetRepeatApplying ? 'true' : null"
+                       @pointerdown="handleSubsetOffsetSliderPointerDown(selected.name, $event)"
+                       @dblclick="handleSubsetOffsetSliderDblClick(selected.name)"
+                       @keydown="handleSubsetOffsetSliderKeydown(selected.name, $event)">
+                    <div class="subset-wb-slider-rail">
+                      <div class="subset-wb-slider-safe" aria-hidden="true"></div>
+                      <div class="subset-wb-slider-fill"
+                           :class="{ 'is-warn': Math.abs(subsetTimestepOffsetNumber(selected.name)) > 0.5 }"
+                           :style="subsetOffsetSliderFillStyle(selected.name)" aria-hidden="true"></div>
+                      <span class="subset-wb-slider-tick" style="left:25%" aria-hidden="true"></span>
+                      <span class="subset-wb-slider-tick is-zero" style="left:50%" aria-hidden="true"></span>
+                      <span class="subset-wb-slider-tick" style="left:75%" aria-hidden="true"></span>
+                      <span class="subset-wb-slider-thumb"
+                            :class="{
+                              'is-zero': subsetTimestepOffsetNumber(selected.name) === 0,
+                              'is-warn': Math.abs(subsetTimestepOffsetNumber(selected.name)) > 0.5
+                            }"
+                            :style="{ left: subsetOffsetSliderPercent(selected.name) + '%' }" aria-hidden="true"></span>
+                    </div>
+                  </div>
+                  <div class="subset-wb-slider-scale" aria-hidden="true">
+                    <span>-1.0</span>
+                    <span style="left:25%">-0.5</span>
+                    <span style="left:50%">0</span>
+                    <span style="left:75%">+0.5</span>
+                    <span>+1.0</span>
+                  </div>
+                  <div class="subset-wb-slider-ends">
+                    <span x-text="t('subsetWorkbench.detailEnd')"></span>
+                    <span x-text="t('subsetWorkbench.structureEnd')"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-footer subset-wb-footer">
+      <div class="subset-wb-footer-tools" x-show="datasetRepeatShowList()">
+        <button type="button" class="btn btn-ghost btn-sm"
+                x-show="datasetRepeatHasMultiple()"
+                @click="balanceDatasetRepeatDrafts()"
+                :disabled="datasetRepeatReadOnly()"
+                :title="t('datasetRepeat.balanceTitle')"
+                x-text="t('datasetRepeat.balance')"></button>
+        <button type="button" class="btn btn-ghost btn-sm"
+                x-show="subsetWorkbenchSupportsOffsets() && timestepOffsetSupported() && subsetTimestepOffsetActiveCount() > 0"
+                @click="resetAllSubsetTimestepOffsets()"
+                :disabled="datasetRepeatApplying"
+                x-text="t('subsetWorkbench.resetAllOffsets')"></button>
+        <button type="button" class="btn btn-preview btn-sm"
+                x-show="subsetWorkbenchSupportsOffsets()"
+                data-dialog-opens="timestepPreviewDialog"
+                @click="openTimestepPreview('overall')"
+                :disabled="!timestepOffsetSupported() || datasetRepeatApplying">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19V3"/></svg>
+          <span x-text="t('timestepOffset.preview')"></span>
+        </button>
+      </div>
+      <div class="subset-wb-footer-actions">
+        <div class="subset-wb-status" x-show="datasetRepeatShowList() && !!subsetWorkbenchFooterStatusText()"
+             :class="{
+               'is-dirty': datasetRepeatStatusState() === 'dirty',
+               'is-warn': datasetRepeatStatusState() === 'warn',
+               'is-invalid': datasetRepeatStatusState() === 'invalid'
+             }">
+          <span x-text="subsetWorkbenchFooterStatusText()"></span>
+          <button type="button" class="btn btn-ghost btn-sm"
+                  x-show="datasetRepeatUndoVisible() && !datasetRepeatHasDraft() && !datasetRepeatLocked()"
+                  @click="undoDatasetRepeatChanges()"
+                  :disabled="datasetRepeatReadOnly()"
+                  x-text="t('datasetRepeat.undo')"></button>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm"
+                x-show="datasetRepeatShowList() && datasetRepeatHasDraft()"
+                @click="resetDatasetRepeatDrafts()"
+                :disabled="datasetRepeatReadOnly()"
+                :title="t('datasetRepeat.resetTitle')"
+                x-text="t('subsetWorkbench.discard')"></button>
+        <button type="button" class="btn btn-primary btn-sm subset-wb-apply"
+                x-show="datasetRepeatShowList() && (datasetRepeatHasDraft() || datasetRepeatApplying)"
+                @click="applyDatasetRepeatChanges()"
+                :disabled="!datasetRepeatCanApply()"
+                :title="t('datasetRepeat.applyTitle')"
+                x-text="datasetRepeatApplyLabel()"></button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="closeSubsetWorkbench()" x-text="t('subsetWorkbench.done')"></button>
+      </div>
     </div>
   </div>
 </dialog>

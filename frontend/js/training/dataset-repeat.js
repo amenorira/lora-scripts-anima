@@ -92,10 +92,6 @@ window.datasetRepeatMixin = {
     return Number(subset.image_count || 0) * this.datasetRepeatParse(subset).repeats;
   },
 
-  datasetRepeatSampleText(subset) {
-    return String(this.datasetRepeatSamples(subset));
-  },
-
   datasetRepeatTotalSamples() {
     return this.datasetRepeatSubsets().reduce((sum, subset) => sum + this.datasetRepeatSamples(subset), 0);
   },
@@ -234,8 +230,10 @@ window.datasetRepeatMixin = {
       event.preventDefault();
       this.applyDatasetRepeatChanges();
     } else if (event.key === 'Escape') {
-      event.preventDefault();
-      this.resetDatasetRepeatDrafts();
+      if (this.datasetRepeatHasDraft()) {
+        event.preventDefault();
+        this.resetDatasetRepeatDrafts();
+      }
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       this.stepDatasetRepeat(subset, 1, event);
@@ -270,15 +268,6 @@ window.datasetRepeatMixin = {
     if (this.datasetRepeatHasInvalidRow()) return 'invalid';
     if (this.datasetRepeatDirtyCount() > 0) return 'dirty';
     return 'idle';
-  },
-
-  datasetRepeatStatusText() {
-    if (this.datasetRepeatLocked()) return this.t('datasetRepeat.locked');
-    if (this.datasetRepeatHasInvalidRow()) return this.t('datasetRepeat.invalidRow');
-    const dirty = this.datasetRepeatDirtyCount();
-    if (dirty > 0) return this._datasetRepeatText('datasetRepeat.pendingCount', { count: dirty });
-    if (this.datasetRepeatUndoVisible()) return this.datasetRepeatUndoLabel();
-    return this.t('datasetRepeat.hint');
   },
 
   datasetRepeatUndoVisible() {
@@ -452,6 +441,7 @@ window.datasetRepeatMixin = {
       if (applied.length) {
         if (isCurrent() || this.datasetRepeatDrafts === drafts) this.resetDatasetRepeatDrafts();
         this._renameDatasetRepeatProfileOffsets(applied, dir);
+        if (isCurrent()) this._syncSubsetWorkbenchSelectionAfterRename?.(applied);
       }
       await refreshEstimateIfNeeded(applied.length > 0);
       return applied;
@@ -509,8 +499,9 @@ window.datasetRepeatMixin = {
         actionLabel: this.t('datasetRepeat.startWithoutApply'),
         secondaryLabel: this.t('datasetRepeat.editDrafts'),
         onAfterClose: result => {
-          if (result === 'secondary' && typeof this.focusTrainingField === 'function') {
-            this.focusTrainingField('train_data_dir');
+          if (result === 'secondary') {
+            if (typeof this.openSubsetWorkbench === 'function') this.openSubsetWorkbench();
+            else if (typeof this.focusTrainingField === 'function') this.focusTrainingField('train_data_dir');
           }
         },
       });
@@ -589,54 +580,5 @@ window.datasetRepeatMixin = {
     const message = this._datasetRepeatText(key, params);
     const recovery = (data.recovery || []).map(item => `${item.currentPath} → ${item.originalPath}`).join('\n');
     return recovery ? `${message}\n${recovery}` : message;
-  },
-
-  renderDatasetSubsets() {
-    if (this.form.model_train_type === 'krea2-lora') return '';
-    return `<div class="dataset-subset-panel" :class="{ 'is-locked': datasetRepeatLocked() }">
-      <div class="dataset-subset-header">
-        <div class="dataset-subset-title">${this.trainingText('datasetRepeat.title')}</div>
-        <div class="dataset-subset-summary" x-show="datasetRepeatSubsets().length">
-          <span x-text="datasetRepeatImagesLabel()"></span>
-          <span :class="datasetRepeatDirtyCount() ? 'dataset-subset-summary-accent' : 'dataset-subset-summary-val'" x-text="datasetRepeatSamplesLabel()"></span>
-          <span class="dataset-subset-summary-accent" x-show="datasetRepeatStepDelta() !== 0" x-text="datasetRepeatStepDeltaLabel()"></span>
-        </div>
-      </div>
-      <div class="field-hint dataset-subset-invalid dataset-subset-failure" x-show="datasetRepeatFailureText()" x-text="datasetRepeatFailureText()"></div>
-      <div class="dataset-subset-empty field-hint" x-show="!datasetRepeatShowList()" x-text="datasetRepeatEmptyText()"></div>
-      <div class="dataset-subset-list" x-show="datasetRepeatShowList()">
-        <div class="dataset-subset-row dataset-subset-row--head" :class="{ 'dataset-subset-row--single': !datasetRepeatHasMultiple() }">
-          <span>${this.trainingText('datasetRepeat.subset')}</span>
-          <span>${this.trainingText('datasetRepeat.images')}</span>
-          <span>${this.trainingText('datasetRepeat.repeats')}</span>
-          <span>${this.trainingText('datasetRepeat.samples')}</span>
-          <span x-show="datasetRepeatHasMultiple()">${this.trainingText('datasetRepeat.share')}</span>
-        </div>
-        <template x-for="subset in datasetRepeatSubsets()" :key="subset.name">
-          <div class="dataset-subset-row" :class="{ 'dataset-subset-row--single': !datasetRepeatHasMultiple(), 'is-dirty': datasetRepeatParse(subset).state === 'dirty', 'is-invalid': datasetRepeatParse(subset).state === 'invalid' }">
-            <span class="dataset-subset-name" :title="datasetRepeatRowTitle(subset)"><span class="dataset-subset-folder" x-loop-marquee.bounce><span><span class="dataset-subset-num" x-text="datasetRepeatDisplayPrefix(subset)"></span><span x-text="datasetRepeatDisplayRest(subset)"></span></span></span></span>
-            <span class="dataset-subset-meta" x-text="subset.image_count"></span>
-            <div class="stepper dataset-subset-stepper" :title="t('datasetRepeat.stepHint')">
-              <button type="button" @click="stepDatasetRepeat(subset, -1, $event)" :disabled="datasetRepeatReadOnly()">−</button>
-              <input type="text" inputmode="numeric" autocomplete="off" :value="datasetRepeatInputValue(subset)" @focus="$event.target.select()" @input="setDatasetRepeatDraft(subset, $event.target.value)" @keydown="handleDatasetRepeatKeydown(subset, $event)" :disabled="datasetRepeatReadOnly()">
-              <button type="button" @click="stepDatasetRepeat(subset, 1, $event)" :disabled="datasetRepeatReadOnly()">+</button>
-            </div>
-            <span class="dataset-subset-meta dataset-subset-samples" x-text="datasetRepeatSampleText(subset)"></span>
-            <span class="dataset-subset-meta" x-show="datasetRepeatHasMultiple()" x-text="datasetRepeatShare(subset)"></span>
-          </div>
-        </template>
-      </div>
-      <div class="subset-panel-footer" x-show="datasetRepeatShowList()">
-        <div class="subset-panel-status" :class="{ 'is-dirty': datasetRepeatStatusState() === 'dirty', 'is-warn': datasetRepeatStatusState() === 'warn', 'is-invalid': datasetRepeatStatusState() === 'invalid' }">
-          <span x-text="datasetRepeatStatusText()"></span>
-          <button type="button" class="subset-panel-text-btn is-accent" x-show="datasetRepeatUndoVisible() && !datasetRepeatHasDraft() && !datasetRepeatLocked()" @click="undoDatasetRepeatChanges()" :disabled="datasetRepeatReadOnly()">${this.trainingText('datasetRepeat.undo')}</button>
-        </div>
-        <div class="subset-panel-actions">
-          <button type="button" class="subset-panel-text-btn" x-show="datasetRepeatHasMultiple()" @click="balanceDatasetRepeatDrafts()" :disabled="datasetRepeatReadOnly()" ${this.trainingI18nAttrs('datasetRepeat.balanceTitle')}>${this.trainingText('datasetRepeat.balance')}</button>
-          <button type="button" class="btn btn-ghost btn-sm" x-show="datasetRepeatHasDraft()" @click="resetDatasetRepeatDrafts()" :disabled="datasetRepeatReadOnly()" ${this.trainingI18nAttrs('datasetRepeat.resetTitle')}>${this.trainingText('datasetRepeat.reset')}</button>
-          <button type="button" class="btn btn-primary btn-sm dataset-subset-apply" @click="applyDatasetRepeatChanges()" :disabled="!datasetRepeatCanApply()" x-text="datasetRepeatApplyLabel()" ${this.trainingI18nAttrs('datasetRepeat.applyTitle')}></button>
-        </div>
-      </div>
-    </div>`;
   },
 };
