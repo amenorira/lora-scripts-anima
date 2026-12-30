@@ -61,6 +61,21 @@
     return _formatSpeedMb(num / (1024 * 1024));
   }
 
+  function _formatCompactElapsed(disconnectedAtMs) {
+    const startMs = _toFiniteNumber(disconnectedAtMs);
+    if (startMs === null || startMs <= 0) return '';
+    const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+    if (elapsed < 60) return elapsed + 's';
+    if (elapsed < 3600) {
+      const m = Math.floor(elapsed / 60);
+      const s = elapsed % 60;
+      return m + 'm ' + s + 's';
+    }
+    const h = Math.floor(elapsed / 3600);
+    const m = Math.floor((elapsed % 3600) / 60);
+    return h + 'h ' + m + 'm';
+  }
+
   function _detectBrowserOs() {
     if (typeof navigator === 'undefined' || !navigator) return '';
     const raw = String(
@@ -309,7 +324,10 @@
 
     get backendHeaderRttText() {
       if (this.realtimeState === 'offline') {
-        return this.backendDisconnectedDuration || this.t('common.backendReconnecting');
+        // Read backendDisconnectedDuration so Alpine re-evaluates every second tick.
+        const fallbackText = this.backendDisconnectedDuration;
+        const compact = _formatCompactElapsed(this.backendDisconnectedAt);
+        return compact || fallbackText || this.t('common.backendReconnecting');
       }
       if (this.realtimeState !== 'online') return '--';
       const rtt = _toFiniteNumber(this.realtimeRttMs);
@@ -509,6 +527,8 @@
       const pct = done ? null : _trackedTaskPct(entry);
       let detailLeft = '';
       let detailRight = done ? this.t('common.backendTaskJustFinished') : '';
+      let detailLeftMono = true;
+      let detailRightMono = false;
 
       if (kind === 'model-download') {
         const p = data.progress || {};
@@ -532,9 +552,18 @@
       } else if (kind === 'tagger') {
         const total = Math.max(0, _toFiniteNumber(data.total) || 0);
         const current = Math.max(0, _toFiniteNumber(data.current) || 0);
-        detailLeft = total > 0 ? (current + ' / ' + total) : '';
-        if (!done) {
-          detailRight = data.model_id ? String(data.model_id) : this.t('common.backendTaskProcessing');
+        const countText = total > 0 ? (current + ' / ' + total) : '';
+        const modelId = data.model_id ? String(data.model_id).trim() : '';
+        if (!done && modelId) {
+          detailLeft = modelId;
+          detailLeftMono = false;
+          detailRight = countText || this.t('common.backendTaskProcessing');
+          detailRightMono = !!countText;
+        } else {
+          detailLeft = countText;
+          if (!done) {
+            detailRight = this.t('common.backendTaskProcessing');
+          }
         }
       } else if (kind === 'lora_resize_analyze' || kind === 'lora_resize_execute') {
         const result = data.result && typeof data.result === 'object' ? data.result : null;
@@ -565,6 +594,8 @@
         pctText: done ? this.t('common.backendTaskDone') : (pct != null ? pct + '%' : ''),
         detailLeft,
         detailRight,
+        detailLeftMono,
+        detailRightMono,
       };
     },
 
@@ -753,11 +784,14 @@
       if (!rawName && !hasLoad && !hasVram && temp === null && power === null) return null;
       const baseName = rawName || 'GPU';
       const gpuIndex = _toFiniteNumber(gpu.index);
-      const name = (isMulti && gpuIndex !== null && gpuIndex >= 0)
+      const hasMultiIndex = isMulti && gpuIndex !== null && gpuIndex >= 0;
+      const name = hasMultiIndex
         ? ('GPU ' + gpuIndex + ': ' + baseName)
         : baseName;
+      const shortLabel = hasMultiIndex ? ('GPU ' + gpuIndex) : 'GPU';
       return {
         name,
+        shortLabel,
         hasLoad,
         loadPct,
         loadPctText: hasLoad ? loadPct + '%' : '',
@@ -771,7 +805,7 @@
         tempText: temp !== null ? temp + '°' : '',
         power,
         powerText: power !== null ? power + 'W' : '',
-        hasMeta: temp !== null || power !== null,
+        hasMeta: hasVram || temp !== null || power !== null,
         hasMeters: hasVram || hasLoad,
       };
     },

@@ -244,10 +244,18 @@ test('RTT measurement handles ping_id matching, overlapping pings, inbound-chain
   assert.equal(app.backendSignalLitCount, 0);
   assert.equal(app.backendHeaderRttText, '--');
 
-  // True offline state keeps 'offline' grade
+  // True offline state keeps 'offline' grade and formats compact elapsed time when disconnectedAt is set
   app.realtimeState = 'offline';
+  const prevFakeNow = fakeNow;
+  fakeNow = 1000000;
+  app.backendDisconnectedAt = fakeNow - 758000; // 12m 38s ago
   assert.equal(app.backendRttGrade, 'offline');
   assert.equal(app.backendSignalLitCount, 0);
+  assert.equal(app.backendHeaderRttText, '12m 38s');
+  app.backendDisconnectedAt = null;
+  app.backendDisconnectedDuration = '';
+  assert.equal(app.backendHeaderRttText, 'common.backendReconnecting');
+  fakeNow = prevFakeNow;
 
   // Restore degraded -> delayed pong finally arrives -> records real high RTT and recovers online
   app.realtimeState = 'degraded';
@@ -424,8 +432,11 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   assert.equal(byKey['reg-1'].detailRight, 'common.backendTaskGenerating');
 
   assert.equal(byKey['tag-1'].pct, 25);
-  assert.equal(byKey['tag-1'].detailLeft, '25 / 100');
-  assert.equal(byKey['tag-1'].detailRight, 'wd-eva02-v3');
+  assert.equal(byKey['tag-1'].detailLeft, 'wd-eva02-v3');
+  assert.equal(byKey['tag-1'].detailRight, '25 / 100');
+  assert.equal(byKey['tag-1'].detailLeftMono, false);
+  assert.equal(byKey['tag-1'].detailRightMono, true);
+  assert.equal(byKey['tag-legacy'].detailLeft, '1 / 4');
   assert.equal(byKey['tag-legacy'].detailRight, 'common.backendTaskProcessing');
 
   assert.equal(byKey['rs-analyze'].pct, 30);
@@ -823,6 +834,7 @@ test('backendStatusGpu handles multi-GPU labels, single GPU, negative indices, n
   };
   let gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'GPU 1: RTX 3090');
+  assert.equal(gpu.shortLabel, 'GPU 1');
   assert.equal(gpu.vramPct, 92);
   assert.equal(gpu.vramPctText, '92%');
   assert.equal(gpu.vramGrade, 'danger');
@@ -846,21 +858,23 @@ test('backendStatusGpu handles multi-GPU labels, single GPU, negative indices, n
   };
   gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'AMD RX 7900 XTX');
+  assert.equal(gpu.shortLabel, 'GPU');
   assert.equal(gpu.hasLoad, false);
   assert.equal(gpu.loadPctText, '');
   assert.equal(gpu.temp, null);
   assert.equal(gpu.tempText, '');
   assert.equal(gpu.power, null);
   assert.equal(gpu.powerText, '');
-  assert.equal(gpu.hasMeta, false);
+  assert.equal(gpu.hasMeta, true);
   assert.equal(gpu.hasVram, true);
   assert.equal(gpu.hasMeters, true);
 
-  // Single GPU has unprefixed name
+  // Single GPU has unprefixed name and shortLabel 'GPU'
   app.gpuInfo = {
     gpus: [{ index: 0, name: 'RTX 4090', vram_used_mb: 4096, vram_total_mb: 24576, gpu_load_pct: 40 }],
   };
   gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'RTX 4090');
+  assert.equal(gpu.shortLabel, 'GPU');
   assert.equal(gpu.vramGrade, 'ok');
 });

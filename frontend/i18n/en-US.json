@@ -2756,7 +2756,7 @@
 		"backendMetricEta": "ETA",
 		"backendMetricLoss": "Loss",
 		"backendMetricVram": "VRAM",
-		"backendMetricGpu": "GPU",
+		"backendMetricLoad": "Load",
 		"regularizationInProgress": "Generating reg images",
 		"regularizationBlocked": "Regularization images are being generated. Wait for completion or stop generation before starting.",
 		"viewGeneration": "View generation",
