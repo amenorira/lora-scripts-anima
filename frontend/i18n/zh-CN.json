@@ -458,6 +458,12 @@
 		"empty": "暂无参数文档",
 		"retry": "重试",
 		"openGuide": "查看说明",
+		"searchPlaceholder": "搜索参数或小节",
+		"searchEmpty": "未找到匹配内容",
+		"clearSearch": "清空搜索",
+		"openFullDoc": "完整文档",
+		"back": "返回上一节",
+		"switchDocument": "切换文档",
 		"documents": {
 			"memory-optimization": {
 				"title": "显存与速度实测",
@@ -493,7 +499,7 @@
 			}
 		},
 		"categories": {
-			"training": "训练原理",
+			"training": "训练与优化",
 			"network": "网络结构",
 			"optimizer": "优化器",
 			"other": "其他"

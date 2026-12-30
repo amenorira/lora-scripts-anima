@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from html.parser import HTMLParser
 import posixpath
 import re
 import threading
+import xml.etree.ElementTree as etree
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -30,10 +32,14 @@ _DOC_ANCHOR_RE = re.compile(
 )
 _NAMED_ANCHOR_RE = re.compile(r'^\s*<a name="([A-Za-z0-9][A-Za-z0-9_-]*)"></a>\s*$')
 _ATX_HEADING_RE = re.compile(r"^#{1,6}[ \t]+\S")
+_CATEGORY_ORDER = {
+    "training": 10,
+    "network": 20,
+}
 # Document resources; localized catalog text lives in frontend/i18n/*.json.
 _DOCUMENTS = {
     "optimizers": {
-        "category": "optimizer",
+        "category": "training",
         "order": 10,
         "files": {
             "zh-CN": "parameters/optimizers.zh-CN.md",
@@ -43,7 +49,7 @@ _DOCUMENTS = {
     },
     "timesteps": {
         "category": "training",
-        "order": 10,
+        "order": 20,
         "files": {
             "zh-CN": "parameters/timesteps.zh-CN.md",
             "en-US": "parameters/timesteps.en-US.md",
@@ -52,7 +58,7 @@ _DOCUMENTS = {
     },
     "memory-optimization": {
         "category": "training",
-        "order": 20,
+        "order": 30,
         "files": {
             "zh-CN": "parameters/memory-optimization.zh-CN.md",
             "en-US": "parameters/memory-optimization.en-US.md",
@@ -61,47 +67,47 @@ _DOCUMENTS = {
     },
     "dataset-diagnostics": {
         "category": "training",
-        "order": 30,
+        "order": 40,
         "files": {
             "zh-CN": "parameters/dataset-diagnostics.zh-CN.md",
             "en-US": "parameters/dataset-diagnostics.en-US.md",
             "ja-JP": "parameters/dataset-diagnostics.ja-JP.md",
         },
     },
-    "lora-plus": {
-        "category": "network",
-        "order": 10,
-        "files": {
-            "zh-CN": "parameters/lora-plus.zh-CN.md",
-            "en-US": "parameters/lora-plus.en-US.md",
-            "ja-JP": "parameters/lora-plus.ja-JP.md",
-        },
-    },
     "network-parameters": {
         "category": "network",
-        "order": 15,
+        "order": 10,
         "files": {
             "zh-CN": "parameters/network-parameters.zh-CN.md",
             "en-US": "parameters/network-parameters.en-US.md",
             "ja-JP": "parameters/network-parameters.ja-JP.md",
         },
     },
-    "matrix-preview": {
+    "lora-plus": {
         "category": "network",
-        "order": 30,
+        "order": 20,
         "files": {
-            "zh-CN": "parameters/matrix-preview.zh-CN.md",
-            "en-US": "parameters/matrix-preview.en-US.md",
-            "ja-JP": "parameters/matrix-preview.ja-JP.md",
+            "zh-CN": "parameters/lora-plus.zh-CN.md",
+            "en-US": "parameters/lora-plus.en-US.md",
+            "ja-JP": "parameters/lora-plus.ja-JP.md",
         },
     },
     "adaln": {
         "category": "network",
-        "order": 20,
+        "order": 30,
         "files": {
             "zh-CN": "parameters/adaln.zh-CN.md",
             "en-US": "parameters/adaln.en-US.md",
             "ja-JP": "parameters/adaln.ja-JP.md",
+        },
+    },
+    "matrix-preview": {
+        "category": "network",
+        "order": 40,
+        "files": {
+            "zh-CN": "parameters/matrix-preview.zh-CN.md",
+            "en-US": "parameters/matrix-preview.en-US.md",
+            "ja-JP": "parameters/matrix-preview.ja-JP.md",
         },
     },
 }
@@ -160,6 +166,27 @@ def _asset_url(url: str, document_dir: PurePosixPath) -> str:
     return urlunsplit(("", "", with_root_path(f"/api/docs/assets/{encoded_path}"), parts.query, parts.fragment))
 
 
+def _local_image_size(url: str, document_dir: PurePosixPath) -> tuple[int, int] | None:
+    parts = urlsplit(url)
+    if parts.scheme or parts.netloc or parts.path.startswith(("/", "#")):
+        return None
+    normalized = posixpath.normpath(posixpath.join(document_dir.as_posix(), unquote(parts.path)))
+    relative = PurePosixPath(normalized)
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    path = (DOCS_DIR / Path(*relative.parts)).resolve()
+    docs_root = DOCS_DIR.resolve()
+    if (path != docs_root and docs_root not in path.parents) or not path.is_file():
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            return img.size
+    except Exception:
+        return None
+
+
 class _ResourceTreeprocessor(Treeprocessor):
     def __init__(self, markdown: Markdown, document_dir: PurePosixPath):
         super().__init__(markdown)
@@ -169,12 +196,41 @@ class _ResourceTreeprocessor(Treeprocessor):
         for element in root.iter("img"):
             source = element.get("src")
             if source:
+                if not element.get("width") and not element.get("height"):
+                    size = _local_image_size(source, self.document_dir)
+                    if size:
+                        element.set("width", str(size[0]))
+                        element.set("height", str(size[1]))
                 element.set("src", _asset_url(source, self.document_dir))
+            existing_cls = (element.get("class") or "").split()
+            if "docs-zoomable-img" not in existing_cls:
+                existing_cls.append("docs-zoomable-img")
+                element.set("class", " ".join(existing_cls))
+            element.attrib.setdefault("role", "button")
+            element.attrib.setdefault("tabindex", "0")
         for element in root.iter("a"):
             target = urlsplit(element.get("href", ""))
             if target.scheme.lower() in {"http", "https"} or (not target.scheme and target.netloc):
                 element.set("target", "_blank")
                 element.set("rel", "noopener noreferrer")
+        # Pre-wrap tables in horizontal scroll containers during Markdown rendering
+        # so the first paint has final geometry without post-render layout shift.
+        for parent in list(root.iter()):
+            if parent.tag == "div" and "docs-table-wrap" in (parent.get("class") or "").split():
+                continue
+            for idx, child in enumerate(list(parent)):
+                if child.tag != "table":
+                    continue
+                thead = child.find("thead")
+                col_count = len(thead.findall(".//th")) if thead is not None else 0
+                if col_count >= 6:
+                    cls = (child.get("class") or "").split()
+                    if "docs-table-sticky-first" not in cls:
+                        cls.append("docs-table-sticky-first")
+                        child.set("class", " ".join(cls))
+                wrap = etree.Element("div", {"class": "docs-table-wrap"})
+                wrap.append(child)
+                parent[idx] = wrap
         return root
 
 
@@ -200,7 +256,7 @@ def _slugify_heading(value: str, separator: str) -> str:
     return slug
 
 
-def _render_markdown(source: str, relative_path: PurePosixPath) -> tuple[str, str]:
+def _render_markdown(source: str, relative_path: PurePosixPath) -> str:
     renderer = Markdown(
         extensions=[
             "extra",
@@ -211,14 +267,120 @@ def _render_markdown(source: str, relative_path: PurePosixPath) -> tuple[str, st
         extension_configs={
             "toc": {
                 "permalink": False,
-                "toc_depth": "2-3",
+                "toc_depth": "2-4",
                 "slugify": _slugify_heading,
             },
         },
         output_format="html5",
     )
-    html = renderer.convert(source)
-    return html, renderer.toc
+    return renderer.convert(source)
+
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_BLOCK_SEP_TAGS = frozenset({"p", "li", "tr", "td", "th", "div", "blockquote", "pre", "br", "h1", "h2", "h3", "h4"})
+
+
+class _SectionIndexParser(HTMLParser):
+    """Extract H1-H4 section headings, inline code tokens, and plain text from rendered HTML."""
+
+    def __init__(self, slug: str):
+        super().__init__(convert_charrefs=True)
+        self.slug = slug
+        self.sections: list[dict[str, object]] = []
+        self._current: dict[str, object] | None = None
+        self._heading_tag: str | None = None
+        self._heading_buf: list[str] = []
+        self._heading_id = ""
+        self._in_code = False
+        self._code_buf: list[str] = []
+
+    def _finish_current(self) -> None:
+        if not self._current:
+            return
+        text = _WHITESPACE_RE.sub(" ", "".join(self._current["_text_parts"])).strip()  # type: ignore[arg-type]
+        codes = list(self._current["_codes"])  # type: ignore[arg-type]
+        self.sections.append(
+            {
+                "slug": self.slug,
+                "anchor": self._current["anchor"],
+                "level": self._current["level"],
+                "heading": self._current["heading"],
+                "codes": codes,
+                "text": text,
+            }
+        )
+        self._current = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map = dict(attrs)
+        if tag in {"h1", "h2", "h3", "h4"}:
+            self._finish_current()
+            self._heading_tag = tag
+            self._heading_buf = []
+            self._heading_id = (attr_map.get("id") or "").strip()
+            return
+        if self._heading_tag is not None:
+            return
+        if self._current is not None and tag in _BLOCK_SEP_TAGS:
+            self._current["_text_parts"].append(" ")  # type: ignore[union-attr]
+        if tag == "code":
+            self._in_code = True
+            self._code_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self._heading_tag == tag:
+            heading = _WHITESPACE_RE.sub(" ", "".join(self._heading_buf)).strip()
+            level = int(tag[1])
+            anchor = "" if level == 1 else self._heading_id
+            self._current = {
+                "anchor": anchor,
+                "level": level,
+                "heading": heading,
+                "_codes": [],
+                "_seen_codes": set(),
+                "_text_parts": [],
+            }
+            self._heading_tag = None
+            self._heading_buf = []
+            self._heading_id = ""
+            return
+        if tag == "code" and self._in_code:
+            token = _WHITESPACE_RE.sub(" ", "".join(self._code_buf)).strip()
+            self._in_code = False
+            self._code_buf = []
+            if token and self._current is not None:
+                seen: set[str] = self._current["_seen_codes"]  # type: ignore[assignment]
+                key = token.lower()
+                if key not in seen:
+                    seen.add(key)
+                    self._current["_codes"].append(token)  # type: ignore[union-attr]
+            return
+        if self._current is not None and tag in _BLOCK_SEP_TAGS:
+            self._current["_text_parts"].append(" ")  # type: ignore[union-attr]
+
+    def handle_data(self, data: str) -> None:
+        if not data:
+            return
+        if self._heading_tag is not None:
+            self._heading_buf.append(data)
+            return
+        if self._in_code:
+            self._code_buf.append(data)
+        if self._current is not None:
+            self._current["_text_parts"].append(data)  # type: ignore[union-attr]
+
+    def close(self) -> None:
+        super().close()
+        self._finish_current()
+
+
+def _extract_search_sections(slug: str, html: str) -> list[dict[str, object]]:
+    parser = _SectionIndexParser(slug)
+    parser.feed(html)
+    parser.close()
+    return [sec for sec in parser.sections if sec["heading"] or sec["text"]]
 
 
 def _resolve_asset_path(asset_path: str) -> Path:
@@ -239,6 +401,7 @@ def _list_documents() -> list[dict[str, str]]:
     documents = sorted(
         _DOCUMENTS.items(),
         key=lambda item: (
+            _CATEGORY_ORDER.get(str(item[1].get("category", "")), 999),
             str(item[1].get("category", "")),
             int(item[1].get("order", 0)),
             item[0],
@@ -261,11 +424,13 @@ async def list_docs(locale: str = Query(_DEFAULT_LOCALE)):
 
 
 _DOC_CACHE_LOCK = threading.Lock()
-_DOC_CACHE: dict[tuple[str, int, int, str], tuple[str, str]] = {}
+_DOC_CACHE: dict[tuple[str, int, int, str], str] = {}
 _DOC_CACHE_MAX = 64
+_DOC_SEARCH_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[dict[str, object]]] = {}
+_DOC_SEARCH_CACHE_MAX = 8
 
 
-def _load_doc(slug: str, locale: str) -> tuple[str, str]:
+def _load_doc(slug: str, locale: str) -> str:
     path = _document_path(slug, locale)
     st = path.stat()
     cache_key = (str(path), st.st_mtime_ns, st.st_size, get_root_path())
@@ -283,6 +448,44 @@ def _load_doc(slug: str, locale: str) -> tuple[str, str]:
     return rendered
 
 
+def _load_search_index(locale: str) -> list[dict[str, object]]:
+    ordered = _list_documents()
+    fingerprint_parts: list[tuple[str, int, int]] = []
+    slug_paths: list[tuple[str, Path]] = []
+    for item in ordered:
+        slug = item["slug"]
+        try:
+            path = _document_path(slug, locale)
+            st = path.stat()
+        except HTTPException:
+            continue
+        fingerprint_parts.append((slug, st.st_mtime_ns, st.st_size))
+        slug_paths.append((slug, path))
+    cache_key = (locale, tuple(fingerprint_parts))
+    with _DOC_CACHE_LOCK:
+        cached = _DOC_SEARCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    sections: list[dict[str, object]] = []
+    for slug, _ in slug_paths:
+        html = _load_doc(slug, locale)
+        sections.extend(_extract_search_sections(slug, html))
+
+    with _DOC_CACHE_LOCK:
+        if len(_DOC_SEARCH_CACHE) >= _DOC_SEARCH_CACHE_MAX:
+            _DOC_SEARCH_CACHE.clear()
+        _DOC_SEARCH_CACHE[cache_key] = sections
+    return sections
+
+
+@router.get("/docs/search-index")
+async def get_doc_search_index(locale: str = Query(_DEFAULT_LOCALE)):
+    selected_locale = _normalize_locale(locale)
+    sections = await asyncio.to_thread(_load_search_index, selected_locale)
+    return APIResponseSuccess(data={"locale": selected_locale, "sections": sections})
+
+
 @router.get("/docs/assets/{asset_path:path}", response_class=FileResponse, include_in_schema=False)
 async def get_doc_asset(asset_path: str):
     return FileResponse(await asyncio.to_thread(_resolve_asset_path, asset_path))
@@ -291,13 +494,12 @@ async def get_doc_asset(asset_path: str):
 @router.get("/docs/{slug}")
 async def get_doc(slug: str, locale: str = Query(_DEFAULT_LOCALE)):
     selected_locale = _normalize_locale(locale)
-    html, toc = await asyncio.to_thread(_load_doc, slug, selected_locale)
+    html = await asyncio.to_thread(_load_doc, slug, selected_locale)
     return APIResponseSuccess(
         data={
             "slug": slug,
             "locale": selected_locale,
             "html": html,
-            "toc": toc,
         }
     )
 

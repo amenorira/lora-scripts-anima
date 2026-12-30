@@ -326,6 +326,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     navigate(route, params) {
+      if (route === 'docs' && !params && this.currentRoute === 'docs') return;
       const hash = '#' + route + (params ? '?' + new URLSearchParams(params).toString() : '');
       if (!ROUTE_CONFIG[route] || (route === this.currentRoute && window.location.hash === hash)) {
         return;
@@ -357,6 +358,8 @@ document.addEventListener('alpine:init', () => {
         if (requestedRun) {
           const tab = new URLSearchParams(window.location.hash.split('?')[1] || '').get('tab') || 'overview';
           if (tab !== this.monitorTab) this.setMonitorTab(tab);
+        } else if (route === 'docs') {
+          this.syncDocsFromHash?.();
         }
         const currentState = window.history.state || {};
         if (currentState.animaRoute === route && Number.isInteger(currentState.animaIndex)) {
@@ -475,6 +478,7 @@ document.addEventListener('alpine:init', () => {
         let progressManagedByRoute = false;
         try {
           if (route !== prev && this.parameterDocOpen) this.closeParameterDoc();
+          if (route !== prev && this.homeLightboxOpen) this.closeHomeLightbox();
           const mainContent = document.getElementById('mainContent');
           if (mainContent) this._routeScrollPositions[prev] = mainContent.scrollTop;
           if (prev === 'ai-captioning' && route !== prev) {

@@ -458,6 +458,12 @@
 		"empty": "パラメータガイドがありません",
 		"retry": "再試行",
 		"openGuide": "ガイドを開く",
+		"searchPlaceholder": "パラメータや項目を検索",
+		"searchEmpty": "一致する項目が見つかりません",
+		"clearSearch": "検索をクリア",
+		"openFullDoc": "全文を開く",
+		"back": "前の項目へ戻る",
+		"switchDocument": "ドキュメントを切替",
 		"documents": {
 			"memory-optimization": {
 				"title": "VRAM と速度の実測",
@@ -493,7 +499,7 @@
 			}
 		},
 		"categories": {
-			"training": "学習",
+			"training": "学習と最適化",
 			"network": "ネットワーク",
 			"optimizer": "オプティマイザ",
 			"other": "その他"

@@ -458,6 +458,12 @@
 		"empty": "No parameter documents",
 		"retry": "Retry",
 		"openGuide": "Open guide",
+		"searchPlaceholder": "Search parameters or sections",
+		"searchEmpty": "No matching sections",
+		"clearSearch": "Clear search",
+		"openFullDoc": "Full guide",
+		"back": "Back",
+		"switchDocument": "Switch document",
 		"documents": {
 			"memory-optimization": {
 				"title": "Measured VRAM and speed",
@@ -493,7 +499,7 @@
 			}
 		},
 		"categories": {
-			"training": "Training",
+			"training": "Training & Optimization",
 			"network": "Network",
 			"optimizer": "Optimizers",
 			"other": "Other"

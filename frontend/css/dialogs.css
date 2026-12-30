@@ -308,8 +308,50 @@ dialog.modal-overlay::backdrop { background: transparent; }
   height: 1200px;
 }
 .parameter-doc-modal { --modal-workbench-width: 56rem; }
-.parameter-doc-modal .modal-header { flex-shrink: 0; }
+.parameter-doc-modal .modal-header { flex-shrink: 0; gap: 6px; }
 .parameter-doc-modal .modal-header .btn-icon { flex-shrink: 0; width: 32px; height: 32px; }
+.parameter-doc-modal .parameter-doc-back { margin-left: -6px; }
+.parameter-doc-modal .parameter-doc-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parameter-doc-modal .parameter-doc-open-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out);
+}
+.parameter-doc-modal .parameter-doc-open-full:hover {
+  background: var(--hover-overlay);
+  color: var(--text-primary);
+}
+.parameter-doc-modal .parameter-doc-open-full:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.parameter-doc-modal .parameter-doc-open-full svg {
+  width: 13px;
+  height: 13px;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+.parameter-doc-modal .parameter-doc-open-full:hover svg { color: var(--text-primary); }
 .parameter-doc-modal .modal-body { min-height: 0; scrollbar-gutter: stable; overscroll-behavior: contain; }
 
 /* LyCORIS near-fullscreen editor. Uses viewport bounds so browser/Windows

@@ -510,7 +510,7 @@
   <!-- ── Main Content ─────────────────────────────────────── -->
   <div class="main-area">
     <main class="main-content" id="mainContent" tabindex="-1"
-          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-home-shell': currentRoute === 'home', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization', 'lora-resize'].includes(currentRoute), 'route-page-shell': ['history', 'docs', 'environment', 'settings'].includes(currentRoute), 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
+          :class="{ 'main-fullscreen': currentRoute === 'tagEditor' || currentRoute === 'tensorboard' || currentRoute === 'monitor-dashboard', 'route-home-shell': currentRoute === 'home', 'route-monitor-shell': currentRoute === 'monitor-dashboard', 'route-tool-workspace': ['tagger', 'ai-captioning', 'regularization', 'lora-resize'].includes(currentRoute), 'route-page-shell': ['history', 'environment', 'settings'].includes(currentRoute), 'route-docs-shell': currentRoute === 'docs', 'route-training': currentRoute && currentRoute.startsWith('train-'), 'route-transitioning': routeTransitioning }"
               :aria-busy="routeTransitioning ? 'true' : 'false'">
 
       <!-- Route: Home -->
@@ -820,20 +820,6 @@
             </div>
           </nav>
         </section>
-
-        <dialog class="modal-overlay" x-dialog="homeLightboxOpen" :aria-label="homeLightboxAlt || t('home.changelog')" @click.self="closeHomeLightbox()" @dialog-close="closeHomeLightbox()" @dialog-after-close="clearHomeLightbox()" x-cloak>
-          <div class="modal home-lightbox-modal">
-            <div class="modal-header home-lightbox-header">
-              <span class="home-lightbox-caption" x-text="homeLightboxAlt || ''"></span>
-              <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeHomeLightbox()" :aria-label="t('common.close')">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
-              </button>
-            </div>
-            <div class="home-lightbox-stage">
-              <img x-show="homeLightboxSrc" :src="homeLightboxSrc" :alt="homeLightboxAlt">
-            </div>
-          </div>
-        </dialog>
       </div>
 
       <!-- Route: Monitor Dashboard -->
@@ -947,10 +933,42 @@
       <!-- Route: Parameter documentation -->
       <div :hidden="currentRoute !== 'docs'" x-cloak class="docs-page">
         <div class="docs-layout">
-          <aside class="docs-index" x-show="docsDocuments.length" x-cloak
+          <aside class="docs-index" :hidden="!docsDocuments.length" x-cloak
                  :aria-label="t('docs.catalog')">
-            <div class="docs-index-title" x-text="t('docs.catalog')">Documents</div>
-            <div class="docs-index-groups">
+            <div class="docs-search">
+              <svg class="docs-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="docsSearchInput" type="search" class="docs-search-input" autocomplete="off" spellcheck="false"
+                     :value="docsSearchQuery"
+                     :placeholder="t('docs.searchPlaceholder')"
+                     :aria-label="t('docs.searchPlaceholder')"
+                     @focus="ensureDocsSearchIndex()"
+                     @input="onDocsSearchInput($event.target.value)"
+                     @keydown="handleDocsSearchKeydown($event)">
+              <button type="button" class="docs-search-clear" x-show="docsSearchQuery" x-cloak
+                      @click="clearDocsSearch()" :aria-label="t('docs.clearSearch')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+              </button>
+              <kbd class="docs-search-kbd" x-show="!docsSearchQuery" aria-hidden="true">/</kbd>
+            </div>
+
+            <div class="docs-search-results" x-show="docsSearchQuery.trim().length > 0" x-cloak>
+              <div class="docs-search-status" x-show="docsSearchIndexLoading && !docsSearchResults.length" x-text="t('docs.loading')"></div>
+              <div class="docs-search-status" x-show="!docsSearchIndexLoading && !docsSearchResults.length" x-text="t('docs.searchEmpty')"></div>
+              <div class="docs-search-list" x-show="docsSearchResults.length">
+                <template x-for="(hit, idx) in docsSearchResults" :key="hit.key">
+                  <button type="button" class="docs-search-item"
+                          :class="{ active: docsSearchActiveIndex === idx }"
+                          @mouseenter="docsSearchActiveIndex = idx"
+                          @click="openDocsSearchResult(hit)">
+                    <span class="docs-search-item-meta" x-text="hit.docTitle"></span>
+                    <span class="docs-search-item-title" x-text="hit.heading"></span>
+                    <span class="docs-search-item-snippet" x-show="hit.snippet" x-text="hit.snippet"></span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <div class="docs-index-groups" x-show="!docsSearchQuery.trim().length">
               <template x-for="group in docsDocumentGroups()" :key="group.category">
                 <section class="docs-index-group">
                   <div class="docs-index-group-title" x-text="docsCategoryLabel(group.category)"></div>
@@ -974,39 +992,119 @@
           </aside>
 
           <section class="docs-reader" :aria-busy="docsContentLoading ? 'true' : 'false'">
-            <div class="docs-loading" x-show="!docsHtml && (docsIndexLoading || docsContentLoading)"
+            <div class="docs-narrow-bar" :hidden="!!docsError || (!docsIndexLoading && !docsDocuments.length)" x-cloak>
+              <div class="docs-narrow-slot docs-narrow-slot-catalog" :hidden="!docsDocuments.length">
+                <button type="button" class="docs-narrow-trigger"
+                        :class="{ open: docsNarrowMenu === 'catalog' }"
+                        :aria-expanded="docsNarrowMenu === 'catalog' ? 'true' : 'false'"
+                        :aria-label="t('docs.switchDocument')"
+                        @click="toggleDocsNarrowMenu('catalog')">
+                  <span x-text="docsDocumentTitle(docsSelectedSlug)"></span>
+                  <svg class="docs-narrow-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="docs-narrow-popover docs-narrow-popover-left" :hidden="docsNarrowMenu !== 'catalog'" x-cloak>
+                  <div class="docs-search docs-search-popover">
+                    <svg class="docs-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <input id="docsNarrowSearchInput" type="search" class="docs-search-input" autocomplete="off" spellcheck="false"
+                           :value="docsSearchQuery"
+                           :placeholder="t('docs.searchPlaceholder')"
+                           :aria-label="t('docs.searchPlaceholder')"
+                           @focus="ensureDocsSearchIndex()"
+                           @input="onDocsSearchInput($event.target.value)"
+                           @keydown="handleDocsSearchKeydown($event)">
+                    <button type="button" class="docs-search-clear" x-show="docsSearchQuery" x-cloak
+                            @click="clearDocsSearch()" :aria-label="t('docs.clearSearch')">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                  <div class="docs-narrow-popover-scroll">
+                    <div class="docs-search-results" x-show="docsSearchQuery.trim().length > 0">
+                      <div class="docs-search-status" x-show="docsSearchIndexLoading && !docsSearchResults.length" x-text="t('docs.loading')"></div>
+                      <div class="docs-search-status" x-show="!docsSearchIndexLoading && !docsSearchResults.length" x-text="t('docs.searchEmpty')"></div>
+                      <div class="docs-search-list" x-show="docsSearchResults.length">
+                        <template x-for="(hit, idx) in docsSearchResults" :key="'narrow-' + hit.key">
+                          <button type="button" class="docs-search-item"
+                                  :class="{ active: docsSearchActiveIndex === idx }"
+                                  @mouseenter="docsSearchActiveIndex = idx"
+                                  @click="openDocsSearchResult(hit)">
+                            <span class="docs-search-item-meta" x-text="hit.docTitle"></span>
+                            <span class="docs-search-item-title" x-text="hit.heading"></span>
+                            <span class="docs-search-item-snippet" x-show="hit.snippet" x-text="hit.snippet"></span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                    <div class="docs-index-groups" x-show="!docsSearchQuery.trim().length">
+                      <template x-for="group in docsDocumentGroups()" :key="'narrow-' + group.category">
+                        <section class="docs-index-group">
+                          <div class="docs-index-group-title" x-text="docsCategoryLabel(group.category)"></div>
+                          <div class="docs-index-list">
+                            <template x-for="doc in group.documents" :key="'narrow-' + doc.slug">
+                              <button type="button" class="docs-index-item"
+                                      :class="{ active: docsSelectedSlug === doc.slug, pending: docsPendingSlug === doc.slug }"
+                                      :aria-current="docsSelectedSlug === doc.slug ? 'page' : null"
+                                      @click="selectParameterDoc(doc.slug)">
+                                <span class="docs-index-item-title" x-text="docsDocumentTitle(doc.slug)"></span>
+                              </button>
+                            </template>
+                          </div>
+                        </section>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="docs-narrow-slot docs-narrow-slot-outline" :hidden="!(docsHtml && docsTocItems.length)">
+                <button type="button" class="docs-narrow-trigger docs-narrow-trigger-sub"
+                        :class="{ open: docsNarrowMenu === 'outline' }"
+                        :aria-expanded="docsNarrowMenu === 'outline' ? 'true' : 'false'"
+                        :aria-label="t('docs.onThisPage')"
+                        @click="toggleDocsNarrowMenu('outline')">
+                  <span x-text="docsActiveSectionTitle()"></span>
+                  <svg class="docs-narrow-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div id="docsNarrowOutlineMenu" class="docs-narrow-popover docs-narrow-popover-right" :hidden="docsNarrowMenu !== 'outline'" x-cloak>
+                  <div class="docs-narrow-popover-scroll">
+                    <nav class="docs-toc" @click="handleNarrowOutlineClick($event)"
+                         :aria-label="t('docs.onThisPage')">
+                      <ul class="docs-toc-list">
+                        <template x-for="item in docsTocItems" :key="'narrow-' + item.anchor">
+                          <li :class="'level-' + item.level">
+                            <a :href="'#' + encodeURIComponent(item.anchor)" :title="item.title"
+                               :class="{ active: docsActiveAnchor === item.anchor }"
+                               :aria-current="docsActiveAnchor === item.anchor ? 'location' : null">
+                              <span x-text="item.title"></span>
+                            </a>
+                          </li>
+                        </template>
+                      </ul>
+                    </nav>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="docs-loading" :hidden="!(!docsHtml && (docsIndexLoading || docsContentLoading))"
                  role="status" aria-live="polite">
               <span class="spinner"></span>
               <span x-text="t('docs.loading')">Loading documentation...</span>
             </div>
-            <div class="docs-error" x-show="docsError" x-cloak role="alert">
+            <div class="docs-error" :hidden="!docsError" x-cloak role="alert">
               <span x-text="docsError"></span>
               <button type="button" class="btn btn-ghost btn-sm" @click="loadDocsPage(true)" x-text="t('docs.retry')">Retry</button>
             </div>
-            <div class="docs-empty" x-show="!docsIndexLoading && docsDocuments.length === 0 && !docsError"
+            <div class="docs-empty" :hidden="!(!docsIndexLoading && docsDocuments.length === 0 && !docsError)"
                  x-cloak x-text="t('docs.empty')">No documents</div>
-            <details class="docs-inline-outline" x-show="docsHtml && docsTocItems.length" x-cloak>
-              <summary x-text="t('docs.onThisPage')">On this page</summary>
-              <nav class="docs-toc" @click="handleInlineDocsTocClick($event)"
-                   :aria-label="t('docs.onThisPage')">
-                <ul class="docs-toc-list">
-                  <template x-for="item in docsTocItems" :key="'inline-' + item.anchor">
-                    <li :class="'level-' + item.level">
-                      <a :href="'#' + encodeURIComponent(item.anchor)" :title="item.title"
-                         :class="{ active: docsActiveAnchor === item.anchor }"
-                         :aria-current="docsActiveAnchor === item.anchor ? 'location' : null">
-                        <span x-text="item.title"></span>
-                      </a>
-                    </li>
-                  </template>
-                </ul>
-              </nav>
-            </details>
-            <article id="docsArticle" class="markdown-body" x-show="docsHtml" x-cloak
-                     x-html="docsHtml" @click="handleDocsContentClick($event)"></article>
+            <article id="docsArticle" class="markdown-body"
+                     :class="{ 'is-loading': docsContentLoading && docsHtml }"
+                     :hidden="!docsHtml" x-cloak
+                     x-html="docsHtml"
+                     @click="handleDocsContentClick($event)"
+                     @keydown="handleDocsContentKeydown($event)"></article>
           </section>
 
-          <aside class="docs-outline" x-show="docsHtml && docsTocItems.length" x-cloak>
+          <aside class="docs-outline" :hidden="!(docsHtml && docsTocItems.length)" x-cloak>
             <div class="docs-outline-title" x-text="t('docs.onThisPage')">On this page</div>
             <nav class="docs-toc" @click="handleDocsContentClick($event)"
                  :aria-label="t('docs.onThisPage')">
@@ -3082,7 +3180,16 @@
         @dialog-close="closeParameterDoc()" @dialog-after-close="clearParameterDocContent()" :aria-label="docsDocumentTitle(parameterDocSlug)" x-cloak>
   <div class="modal modal-workbench parameter-doc-modal">
     <div class="modal-header">
-      <span style="flex:1" x-text="docsDocumentTitle(parameterDocSlug)"></span>
+      <button type="button" class="btn-icon parameter-doc-back" x-show="parameterDocHistory.length > 0" x-cloak
+              @click="backParameterDoc()" :title="t('docs.back')" :aria-label="t('docs.back')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="parameter-doc-title" x-text="docsDocumentTitle(parameterDocSlug)"></span>
+      <button type="button" class="parameter-doc-open-full" x-show="parameterDocSlug"
+              @click="openParameterDocInFullPage()" :title="t('docs.openFullDoc')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+        <span x-text="t('docs.openFullDoc')"></span>
+      </button>
       <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeParameterDoc()" :aria-label="t('common.close')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
     </div>
     <div id="parameterDocBody" class="modal-body" tabindex="0" :aria-busy="parameterDocLoading">
@@ -3094,7 +3201,24 @@
         <button type="button" class="btn btn-ghost btn-sm" @click="openParameterDoc(parameterDocSlug, parameterDocAnchor, { force: true })" x-text="t('docs.retry')"></button>
       </div>
       <article id="parameterDocArticle" class="markdown-body" x-show="parameterDocHtml"
-               x-html="parameterDocHtml" @click="handleDocsContentClick($event, true)"></article>
+               x-html="parameterDocHtml"
+               @click="handleDocsContentClick($event, true)"
+               @keydown="handleDocsContentKeydown($event)"></article>
+    </div>
+  </div>
+</dialog>
+
+<!-- ── Shared Image Lightbox (Home changelog & parameter docs) ── -->
+<dialog class="modal-overlay" x-dialog="homeLightboxOpen" :aria-label="homeLightboxAlt || t('home.changelog')" @click.self="closeHomeLightbox()" @dialog-close="closeHomeLightbox()" @dialog-after-close="clearHomeLightbox()" x-cloak>
+  <div class="modal home-lightbox-modal">
+    <div class="modal-header home-lightbox-header">
+      <span class="home-lightbox-caption" x-text="homeLightboxAlt || ''"></span>
+      <button type="button" class="btn-icon preview-close" data-dialog-autofocus @click="closeHomeLightbox()" :aria-label="t('common.close')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="home-lightbox-stage">
+      <img x-show="homeLightboxSrc" :src="homeLightboxSrc" :alt="homeLightboxAlt">
     </div>
   </div>
 </dialog>
