@@ -18,7 +18,7 @@ huggingface/
 
 models/*
 !models/.gitkeep
-runtime/
+/runtime/
 .anima_tmp/
 bootstrap-backups/
 
