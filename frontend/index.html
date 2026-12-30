@@ -517,136 +517,310 @@
 
       <!-- Route: Home -->
       <div class="route-home" :hidden="currentRoute !== 'home'" x-cloak>
-        <section class="home-hero">
-          <div class="home-hero-wordmark" data-home-wordmark>
-            <h1 class="home-hero-title">lora-scripts-anima</h1>
-            <canvas class="home-hero-canvas" aria-hidden="true"></canvas>
-          </div>
-
-          <div class="home-hero-meta-row">
-            <span class="home-hero-version" x-text="displayVersion()">...</span>
-            <a class="home-hero-link home-hero-link-mono" href="https://github.com/amenorira/lora-scripts-anima/blob/main/LICENSE" target="_blank" rel="noopener">MITNC-1.0</a>
-            <span class="home-hero-author-group">
-              <span x-text="t('home.author')">Author</span>
-              <a class="home-hero-link" href="https://github.com/amenorira" target="_blank" rel="noopener">amenorira</a>
-            </span>
-            <a class="home-hero-link" href="https://github.com/amenorira/lora-scripts-anima" target="_blank" rel="noopener" x-text="t('home.github')">GitHub</a>
-          </div>
-
-          <div class="home-hero-build" x-show="version && version !== displayVersion()">
-            <span x-text="t('home.build')"></span>
-            <span x-text="version"></span>
-          </div>
-
-          <div class="home-update-bar" :class="{ 'is-warn': updaterHeroWarnTone }" x-show="updaterHasVisibleUpdate" x-cloak>
-            <span x-text="t('updater.heroAvailable')"></span>
-            <span class="home-update-bar-ver" x-text="updaterStatus?.target_version || ''"></span>
-            <span x-show="updaterHeroSummary" x-text="updaterHeroSummary"></span>
-            <span x-show="updaterHeroDepsNote" x-text="updaterHeroDepsNote"></span>
-            <button type="button" class="btn btn-sm"
-                    :class="updaterHeroWarnTone ? 'btn-secondary' : 'btn-primary'"
-                    @click="openUpdaterModal()"
-                    x-text="updaterStatus?.can_apply ? t('updater.updateAndRestart') : t('updater.viewDetails')"></button>
-          </div>
-        </section>
-
-        <div class="home-hero-sentinel" data-home-hero-sentinel aria-hidden="true"></div>
-
-        <section class="home-changelog-sheet" :aria-label="t('home.changelog')">
-          <div class="home-changelog-header">
-            <div class="home-changelog-heading">
-              <h2 class="home-changelog-title" x-text="t('home.changelog')">Changelog</h2>
-              <span class="home-changelog-lang-note" x-show="homeChangelogEffectiveLocale === 'en-US' && locale !== 'en-US'" x-text="t('home.englishFallback')">EN</span>
+        <header class="home-header">
+          <div class="home-brand-block">
+            <div class="home-hero-wordmark" data-home-wordmark data-align="left">
+              <h1 class="home-hero-title">lora-scripts-anima</h1>
+              <canvas class="home-hero-canvas" aria-hidden="true"></canvas>
             </div>
-            <div class="home-changelog-actions">
-              <button type="button" class="home-changelog-action-btn" x-show="homeScrolledPastHero" @click="scrollHomeToTop()" x-text="t('home.backToTop')">Back to top</button>
-              <button type="button" class="home-changelog-action-btn" :disabled="updaterChecking" @click="checkForUpdates(true)" x-text="updaterChecking ? t('updater.checking') : t('updater.checkNow')">Check for updates</button>
-              <a class="home-hero-link" href="https://github.com/amenorira/lora-scripts-anima/releases" target="_blank" rel="noopener" x-text="t('home.releases')">GitHub Releases</a>
+
+            <div class="home-hero-meta-row">
+              <span class="home-hero-version" x-text="displayVersion()">...</span>
+              <a class="home-hero-link home-hero-link-mono" href="https://github.com/amenorira/lora-scripts-anima/blob/main/LICENSE" target="_blank" rel="noopener">MITNC-1.0</a>
+              <span class="home-hero-author-group">
+                <span x-text="t('home.author')">Author</span>
+                <a class="home-hero-link" href="https://github.com/amenorira" target="_blank" rel="noopener">amenorira</a>
+              </span>
+              <a class="home-hero-link" href="https://github.com/amenorira/lora-scripts-anima" target="_blank" rel="noopener" x-text="t('home.github')">GitHub</a>
+              <span class="home-hero-build" x-show="version && version !== displayVersion()">
+                <span x-text="t('home.build')"></span>
+                <span x-text="version"></span>
+              </span>
             </div>
           </div>
 
-          <div class="home-changelog-list" x-show="updaterHasVisibleUpdate && (updaterVisiblePendingEntries.length > 0 || updaterPendingCommits.length > 0)" @click="onHomeChangelogClick($event)" x-cloak>
-            <template x-for="(entry, idx) in updaterVisiblePendingEntries" :key="'pending-' + entry.id">
-              <article class="home-changelog-entry is-incoming">
-                <div class="home-changelog-aside">
-                  <div class="home-changelog-aside-sticky">
-                    <div class="home-changelog-ver" x-text="entry.version"></div>
-                    <div class="home-changelog-date" x-show="entry.date" x-text="entry.date"></div>
-                    <div class="home-changelog-incoming-tag" x-text="idx === 0 ? t('updater.latestAvailableTag') : t('updater.pendingVersionTag')"></div>
-                    <a class="home-changelog-compare" x-show="entry.compare_url" :href="entry.compare_url" target="_blank" rel="noopener noreferrer" x-text="entry.compare_label || t('home.fullChanges')"></a>
+          <div class="home-header-actions">
+            <template x-if="updaterHasVisibleUpdate">
+              <div class="home-header-update">
+                <div class="home-header-update-info">
+                  <div class="home-header-update-title" :class="{ 'is-warn': updaterHeroWarnTone }">
+                    <span x-text="t('updater.heroAvailable')"></span>
+                    <span class="home-header-update-ver" x-text="updaterStatus?.target_version || ''"></span>
                   </div>
+                  <div class="home-header-update-sub" x-show="updaterHeaderSummaryLine" x-text="updaterHeaderSummaryLine"></div>
                 </div>
-                <div class="home-changelog-body">
-                  <div x-show="entry.html" x-html="entry.html"></div>
-                  <p x-show="!entry.html && updaterStatus?.mode === 'zip'" x-text="t('updater.zipChangelogHint')"></p>
+                <div class="home-header-update-controls">
+                  <button type="button" class="home-changelog-action-btn" :disabled="updaterChecking" @click="checkForUpdates(true)"
+                          x-text="updaterChecking ? t('updater.checking') : t('updater.checkNow')">Check for updates</button>
+                  <button type="button" class="btn btn-sm"
+                          :class="updaterHeroWarnTone ? 'btn-secondary' : 'btn-primary'"
+                          @click="openUpdaterModal()"
+                          x-text="updaterStatus?.can_apply ? t('updater.updateAndRestart') : t('updater.viewDetails')"></button>
                 </div>
-              </article>
+              </div>
             </template>
 
-            <template x-if="updaterVisiblePendingEntries.length === 0 && updaterPendingCommits.length > 0">
-              <article class="home-changelog-entry is-incoming">
-                <div class="home-changelog-aside">
-                  <div class="home-changelog-aside-sticky">
-                    <div class="home-changelog-ver" x-text="updaterStatus?.target_version || ''"></div>
-                    <div class="home-changelog-incoming-tag" x-text="t('updater.unreleasedCommitsTag')"></div>
-                    <a class="home-changelog-compare" x-show="updaterStatus?.changelog?.compare_url" :href="updaterStatus?.changelog?.compare_url" target="_blank" rel="noopener noreferrer" x-text="t('home.fullChanges')"></a>
-                  </div>
-                </div>
-                <div class="home-changelog-body">
-                  <ul class="home-changelog-commits">
-                    <template x-for="commit in updaterPendingCommits" :key="commit.sha">
-                      <li class="home-changelog-commit-row">
-                        <span class="home-changelog-commit-sha" x-text="commit.short_sha"></span>
-                        <span x-text="commit.subject"></span>
-                      </li>
-                    </template>
-                  </ul>
-                </div>
-              </article>
-            </template>
-
-            <div class="home-changelog-fold-row" x-show="updaterPendingEntries.length > 1">
-              <span x-text="t('updater.crossReleasesNotice').replace('{count}', String(updaterPendingEntries.length))"></span>
-              <button type="button" class="home-changelog-action-btn" @click="toggleIncomingChangelogExpand()"
-                      x-text="updaterExpandAllIncoming ? t('updater.collapseIntermediate') : t('updater.expandIntermediate').replace('{count}', String(updaterHiddenPendingCount))"></button>
-            </div>
-          </div>
-
-          <div class="home-changelog-state" x-show="homeChangelogLoading && homeChangelogEntries.length === 0">
-            <div class="home-changelog-loading-row">
-              <span class="home-changelog-spinner" aria-hidden="true"></span>
-              <span x-text="t('home.loadingChangelog')">Loading changelog…</span>
-            </div>
-          </div>
-
-          <div class="home-changelog-state" x-show="!homeChangelogLoading && homeChangelogError && homeChangelogEntries.length === 0">
-            <span x-text="homeChangelogError"></span>
-            <button type="button" class="btn btn-sm btn-secondary" @click="loadHomeChangelog(true)" x-text="t('home.retry')">Retry</button>
-          </div>
-
-          <div class="home-changelog-state" x-show="!homeChangelogLoading && !homeChangelogError && homeChangelogEntries.length === 0">
-            <span x-text="t('home.changelogEmpty')">No changelog entries</span>
-          </div>
-
-          <div class="home-changelog-list" x-show="homeChangelogEntries.length > 0" @click="onHomeChangelogClick($event)">
-            <template x-for="(entry, idx) in homeChangelogEntries" :key="entry.id">
-              <article class="home-changelog-entry">
-                <div class="home-changelog-aside">
-                  <div class="home-changelog-aside-sticky">
-                    <div class="home-changelog-ver" x-text="entry.version"></div>
-                    <div class="home-changelog-date" x-show="entry.date" x-text="entry.date"></div>
-                    <div class="home-changelog-current" x-show="isCurrentChangelogEntry(entry, idx)" x-text="t('home.currentVersion')">Current</div>
-                    <a class="home-changelog-compare" x-show="entry.compare_url" :href="entry.compare_url" target="_blank" rel="noopener noreferrer" x-text="entry.compare_label || t('home.fullChanges')"></a>
-                  </div>
-                </div>
-                <div class="home-changelog-body" x-html="entry.html"></div>
-              </article>
+            <template x-if="!updaterHasVisibleUpdate">
+              <div class="home-header-idle">
+                <span class="home-header-idle-status"
+                      :class="{ 'is-warn': updaterIdleStatusTone === 'warn' }"
+                      x-show="updaterIdleStatusText"
+                      x-text="updaterIdleStatusText"></span>
+                <button type="button" class="btn btn-sm btn-ghost" :disabled="updaterChecking" @click="checkForUpdates(true)">
+                  <span class="home-inline-spinner" x-show="updaterChecking" aria-hidden="true"></span>
+                  <span x-text="updaterChecking ? t('updater.checking') : t('updater.checkNow')">Check for updates</span>
+                </button>
+              </div>
             </template>
           </div>
+        </header>
 
-          <div class="home-changelog-footer" x-show="homeChangelogHasMore">
-            <button type="button" class="btn btn-sm btn-ghost" :disabled="homeChangelogLoadingMore" @click="loadMoreHomeChangelog()" x-text="homeChangelogLoadingMore ? t('home.loadingChangelog') : t('home.loadMore')">Load earlier releases</button>
+        <section class="home-workbench" :aria-label="t('home.changelog')">
+          <!-- Narrow desktop fallback picker -->
+          <div class="home-mobile-bar" x-show="homeReleasePickerOptions.length > 0">
+            <select class="home-mobile-select"
+                    :aria-label="t('home.versionPickerLabel')"
+                    x-effect="void homeReleasePickerOptions; const selectedId = homeSelectedReleaseId; $nextTick(() => { $el.value = selectedId })"
+                    @change="selectHomeRelease($event.target.value, { scroll: false })">
+              <template x-for="opt in homeReleasePickerOptions" :key="opt.id">
+                <option :value="opt.id" x-text="opt.label"></option>
+              </template>
+            </select>
+            <button type="button" class="home-changelog-action-btn home-mobile-more"
+                    x-show="homeCanJumpToCurrent"
+                    @click="jumpToCurrentHomeRelease()"
+                    x-text="t('home.backToCurrent')">Back to current</button>
+            <a class="home-hero-link home-mobile-releases" href="https://github.com/amenorira/lora-scripts-anima/releases" target="_blank" rel="noopener" x-text="t('home.releases')">GitHub Releases</a>
           </div>
+
+          <!-- Left single-release reading sheet -->
+          <div class="home-reader-sheet" @click="onHomeChangelogClick($event)">
+            <!-- Loading / Error / Empty states (only when nothing is selectable yet) -->
+            <div class="home-changelog-state" x-show="!homeSelectedReleaseKind && homeChangelogLoading">
+              <div class="home-changelog-loading-row">
+                <span class="home-changelog-spinner" aria-hidden="true"></span>
+                <span x-text="t('home.loadingChangelog')">Loading changelog…</span>
+              </div>
+            </div>
+
+            <div class="home-changelog-state" x-show="!homeSelectedReleaseKind && !homeChangelogLoading && homeChangelogError">
+              <span x-text="homeChangelogError"></span>
+              <button type="button" class="btn btn-sm btn-secondary" @click="loadHomeChangelog(true)" x-text="t('home.retry')">Retry</button>
+            </div>
+
+            <div class="home-changelog-state" x-show="!homeSelectedReleaseKind && !homeChangelogLoading && !homeChangelogError">
+              <span x-text="t('home.changelogEmpty')">No changelog entries</span>
+            </div>
+
+            <!-- View 1: Combined incoming releases -->
+            <article class="home-doc" x-show="homeSelectedReleaseKind === 'all-incoming'" x-cloak>
+              <div class="home-doc-head">
+                <div class="home-doc-head-left">
+                  <h2 class="home-doc-ver home-doc-ver-text" x-text="t('updater.allIncomingTitle')"></h2>
+                  <span class="home-doc-state is-accent" x-text="t('updater.crossReleasesNotice').replace('{count}', String(updaterPendingEntries.length))"></span>
+                </div>
+                <div class="home-doc-head-right">
+                  <a class="home-changelog-compare"
+                     x-show="updaterStatus?.changelog?.compare_url"
+                     :href="updaterStatus?.changelog?.compare_url"
+                     target="_blank" rel="noopener noreferrer"
+                     x-text="t('home.fullChanges')"></a>
+                </div>
+              </div>
+
+              <template x-for="(entry, idx) in updaterPendingEntries" :key="'all-in-' + entry.id">
+                <section class="home-doc-subrelease" :class="{ 'has-divider': idx > 0 }">
+                  <div class="home-doc-subhead">
+                    <div class="home-doc-subhead-left">
+                      <span class="home-doc-subver" x-text="entry.version"></span>
+                      <span class="home-doc-date" x-show="entry.date" x-text="entry.date"></span>
+                    </div>
+                    <a class="home-doc-subcompare" x-show="entry.compare_url" :href="entry.compare_url" target="_blank" rel="noopener noreferrer" x-text="t('updater.compareShort')"></a>
+                  </div>
+                  <div class="home-changelog-body">
+                    <div x-show="entry.html" x-html="entry.html"></div>
+                    <p x-show="!entry.html && updaterStatus?.mode === 'zip'" x-text="t('updater.zipChangelogHint')"></p>
+                  </div>
+                </section>
+              </template>
+            </article>
+
+            <!-- View 2: Single incoming release -->
+            <article class="home-doc" x-show="homeSelectedReleaseKind === 'incoming-entry' && homeSelectedReleaseEntry" x-cloak>
+              <div class="home-doc-head">
+                <div class="home-doc-head-left">
+                  <h2 class="home-doc-ver" x-text="homeSelectedReleaseEntry?.version || ''"></h2>
+                  <span class="home-doc-date" x-show="homeSelectedReleaseEntry?.date" x-text="homeSelectedReleaseEntry?.date || ''"></span>
+                  <span class="home-doc-state is-accent" x-text="homeSelectedReleaseIndex === 0 ? t('updater.latestAvailableTag') : t('updater.pendingVersionTag')"></span>
+                </div>
+                <div class="home-doc-head-right">
+                  <a class="home-changelog-compare"
+                     x-show="homeSelectedReleaseEntry?.compare_url"
+                     :href="homeSelectedReleaseEntry?.compare_url"
+                     target="_blank" rel="noopener noreferrer"
+                     x-text="homeSelectedReleaseEntry?.compare_label || t('home.fullChanges')"></a>
+                </div>
+              </div>
+              <div class="home-changelog-body">
+                <div x-show="homeSelectedReleaseEntry?.html" x-html="homeSelectedReleaseEntry?.html || ''"></div>
+                <p x-show="!homeSelectedReleaseEntry?.html && updaterStatus?.mode === 'zip'" x-text="t('updater.zipChangelogHint')"></p>
+              </div>
+            </article>
+
+            <!-- View 3: Unreleased incoming commits -->
+            <article class="home-doc" x-show="homeSelectedReleaseKind === 'incoming-commits'" x-cloak>
+              <div class="home-doc-head">
+                <div class="home-doc-head-left">
+                  <h2 class="home-doc-ver" x-text="updaterStatus?.target_version || ''"></h2>
+                  <span class="home-doc-state is-accent" x-text="t('updater.unreleasedCommitsTag')"></span>
+                </div>
+                <div class="home-doc-head-right">
+                  <a class="home-changelog-compare"
+                     x-show="updaterStatus?.changelog?.compare_url"
+                     :href="updaterStatus?.changelog?.compare_url"
+                     target="_blank" rel="noopener noreferrer"
+                     x-text="t('home.fullChanges')"></a>
+                </div>
+              </div>
+              <div class="home-changelog-body">
+                <ul class="home-changelog-commits">
+                  <template x-for="commit in updaterPendingCommits" :key="commit.sha">
+                    <li class="home-changelog-commit-row">
+                      <span class="home-changelog-commit-sha" x-text="commit.short_sha"></span>
+                      <span x-text="commit.subject"></span>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+            </article>
+
+            <!-- View 4: Single installed history release -->
+            <article class="home-doc" x-show="homeSelectedReleaseKind === 'history-entry' && homeSelectedReleaseEntry" x-cloak>
+              <div class="home-doc-head">
+                <div class="home-doc-head-left">
+                  <h2 class="home-doc-ver" x-text="homeSelectedReleaseEntry?.version || ''"></h2>
+                  <span class="home-doc-date" x-show="homeSelectedReleaseEntry?.date" x-text="homeSelectedReleaseEntry?.date || ''"></span>
+                  <span class="home-doc-state"
+                        :class="{ 'is-ok': !!updaterJustUpdatedVersion }"
+                        x-show="isCurrentChangelogEntry(homeSelectedReleaseEntry, homeSelectedReleaseIndex)"
+                        x-text="updaterJustUpdatedVersion ? t('home.justUpdatedLabel') : t('home.currentVersion')"></span>
+                  <span class="home-changelog-lang-note"
+                        x-show="homeChangelogEffectiveLocale === 'en-US' && locale !== 'en-US'"
+                        x-text="t('home.englishFallback')">EN</span>
+                </div>
+                <div class="home-doc-head-right">
+                  <a class="home-changelog-compare"
+                     x-show="homeSelectedReleaseEntry?.compare_url"
+                     :href="homeSelectedReleaseEntry?.compare_url"
+                     target="_blank" rel="noopener noreferrer"
+                     x-text="homeSelectedReleaseEntry?.compare_label || t('home.fullChanges')"></a>
+                </div>
+              </div>
+
+              <div class="home-changelog-state" x-show="typeof homeSelectedReleaseEntry?.html !== 'string' && homeChangelogEntryLoading">
+                <div class="home-changelog-loading-row">
+                  <span class="home-changelog-spinner" aria-hidden="true"></span>
+                  <span x-text="t('home.loadingChangelog')">Loading changelog…</span>
+                </div>
+              </div>
+
+              <div class="home-changelog-state" x-show="typeof homeSelectedReleaseEntry?.html !== 'string' && !homeChangelogEntryLoading && homeChangelogEntryError">
+                <span x-text="homeChangelogEntryError"></span>
+                <button type="button" class="btn btn-sm btn-secondary" @click="retrySelectedHomeEntry()" x-text="t('home.retry')">Retry</button>
+              </div>
+
+              <div class="home-changelog-body"
+                   x-show="typeof homeSelectedReleaseEntry?.html === 'string'"
+                   x-html="homeSelectedReleaseEntry?.html || ''"></div>
+            </article>
+          </div>
+
+          <!-- Right frameless sticky release rail -->
+          <nav class="home-rail" :aria-label="t('home.versionHistory')"
+               @keydown.arrow-up.prevent="stepHomeRelease(-1, $el)"
+               @keydown.arrow-down.prevent="stepHomeRelease(1, $el)">
+            <div class="home-rail-top" x-show="homeHasIncomingGroup || homeChangelogEntries.length > 0" x-cloak>
+              <span class="home-rail-heading" x-text="t('home.versionHistory')"></span>
+              <button type="button" class="home-rail-back-btn"
+                      x-show="homeCanJumpToCurrent"
+                      @click="jumpToCurrentHomeRelease()"
+                      x-text="t('home.backToCurrent')">Back to current</button>
+            </div>
+
+            <div class="home-rail-scroll" id="homeRailScroll">
+              <div class="home-rail-group" x-show="homeHasIncomingGroup" x-cloak>
+                <div class="home-rail-group-title is-accent">
+                  <span x-text="t('updater.incomingGroup')"></span>
+                  <span class="home-rail-count" x-show="updaterPendingEntries.length > 0" x-text="updaterPendingEntries.length"></span>
+                </div>
+                <div class="home-rail-list">
+                  <button type="button" class="home-rail-item"
+                          data-release-id="all-incoming"
+                          x-show="updaterPendingEntries.length > 1"
+                          :class="{ 'is-active': homeSelectedReleaseId === 'all-incoming' }"
+                          :aria-current="homeSelectedReleaseId === 'all-incoming' ? 'true' : null"
+                          @click="selectHomeRelease('all-incoming')">
+                    <span class="home-rail-item-head">
+                      <span class="home-rail-ver home-rail-ver-text" x-text="t('updater.allIncomingTitle')"></span>
+                      <span class="home-rail-meta is-accent" x-text="t('updater.allIncomingCount').replace('{count}', String(updaterPendingEntries.length))"></span>
+                    </span>
+                  </button>
+
+                  <template x-for="(entry, idx) in updaterPendingEntries" :key="'rail-in-' + entry.id">
+                    <button type="button" class="home-rail-item"
+                            :data-release-id="'incoming:' + entry.id"
+                            :class="{ 'is-active': homeSelectedReleaseId === ('incoming:' + entry.id) }"
+                            :aria-current="homeSelectedReleaseId === ('incoming:' + entry.id) ? 'true' : null"
+                            :title="entry.summary || ''"
+                            @click="selectHomeRelease('incoming:' + entry.id)">
+                      <span class="home-rail-item-head">
+                        <span class="home-rail-ver" x-text="entry.version"></span>
+                        <span class="home-rail-meta" :class="{ 'is-accent': idx === 0 }" x-text="idx === 0 ? t('updater.newShort') : formatHomeShortDate(entry.date)"></span>
+                      </span>
+                      <span class="home-rail-summary" x-show="entry.summary" x-text="entry.summary"></span>
+                    </button>
+                  </template>
+
+                  <button type="button" class="home-rail-item"
+                          data-release-id="incoming-commits"
+                          x-show="updaterPendingEntries.length === 0 && updaterPendingCommits.length > 0"
+                          :class="{ 'is-active': homeSelectedReleaseId === 'incoming-commits' }"
+                          :aria-current="homeSelectedReleaseId === 'incoming-commits' ? 'true' : null"
+                          @click="selectHomeRelease('incoming-commits')">
+                    <span class="home-rail-item-head">
+                      <span class="home-rail-ver" x-text="updaterStatus?.target_version || ''"></span>
+                      <span class="home-rail-meta is-accent" x-text="t('updater.commitsShort')"></span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="home-rail-group" x-show="homeChangelogEntries.length > 0">
+                <div class="home-rail-list">
+                  <template x-for="(entry, idx) in homeChangelogEntries" :key="'rail-his-' + entry.id">
+                    <button type="button" class="home-rail-item"
+                            :data-release-id="'history:' + entry.id"
+                            :class="{ 'is-active': homeSelectedReleaseId === ('history:' + entry.id) }"
+                            :aria-current="homeSelectedReleaseId === ('history:' + entry.id) ? 'true' : null"
+                            :title="entry.summary || ''"
+                            @click="selectHomeRelease('history:' + entry.id)">
+                      <span class="home-rail-item-head">
+                        <span class="home-rail-ver" x-text="entry.version"></span>
+                        <span class="home-rail-meta"
+                              :class="{ 'is-ok': isCurrentChangelogEntry(entry, idx) && !!updaterJustUpdatedVersion, 'is-accent': isCurrentChangelogEntry(entry, idx) && !updaterJustUpdatedVersion }"
+                              x-text="isCurrentChangelogEntry(entry, idx) ? (updaterJustUpdatedVersion ? t('home.justUpdatedShort') : t('home.currentShort')) : formatHomeShortDate(entry.date)"></span>
+                      </span>
+                      <span class="home-rail-summary" x-show="entry.summary" x-text="entry.summary"></span>
+                    </button>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <div class="home-rail-foot" x-show="homeHasIncomingGroup || homeChangelogEntries.length > 0" x-cloak>
+              <a class="home-rail-link" href="https://github.com/amenorira/lora-scripts-anima/releases" target="_blank" rel="noopener" x-text="t('home.releases')">GitHub Releases</a>
+            </div>
+          </nav>
         </section>
 
         <dialog class="modal-overlay" x-dialog="homeLightboxOpen" :aria-label="homeLightboxAlt || t('home.changelog')" @click.self="closeHomeLightbox()" @dialog-close="closeHomeLightbox()" @dialog-after-close="clearHomeLightbox()" x-cloak>

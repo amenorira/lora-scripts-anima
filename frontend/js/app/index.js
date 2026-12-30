@@ -621,6 +621,7 @@ document.addEventListener('alpine:init', () => {
       if (r !== 'regularization') this.stopRegularizationWorkspace();
       if (r !== 'lora-resize') this.stopLoraResizeWorkspace?.();
       if (r === 'home') {
+        window.initHomeWordmark?.()?.refresh?.();
         const changelogPromise = this.loadHomeChangelog();
         if (changelogPromise && typeof changelogPromise.finally === 'function' && this.homeChangelogEntries.length === 0) {
           if (!routeTransition) progressToken = this.startProgress();

@@ -21,8 +21,8 @@
     updaterModalOpen: false,
     updaterPhase: 'confirm', // 'confirm' | 'applying' | 'restarting' | 'timeout' | 'error'
     updaterApplyError: '',
-    updaterExpandAllIncoming: false,
     updaterManualReveal: false,
+    updaterJustUpdatedVersion: '',
     _updaterBootIdBefore: '',
     _updaterRestartStartedAt: 0,
     _updaterPollTimer: null,
@@ -79,18 +79,6 @@
       return Array.isArray(commits) ? commits : [];
     },
 
-    get updaterVisiblePendingEntries() {
-      const entries = this.updaterPendingEntries;
-      if (this.updaterExpandAllIncoming || entries.length <= 1) return entries;
-      return entries.slice(0, 1);
-    },
-
-    get updaterHiddenPendingCount() {
-      const entries = this.updaterPendingEntries;
-      if (this.updaterExpandAllIncoming || entries.length <= 1) return 0;
-      return entries.length - 1;
-    },
-
     get updaterHeroSummary() {
       const s = this.updaterStatus;
       if (!s || !this.updaterHasVisibleUpdate) return '';
@@ -125,6 +113,32 @@
       const s = this.updaterStatus;
       if (!s || !this.updaterHasVisibleUpdate) return false;
       return !s.can_apply;
+    },
+
+    get updaterHeaderSummaryLine() {
+      const summary = this.updaterHeroSummary;
+      const deps = this.updaterHeroDepsNote;
+      if (summary && deps) {
+        const sep = this.locale === 'zh-CN' ? '，' : (this.locale === 'ja-JP' ? '、' : ', ');
+        return `${summary}${sep}${deps}`;
+      }
+      return summary || deps || '';
+    },
+
+    get updaterIdleStatusText() {
+      if (this.updaterHasVisibleUpdate) return '';
+      const s = this.updaterStatus;
+      if (!s) return '';
+      if (s.check_error) return this.t('updater.headerCheckFailed');
+      if (this.updateCheckInterval === 'off' && !this.updaterManualReveal) {
+        return this.t('updater.headerAutoOff');
+      }
+      return s.checked ? this.t('updater.headerUpToDate') : '';
+    },
+
+    get updaterIdleStatusTone() {
+      if (this.updaterStatus?.check_error) return 'warn';
+      return 'muted';
     },
 
     get updaterIntervalNote() {
@@ -247,9 +261,13 @@
         if (!res.ok) return;
         const body = await res.json();
         if (body.status !== 'success' || !body.data) return;
+        const prevVisible = this.updaterHasVisibleUpdate;
         this.updaterStatus = body.data;
         if (handleNotices && !this._updaterNoticeHandled) {
           this._handlePostRestartNotices(body.data);
+        }
+        if (typeof this.syncHomeSelectedRelease === 'function') {
+          this.syncHomeSelectedRelease({ preferIncoming: !prevVisible && this.updaterHasVisibleUpdate });
         }
       } catch (_) {}
     },
@@ -269,6 +287,7 @@
         return;
       }
       if (data.just_updated?.to_version) {
+        this.updaterJustUpdatedVersion = data.just_updated.to_version;
         this.toast(
           this.t('updater.updatedSuccess').replace('{version}', data.just_updated.to_version),
           'success',
@@ -296,6 +315,10 @@
         }
         this.updaterStatus = body.data;
         if (force) this.updaterManualReveal = true;
+        if (body.data.has_update) this.updaterJustUpdatedVersion = '';
+        if (typeof this.syncHomeSelectedRelease === 'function') {
+          this.syncHomeSelectedRelease({ preferIncoming: !!body.data.has_update });
+        }
 
         if (!silent) {
           if (body.data.check_error) {
@@ -328,10 +351,6 @@
       this.updaterModalOpen = false;
       this.updaterPhase = 'confirm';
       this.updaterApplyError = '';
-    },
-
-    toggleIncomingChangelogExpand() {
-      this.updaterExpandAllIncoming = !this.updaterExpandAllIncoming;
     },
 
     async confirmApplyUpdate() {

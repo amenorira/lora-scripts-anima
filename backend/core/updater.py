@@ -666,7 +666,7 @@ def _extract_pending_changelog(
             remote_md, local_anchor_versions, _MAX_FALLBACK_ENTRIES
         )
         if pending_md.strip():
-            pending_entries = _parse_changelog_entries(pending_md)
+            pending_entries = _parse_changelog_entries(pending_md, locale=effective_locale)
 
     commits: list[dict[str, str]] = []
     log_res = _run_git([

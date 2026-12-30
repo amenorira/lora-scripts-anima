@@ -309,8 +309,25 @@ _CHANGELOG_COMPARE_RE = re.compile(
 )
 
 _CHANGELOG_CACHE_LOCK = threading.Lock()
-_CHANGELOG_CACHE: dict[tuple[str, int, int, str], list[dict[str, str]]] = {}
+_CHANGELOG_CACHE: dict[tuple[str, int, int, str], dict[str, object]] = {}
 _CHANGELOG_CACHE_MAX = 8
+_CHANGELOG_H3_RE = re.compile(r"^###[ \t]+(.+?)[ \t]*$")
+_CHANGELOG_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_CHANGELOG_BULLET_LEAD_RE = re.compile(r"^[-*+][ \t]+")
+_GENERIC_CHANGELOG_SECTIONS = {
+    "问题修复",
+    "修复",
+    "其他",
+    "其他改进",
+    "bug fixes",
+    "fixes",
+    "other",
+    "other improvements",
+    "修正",
+    "不具合修正",
+    "その他",
+    "その他の改善",
+}
 
 
 def _changelog_locale_and_path(locale: str | None) -> tuple[str, Path]:
@@ -397,7 +414,48 @@ def _render_changelog_body(source: str) -> str:
     return renderer.convert(source)
 
 
-def _parse_changelog_entries(source: str) -> list[dict[str, str]]:
+def _strip_changelog_inline_md(text: str) -> str:
+    cleaned = _CHANGELOG_MD_LINK_RE.sub(r"\1", text)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned.rstrip("。")
+
+
+def _extract_changelog_summary(lines: list[str], locale: str = _DEFAULT_LOCALE) -> str:
+    section_titles: list[str] = []
+    for raw in lines:
+        match = _CHANGELOG_H3_RE.match(raw)
+        if match:
+            title = _strip_changelog_inline_md(match.group(1))
+            if title:
+                section_titles.append(title)
+
+    is_single_generic = (
+        len(section_titles) == 1
+        and section_titles[0].strip().lower() in _GENERIC_CHANGELOG_SECTIONS
+    )
+    if section_titles and not is_single_generic:
+        sep = ", " if _normalize_locale(locale) == "en-US" else "、"
+        return sep.join(section_titles)
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(("###", ">", "![", "[")):
+            continue
+        stripped = _CHANGELOG_BULLET_LEAD_RE.sub("", stripped)
+        cleaned = _strip_changelog_inline_md(stripped)
+        if cleaned:
+            return cleaned
+
+    return section_titles[0] if section_titles else ""
+
+
+def _parse_changelog_records(
+    source: str,
+    locale: str = _DEFAULT_LOCALE,
+) -> list[dict[str, str]]:
     sections: list[tuple[str, list[str]]] = []
     current_heading: str | None = None
     current_lines: list[str] = []
@@ -415,7 +473,7 @@ def _parse_changelog_entries(source: str) -> list[dict[str, str]]:
     if current_heading is not None:
         sections.append((current_heading, current_lines))
 
-    entries: list[dict[str, str]] = []
+    records: list[dict[str, str]] = []
     for index, (heading, lines) in enumerate(sections):
         title_match = _CHANGELOG_TITLE_SPLIT_RE.match(heading)
         if title_match:
@@ -441,23 +499,53 @@ def _parse_changelog_entries(source: str) -> list[dict[str, str]]:
                     trimmed.pop()
 
         body_md = "\n".join(trimmed).strip()
-        entries.append(
+        records.append(
             {
                 "id": f"rel-{index}-{_slugify_heading(version, '-')}",
                 "version": version,
                 "date": date,
+                "summary": _extract_changelog_summary(trimmed, locale),
                 "compare_url": compare_url,
                 "compare_label": compare_label,
-                "html": _render_changelog_body(body_md),
+                "body_md": body_md,
             }
         )
-    return entries
+    return records
 
 
-def _load_changelog(locale: str | None) -> tuple[str, list[dict[str, str]]]:
+def _serialize_changelog_record(
+    record: dict[str, str],
+    *,
+    html: str | None = None,
+) -> dict[str, str]:
+    payload = {
+        "id": record["id"],
+        "version": record["version"],
+        "date": record["date"],
+        "summary": record["summary"],
+        "compare_url": record["compare_url"],
+        "compare_label": record["compare_label"],
+    }
+    if html is not None:
+        payload["html"] = html
+    return payload
+
+
+def _parse_changelog_entries(
+    source: str,
+    locale: str = _DEFAULT_LOCALE,
+) -> list[dict[str, str]]:
+    records = _parse_changelog_records(source, locale=locale)
+    return [
+        _serialize_changelog_record(record, html=_render_changelog_body(record["body_md"]))
+        for record in records
+    ]
+
+
+def _load_changelog_bundle(locale: str | None) -> tuple[str, dict[str, object]]:
     effective_locale, path = _changelog_locale_and_path(locale)
     if not path.is_file():
-        return effective_locale, []
+        return effective_locale, {"records": [], "by_id": {}, "html": {}}
     st = path.stat()
     cache_key = (str(path), st.st_mtime_ns, st.st_size, get_root_path())
     with _CHANGELOG_CACHE_LOCK:
@@ -466,19 +554,45 @@ def _load_changelog(locale: str | None) -> tuple[str, list[dict[str, str]]]:
         return effective_locale, cached
 
     source = path.read_text(encoding="utf-8")
-    entries = _parse_changelog_entries(source)
+    records = _parse_changelog_records(source, locale=effective_locale)
+    bundle: dict[str, object] = {
+        "records": records,
+        "by_id": {record["id"]: record for record in records},
+        "html": {},
+    }
     with _CHANGELOG_CACHE_LOCK:
         if len(_CHANGELOG_CACHE) >= _CHANGELOG_CACHE_MAX:
             _CHANGELOG_CACHE.clear()
-        _CHANGELOG_CACHE[cache_key] = entries
-    return effective_locale, entries
+        _CHANGELOG_CACHE[cache_key] = bundle
+    return effective_locale, bundle
+
+
+def _render_cached_changelog_html(bundle: dict[str, object], record: dict[str, str]) -> str:
+    entry_id = record["id"]
+    html_map: dict[str, str] = bundle["html"]  # type: ignore[assignment]
+    with _CHANGELOG_CACHE_LOCK:
+        cached_html = html_map.get(entry_id)
+    if cached_html is not None:
+        return cached_html
+    rendered = _render_changelog_body(record["body_md"])
+    with _CHANGELOG_CACHE_LOCK:
+        html_map[entry_id] = rendered
+    return rendered
 
 
 def _changelog_page(locale: str | None, offset: int = 0, limit: int = 8) -> dict[str, object]:
     requested_locale = _normalize_locale(locale)
-    effective_locale, entries = _load_changelog(requested_locale)
-    total = len(entries)
-    page = entries[offset : offset + limit]
+    effective_locale, bundle = _load_changelog_bundle(requested_locale)
+    records: list[dict[str, str]] = bundle["records"]  # type: ignore[assignment]
+    total = len(records)
+    page_records = records[offset : offset + limit]
+    page = [
+        _serialize_changelog_record(
+            record,
+            html=_render_cached_changelog_html(bundle, record),
+        )
+        for record in page_records
+    ]
     return {
         "locale": requested_locale,
         "effective_locale": effective_locale,
@@ -490,6 +604,54 @@ def _changelog_page(locale: str | None, offset: int = 0, limit: int = 8) -> dict
     }
 
 
+def _changelog_index(
+    locale: str | None,
+    include_version: str | None = None,
+) -> dict[str, object]:
+    requested_locale = _normalize_locale(locale)
+    effective_locale, bundle = _load_changelog_bundle(requested_locale)
+    records: list[dict[str, str]] = bundle["records"]  # type: ignore[assignment]
+
+    target_index = 0 if records else -1
+    normalized_ver = (include_version or "").strip()
+    if normalized_ver and records:
+        for idx, record in enumerate(records):
+            if record["version"] == normalized_ver:
+                target_index = idx
+                break
+
+    entries: list[dict[str, str]] = []
+    for idx, record in enumerate(records):
+        html = (
+            _render_cached_changelog_html(bundle, record)
+            if idx == target_index
+            else None
+        )
+        entries.append(_serialize_changelog_record(record, html=html))
+
+    return {
+        "locale": requested_locale,
+        "effective_locale": effective_locale,
+        "total": len(records),
+        "entries": entries,
+    }
+
+
+def _changelog_entry(locale: str | None, entry_id: str) -> dict[str, object] | None:
+    requested_locale = _normalize_locale(locale)
+    effective_locale, bundle = _load_changelog_bundle(requested_locale)
+    by_id: dict[str, dict[str, str]] = bundle["by_id"]  # type: ignore[assignment]
+    record = by_id.get(entry_id)
+    if record is None:
+        return None
+    html = _render_cached_changelog_html(bundle, record)
+    return {
+        "locale": requested_locale,
+        "effective_locale": effective_locale,
+        "entry": _serialize_changelog_record(record, html=html),
+    }
+
+
 @router.get("/changelog")
 async def get_changelog(
     locale: str = Query(_DEFAULT_LOCALE),
@@ -497,4 +659,24 @@ async def get_changelog(
     limit: int = Query(8, ge=1, le=50),
 ):
     data = await asyncio.to_thread(_changelog_page, locale, offset, limit)
+    return APIResponseSuccess(data=data)
+
+
+@router.get("/changelog/index")
+async def get_changelog_index(
+    locale: str = Query(_DEFAULT_LOCALE),
+    version: str | None = Query(None),
+):
+    data = await asyncio.to_thread(_changelog_index, locale, version)
+    return APIResponseSuccess(data=data)
+
+
+@router.get("/changelog/entry/{entry_id}")
+async def get_changelog_entry(
+    entry_id: str,
+    locale: str = Query(_DEFAULT_LOCALE),
+):
+    data = await asyncio.to_thread(_changelog_entry, locale, entry_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Changelog entry not found")
     return APIResponseSuccess(data=data)
