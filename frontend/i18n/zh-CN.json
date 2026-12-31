@@ -3510,7 +3510,7 @@
 			"missingComponents": "缺少：{components}"
 		},
 		"amecoreDesc": "内置训练核心",
-		"amecoreFullNameLabel": "全称"
+		"amecoreFullNameLabel": "描述"
 	},
 	"opt": {
 		"interval_epochs": "按轮数",

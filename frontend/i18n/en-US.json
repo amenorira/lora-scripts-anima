@@ -3510,7 +3510,7 @@
 			"missingComponents": "Missing: {components}"
 		},
 		"amecoreDesc": "Built-in training engine",
-		"amecoreFullNameLabel": "Name"
+		"amecoreFullNameLabel": "Description"
 	},
 	"opt": {
 		"interval_epochs": "By epoch",

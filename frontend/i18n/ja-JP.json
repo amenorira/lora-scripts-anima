@@ -3510,7 +3510,7 @@
 			"missingComponents": "不足：{components}"
 		},
 		"amecoreDesc": "内蔵学習エンジン",
-		"amecoreFullNameLabel": "正式名称"
+		"amecoreFullNameLabel": "説明"
 	},
 	"opt": {
 		"interval_epochs": "エポック数で指定",
