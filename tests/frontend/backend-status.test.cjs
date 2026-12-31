@@ -244,10 +244,18 @@ test('RTT measurement handles ping_id matching, overlapping pings, inbound-chain
   assert.equal(app.backendSignalLitCount, 0);
   assert.equal(app.backendHeaderRttText, '--');
 
-  // True offline state keeps 'offline' grade
+  // True offline state keeps 'offline' grade and formats compact elapsed time when disconnectedAt is set
   app.realtimeState = 'offline';
+  const prevFakeNow = fakeNow;
+  fakeNow = 1000000;
+  app.backendDisconnectedAt = fakeNow - 758000; // 12m 38s ago
   assert.equal(app.backendRttGrade, 'offline');
   assert.equal(app.backendSignalLitCount, 0);
+  assert.equal(app.backendHeaderRttText, '12m 38s');
+  app.backendDisconnectedAt = null;
+  app.backendDisconnectedDuration = '';
+  assert.equal(app.backendHeaderRttText, 'common.backendReconnecting');
+  fakeNow = prevFakeNow;
 
   // Restore degraded -> delayed pong finally arrives -> records real high RTT and recovers online
   app.realtimeState = 'degraded';
@@ -325,7 +333,8 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   // Stale controlTask for a different task must be ignored
   app.controlTask = 'train-1';
   assert.equal(app.backendStatusTriggerClass.paused, false);
-  assert.equal(app.backendStatusLabel, 'common.trainingInProgress');
+  assert.equal(app.backendStatusLabel, 'common.backendStatusTraining');
+  assert.equal(app.backendPopoverTitle, 'common.trainingInProgress');
   app.controlTask = 'train-2';
   app.controlState.state = 'running';
 
@@ -423,8 +432,11 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   assert.equal(byKey['reg-1'].detailRight, 'common.backendTaskGenerating');
 
   assert.equal(byKey['tag-1'].pct, 25);
-  assert.equal(byKey['tag-1'].detailLeft, '25 / 100');
-  assert.equal(byKey['tag-1'].detailRight, 'wd-eva02-v3');
+  assert.equal(byKey['tag-1'].detailLeft, 'wd-eva02-v3');
+  assert.equal(byKey['tag-1'].detailRight, '25 / 100');
+  assert.equal(byKey['tag-1'].detailLeftMono, false);
+  assert.equal(byKey['tag-1'].detailRightMono, true);
+  assert.equal(byKey['tag-legacy'].detailLeft, '1 / 4');
   assert.equal(byKey['tag-legacy'].detailRight, 'common.backendTaskProcessing');
 
   assert.equal(byKey['rs-analyze'].pct, 30);
@@ -459,9 +471,49 @@ test('backendStatusTasks formats all 6 task kinds, unknown kind, training priori
   app.backendTrackedTasks = {};
   app.regularizationActive = true;
   assert.equal(app.backendActiveTaskCount, 1);
-  assert.equal(app.backendStatusLabel, 'common.regularizationInProgress');
+  assert.equal(app.backendStatusLabel, 'common.backendStatusRegularization');
+  assert.equal(app.backendPopoverTitle, 'common.regularizationInProgress');
   assert.equal(app.backendStatusTriggerClass.training, true);
   assert.equal(app.backendStatusTasks.length, 1);
+
+  // Single tracked task uses compact sidebar label while preserving full popover title
+  app.regularizationActive = false;
+  for (const [kind, shortKey, fullKey] of [
+    ['model-download', 'common.backendStatusModelDownload', 'common.backendTaskModelDownload'],
+    ['regularization', 'common.backendStatusRegularization', 'common.backendTaskRegularization'],
+    ['tagger', 'common.backendStatusTagger', 'common.backendTaskTagger'],
+    ['lora_resize_analyze', 'common.backendStatusLoraResize', 'common.backendTaskLoraResize'],
+    ['lora_resize_execute', 'common.backendStatusLoraResize', 'common.backendTaskLoraResize'],
+    ['flash-attn-install', 'common.backendStatusEnvInstall', 'common.backendTaskEnvInstall'],
+    ['custom-kind', 'custom-kind', 'custom-kind'],
+  ]) {
+    app.backendTrackedTasks = {
+      t1: { taskId: 't1', kind, status: 'RUNNING', data: {} },
+    };
+    assert.equal(app.backendStatusLabel, shortKey);
+    assert.equal(app.backendPopoverTitle, fullKey);
+  }
+
+  // Only FINISHED tracked tasks fall back to connected label & title
+  app.backendTrackedTasks = {
+    done1: { taskId: 'done1', kind: 'model-download', status: 'FINISHED', data: {} },
+  };
+  assert.equal(app.backendStatusLabel, 'common.backendStatusConnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendConnected');
+
+  // Idle / delayed / connecting / offline compact sidebar labels vs full popover titles
+  app.backendTrackedTasks = {};
+  assert.equal(app.backendStatusLabel, 'common.backendStatusConnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendConnected');
+  app.realtimeState = 'degraded';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDelayed');
+  assert.equal(app.backendPopoverTitle, 'common.backendDelayed');
+  app.realtimeState = 'connecting';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDelayed');
+  assert.equal(app.backendPopoverTitle, 'common.backendDelayed');
+  app.realtimeState = 'offline';
+  assert.equal(app.backendStatusLabel, 'common.backendStatusDisconnected');
+  assert.equal(app.backendPopoverTitle, 'common.backendDisconnected');
 });
 
 test('handleRealtimeBackendStatusEvent ignores task.* replay, handles clock skew & CANCELLED, cleans up on timer, and clears stale training completion', () => {
@@ -782,6 +834,7 @@ test('backendStatusGpu handles multi-GPU labels, single GPU, negative indices, n
   };
   let gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'GPU 1: RTX 3090');
+  assert.equal(gpu.shortLabel, 'GPU 1');
   assert.equal(gpu.vramPct, 92);
   assert.equal(gpu.vramPctText, '92%');
   assert.equal(gpu.vramGrade, 'danger');
@@ -805,21 +858,23 @@ test('backendStatusGpu handles multi-GPU labels, single GPU, negative indices, n
   };
   gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'AMD RX 7900 XTX');
+  assert.equal(gpu.shortLabel, 'GPU');
   assert.equal(gpu.hasLoad, false);
   assert.equal(gpu.loadPctText, '');
   assert.equal(gpu.temp, null);
   assert.equal(gpu.tempText, '');
   assert.equal(gpu.power, null);
   assert.equal(gpu.powerText, '');
-  assert.equal(gpu.hasMeta, false);
+  assert.equal(gpu.hasMeta, true);
   assert.equal(gpu.hasVram, true);
   assert.equal(gpu.hasMeters, true);
 
-  // Single GPU has unprefixed name
+  // Single GPU has unprefixed name and shortLabel 'GPU'
   app.gpuInfo = {
     gpus: [{ index: 0, name: 'RTX 4090', vram_used_mb: 4096, vram_total_mb: 24576, gpu_load_pct: 40 }],
   };
   gpu = app.backendStatusGpu;
   assert.equal(gpu.name, 'RTX 4090');
+  assert.equal(gpu.shortLabel, 'GPU');
   assert.equal(gpu.vramGrade, 'ok');
 });

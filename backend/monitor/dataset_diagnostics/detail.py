@@ -60,8 +60,6 @@ def read_dataset_diagnostic_image(
     if not record or not _IMAGE_ID_RE.fullmatch(image_id or ""):
         return None
     profile = _detect_profile(record)
-    if profile == "krea2-lora":
-        return None
     loss_path = Path(record["run_path"]) / "log" / ".run-control" / LOSS_FILE
     if not loss_path.is_file():
         return None

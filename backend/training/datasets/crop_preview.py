@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache, partial
+from functools import lru_cache
 import os
 from pathlib import Path
 import secrets
-import sys
 import threading
 import time
 
@@ -16,7 +15,7 @@ from PIL import Image
 from backend.image_preview import _register_jpeg_xl_decoders, build_image_preview_url, open_preview_source
 from backend.training.datasets.step_estimator import (
     StepEstimateError, _registered_dataset_subsets, _parse_resolution,
-    _positive_int, _sd_bucket_manager,
+    _sd_bucket_manager,
 )
 
 _sessions: OrderedDict[str, tuple[float, dict[str, Path]]] = OrderedDict()
@@ -40,18 +39,6 @@ def resolve_preview_image(token: str, image_id: str) -> Path | None:
             _sessions.pop(token, None)
             return None
         return entry[1].get(image_id)
-
-
-@lru_cache(maxsize=1)
-def _krea_selector_class():
-    from backend.training.core_registry import MUSUBI_TUNER_DIR
-
-    source = str(MUSUBI_TUNER_DIR / "src")
-    if source not in sys.path:
-        sys.path.insert(0, source)
-    from musubi_tuner.dataset.bucket import BucketSelector
-    from musubi_tuner.dataset.architectures import ARCHITECTURE_KREA2
-    return partial(BucketSelector, architecture=ARCHITECTURE_KREA2)
 
 
 @lru_cache(maxsize=16384)
@@ -152,35 +139,25 @@ def inspect_crops(config: dict) -> dict:
     logical_root = Path(normalize_training_path(raw_train))
     if not logical_root.is_dir():
         logical_root = root
-    krea = config.get("model_train_type") == "krea2-lora"
-    enabled = bool(config.get("enable_bucket", krea))
-    random_crop = bool(config.get("random_crop", False)) and not krea
+    enabled = bool(config.get("enable_bucket", False))
+    random_crop = bool(config.get("random_crop", False))
     resize_to_bucket = enabled or bool(config.get("cache_latents") or config.get("cache_latents_to_disk"))
     resolution_value = config.get("resolution", "1024,1024")
-    if krea:
-        from backend.training.datasets.krea2_dataset import dataset_groups, parse_krea2_resolution
-
-        resolution = parse_krea2_resolution(resolution_value)
-        repeats = _positive_int(config, "krea_num_repeats", 1)
-        records = [(p, repeats, False) for _, _, images in dataset_groups(config) for p in images]
-        selector = _krea_selector_class()(resolution, enabled, bool(config.get("bucket_no_upscale", True)))
-    else:
-        resolution = _parse_resolution(resolution_value)
-        records = []
-        for subset in _registered_dataset_subsets(config):
-            counts = subset.get("per_image_repeats")
-            for index, path in enumerate(subset["image_paths"]):
-                repeats = subset["repeats"] if counts is None else counts[index]
-                records.append((Path(path), repeats, subset["is_reg"]))
-        if resize_to_bucket:
-            selector = _sd_bucket_manager(config, resolution)
+    resolution = _parse_resolution(resolution_value)
+    records = []
+    for subset in _registered_dataset_subsets(config):
+        counts = subset.get("per_image_repeats")
+        for index, path in enumerate(subset["image_paths"]):
+            repeats = subset["repeats"] if counts is None else counts[index]
+            records.append((Path(path), repeats, subset["is_reg"]))
+    if resize_to_bucket:
+        selector = _sd_bucket_manager(config, resolution)
 
     sorted_records = sorted(records, key=lambda record: (record[2], str(record[0])))
     if not sorted_records:
         raise StepEstimateError(
-            "No supported training images found / 未找到可用训练图片" +
-            ("（Krea 2 需要同名标注文件）" if krea else "（请检查子目录的重复次数前缀）"),
-            code="cropPreviewNoImagesKrea2" if krea else "cropPreviewNoImages",
+            "No supported training images found / 未找到可用训练图片（请检查子目录的重复次数前缀）",
+            code="cropPreviewNoImages",
         )
 
     Image.init()
@@ -192,11 +169,7 @@ def inspect_crops(config: dict) -> dict:
         item = {"id": image_id, "name": name, "sample_count": repeats, "is_reg": is_reg}
         try:
             source, stat, original = probe_result()
-            if krea:
-                bucket = selector.get_bucket_resolution(original)
-                scale = max(bucket[0] / original[0], bucket[1] / original[1])
-                resized = tuple(int(side * scale + 0.5) for side in original)
-            elif resize_to_bucket:
+            if resize_to_bucket:
                 bucket, resized, _ = selector.select_bucket(*original)
             else:
                 bucket, resized = resolution, original

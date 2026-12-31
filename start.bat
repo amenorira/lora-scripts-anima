@@ -27,15 +27,20 @@ set "PYTHONUTF8=1"
 if defined PYTHONPATH set "PYTHONPATH=%~dp0tools\python_startup;%PYTHONPATH%"
 if not defined PYTHONPATH set "PYTHONPATH=%~dp0tools\python_startup"
 set "ANIMA_FAST_LAUNCH=1"
+set "ANIMA_MANAGED_LAUNCHER=1"
+set "ANIMA_LAUNCHER_KIND=start.bat"
 "%~dp0venv\Scripts\python.exe" -m backend.gui %*
 set "_ANIMA_RC=%ERRORLEVEL%"
 endlocal & set "_ANIMA_RC=%_ANIMA_RC%"
 if "%_ANIMA_RC%"=="24" goto :full_bootstrap
+if "%_ANIMA_RC%"=="25" goto :apply_update_and_restart
 pause
 exit /b %_ANIMA_RC%
 
 :full_bootstrap
 set "ANIMA_FAST_LAUNCH="
+set "ANIMA_MANAGED_LAUNCHER=1"
+set "ANIMA_LAUNCHER_KIND=start.bat"
 if not exist "%~dp0tools\bootstrap_windows.ps1" (
     echo [ERROR] Windows bootstrap script is missing.
     pause
@@ -46,9 +51,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\bootstrap_wi
 set "_ANIMA_RC=%ERRORLEVEL%"
 
 if "%_ANIMA_RC%"=="23" goto :restart_after_repair
+if "%_ANIMA_RC%"=="25" goto :apply_update_and_restart
 
 pause
 exit /b %_ANIMA_RC%
+
+:apply_update_and_restart
+if not exist "%~dp0tools\bootstrap_windows.ps1" (
+    echo [ERROR] Windows bootstrap script is missing.
+    pause
+    exit /b 1
+)
+set "ANIMA_BOOTSTRAP_RESTARTED="
+REM Tail-chain update + reload on one command line to stay safe across self-updates without nesting call/setlocal.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\bootstrap_windows.ps1" --bootstrap-action=update --bootstrap-auto-restart && (endlocal & "%~f0" %*)
+set "_ANIMA_UPD_RC=%ERRORLEVEL%"
+pause
+exit /b %_ANIMA_UPD_RC%
 
 :restart_after_repair
 if "%ANIMA_BOOTSTRAP_RESTARTED%"=="1" (

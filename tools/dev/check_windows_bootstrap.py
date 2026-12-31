@@ -180,7 +180,11 @@ class WindowsBootstrapIntegrationTests(unittest.TestCase):
         result = self.action(target, remote, "update", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("local changes", result.stdout)
+        self.assertNotIn("Automatic restart was skipped", result.stdout)
         self.assertEqual((target / "README.md").read_text(), "my source\n")
+        auto_failed = self.action(target, remote, "update", check=False, extra=("--bootstrap-auto-restart",))
+        self.assertNotEqual(auto_failed.returncode, 0)
+        self.assertIn("Automatic restart was skipped", auto_failed.stdout)
         self.git(target, "checkout", "--", "README.md")
         self.write(target, SETTINGS, "staged settings\n")
         self.git(target, "add", "-f", SETTINGS)
@@ -188,6 +192,16 @@ class WindowsBootstrapIntegrationTests(unittest.TestCase):
         self.assertNotEqual(self.action(target, remote, "update", check=False).returncode, 0)
         self.assertEqual(self.git(target, "diff", "--cached").stdout, staged)
         self.assertEqual(self.git(target, "rev-parse", "HEAD").stdout, head)
+
+    def test_auto_restart_update_uses_restart_console_messages(self):
+        remote, target = self.prepare()
+        self.publish(remote, {"README.md": "auto restart latest\n"})
+        result = self.action(target, remote, "update", extra=("--bootstrap-auto-restart",))
+        self.assertIn("Keep this window open; the trainer will restart here automatically.", result.stdout)
+        self.assertIn("Update complete. Restarting the trainer...", result.stdout)
+        self.assertNotIn("Close the trainer before updating.", result.stdout)
+        self.assertNotIn("Run start.bat to start the trainer.", result.stdout)
+        self.assertEqual((target / "README.md").read_text(), "auto restart latest\n")
 
 
     def test_failed_settings_restore_keeps_zip_and_blocks_startup(self):

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, readRepo, trainingFieldSections, createMemoryStorage } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, composeMixins, loadFrontend, readRepo, trainingFieldSections, createMemoryStorage } = require('./helpers.cjs');
 
 function application(profile, values = {}, globals = {}, { persist = false } = {}) {
   const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/toml', 'training/dataset-repeat', 'training/config-io', 'monitor/history-render'], {
@@ -143,25 +143,44 @@ test('optimizer drafts survive synchronous reconciliation and Alpine readonly wa
   }
 });
 
-test('Krea imported preview conflicts retain editable paths and can be resolved in either direction', () => {
-  for (const [clear, keep] of [['turbo_dit', 'turbo_lora'], ['turbo_lora', 'turbo_dit']]) {
-    const app = application('krea2-lora', { enable_krea_samples: true,
-      turbo_dit: './turbo.safetensors', turbo_lora: './turbo-lora.safetensors' });
-    app._reconcileTrainingForm({ mode: 'init' });
-    const keptPath = app.form[keep];
-    assert.ok(app.formErrors.turbo_lora);
-    assert.equal(app._readonlyReason(app.findFieldDef(clear)), '');
-    app.setField(clear, '');
-    assert.equal(app.form[keep], keptPath);
-    assert.equal(Object.keys(app._kreaOptionErrors()).length, 0);
-  }
-  const app = application('krea2-lora', { enable_krea_samples: true,
-    convrot_int8: true, blocks_to_swap: 2, turbo_dit: './turbo.safetensors' });
+test('Krea 2 quantization mutual exclusion and LyCORIS bypass/DoRA guards reconcile cleanly', () => {
+  const app = application('krea2-lora', { network_module: 'lycoris.kohya', dora_wd: true });
   app._reconcileTrainingForm({ mode: 'init' });
+  app.setField('fp8_scaled', true);
+  assert.equal(app.form.fp8_scaled, true);
+  assert.equal(app.form.convrot_int8, false);
+  assert.equal(app.form.bypass_mode, true);
+  assert.equal(app.form.dora_wd, false);
+  assert.equal(app._readonlyReason(app.findFieldDef('convrot_int8')), 'field.kreaQuantMutuallyExclusive');
+  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), 'field.kreaQuantLycorisLocked');
+  assert.equal(app._readonlyReason(app.findFieldDef('dora_wd')), 'field.kreaQuantLycorisLocked');
+
+  // Turning off fp8_scaled unlocks convrot_int8, bypass_mode and dora_wd, and reverts auto-enabled bypass_mode to false.
+  app.setField('fp8_scaled', false);
+  assert.equal(app.form.bypass_mode, false);
+  assert.equal(app._readonlyReason(app.findFieldDef('convrot_int8')), '');
+  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), '');
+  assert.equal(app._readonlyReason(app.findFieldDef('dora_wd')), '');
+
+  // User-enabled bypass_mode ('user') is preserved when quantization is toggled on then off.
+  app.setField('bypass_mode', true);
+  assert.equal(app._fieldSources.bypass_mode, 'user');
+  app.setField('fp8_scaled', true);
+  assert.equal(app.form.bypass_mode, true);
+  app.setField('fp8_scaled', false);
+  assert.equal(app.form.bypass_mode, true);
+
+  // Turning on convrot_int8 disables dora_wd and forces bypass_mode=true while locking fp8_scaled.
+  app.setField('dora_wd', true);
+  app.setField('bypass_mode', false);
+  app.setField('convrot_int8', true);
+  assert.equal(app.form.convrot_int8, true);
+  assert.equal(app.form.fp8_scaled, false);
+  assert.equal(app.form.bypass_mode, true);
+  assert.equal(app.form.dora_wd, false);
+  assert.equal(app._readonlyReason(app.findFieldDef('fp8_scaled')), 'field.kreaQuantMutuallyExclusive');
   app.setField('convrot_int8', false);
-  app.setField('blocks_to_swap', 0);
-  assert.equal(app.form.turbo_dit, './turbo.safetensors');
-  assert.equal(Object.keys(app._kreaOptionErrors()).length, 0);
+  assert.equal(app.form.bypass_mode, false);
 });
 
 test('step estimate rows, total batch size and warning states handle single, reg, multi-GPU, max-steps and Krea modes', () => {
@@ -232,10 +251,10 @@ test('step estimate rows, total batch size and warning states handle single, reg
   assert.match(regRows[3].expr, /÷ 2 张 GPU ÷ 梯度累积 2/);
   assert.match(regRows[4].expr, /按最大训练步数停止/);
 
-  // Krea 2 uses approximate batch operator.
+  // Krea 2 (ameCORE) uses unified exact DreamBooth batch operator.
   app.stepEstimate = {
-    engine_id: 'musubi_tuner',
-    subsets: [{ name: 'dir_a', image_count: 32, repeats: 6, sample_count: 192, is_reg: false }],
+    engine_id: 'amecore',
+    subsets: [{ name: '6_dir_a', image_count: 32, repeats: 6, sample_count: 192, is_reg: false }],
     repeated_samples: 192,
     enable_bucket: false,
     batch_size: 2,
@@ -248,7 +267,7 @@ test('step estimate rows, total batch size and warning states handle single, reg
     duration_mode: 'epochs',
   };
   const kreaRows = app.stepEstimateRows();
-  assert.equal(kreaRows[1].op, '≈');
+  assert.equal(kreaRows[1].op, '=');
 });
 
 test('automagic_move_decay showIf matches numeric zero equivalents and rejects empty, boolean, or non-zero beta1', () => {
@@ -500,87 +519,53 @@ test('MOSS Prodigy keeps text_encoder_lr frozen empty and omits 1.0 placeholder'
   assert.equal(sdxlLrMap['vendor.emo_optimizer.emosens.EmoSens'], '1.0');
 });
 
-test('Krea 2 preserves text-number decimals, applies LoRA-Muon soft default, bypass_mode locks, resetLycorisFields, and DiT format probe', async () => {
+test('Krea 2 preserves text-number decimals, applies LoRA-Muon soft default, bypass_mode/dora_wd quant locks, and resetLycorisFields', async () => {
   const app = application('krea2-lora');
   app._reconcileTrainingForm({ mode: 'init' });
 
-  // Krea 2 LoRA-Muon max_grad_norm soft default = 0.
+  // Krea 2 LoRA-Muon max_grad_norm soft default = 0; switching back to AdamW8bit restores 1.
   app.setField('optimizer_type', 'vendor.lora_muon.LoRA_Muon');
   assert.equal(app.form.max_grad_norm, 0);
   assert.equal(app._fieldSources.max_grad_norm, 'auto');
-  app.setField('optimizer_type', 'adamw8bit');
+  app.setField('optimizer_type', 'AdamW8bit');
   assert.equal(app.form.max_grad_norm, 1);
 
   // Typing decimals/scientific notation in text+valueType:number fields must never coerce or drop characters.
-  app.setField('lr_scheduler', 'cosine');
-  for (const raw of ['0.', '0.0', '0.05']) {
-    app.setField('lr_warmup_steps', raw);
-    assert.strictEqual(app.form.lr_warmup_steps, raw);
+  for (const raw of ['0.', '0.0', '0.0001', '1e-4']) {
+    app.setField('learning_rate', raw);
+    assert.strictEqual(app.form.learning_rate, raw);
   }
-  app.setField('learning_rate', '1e-4');
-  assert.strictEqual(app.form.learning_rate, '1e-4');
-
-  // Switching to constant locks lr_warmup_steps=0 and stashes '0.05'; returning to cosine restores '0.05'.
-  app.setField('lr_scheduler', 'constant');
-  assert.equal(app.form.lr_warmup_steps, 0);
   app.setField('lr_scheduler', 'cosine');
-  assert.strictEqual(app.form.lr_warmup_steps, '0.05');
+  app.setField('lr_warmup_steps', 0.05);
+  assert.strictEqual(app.form.lr_warmup_steps, 0.05);
 
-  // Semantic equality: '0' -> lock 0 does not emit false lockChanges.
-  app.setField('lr_warmup_steps', '0');
-  const reconciled = app._reconcileTrainingForm({ mode: 'edit', changedKey: 'lr_scheduler', skipUi: true });
-  assert.equal(reconciled.lockChanges.length, 0);
-  app.form.lr_scheduler = 'constant';
-  const recConst = app._reconcileTrainingForm({ mode: 'edit', changedKey: 'lr_scheduler', skipUi: true });
-  assert.equal(recConst.lockChanges.some(c => c.key === 'lr_warmup_steps'), false);
+  // Switching to an internal-scheduler optimizer locks lr_scheduler='constant' and stashes 'cosine';
+  // returning to AdamW8bit restores 'cosine'.
+  app.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic5');
+  assert.equal(app.form.lr_scheduler, 'constant');
+  app.setField('optimizer_type', 'AdamW8bit');
+  assert.equal(app.form.lr_scheduler, 'cosine');
 
-  // Krea 2 bypass_mode 4-lock priority (guarded by network_module='lycoris.kohya') + resetLycorisFields (#11/#12).
+  // Krea 2 quantization pure readonly locks on LyCORIS bypass_mode / dora_wd + resetLycorisFields.
   app.setField('network_module', 'lycoris.kohya');
   app.setField('lycoris_algo', 'lora');
-  app.setField('dropout', 0.1);
+  app.setField('dora_wd', true);
+  app.setField('fp8_scaled', true);
   assert.equal(app.form.bypass_mode, true);
-  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), 'field.krea_bypass_modeDropoutLocked');
-  app.setField('dora_wd', true);
-  assert.equal(app.form.bypass_mode, false); // dora_wd (priority 3) overrides dropout (priority 4)
-  app.setField('fp8_base', true);
-  assert.equal(app.form.bypass_mode, true); // fp8_base (priority 1) overrides dora_wd (priority 3)
-  app.setField('fp8_base', false);
-  assert.equal(app.form.bypass_mode, false);
-  app.setField('dora_wd', false);
-  app.setField('dropout', 0);
-  assert.equal(app.form.bypass_mode, false);
-
-  // resetLycorisFields internal lock: user sets bypass_mode=true, then dora_wd=true (locks bypass_mode=false with stash=true);
-  // resetting LyCORIS clears stash and leaves bypass_mode=false cleanly!
-  app.setField('bypass_mode', true);
-  app.setField('dora_wd', true);
-  assert.equal(app.form.bypass_mode, false);
-  assert.equal(app._lockStash.bypass_mode.value, true);
-  app.resetLycorisFields();
   assert.equal(app.form.dora_wd, false);
-  assert.equal(app.form.bypass_mode, false);
-  assert.equal(app._lockStash.bypass_mode, undefined);
+  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), 'field.kreaQuantLycorisLocked');
+  assert.equal(app._readonlyReason(app.findFieldDef('dora_wd')), 'field.kreaQuantLycorisLocked');
 
-  // resetLycorisFields external lock: fp8_base=true stays locked bypass_mode=true with no new stash created.
-  app.setField('fp8_base', true);
+  // resetLycorisFields under external fp8_scaled lock keeps bypass_mode=true and dora_wd=false without polluting stash.
   app.setField('rank_dropout', 0.2);
   app.resetLycorisFields();
-  assert.equal(app.form.rank_dropout, 0);
+  assert.equal(app.form.rank_dropout, '');
   assert.equal(app.form.bypass_mode, true);
+  assert.equal(app.form.dora_wd, false);
   assert.equal(app._lockStash.bypass_mode, undefined);
-  app.setField('fp8_base', false);
-  assert.equal(app.form.bypass_mode, false);
-
-  // _checkKreaDitFormat async convrot_int8 probe turns off fp8_base and locks bypass_mode=true.
-  const ditApp = application('krea2-lora', { dit: './int8.safetensors', network_module: 'lycoris.kohya', fp8_base: true }, {
-    fetch: async () => ({ ok: true, json: async () => ({ status: 'success', data: { format: 'convrot_int8' } }) }),
-  });
-  ditApp._reconcileTrainingForm({ mode: 'init' });
-  ditApp._kreaDitFormatRequestSeq = 7;
-  await ditApp._checkKreaDitFormat('./int8.safetensors', 7);
-  assert.equal(ditApp.form.convrot_int8, true);
-  assert.equal(ditApp.form.fp8_base, false);
-  assert.equal(ditApp.form.bypass_mode, true);
+  app.setField('fp8_scaled', false);
+  assert.equal(app._readonlyReason(app.findFieldDef('bypass_mode')), '');
+  assert.equal(app._readonlyReason(app.findFieldDef('dora_wd')), '');
 });
 
 test('lockStash persists cleanly without polluting profiles, isolates across profiles, and survives import/history-undo', async () => {
@@ -708,7 +693,7 @@ test('pure DOM projection in updateReadonlyStates never mutates form and preserv
   assert.equal(cacheDirRow.classList.contains('field-readonly'), true, 'static readonly row keeps class');
 
   // Unlocking clears dynamic attrs/warn while leaving static readonly intact.
-  app.form.optimizer_type = 'adamw8bit';
+  app.form.optimizer_type = 'AdamW8bit';
   app.updateReadonlyStates(false);
   assert.equal(gradRow.hasAttribute('data-readonly-if-active'), false);
   assert.equal(gradRow.hasAttribute('data-readonly-if-reason'), false);
@@ -754,7 +739,7 @@ test('already-locked fields from init/import/reset do not pollute lockStash on u
 
   // 3. External lock after resetLycorisFields() does not pollute lockStash on unrelated edits.
   krea.setField('network_module', 'lycoris.kohya');
-  krea.setField('fp8_base', true);
+  krea.setField('fp8_scaled', true);
   krea.resetLycorisFields();
   assert.equal(krea.form.bypass_mode, true);
   assert.deepEqual({ ...krea._lockStash }, {});
@@ -763,17 +748,16 @@ test('already-locked fields from init/import/reset do not pollute lockStash on u
 });
 
 test('resetField preserves collaterally locked user values and surfaces post-rule conflict warnings', () => {
-  // 1. Krea 2 resetField('lr_scheduler') -> 'constant' stashes user lr_warmup_steps='0.05'.
+  // 1. Krea 2 resetField('optimizer_type') restores stashed lr_scheduler locked by Automagic5.
   const krea = application('krea2-lora');
   krea._reconcileTrainingForm({ mode: 'init' });
   krea.setField('lr_scheduler', 'cosine');
-  krea.setField('lr_warmup_steps', '0.05');
-  krea.resetField('lr_scheduler');
+  krea.setField('optimizer_type', 'vendor.automagic_optimizer.integration.Automagic5');
   assert.equal(krea.form.lr_scheduler, 'constant');
-  assert.equal(krea.form.lr_warmup_steps, 0);
-  assert.equal(krea._lockStash.lr_warmup_steps.value, '0.05');
-  krea.setField('lr_scheduler', 'cosine');
-  assert.strictEqual(krea.form.lr_warmup_steps, '0.05');
+  assert.equal(krea._lockStash.lr_scheduler.value, 'cosine');
+  krea.resetField('optimizer_type');
+  assert.equal(krea.form.optimizer_type, 'AdamW8bit');
+  assert.equal(krea.form.lr_scheduler, 'cosine');
 
   // 2. ProdigyPlus resetField('prodigyplus_use_stableadamw') stashes user max_grad_norm=0.5.
   const anima = application('anima-lora');
@@ -827,14 +811,17 @@ test('Prodigy scope toggles and hidden fields never trigger spurious warnings or
   });
   assert.equal(anima._lastConfigImportAdjustedFields.length, 0);
 
-  // Legitimate Krea 2 constant + non-zero warmup import adjustment is still reported.
+  // Legitimate Krea 2 quantized LyCORIS import adjustment is reported.
   const krea = application('krea2-lora');
   await krea._applyImportedFlatConfig({
     model_train_type: 'krea2-lora',
-    lr_scheduler: 'constant',
-    lr_warmup_steps: '0.05',
+    network_module: 'lycoris.kohya',
+    fp8_scaled: true,
+    dora_wd: true,
+    bypass_mode: false,
   });
-  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'lr_warmup_steps' && i.to === 0));
+  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'bypass_mode' && i.to === true));
+  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'dora_wd' && i.to === false));
 
   // Hidden full_bf16 (mixed_precision='fp16') and hidden enable_loraplus (lycoris lokr) do not emit cross-section warnings.
   const hiddenApp = application('anima-lora');
@@ -874,23 +861,99 @@ test('AdaFactor turning off relative_step clears user warmup_init, unlocks enabl
     'field.learning_rateHint_adafactor_manual',
   );
 
-  // Krea 2 AdaFactor toggle and broken import normalization
+  // Krea 2 unified AdaFactor toggle and broken import normalization
   const krea = application('krea2-lora');
   krea._reconcileTrainingForm({ mode: 'init' });
   krea.setField('optimizer_type', 'AdaFactor');
-  krea.setField('krea_adafactor_relative_step', true);
-  krea.setField('krea_adafactor_warmup_init', true);
-  krea.setField('krea_adafactor_relative_step', false);
-  assert.equal(krea.form.krea_adafactor_warmup_init, false);
+  krea.setField('adafactor_relative_step', true);
+  krea.setField('adafactor_warmup_init', true);
+  krea.setField('adafactor_relative_step', false);
+  assert.equal(krea.form.adafactor_warmup_init, false);
 
   await krea._applyImportedFlatConfig({
     model_train_type: 'krea2-lora',
     optimizer_type: 'AdaFactor',
-    krea_adafactor_relative_step: false,
-    krea_adafactor_warmup_init: true,
+    adafactor_relative_step: false,
+    adafactor_warmup_init: true,
   });
-  assert.equal(krea.form.krea_adafactor_warmup_init, false);
-  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'krea_adafactor_warmup_init' && i.to === false));
+  assert.equal(krea.form.adafactor_warmup_init, false);
+  assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'adafactor_warmup_init' && i.to === false));
+});
+
+test('Krea 2 timestep preview (krea2_shift, logsnr, preserve_distribution_shape) and ameCORE environment row render cleanly', () => {
+  const { window: tsWin } = loadFrontend(['training/timestep-model']);
+  const kreaShift = tsWin.TrainingTimestepPreview.build({
+    model_train_type: 'krea2-lora',
+    timestep_sampling: 'krea2_shift',
+    sigmoid_scale: 1.0,
+    resolution: '1024,1024',
+  });
+  assert.ok(Number(kreaShift.derivedShiftCard) > 1);
+  assert.equal(kreaShift.rangeCard, null);
+  assert.ok(kreaShift.noteKeys.includes('timestepPreview.resolutionShiftNote'));
+
+  const scaledRange = tsWin.TrainingTimestepPreview.build({
+    model_train_type: 'krea2-lora',
+    timestep_sampling: 'logsnr',
+    logit_mean: 0,
+    logit_std: 1,
+    min_timestep: 200,
+    max_timestep: 800,
+    preserve_distribution_shape: false,
+    resolution: '1024,1024',
+  });
+  assert.equal(scaledRange.rangeCard, '200–800');
+  assert.ok(scaledRange.noteKeys.includes('timestepPreview.rangeScaleNote'));
+  assert.ok(scaledRange.percentile10 >= 200 && scaledRange.percentile90 <= 800);
+
+  const preservedRange = tsWin.TrainingTimestepPreview.build({
+    model_train_type: 'krea2-lora',
+    timestep_sampling: 'logsnr',
+    logit_mean: 0,
+    logit_std: 1,
+    min_timestep: 200,
+    max_timestep: 800,
+    preserve_distribution_shape: true,
+    resolution: '1024,1024',
+  });
+  assert.equal(preservedRange.rangeCard, '200–800');
+  assert.ok(preservedRange.noteKeys.includes('timestepPreview.rangePreserveNote'));
+  assert.ok(preservedRange.percentile10 >= 200 && preservedRange.percentile90 <= 800);
+
+  const { window: envWin } = loadFrontend(['shared/utils', 'environment/render', 'environment/components-render']);
+  const env = Object.assign(
+    composeMixins(envWin.utilsMixin, envWin.environmentRenderMixin, envWin.environmentComponentsRenderMixin),
+    {
+      trainingCores: {
+        engines: [{
+          id: 'amecore',
+          label: 'ameCORE',
+          available: true,
+          builtin: true,
+          version: { version: '26.1230.54325', repo: 'amenorira/lora-scripts-anima' },
+        }],
+        profiles: [{ id: 'krea2-lora', engine_id: 'amecore', label: 'Krea 2 LoRA' }],
+      },
+      trainingCoresError: null,
+      _envOpenCards: { amecore: true },
+      _envCardOpen: k => k === 'amecore',
+    },
+  );
+  const html = env._renderAmecoreRow(k => k);
+  assert.match(html, /ameCORE/);
+  assert.match(html, /<span class="env-row-version"><code>v26\.1230\.54325<\/code><\/span>/);
+  assert.match(html, /<dt>amecoreFullNameLabel<\/dt><dd>ame(?:&#39;|&#x27;|')s Composable Optimized Runtime Engine<\/dd>/);
+  assert.match(
+    html,
+    /<dt>repositoryLabel<\/dt><dd><a href="https:\/\/github\.com\/amenorira\/lora-scripts-anima"[^>]*class="env-link">amenorira\/lora-scripts-anima &#8599;<\/a><\/dd>/,
+  );
+  assert.equal((html.match(/<dt>/g) || []).length, 2);
+  assert.doesNotMatch(html, /coreBuiltin|coreProfiles|amecoreTypeLabel|Krea 2 LoRA|musubi/i);
+
+  // 无版本号时不渲染空 env-row-version
+  env.trainingCores.engines[0].version = { version: null, repo: 'amenorira/lora-scripts-anima' };
+  const noVerHtml = env._renderAmecoreRow(k => k);
+  assert.doesNotMatch(noVerHtml, /env-row-version/);
 });
 
 test('preview header step summary reflects states and focusStepEstimate expands collapsed section and highlights panel', () => {
@@ -977,4 +1040,45 @@ test('preview header step summary reflects states and focusStepEstimate expands 
   assert.equal(classes.has('step-estimate-located'), true);
   listeners.animationend();
   assert.equal(classes.has('step-estimate-located'), false);
+});
+
+test('Krea 2 hides invalid fields, removes wandb, and hides inline preview fields when sample_prompts is set', () => {
+  const krea = application('krea2-lora');
+  krea._reconcileTrainingForm({ mode: 'init' });
+
+  const kreaFields = krea._allSections().flatMap(s => s.fields);
+  const kreaByKey = new Map(kreaFields.map(f => [f.key, f]));
+  assert.equal(kreaByKey.has('lowram'), false, 'krea2 should hide lowram');
+  assert.equal(kreaByKey.has('train_norm'), false, 'krea2 should hide train_norm');
+
+  const logWith = kreaByKey.get('log_with');
+  assert.deepEqual(logWith.options.map(o => o.v), ['tensorboard']);
+
+  // Inline preview inputs are visible when enable_preview=true and sample_prompts is empty or whitespace.
+  krea.form.enable_preview = true;
+  const inlineKeys = [
+    'positive_prompts',
+    'negative_prompts',
+    'sample_cfg',
+    'sample_width',
+    'sample_height',
+    'sample_seed',
+    'sample_steps',
+    'sample_flow_shift',
+  ];
+  for (const emptyVal of ['', '   ', null, undefined]) {
+    krea.form.sample_prompts = emptyVal;
+    for (const key of inlineKeys) {
+      const def = kreaByKey.get(key);
+      assert.equal(def.layoutParent, 'enable_preview', `${key} layoutParent`);
+      assert.equal(krea._evalShowIfCond(def.showIf), true, `${key} should show when sample_prompts=${JSON.stringify(emptyVal)}`);
+    }
+  }
+
+  // Setting an external sample_prompts file hides all overridden inline preview fields.
+  krea.form.sample_prompts = '/path/to/prompts.toml';
+  for (const key of inlineKeys) {
+    const def = kreaByKey.get(key);
+    assert.equal(krea._evalShowIfCond(def.showIf), false, `${key} should hide when sample_prompts is set`);
+  }
 });

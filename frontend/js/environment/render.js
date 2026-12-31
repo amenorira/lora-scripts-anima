@@ -39,7 +39,7 @@ window.environmentRenderMixin = {
       mossAccel: this._renderMossAccelRow(T),
       sd: this._renderSdRow(T),
       lycoris: this._renderLycorisRow(T),
-      musubi: this._renderMusubiRow(T),
+      amecore: this._renderAmecoreRow(T),
       animaModel: this._renderModelGroup(T, 'Anima'),
       krea2: this._renderModelGroup(T, 'Krea 2'),
       moss: this._renderModelGroup(T, 'MOSS-Image'),
@@ -165,7 +165,7 @@ window.environmentRenderMixin = {
       +       '<div class="env-column-head" data-env-columns></div>'
       +       '<div data-env-slot="sd"></div>'
       +       '<div data-env-slot="lycoris"></div>'
-      +       '<div data-env-slot="musubi"></div>'
+      +       '<div data-env-slot="amecore"></div>'
       +     '</div>'
       +   '</div>'
       + '</div>'
@@ -324,11 +324,11 @@ window.environmentRenderMixin = {
     const sdEngine = this.trainingCores?.engines?.find(i => i.id === 'sd_scripts');
     const sdOk = sdEngine ? !!sdEngine.available : !!this.sdStatus?.local;
     const lyAdapter = this.trainingCores && (this.trainingCores.adapters || []).find(i => i.id === 'lycoris');
-    const muEngine = this.trainingCores && (this.trainingCores.engines || []).find(i => i.id === 'musubi_tuner');
+    const amecoreEngine = this.trainingCores && (this.trainingCores.engines || []).find(i => i.id === 'amecore');
     const lyOk = !!(lyAdapter && lyAdapter.available);
-    const muOk = !!(muEngine && muEngine.available);
+    const amecoreOk = !!(amecoreEngine && amecoreEngine.available);
     const coreReady = !!(this.sdStatus && this.trainingCores);
-    const coreDone = [sdOk, lyOk, muOk].filter(Boolean).length;
+    const coreDone = [sdOk, lyOk, amecoreOk].filter(Boolean).length;
 
     const files = this.animaModelStatus || [];
     const modelsReady = !!this.animaModelStatus;
@@ -421,7 +421,7 @@ window.environmentRenderMixin = {
   //  共享行头：组件用四列，模型/数据用紧凑摘要；操作和详情始终相邻。
   // ═══════════════════════════════════════════════════════
   _renderRowHead(slotId, open, parts) {
-    const component = ['xf', 'fa', 'triton', 'mossAccel', 'sd', 'lycoris', 'musubi'].includes(slotId);
+    const component = ['xf', 'fa', 'triton', 'mossAccel', 'sd', 'lycoris', 'amecore'].includes(slotId);
     return `<div class="env-row-head${component ? ' env-component-head' : ' env-summary-head'}" role="button" tabindex="0" aria-expanded="${open ? 'true' : 'false'}" data-env-toggle="${slotId}">`
       + `<div class="env-flow-main">`
       +   `<span class="env-row-name">${parts.name}</span>`

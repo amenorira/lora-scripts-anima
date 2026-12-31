@@ -167,6 +167,125 @@ dialog.modal-overlay::backdrop { background: transparent; }
   padding: 12px 22px; border-top: 1px solid var(--border-default);
   display: flex; justify-content: flex-end; gap: 8px;
 }
+
+/* ── Built-in Updater Modal ──────────────────────────────── */
+.updater-modal {
+  width: min(540px, calc(100vw - 32px));
+  max-width: 540px;
+}
+.updater-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.updater-ver-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+.updater-ver-label {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.updater-ver-value {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.updater-ver-value.is-target {
+  color: var(--accent);
+}
+.updater-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.updater-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.updater-check-icon {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.updater-check-icon.ok { color: var(--success); }
+.updater-check-icon.warn { color: var(--warning); }
+.updater-check-icon.err { color: var(--danger); }
+.updater-note {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-raised);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-line;
+}
+.updater-note.is-warn {
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--border-default));
+  background: color-mix(in srgb, var(--warning) 6%, var(--bg-surface));
+  color: var(--text-primary);
+}
+.updater-note.is-err {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border-default));
+  background: color-mix(in srgb, var(--danger) 7%, var(--bg-surface));
+  color: var(--text-primary);
+}
+.updater-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.updater-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+.updater-step.is-active {
+  color: var(--text-primary);
+  font-weight: 550;
+}
+.updater-step.is-done {
+  color: var(--text-secondary);
+}
+.updater-step-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-input);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 10px;
+}
+.updater-step.is-active .updater-step-dot {
+  border-color: var(--accent);
+  border-top-color: transparent;
+  animation: spin 0.72s linear infinite;
+}
+.updater-step.is-done .updater-step-dot {
+  border-color: var(--success);
+  background: var(--success);
+  color: #fff;
+}
 .btn-icon.preview-close { flex-shrink: 0; }
 :is(.btn-icon, .preview-icon-button).preview-close:hover:not(:disabled),
 :is(.btn-icon, .preview-icon-button).preview-close:focus-visible:not(:disabled) { background: var(--danger-solid, #cf3030); color: #fff; }
@@ -189,8 +308,50 @@ dialog.modal-overlay::backdrop { background: transparent; }
   height: 1200px;
 }
 .parameter-doc-modal { --modal-workbench-width: 56rem; }
-.parameter-doc-modal .modal-header { flex-shrink: 0; }
+.parameter-doc-modal .modal-header { flex-shrink: 0; gap: 6px; }
 .parameter-doc-modal .modal-header .btn-icon { flex-shrink: 0; width: 32px; height: 32px; }
+.parameter-doc-modal .parameter-doc-back { margin-left: -6px; }
+.parameter-doc-modal .parameter-doc-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parameter-doc-modal .parameter-doc-open-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out);
+}
+.parameter-doc-modal .parameter-doc-open-full:hover {
+  background: var(--hover-overlay);
+  color: var(--text-primary);
+}
+.parameter-doc-modal .parameter-doc-open-full:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.parameter-doc-modal .parameter-doc-open-full svg {
+  width: 13px;
+  height: 13px;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+.parameter-doc-modal .parameter-doc-open-full:hover svg { color: var(--text-primary); }
 .parameter-doc-modal .modal-body { min-height: 0; scrollbar-gutter: stable; overscroll-behavior: contain; }
 
 /* LyCORIS near-fullscreen editor. Uses viewport bounds so browser/Windows
@@ -797,12 +958,12 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .shape-preview-selector { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px 0; font-size: 12px; }
 .shape-preview-selector > .preview-select { flex: 1; }
 .preview-select, .timestep-preview-select { min-width: 0; }
-.preview-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-surface); font: inherit; text-align: left; cursor: pointer; transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out); }
+.preview-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-surface); font: inherit; line-height: 1.35; text-align: left; cursor: pointer; transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out); }
 .preview-select-trigger:hover:not(:disabled) { border-color: var(--text-tertiary); background: var(--bg-input-hover); }
 .preview-select-trigger > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .preview-select-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .preview-select-chevron { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); flex-shrink: 0; margin: -3px 3px 0; }
-.preview-select-menu { position: fixed; z-index: 1000; overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-lg); font-size: 12px; }
+.preview-select-menu { position: fixed; z-index: 1000; overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-lg); font-size: 12px; line-height: 1.35; }
 .preview-select-group { padding: 8px 8px 4px; color: var(--text-secondary); font-size: 11px; font-weight: 600; }
 .preview-select-option { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; align-items: center; gap: 12px; min-height: 32px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; }
 .preview-select-option > span:first-child { overflow-wrap: anywhere; }
@@ -1038,182 +1199,6 @@ dialog.modal-overlay::backdrop { background: transparent; }
 .legend-baseline { background: color-mix(in srgb, var(--text-tertiary) 60%, transparent); }
 .legend-weight { background: var(--warning); }
 
-
-/* ── 表单内嵌子集面板（采样偏移 / 数据集重复次数共享视觉骨架） ── */
-.subset-timestep-editor,
-.dataset-subset-panel {
-  margin: 2px 0 14px;
-  padding: 10px 12px;
-  background: var(--bg-sunken);
-  border: 1px solid color-mix(in srgb, var(--border-default) 72%, transparent);
-  border-radius: var(--radius-sm);
-}
-.subset-timestep-editor.is-disabled .subset-timestep-list,
-.dataset-subset-panel.is-locked .dataset-subset-list { opacity: .46; }
-
-.subset-timestep-header,
-.dataset-subset-header {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  min-height: 28px;
-}
-.subset-timestep-title,
-.dataset-subset-title {
-  display: flex; align-items: baseline; gap: 8px; min-width: 0;
-  color: var(--text-primary); font-size: 12.5px; font-weight: 600;
-}
-.subset-timestep-title .field-doc-link { margin-left: 0; }
-.subset-timestep-preview-btn { flex: none; }
-.subset-timestep-empty,
-.dataset-subset-empty { padding: 8px 0 2px; }
-
-.subset-timestep-list,
-.dataset-subset-list {
-  margin-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--border-default) 52%, transparent);
-  overflow-x: auto;
-}
-
-/* 保持与主表单一致的原生控件尺寸（34px），仅微调行内层次与变动着色。 */
-.subset-timestep-stepper,
-.dataset-subset-stepper {
-  justify-self: center;
-  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
-}
-.subset-timestep-stepper input,
-.dataset-subset-stepper input {
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.subset-panel-footer {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 10px;
-  min-height: var(--control-h-sm); margin-top: 10px;
-}
-.subset-panel-status {
-  min-width: 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.4;
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-}
-.subset-panel-status.is-dirty { color: var(--text-secondary); }
-.subset-panel-status.is-warn { color: var(--warning); }
-.subset-panel-status.is-invalid { color: var(--danger); }
-.subset-panel-actions {
-  display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto;
-}
-.subset-panel-text-btn {
-  flex: none; border: 0; padding: 4px 8px; border-radius: var(--radius-sm);
-  background: transparent; color: var(--text-secondary);
-  font: inherit; font-size: 12px; line-height: 1.4; cursor: pointer;
-  transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease;
-}
-.subset-panel-text-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-surface-raised); }
-.subset-panel-text-btn.is-accent { color: var(--accent); }
-.subset-panel-text-btn.is-accent:hover:not(:disabled) { background: var(--accent-soft); }
-.subset-panel-text-btn:disabled { opacity: var(--disabled-opacity); cursor: not-allowed; }
-
-/* ── 子集采样偏移 ────────────────────────────────────────── */
-.subset-timestep-row {
-  position: relative; display: grid;
-  grid-template-columns: minmax(120px, 1fr) 84px 150px 64px;
-  align-items: center; gap: 14px;
-  min-height: 44px; padding: 0 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-default) 45%, transparent);
-  transition: background-color var(--duration-fast) ease;
-}
-.subset-timestep-row:not(.subset-timestep-row--head):hover {
-  background: color-mix(in srgb, var(--hover-overlay) 55%, transparent);
-}
-.subset-timestep-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11.5px; }
-.subset-timestep-row--head span:nth-child(2) { text-align: right; }
-.subset-timestep-row--head span:nth-child(3) { text-align: center; }
-.subset-timestep-name {
-  overflow: hidden; color: var(--text-primary);
-  font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis; white-space: nowrap;
-}
-.subset-timestep-meta {
-  color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;
-}
-.subset-timestep-stepper { width: 150px; }
-.subset-timestep-row.is-active .subset-timestep-stepper:not(:focus-within) {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-input));
-}
-.subset-timestep-row.is-active .subset-timestep-stepper input { color: var(--accent); }
-.subset-timestep-row.is-warn .subset-timestep-stepper:not(:focus-within) {
-  border-color: color-mix(in srgb, var(--warning) 65%, var(--border-input));
-}
-.subset-timestep-row.is-warn .subset-timestep-stepper input { color: var(--warning); }
-.subset-timestep-actions {
-  display: flex; align-items: center; justify-content: flex-end; gap: 4px;
-}
-.subset-timestep-actions .btn-icon {
-  opacity: 0.45;
-  border: 1px solid transparent;
-}
-.subset-timestep-row:hover .subset-timestep-actions .btn-icon:not(:disabled),
-.subset-timestep-actions .btn-icon:focus-visible:not(:disabled) { opacity: 1; }
-.subset-timestep-row.is-active .subset-timestep-actions .btn-icon:not(:disabled),
-.subset-timestep-row.is-warn .subset-timestep-actions .btn-icon:not(:disabled) { opacity: 0.8; color: var(--text-secondary); }
-.subset-timestep-actions .btn-icon:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--border-default) 55%, transparent); color: var(--text-primary);
-}
-.subset-timestep-actions .btn-icon:disabled { cursor: not-allowed; }
-
-/* ── 数据集子集重复次数（= 目录名数字前缀） ──────────────── */
-.dataset-subset-summary {
-  display: flex; align-items: baseline; justify-content: flex-end; gap: 12px; flex-wrap: wrap;
-  color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums;
-}
-.dataset-subset-summary-val { color: var(--text-secondary); }
-.dataset-subset-summary-accent { color: var(--accent); font-weight: 500; }
-.dataset-subset-row {
-  position: relative; display: grid;
-  grid-template-columns: minmax(120px, 1fr) 56px 116px 72px 60px;
-  align-items: center; gap: 16px;
-  min-height: 44px; padding: 0 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-default) 45%, transparent);
-  transition: background-color var(--duration-fast) ease;
-}
-.dataset-subset-row.dataset-subset-row--single {
-  grid-template-columns: minmax(120px, 1fr) 56px 116px 72px;
-}
-.dataset-subset-row:not(.dataset-subset-row--head):hover {
-  background: color-mix(in srgb, var(--hover-overlay) 55%, transparent);
-}
-.dataset-subset-row--head { min-height: 30px; color: var(--text-tertiary); font-size: 11.5px; }
-.dataset-subset-row--head span:nth-child(2),
-.dataset-subset-row--head span:nth-child(4),
-.dataset-subset-row--head span:nth-child(5) { text-align: right; }
-.dataset-subset-row--head span:nth-child(3) { text-align: center; }
-.dataset-subset-name {
-  display: flex; align-items: baseline; min-width: 0;
-  color: var(--text-primary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
-}
-.dataset-subset-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dataset-subset-meta {
-  color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;
-}
-.dataset-subset-stepper { width: 116px; }
-.dataset-subset-row.is-dirty .dataset-subset-num { color: var(--accent); }
-.dataset-subset-row.is-dirty .dataset-subset-stepper:not(:focus-within) {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-input));
-}
-.dataset-subset-row.is-dirty .dataset-subset-stepper input { color: var(--accent); }
-.dataset-subset-row.is-dirty .dataset-subset-samples { color: var(--accent); font-weight: 500; }
-.dataset-subset-row.is-invalid .dataset-subset-stepper:not(:focus-within) { border-color: var(--danger); }
-.dataset-subset-invalid { color: var(--danger); }
-.dataset-subset-failure { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* 静默态应用按钮改为弱框灰字，避免在未修改时出现刺眼的蓝色禁用块。 */
-.dataset-subset-apply:disabled {
-  background: transparent;
-  border-color: var(--border-default);
-  color: var(--text-tertiary);
-  opacity: 0.55;
-}
-@container train-form (max-width: 560px) {
-  .dataset-subset-row { grid-template-columns: minmax(80px, 1fr) 44px 116px 58px 50px; gap: 10px; }
-  .dataset-subset-row.dataset-subset-row--single { grid-template-columns: minmax(80px, 1fr) 44px 116px 58px; gap: 10px; }
-  .subset-timestep-row { grid-template-columns: minmax(80px, 1fr) 70px 150px 60px; gap: 8px; }
-}
 /* ── Iframe full-height (TensorBoard / TagEditor) ────────── */
 .iframe-full {
   position: absolute; inset: 0;

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, createMemoryStorage, trainingFieldSections } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, createMemoryStorage, trainingFieldSections, deferred, readRepo } = require('./helpers.cjs');
 
 test('numeric fields defer min clamping until commit while still enforcing max', () => {
   const { window } = loadFrontend(['training/field-relations']);
@@ -1066,9 +1066,11 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   assert.equal(app.formErrors.resolution, 'step:16');
   app = makeApp({ model_train_type: 'moss-image-lora', resolution: '1008,1024' });
   assert.equal(app.validateForm(), true);
-  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1000,1024' });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.resolution, 'step:16');
+  app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024' });
+  assert.equal(app.validateForm(), true);
   app = makeApp({ model_train_type: 'krea2-lora', resolution: '1024,1024' });
   assert.equal(app.validateForm(), true);
   app = makeApp({ model_train_type: 'sdxl-lora', resolution: '1008,1024' });
@@ -1113,7 +1115,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   app = makeApp({ model_train_type: 'moss-image-lora', network_module: 'networks.lora_generic', enable_loraplus: true, loraplus_text_encoder_lr_ratio: 4 });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
-  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  app = makeApp({ model_train_type: 'krea2-lora', network_module: 'amecore.lora_krea2', enable_loraplus: true });
   assert.equal(app.validateForm(), false);
   assert.equal(app.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
   app = makeApp({ model_train_type: 'anima-lora', network_module: 'lycoris.kohya', lycoris_algo: 'loha', enable_loraplus: true });
@@ -1140,7 +1142,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
       train_data_dir: 'train',
       dataset_cache_dir: './cache',
       caption_extension: '.txt',
-      network_module: form.model_train_type === 'krea2-lora' ? 'networks.lora_krea2' : 'networks.lora',
+      network_module: form.model_train_type === 'krea2-lora' ? 'amecore.lora_krea2' : 'networks.lora',
       learning_rate: '1e-4',
       output_name: 'test',
       output_dir: './output',
@@ -1157,7 +1159,7 @@ test('frontend validation matches backend contract for timestep, resolution, bas
     ['sdxl-lora', '1008,1024', '1024,1024'],
     ['anima-lora', '1000,1024', '1008,1024'],
     ['moss-image-lora', '1000,1024', '1008,1024'],
-    ['krea2-lora', '1024', '1024,1024'],
+    ['krea2-lora', '1000,1024', '1024,1024'],
   ]) {
     let ra = realApp({ model_train_type: profile, resolution: badRes });
     assert.equal(ra.validateForm(), false, profile);
@@ -1165,12 +1167,12 @@ test('frontend validation matches backend contract for timestep, resolution, bas
     ra = realApp({ model_train_type: profile, resolution: okRes });
     assert.equal(ra.validateForm(), true, profile);
   }
-  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'networks.lora_krea2', enable_loraplus: true });
+  const realKreaLoraPlus = realApp({ model_train_type: 'krea2-lora', network_module: 'amecore.lora_krea2', enable_loraplus: true });
   assert.equal(realKreaLoraPlus.validateForm(), false);
   assert.equal(realKreaLoraPlus.formErrors.loraplus_lr_ratio, 'common.loraplusRatioRequired');
   const realKreaRatioMin = realApp({
     model_train_type: 'krea2-lora',
-    network_module: 'networks.lora_krea2',
+    network_module: 'amecore.lora_krea2',
     enable_loraplus: true,
     loraplus_lr_ratio: 0,
   });
@@ -1219,7 +1221,8 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   });
   assert.equal(Object.keys(muonSdxl._muonOptionErrors()).length, 0);
 
-  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing and skips hidden train_norm under Muon.
+  // Krea 2 enforces block_swap_h2d_only -> gradient_checkpointing, checks train_norm under Muon/paired optimizers,
+  // and uses Krea-specific base_weights quantization conflict key (no MOSS convrot_int8_text_encoder leak).
   const kreaH2dMissingCp = realApp({
     model_train_type: 'krea2-lora',
     blocks_to_swap: 4,
@@ -1228,14 +1231,28 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   });
   assert.equal(kreaH2dMissingCp.validateForm(), false);
   assert.equal(kreaH2dMissingCp.formErrors.block_swap_h2d_only, 'field.blockSwapH2dRequiresCheckpoint');
-  const kreaMuonHiddenNorm = makeApp({
+  const kreaMuonNorm = makeApp({
     model_train_type: 'krea2-lora',
     optimizer_type: 'torch.optim.Muon',
     network_module: 'lycoris.kohya',
     lycoris_algo: 'lora',
     train_norm: true,
   });
-  assert.equal(Object.keys(kreaMuonHiddenNorm._muonOptionErrors()).length, 0);
+  assert.equal(kreaMuonNorm._muonOptionErrors().train_norm, 'field.muonNonMatrixConflict');
+  const kreaPairedNorm = makeApp({
+    model_train_type: 'krea2-lora',
+    optimizer_type: 'vendor.lora_muon.LoRA_Muon',
+    network_module: 'lycoris.kohya',
+    lycoris_algo: 'lora',
+    train_norm: true,
+  });
+  assert.equal(kreaPairedNorm._kreaOptionErrors().optimizer_type, 'field.krea_paired_optimizerHint');
+  const kreaBaseWeightsQuant = makeApp({
+    model_train_type: 'krea2-lora',
+    base_weights: 'a.safetensors',
+    fp8_scaled: true,
+  });
+  assert.equal(kreaBaseWeightsQuant._kreaOptionErrors().base_weights, 'field.base_weightsKreaQuantConflict');
   const kreaMuonScalar = makeApp({
     model_train_type: 'krea2-lora',
     optimizer_type: 'torch.optim.Muon',
@@ -1244,6 +1261,20 @@ test('frontend validation matches backend contract for timestep, resolution, bas
     use_scalar: true,
   });
   assert.equal(kreaMuonScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
+
+  // Non-numeric min_timestep must not attach range error to max_timestep; valid reversed bounds still flag max_timestep.
+  const kreaNanMinTs = makeApp({
+    model_train_type: 'krea2-lora',
+    min_timestep: 'abc',
+    max_timestep: 800,
+  });
+  assert.equal(kreaNanMinTs._kreaOptionErrors().max_timestep, undefined);
+  const kreaReversedTs = makeApp({
+    model_train_type: 'krea2-lora',
+    min_timestep: 600,
+    max_timestep: 400,
+  });
+  assert.equal(kreaReversedTs._kreaOptionErrors().max_timestep, 'field.kreaTimestepRangeError');
 
   // Specialized semantic error takes precedence over generic numeric validation.
   const specializedPrecedence = realApp({
@@ -1440,4 +1471,196 @@ test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', ()
   assert.match(rowHtml, /data-path="a&#39;b\.safetensors"/);
   assert.match(rowHtml, /\$el\.closest\('\.output-item'\)\.dataset\.path,null\)/);
   assert.doesNotMatch(rowHtml, /alert\(1\)/);
+});
+
+test('docsMixin supports section search ranking, hash sync, and modal history navigation', async () => {
+  const pushed = [];
+  const replaced = [];
+  const navigated = [];
+  const loc = { hash: '#docs?doc=timesteps&anchor=compatibility' };
+  const { window } = loadFrontend(['docs/index'], {
+    window: {
+      location: loc,
+      history: {
+        state: {},
+        pushState(state, _title, url) { pushed.push({ state, url }); loc.hash = url; },
+        replaceState(state, _title, url) { replaced.push({ state, url }); loc.hash = url; },
+      },
+      animaUrl: p => p,
+    },
+    URLSearchParams,
+    AbortController,
+  });
+
+  const app = composeMixins(window.docsMixin, {
+    locale: 'zh-CN',
+    currentRoute: 'docs',
+    _historyIndex: 2,
+    t: (key, fallback) => ({
+      'docs.documents.optimizers.title': '优化器',
+      'docs.documents.timesteps.title': '时间步',
+      'docs.documents.lora-plus.title': 'LoRA+',
+      'docs.documents.optimizers.summary': '优化器选择与默认值',
+      'docs.documents.timesteps.summary': '时间步采样与权重',
+    }[key] || fallback || key),
+    navigate(route, params) { navigated.push({ route, params }); },
+    $nextTick() {},
+  });
+
+  // 1. Parse and sync URL hash
+  assert.deepEqual({ ...app._parseDocsHash() }, { doc: 'timesteps', anchor: 'compatibility' });
+  app._syncDocsHash('optimizers', 'prodigy-options', 'push');
+  assert.equal(loc.hash, '#docs?doc=optimizers&anchor=prodigy-options');
+  assert.equal(pushed.length, 1);
+  assert.equal(app._historyIndex, 3);
+
+  // 2. Search ranks exact code token ahead of body text mentions
+  app._docsSearchIndexLocale = 'zh-CN';
+  app._docsSearchIndex = [
+    { slug: 'timesteps', anchor: 'quick', level: 2, heading: '概览', codes: [], text: '正文顺带提到 d_coef 参数' },
+    { slug: 'optimizers', anchor: 'prodigy-options', level: 3, heading: 'Prodigy 专用参数', codes: ['d_coef', 'safeguard_warmup'], text: '控制步长尺度增长幅度' },
+  ];
+  app.onDocsSearchInput('d_coef');
+  assert.equal(app.docsSearchResults.length, 2);
+  assert.equal(app.docsSearchResults[0].slug, 'optimizers');
+  assert.equal(app.docsSearchResults[0].anchor, 'prodigy-options');
+
+  // 3. Modal history stack & open in full page
+  app.currentRoute = 'train-anima';
+  app._docsContentCache['zh-CN:optimizers'] = { slug: 'optimizers', locale: 'zh-CN', html: '<h3 id="prodigy-options">Prodigy</h3><p>Body</p>' };
+  app._docsContentCache['zh-CN:lora-plus'] = { slug: 'lora-plus', locale: 'zh-CN', html: '<h1 id="guide-title">LoRA+</h1><p>Body</p>' };
+  app._parameterDocSection = html => html;
+  await app.openParameterDoc('optimizers', 'prodigy-options');
+  assert.equal(app.parameterDocHistory.length, 0);
+  await app.openParameterDoc('lora-plus', 'guide-title', { pushHistory: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.parameterDocHistory)), [{ slug: 'optimizers', anchor: 'prodigy-options' }]);
+  assert.equal(app.parameterDocSlug, 'lora-plus');
+  app.backParameterDoc();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.parameterDocSlug, 'optimizers');
+  assert.equal(app.parameterDocAnchor, 'prodigy-options');
+  assert.equal(app.parameterDocHistory.length, 0);
+
+  app.openParameterDocInFullPage();
+  assert.equal(app.parameterDocOpen, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(navigated)), [{ route: 'docs', params: { doc: 'optimizers', anchor: 'prodigy-options' } }]);
+});
+
+test('docsMixin clears stale search index on locale change and retries after failure', async () => {
+  let calls = 0;
+  const { window } = loadFrontend(['docs/index'], {
+    window: { animaUrl: p => p },
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('offline');
+      return {
+        ok: true,
+        json: async () => ({
+          status: 'success',
+          data: { locale: 'en-US', sections: [{ slug: 'optimizers', anchor: 'prodigy', level: 2, heading: 'Prodigy', codes: ['d_coef'], text: 'Auto step' }] },
+        }),
+      };
+    },
+    URLSearchParams,
+    AbortController,
+  });
+  const app = composeMixins(window.docsMixin, {
+    locale: 'en-US',
+    t: (_k, fb) => fb || '',
+  });
+  app._docsSearchIndexLocale = 'zh-CN';
+  app._docsSearchIndex = [{ slug: 'optimizers', anchor: 'old', level: 2, heading: '旧索引', codes: [], text: '旧语言' }];
+  await app.ensureDocsSearchIndex();
+  assert.equal(app._docsSearchIndexLocale, '');
+  assert.equal(app._docsSearchIndex.length, 0);
+  await app.ensureDocsSearchIndex();
+  assert.equal(app._docsSearchIndexLocale, 'en-US');
+  assert.equal(app._docsSearchIndex.length, 1);
+});
+
+test('updaterMixin opens modal immediately while preflighting, blocks stale apply on failure, and guards close/reopen races', async () => {
+  const pending = [];
+  const fetchUrls = [];
+  const { window } = loadFrontend(['app/updater'], {
+    window: { animaUrl: p => p },
+    fetch: (url) => {
+      fetchUrls.push(url);
+      const d = deferred();
+      pending.push(d);
+      return d.promise;
+    },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+  const app = composeMixins(window.updaterMixin, {
+    locale: 'zh-CN',
+    updateCheckInterval: '6h',
+    t: k => k,
+    toast: () => {},
+  });
+  app.updaterStatus = { has_update: true, can_apply: true, is_git: true, current_version: 'v1', target_version: 'v2' };
+
+  // 1) Opening modal immediately opens dialog and hides stale confirm via updaterPreflighting
+  const p1 = app.openUpdaterModal();
+  assert.equal(app.updaterModalOpen, true);
+  assert.equal(app.updaterPreflighting, true);
+  assert.equal(app.updaterPreflightError, '');
+  // Background non-preflight status refresh is skipped while preflighting
+  assert.equal(await app.refreshUpdaterStatus({ handleNotices: false, preflight: false }), 'stale');
+  // Applying while preflighting is blocked
+  await app.confirmApplyUpdate();
+  assert.equal(fetchUrls.length, 1);
+  assert.match(fetchUrls[0], /preflight=1/);
+
+  // 2) Closing and immediately reopening invalidates the first preflight even if it later fails
+  app.closeUpdaterModal();
+  assert.equal(app.updaterModalOpen, false);
+  assert.equal(app.updaterPreflighting, false);
+  const p2 = app.openUpdaterModal();
+  assert.equal(app.updaterModalOpen, true);
+  assert.equal(app.updaterPreflighting, true);
+  assert.equal(fetchUrls.length, 2);
+
+  // First preflight rejects late: must NOT poison the second open session
+  pending[0].reject(new Error('stale network failure'));
+  await p1;
+  assert.equal(app.updaterPreflighting, true);
+  assert.equal(app.updaterPreflightError, '');
+
+  // Second preflight returns dirty worktree
+  pending[1].resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: { has_update: true, can_apply: false, is_git: true, dirty_files: ['backend/gui.py'], apply_block_reason: 'dirty_worktree' },
+    }),
+  });
+  await p2;
+  assert.equal(app.updaterPreflighting, false);
+  assert.equal(app.updaterPreflightError, '');
+  assert.equal(app.updaterStatus.can_apply, false);
+
+  // 3) Preflight failure sets updaterPreflightError and blocks confirmApplyUpdate even if prior status had can_apply=true
+  app.updaterStatus = { has_update: true, can_apply: true, is_git: true };
+  const p3 = app.openUpdaterModal();
+  pending[2].resolve({ ok: false, status: 500, json: async () => ({}) });
+  await p3;
+  assert.equal(app.updaterModalOpen, true);
+  assert.equal(app.updaterPreflighting, false);
+  assert.equal(app.updaterPreflightError, 'updater.preflightFailed');
+  await app.confirmApplyUpdate();
+  assert.equal(fetchUrls.length, 3); // no /api/updater/apply fired
+
+  // 4) Template gates confirm button on !updaterPreflighting && !updaterPreflightError and all 3 locales define keys
+  const html = readRepo('frontend/index.html');
+  assert.match(html, /x-show="updaterStatus\?\.can_apply && !updaterPreflighting && !updaterPreflightError"/);
+  assert.match(html, /x-show="updaterPreflighting" x-text="t\('updater\.preflighting'\)"/);
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP']) {
+    const dict = JSON.parse(readRepo(`frontend/i18n/${locale}.json`));
+    assert.ok(dict.updater.preflighting, `${locale} missing updater.preflighting`);
+    assert.ok(dict.updater.preflightFailed, `${locale} missing updater.preflightFailed`);
+  }
 });

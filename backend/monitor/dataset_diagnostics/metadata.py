@@ -514,7 +514,7 @@ def _resolve_subset_label(
 def _timestep_scale(profile: str) -> str:
     if profile == "anima-lora":
         return "unit"
-    if profile in ("sdxl-lora", "moss-image-lora", "flux-lora"):
+    if profile in ("sdxl-lora", "moss-image-lora", "flux-lora", "krea2-lora"):
         return "thousand"
     return "unknown"
 
@@ -528,7 +528,9 @@ _SCRIPT_PROFILE_MAP = {
     "moss_image_train.py": "moss-image-lora",
     "flux_train_network.py": "flux-lora",
     "flux_train.py": "flux-lora",
-    "krea2_train_network.py": "krea2-lora",
+}
+_ARCH_PROFILE_MAP = {
+    "krea2": "krea2-lora",
 }
 
 
@@ -540,14 +542,16 @@ def _detect_profile(record: dict[str, Any]) -> str:
         cfg = read_run_config(run_path)
         profile = str(cfg.get("model_train_type") or "").strip()
         if not profile:
-            # Older run records or imported runs may identify the trainer via extra or manifest.json["script"].
+            # Older run records or imported runs may identify the trainer via extra or manifest.json.
             from backend.training.config.config_import import infer_training_profile
 
+            manifest = read_object(run_path / "log" / ".run-control" / MANIFEST_FILE)
+            arch_hint = str(manifest.get("arch") or "").strip() if isinstance(manifest, dict) else ""
+            if arch_hint in _ARCH_PROFILE_MAP:
+                return _ARCH_PROFILE_MAP[arch_hint]
             trainer_hint = str(extra.get("trainer_file") or "").strip()
-            if not trainer_hint:
-                manifest = read_object(run_path / "log" / ".run-control" / MANIFEST_FILE)
-                if isinstance(manifest, dict):
-                    trainer_hint = str(manifest.get("script") or "").strip()
+            if not trainer_hint and isinstance(manifest, dict):
+                trainer_hint = str(manifest.get("script") or "").strip()
             try:
                 profile = infer_training_profile(cfg, {"extra": {**extra, "trainer_file": trainer_hint}}) or ""
             except ValueError:
@@ -731,6 +735,8 @@ def _extract_sampling_config(
             cfg["min_timestep"] = min_t
         if max_t is not None:
             cfg["max_timestep"] = max_t
+        if source.get("preserve_distribution_shape") is True:
+            cfg["preserve_distribution_shape"] = True
     for key in ("logit_mean", "logit_std", "mode_scale", "timestep_cutoff", "timestep_uniform_ratio"):
         fval = _opt_float(source.get(key))
         if fval is not None:
@@ -742,7 +748,7 @@ def _extract_sampling_config(
 
 
 def _deweight_scheme_for(profile: str, sampling_config: dict[str, Any]) -> str | None:
-    if profile not in ("anima-lora", "moss-image-lora"):
+    if profile not in ("anima-lora", "moss-image-lora", "krea2-lora"):
         return None
     scheme = str(sampling_config.get("weighting_scheme") or "").strip().lower()
     return scheme if scheme in ("sigma_sqrt", "cosmap") else None

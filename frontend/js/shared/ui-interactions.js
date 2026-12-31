@@ -144,6 +144,15 @@
     animate(surface, start.surface, end.surface);
   }
 
+  function isRoundOrigin(rect, borderRadius) {
+    const raw = String(borderRadius || '').trim();
+    if (!raw) return false;
+    if (raw === '50%') return true;
+    const px = parseFloat(raw);
+    const minSide = Math.min(rect.width, rect.height);
+    return Number.isFinite(px) && minSide > 0 && px >= minSide * 0.45 && Math.abs(rect.width - rect.height) <= 2;
+  }
+
   function buttonFlight(element, { source, panel, bounds, dest, opening, animate, reuse, previous, options, animations, flight, scalePanel }) {
     const { anchor, rect, paint, visible } = source;
     const copy = anchor.cloneNode(true);
@@ -168,11 +177,23 @@
     const scale = scalePanel ? `${sx}, ${sy}` : Math.min(1, Math.max(0.22, sx, sy));
     animate(panel, { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
       { transform: scalePanel ? 'none' : 'translate(0px, 0px) scale(1)' });
+    const roundScale = scalePanel && isRoundOrigin(rect, paint.borderRadius);
     const copyStart = previous.get(copy);
     const copyOpacity = opening
-      ? [{ opacity: copyStart?.opacity ?? 1 }, { opacity: 0, offset: 0.18 }, { opacity: 0 }]
-      : [{ opacity: copyStart?.opacity ?? 0 }, { opacity: copyStart?.opacity ?? 0, offset: 0.72 }, { opacity: 1 }];
+      ? [{ opacity: copyStart?.opacity ?? 1 }, { opacity: 0, offset: roundScale ? 0.16 : 0.18 }, { opacity: 0 }]
+      : roundScale
+        ? [{ opacity: copyStart?.opacity ?? 0 }, { opacity: copyStart?.opacity ?? 0, offset: 0.44 }, { opacity: 1, offset: 0.76 }, { opacity: 1 }]
+        : [{ opacity: copyStart?.opacity ?? 0 }, { opacity: copyStart?.opacity ?? 0, offset: 0.72 }, { opacity: 1 }];
     animations.push(copy.animate(copyOpacity, { ...options, easing: 'linear', fill: 'both' }));
+    if (roundScale) {
+      // --ease-disclosure reaches >95% shrink by t≈0.44, so fade the rectangular
+      // panel out completely before the circular opener fades back in.
+      const panelStart = previous.get(panel);
+      const panelOpacity = opening
+        ? [{ opacity: panelStart?.opacity ?? 0, easing: 'ease-out' }, { opacity: 1, offset: 0.18 }, { opacity: 1 }]
+        : [{ opacity: panelStart?.opacity ?? 1 }, { opacity: panelStart?.opacity ?? 1, offset: 0.1, easing: 'ease-in' }, { opacity: 0, offset: 0.44 }, { opacity: 0 }];
+      animations.push(panel.animate(panelOpacity, { ...options, easing: 'linear' }));
+    }
     // With a live panel the background, border and shadow stay painted throughout.
     // Only its contents fade, so finishing the animation never swaps surfaces.
     for (const part of scalePanel ? panel.children : [panel]) {

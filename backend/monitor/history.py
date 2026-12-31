@@ -104,14 +104,11 @@ def summarize_run_config(params: dict, record: dict | None = None) -> dict:
         if isinstance(arg, str) and arg.partition("=")[0].strip() == "algo":
             algorithm = arg.partition("=")[2].strip()
     network = algorithm or str(params.get("network_module", "")).rsplit(".", 1)[-1]
-    network = {"lora": "LoRA", "lora_anima": "LoRA", "lora_generic": "LoRA",
+    network = {"lora": "LoRA", "lora_anima": "LoRA", "lora_generic": "LoRA", "lora_krea2": "LoRA",
                "lokr": "LoKr", "loha": "LoHa", "kohya": "LyCORIS"}.get(network, network)
     epochs_raw = params.get("max_train_epochs", "?")
     steps_raw = params.get("max_train_steps", "")
-    steps_mode = (
-        params.get("krea_training_duration_mode") == "steps"
-        or (_positive_int(epochs_raw) is None and _positive_int(steps_raw) is not None)
-    )
+    steps_mode = _positive_int(epochs_raw) is None and _positive_int(steps_raw) is not None
     return {
         "model": Path(model_path).name if model_path else "",
         "lr": params.get("learning_rate", "?"),

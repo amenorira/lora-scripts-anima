@@ -1,7 +1,7 @@
 """Product-level optimizer metadata shared by training profiles."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from backend.training.config.optimizer_contracts import (
@@ -32,11 +32,6 @@ from backend.training.config.optimizer_contracts import (
 
 
 SD_SCRIPTS_PROFILE = "sd-scripts"
-KREA2_PROFILE = "krea2-lora"
-KREA2_PRODIGY_OPTIMIZER_TYPE = "prodigyopt.Prodigy"
-KREA2_PRODIGYPLUS_OPTIMIZER_TYPE = "prodigyplus.ProdigyPlusScheduleFree"
-KREA2_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.AdamWScheduleFree"
-KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE = "schedulefree.RAdamScheduleFree"
 
 # 分组按技术特征命名（机制/状态存储/学习率归属），不做推荐性表述。
 GROUP_BASELINE = "opt.optimizer_group_baseline"
@@ -216,15 +211,15 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         "opt.optimizer_type_Muon",
         GROUP_MATRIX,
         supports_eps=True,
-        # MOSS native LoRA (including its text embedder) contains only 2-D weights.
-        train_group=("anima", "moss_image"),
+        # DiT Linear-only adapters (Anima / MOSS / Krea 2) use 2-D weights.
+        train_group=("anima", "moss_image", "krea2"),
     ),
     OptimizerUIEntry(
         LORA_MUON_OPTIMIZER_TYPE,
         "LoRA-Muon",
         "opt.optimizer_type_LoRAMuon",
         GROUP_MATRIX,
-        train_group="anima",
+        train_group=("anima", "krea2"),
     ),
     OptimizerUIEntry(
         LORARITE_OPTIMIZER_TYPE,
@@ -234,7 +229,7 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
         2,
         BETA_HINT_ADAM,
         True,
-        train_group="anima",
+        train_group=("anima", "krea2"),
     ),
     OptimizerUIEntry(
         SOAP_OPTIMIZER_TYPE,
@@ -281,31 +276,9 @@ SD_SCRIPTS_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = (
     ),
 )
 
-# Musubi resolves non-builtin optimizers by their importable class path.
-KREA2_OPTIMIZER_SELECTORS = {
-    "AdamW8bit": "adamw8bit",
-    "PagedAdamW8bit": "bitsandbytes.optim.PagedAdamW8bit",
-    "Lion": "pytorch_optimizer.Lion",
-    "Lion8bit": "bitsandbytes.optim.Lion8bit",
-    "PagedLion8bit": "bitsandbytes.optim.PagedLion8bit",
-    PRODIGY_OPTIMIZER_TYPE: KREA2_PRODIGY_OPTIMIZER_TYPE,
-    ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_SCHEDULEFREE_OPTIMIZER_TYPE,
-    RADAM_SCHEDULEFREE_OPTIMIZER_TYPE: KREA2_RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
-    MUON_OPTIMIZER_TYPE: "torch.optim.Muon",
-}
-KREA2_OPTIMIZERS: tuple[OptimizerUIEntry, ...] = tuple(
-    replace(entry, selector=KREA2_OPTIMIZER_SELECTORS.get(entry.selector, entry.selector), train_group=None)
-    for entry in SD_SCRIPTS_OPTIMIZERS
-)
-
-
-def optimizer_entries(profile: str) -> tuple[OptimizerUIEntry, ...]:
+def optimizer_entries(profile: str = SD_SCRIPTS_PROFILE) -> tuple[OptimizerUIEntry, ...]:
     if profile == SD_SCRIPTS_PROFILE:
         return SD_SCRIPTS_OPTIMIZERS
-    if profile == KREA2_PROFILE:
-        shared = {entry.description_key: (index, entry.label) for index, entry in enumerate(SD_SCRIPTS_OPTIMIZERS)}
-        return tuple(replace(entry, label=shared[entry.description_key][1]) for entry in sorted(
-            KREA2_OPTIMIZERS, key=lambda entry: shared[entry.description_key][0]))
     raise KeyError(f"unknown optimizer profile: {profile}")
 
 
@@ -376,22 +349,20 @@ def _learning_rate_default_rules(profile: str) -> list[dict[str, Any]]:
         for selector in selectors:
             if selector in PRODIGY_OPTIMIZERS:
                 continue
-            if profile == SD_SCRIPTS_PROFILE:
-                # 前端优先采用第一条匹配规则，模型专用值须排在通用值之前。
-                for model, value in rates.items():
-                    if model in ("all", SD_SCRIPTS_PROFILE, KREA2_PROFILE):
-                        continue
-                    when: list[dict[str, Any]] = [
-                        {"key": "optimizer_type", "eq": selector},
-                        {"key": "model_train_type", "eq": model},
-                    ]
-                    if selector == ADAFACTOR_OPTIMIZER_TYPE:
-                        when.append({"key": "adafactor_relative_step", "eq": False})
-                    rules.append({"when": when, "value": value})
+            # 前端优先采用第一条匹配规则，模型专用值须排在通用值之前。
+            for model, value in rates.items():
+                if model in ("all", SD_SCRIPTS_PROFILE):
+                    continue
+                when: list[dict[str, Any]] = [
+                    {"key": "optimizer_type", "eq": selector},
+                    {"key": "model_train_type", "eq": model},
+                ]
+                if selector == ADAFACTOR_OPTIMIZER_TYPE:
+                    when.append({"key": "adafactor_relative_step", "eq": False})
+                rules.append({"when": when, "value": value})
             value = rates.get(profile, rates.get("all"))
             if value is not None:
-                name = KREA2_OPTIMIZER_SELECTORS.get(selector, selector) if profile == KREA2_PROFILE else selector
-                rules.append({"when": {"key": "optimizer_type", "eq": name}, "value": value})
+                rules.append({"when": {"key": "optimizer_type", "eq": selector}, "value": value})
     return rules
 
 
@@ -443,8 +414,4 @@ SD_OPTIMIZER_DEFAULT_RULES: dict[str, list[dict[str, Any]]] = {
         *_AUTOMAGIC_SELECTORS, EMOSENS_OPTIMIZER_TYPE, MUON_OPTIMIZER_TYPE, ADAN_OPTIMIZER_TYPE,
         MARS_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE, LORA_MUON_OPTIMIZER_TYPE, SOAP_OPTIMIZER_TYPE,
     )),
-}
-
-KREA2_OPTIMIZER_DEFAULT_RULES: dict[str, list[dict[str, Any]]] = {
-    "learning_rate": _learning_rate_default_rules(KREA2_PROFILE),
 }

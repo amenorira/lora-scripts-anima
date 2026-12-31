@@ -97,10 +97,6 @@ MODEL_FILES: tuple[ModelFileSpec, ...] = (
         "Krea 2 RAW ConvRot INT8 训练底模 / Training model", "Krea 2", "model", 13_492_686_496, "kreaRawInt8",
     ),
     ModelFileSpec(
-        KREA2_REPO_ID, "diffusion_models/krea2_turbo_bf16.safetensors",
-        "Krea 2 Turbo BF16 预览模型 / Preview model", "Krea 2", "model", 26_283_332_608, "kreaTurbo",
-    ),
-    ModelFileSpec(
         KREA2_REPO_ID, "text_encoders/qwen3vl_4b_bf16.safetensors",
         "文本编码器 / Text encoder (Qwen3-VL-4B BF16)", "Krea 2", "encoder", 8_875_719_384, "kreaEncoder",
     ),
@@ -110,7 +106,7 @@ MODEL_FILES: tuple[ModelFileSpec, ...] = (
     ),
     ModelFileSpec(
         KREA2_TURBO_LORA_REPO_ID, KREA2_TURBO_LORA_FILENAME,
-        "Krea 2 Turbo 预览 LoRA（Musubi / Kohya 格式） / Preview LoRA", "Krea 2", "lora", 469_446_706, "kreaTurboLora",
+        "Krea 2 Turbo 预览 LoRA / Preview LoRA", "Krea 2", "lora", 469_446_706, "kreaTurboLora",
     ),
     # ── MOSS-Image ──
     ModelFileSpec(

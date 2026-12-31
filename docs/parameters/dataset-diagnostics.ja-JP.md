@@ -1,7 +1,7 @@
 <a name="guide-title"></a>
 # データセット診断
 
-**SDXL**・**Anima**・**MOSS-Image** に対応しています（Krea 2 / `musubi-tuner` は `loss.jsonl` を出力しません）。
+**SDXL**・**Anima**・**MOSS-Image**・**Krea 2（ameCORE）** に対応しています。
 
 学習の各ステップではサンプルごとにランダムなタイムステップが抽出（サンプリング）され、生の損失（Loss）はノイズ帯によって数倍の差が出ます。本機能は Kohya `sd-scripts` のサンプル別残差分析（上流文書 [`loss.jsonl` と残差分析](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#analyzing-the-loss-log--loss-%E3%83%AD%E3%82%B0%E3%81%AE%E5%88%86%E6%9E%90) 参照）に基づき、各サンプルを**近いタイムステップ区間**の中で比較します。
 
@@ -67,7 +67,7 @@
 
 ### 運用上の注意点
 
-- **実行中のタグ編集・画像削除は即座に反映されない**：Text Encoder 出力キャッシュ（Anima / MOSS-Image の既定）や Latent キャッシュを有効にしている場合、学習中に `.txt` や画像を編集しても実行中の学習には反映されません。キャッシュなし構成で実行中に画像を削除すると読み込みエラーの原因になるため、修正後は停止して再キャッシュ・再学習してください。
+- **実行中のタグ編集・画像削除は即座に反映されない**：Text Encoder 出力キャッシュ（既定で有効）や Latent キャッシュを有効にしている場合、学習中に `.txt` や画像を編集しても実行中の学習には反映されません。キャッシュなし構成で実行中に画像を削除すると読み込みエラーの原因になるため、修正後は停止して再キャッシュ・再学習してください。
 - **データ拡張やマスク重みによるばらつき**：`caption_dropout_rate`・`shuffle_caption`・`random_crop`・`color_aug` を使うとステップごとの損失変動が大きくなるため、**最小サンプル**を `5` や `10` に上げるか複数エポック待ってから判断してください。`masked_loss` 使用時は、マスク面積比の違いによって残差に系統的な偏りが出ることがあります。
 - **2 次元散布図の点数が状態集計より少なくなる場合**：3 エポック到達後の 2 次元散布図は `最小サンプル以上` かつ傾き算出済みの画像のみ描画します。`NaN / Inf`、サンプル不足、比較可能 `3` エポック未満の画像は**画像別の確認**で確認してください。
 
@@ -87,7 +87,7 @@
 <a name="residual"></a>
 ## 算出仕様と上流との違い
 
-本ツールは `sd-scripts` の `--run_control` が書き出す `loss.jsonl` を読み取り、上流の [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) に対して次の拡張を加えています。
+本ツールは `sd-scripts` の `--run_control` および `ameCORE` が書き出す `loss.jsonl` を読み取り、上流の [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) に対して次の拡張を加えています。
 
 <a name="residual-bins"></a>
 ### 残差の基準（10 等分区間）
@@ -114,5 +114,5 @@
 <a name="timestep-deweighting"></a>
 ### タイムステップ重みの除去と書き出し間隔
 
-- **タイムステップ重みの除去**：`loss.jsonl` の `loss` には `--weighting_scheme`（[タイムステップ](timesteps.ja-JP.md#weighting)参照）とマスク重みが含まれ、サンプル別の `loss_weight`（`--prior_loss_weight` など）や `--min_snr_gamma` は含まれません。**Anima** と **MOSS-Image** で `sigma_sqrt` または `cosmap` を使用している場合、タイムステップ重みで割り戻して重み付け前の損失を復元してから区間平均と残差を算出します。
+- **タイムステップ重みの除去**：`loss.jsonl` の `loss` には `--weighting_scheme`（[タイムステップ](timesteps.ja-JP.md#weighting)参照）とマスク重みが含まれ、サンプル別の `loss_weight`（`--prior_loss_weight` など）や `--min_snr_gamma` は含まれません。**Anima**・**MOSS-Image**・**Krea 2** で `sigma_sqrt` または `cosmap` を使用している場合、タイムステップ重みで割り戻して重み付け前の損失を復元してから区間平均と残差を算出します。
 - **書き出し間隔とマルチ GPU**：約 5 秒ごとに `status.json` とあわせて書き出され、マルチ GPU 学習ではメインプロセス（rank 0）のサンプルのみ記録されます。各フィールドの定義は上流文書 [`run_control.md#lossjsonl`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#lossjsonl) を参照してください。

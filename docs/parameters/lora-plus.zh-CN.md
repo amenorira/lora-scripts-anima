@@ -29,28 +29,23 @@
 <div id="ratio-guidance"></div>
 
 - **何时开启**：在稳妥的基础学习率（如 `2e-5–1e-4`）下角色五官、服饰细节或画风收敛偏慢，而直接拉高全局学习率又容易破坏底模结构或引发画面崩坏时，可固定基础学习率开启 LoRA+ 加速目标特征成型。
-- **推荐倍率（`2.0–4.0`）**：优先从默认 `2.0` 与关闭基准（等效 `1.0`）做对照；Krea 2 还允许填写 `0.01–1.0` 的正倍率以单独压低 `lora_up` 学习率。
+- **推荐倍率（`2.0–4.0`）**：优先从默认 `2.0` 与关闭基准（等效 `1.0`）做对照，同基础学习率与同种子比较早中期样图。
 - **慎用高倍率（如论文中的 `16`）**：原论文与 `sd-scripts` 示例中的 `16` 基于语言模型或极低基础学习率（`~1e-5`）。在常规图像 LoRA 学习率（`5e-5–1e-4`）下套用 `16` 会把 `lora_up` 推高至 `8e-4–1.6e-3`，极易在早期出现色彩过曝、姿势与背景锁死，或丢失对其他提示词的响应。
 
 <a name="parameters"></a>
 ## 训练器参数与实际学习率
 
-“启用 LoRA+”关闭时不导出任何倍率；开启后以界面倍率字段为准（SDXL、Anima、MOSS-Image 会自动清理“自定义网络参数”中的同名 `loraplus_*` 项；Krea 2 导入旧配置时会将附加参数中的全局倍率迁移至表单字段）。Krea 2 仅设全局倍率，启用时须手动填写 Rank 与 Alpha，并关闭“从已有权重推断 LoRA Rank”。
+“启用 LoRA+”关闭时不导出任何倍率；开启后以界面倍率字段为准，并自动清理“自定义网络参数”中的同名 `loraplus_*` 项。
 
 <a name="loraplus-lr-ratio"></a>
 ### `loraplus_lr_ratio`
 
-全局倍率，默认 `2.0`。主干或文本编码器的独立倍率留空时自动继承该值。
-
-| 训练类型 | 界面最小值 | 步进 |
-| --- | --- | --- |
-| SDXL、Anima、MOSS-Image | `1.0` | `0.5` |
-| Krea 2 | `0.01` | `0.1` |
+全局倍率，默认 `2.0`（界面最小值 `1.0`，步进 `0.5`）。主干或文本编码器的独立倍率留空时自动继承该值。
 
 <a name="loraplus-unet-lr-ratio"></a>
 ### `loraplus_unet_lr_ratio`
 
-仅覆盖 UNet / DiT 主干的倍率，留空时回退到 `loraplus_lr_ratio`。该字段仅用于 `sd-scripts` 训练路径（Anima、MOSS-Image 沿用 `unet` 参数名指代 DiT 主干）；仅训练文本编码器时无效。
+仅覆盖 UNet / DiT 主干的倍率，留空时回退到 `loraplus_lr_ratio`（Anima、MOSS-Image、Krea 2 沿用 `unet` 参数名指代 DiT 主干）；仅训练文本编码器时无效。
 
 <a name="loraplus-text-encoder-lr-ratio"></a>
 ### `loraplus_text_encoder_lr_ratio`
@@ -60,14 +55,14 @@
 <a name="effective-lr"></a>
 ### 倍率回退与实际学习率计算
 
-`sd-scripts` 路径先按组件读取基础学习率（`unet_lr` / `text_encoder_lr` 留空时回退到 `learning_rate`；Krea 2 直接使用 `learning_rate` 作为 DiT 基础学习率），再按“组件倍率 → 全局倍率”应用缩放：
+训练器先按组件读取基础学习率（`unet_lr` / `text_encoder_lr` 留空时回退到 `learning_rate`），再按“组件倍率 → 全局倍率”应用缩放：
 
 | 训练组件 | 基础学习率来源 | 倍率优先级 |
 | --- | --- | --- |
 | UNet / DiT 主干 | `unet_lr`（留空取 `learning_rate`） | `loraplus_unet_lr_ratio` → `loraplus_lr_ratio` |
 | 文本编码器 | `text_encoder_lr`（留空取 `learning_rate`） | `loraplus_text_encoder_lr_ratio` → `loraplus_lr_ratio` |
 
-应用下载的配置文件为 YAML，运行时生成的 `sd-scripts` TOML 会将多项倍率合并写入同一个 `network_args` 列表：
+应用下载的配置文件为 YAML，运行时生成的训练配置 TOML 会将多项倍率合并写入同一个 `network_args` 列表：
 
 ```toml
 network_args = [
@@ -112,7 +107,7 @@ network_args = [
 | `networks.lora` | `lora_up` | SDXL 标准 LoRA |
 | `networks.lora_anima` | `lora_up` | Anima 原生 LoRA |
 | `networks.lora_generic` | `lora_up` | MOSS-Image 原生 LoRA |
-| `networks.lora_krea2` | `lora_up` | Krea 2 原生 LoRA |
+| `amecore.lora_krea2` | `lora_up` | Krea 2 原生 LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` 原生 LoHa 扩展分组 |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` 原生 LoKr 扩展分组 |
 | `lycoris.kohya`（仅 LoCon / `lora`） | `lora_up` 等 | SDXL、Anima、Krea 2 的 LyCORIS 仅在 LoCon 模式下支持 LoRA+（MOSS-Image 不提供 LyCORIS） |

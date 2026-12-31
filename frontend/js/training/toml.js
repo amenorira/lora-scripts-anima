@@ -28,10 +28,6 @@ window.trainingTomlMixin = {
       this._tomlDebounceTimer = null;
     }
     const trainType = this.form.model_train_type || 'anima-lora';
-    if (trainType === 'krea2-lora') {
-      this._updateKrea2Toml(options);
-      return;
-    }
     const allSections = window.getVisibleSections(trainType);
     const fieldByKey = new Map(
       allSections.flatMap(section => (section.fields || []).map(field => [field.key, field]))
@@ -190,8 +186,7 @@ window.trainingTomlMixin = {
     this._renderTomlPreview(lines, this.t('common.emptyParameterPreview'), immediate);
   },
 
-  // Render the copyable Krea 2 application preset with the same TOML
-  // highlighting as the SDXL and Anima previews.
+  // Highlight TOML preview lines with optional click-to-focus field links.
   _highlightToml(lines, interactive = false) {
     return lines.map(line => {
       if (line === '') {
@@ -252,7 +247,6 @@ window.trainingTomlMixin = {
 
   _tomlPreviewOutputKey(key) {
     const sourceKey = String(key || '');
-    if (String(this.form && this.form.model_train_type || '') === 'krea2-lora') return sourceKey;
     const argTarget = this._tomlPreviewArgTarget(sourceKey);
     if (argTarget) return argTarget.paramKey;
     if (sourceKey === 'network_args_custom' || sourceKey === 'enable_loraplus' || sourceKey === 'train_mlp' || sourceKey === 'train_adaln') return 'network_args';
@@ -261,7 +255,6 @@ window.trainingTomlMixin = {
   },
 
   _tomlPreviewArgTarget(key) {
-    if (String(this.form && this.form.model_train_type || '') === 'krea2-lora') return null;
     const field = this.findFieldDef(key);
     if (field?.networkArg) return {
       paramKey: 'network_args',
@@ -447,40 +440,6 @@ window.trainingTomlMixin = {
     return this.t(key, fallback);
   },
 
-  _updateKrea2Toml(options) {
-    const immediate = !!(options && options.immediate);
-    // This is a portable application config. The backend writes musubi's
-    // separate train and dataset TOMLs when the run is launched.
-    const quote = (value) => '"' + String(value ?? '')
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"')
-      .replace(/\r\n|\r|\n/g, '\\n') + '"';
-    const valueToToml = (value, field) => {
-      if (typeof value === 'boolean') return value ? 'true' : 'false';
-      if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-      const coerced = (field.valueType || field.type) === 'number' ? this._coerceNum(value) : value;
-      if (typeof coerced === 'number' && Number.isFinite(coerced)) return String(coerced);
-      return quote(value);
-    };
-    const sections = window.getVisibleSections('krea2-lora');
-    const sectionLines = {};
-    sections.forEach(section => { sectionLines[section.key] = []; });
-    if (sectionLines.model) sectionLines.model.push('model_train_type = "krea2-lora"');
-
-    sections.forEach(section => {
-      (section.fields || []).forEach(field => {
-        if (field.hidden || field.target === 'ui' || field.key === 'model_train_type' || !this._fieldShowIfMet(field)) return;
-        const value = this.form[field.key];
-        if ((value === '' && !field.keepEmpty) || value === null || value === undefined) return;
-        sectionLines[section.key].push(`${field.key} = ${valueToToml(value, field)}`);
-      });
-    });
-
-    const lines = this._groupTomlSectionLines(sections, sectionLines);
-    this.tomlRaw = lines.join('\n');
-    this._renderTomlPreview(lines, '', immediate);
-  },
-
   // Debounced TOML update (for x-effect binding, avoids per-keystroke recalc)
   updateTomlDebounced() {
     clearTimeout(this._tomlDebounceTimer);
@@ -492,7 +451,7 @@ window.trainingTomlMixin = {
     const payload = { model_train_type: profile };
     window.getVisibleSections(profile).forEach(section => {
       (section.fields || []).forEach(field => {
-        if ((profile === 'krea2-lora' && field.hidden) || !this._fieldShowIfMet(field)) return;
+        if (!this._fieldShowIfMet(field)) return;
         const value = this.form[field.key];
         if ((value === '' && !field.keepEmpty) || value === null || value === undefined) return;
         // MOSS needs the explicit off state at the adaptation boundary to remove
@@ -565,7 +524,7 @@ window.trainingTomlMixin = {
     return Array.from(args, ([key, value]) => key + '=' + value);
   },
 
-  // ── Krea 2 cache pipeline ──────────────────────────────
+  // ── Training errors & launch ───────────────────────────
   _trainingErrorText(result, fallbackKey = 'common.failed') {
     const data = result?.data || {};
     const key = data.errorCode ? `training.errors.${data.errorCode}` : '';
@@ -589,47 +548,9 @@ window.trainingTomlMixin = {
     });
   },
 
-  async prepareKrea2Cache(confirmedPayload = null) {
-    if (this.isTraining || this.trainingStarting || this.showConfirmModal || this.regularizationActive) return;
-    if (!confirmedPayload && this.form.model_train_type !== 'krea2-lora') return;
-    this.trainingStarting = true;
-    try {
-      if (!confirmedPayload) {
-        if (!await this.ensureKreaDitFormat()) return;
-        if (!this.validateForm()) {
-          this.toast(this.t('common.formErrors'), 'error');
-          return;
-        }
-      }
-      const payload = confirmedPayload ?? this._collectTrainingPayload();
-      const response = await fetch(window.animaUrl('/api/training/krea2/cache'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok || data.status !== 'success') {
-        if (data.data?.errorCode === 'trainingCacheFound') {
-          this._showCacheRebuildDialog(data.data, payload, next => this.prepareKrea2Cache(next), true);
-        } else {
-          this._showTrainingError(data, 'krea2.cachePrepareFailed');
-        }
-        return;
-      }
-      // 缓存任务也是托管任务：走同一条启动边界（清残留 + 订阅 + 轮询接管状态）。
-      this._acceptTrainingStart(data.data, 'RUNNING');
-      this.toast(this.t('krea2.cacheStarted'));
-    } catch (error) {
-      this.toast(this.t('common.requestFailed') + ': ' + error.message, 'error');
-    } finally {
-      this.trainingStarting = false;
-      this.scheduleStepEstimate();
-    }
-  },
-
   // ── Training ───────────────────────────────────────────
   _previewPositivePrompts(payload) {
-    const prompts = String(payload[payload.model_train_type === 'krea2-lora' ? 'krea_sample_prompts' : 'positive_prompts'] ?? '');
+    const prompts = String(payload.positive_prompts ?? '');
     if (!payload.enable_quality_prompts) return prompts;
     const quality = String(payload.quality_prompts ?? '').replace(/[\r\n]+/g, ', ').replace(/^[\s,，]+|[\s,，]+$/g, '');
     if (!quality || !prompts.trim()) return prompts;
@@ -659,7 +580,6 @@ window.trainingTomlMixin = {
         await this._submitTraining(confirmedPayload);
         return;
       }
-      if (this.form.model_train_type === 'krea2-lora' && !await this.ensureKreaDitFormat()) return;
       if (!onStartPage()) return;
       if (!this.validateForm()) {
         this.toast(this.t('common.formErrors'), 'error');
@@ -698,10 +618,9 @@ window.trainingTomlMixin = {
       signature = JSON.stringify(this.form);
       payload._form_state = JSON.parse(signature);
 
-      const krea = payload.model_train_type === 'krea2-lora';
-      const promptFile = !krea && payload.sample_prompts;
-      const promptKey = promptFile ? 'sample_prompts' : krea ? 'krea_sample_prompts' : 'positive_prompts';
-      if (this.confirmPreviewBeforeTraining && payload[krea ? 'enable_krea_samples' : 'enable_preview']) {
+      const promptFile = payload.sample_prompts;
+      const promptKey = promptFile ? 'sample_prompts' : 'positive_prompts';
+      if (this.confirmPreviewBeforeTraining && payload.enable_preview) {
         await this.openConfirm({
           title: this.t('trainingPreview.title'),
           message: this.t('trainingPreview.message'),
@@ -767,15 +686,15 @@ window.trainingTomlMixin = {
     }
   },
 
-  _showCacheRebuildDialog(cache, payload, submit, preparingCache = false) {
+  _showCacheRebuildDialog(cache, payload, submit) {
     this.openConfirm({
-      ...this._cacheRebuildDialog(cache, preparingCache),
+      ...this._cacheRebuildDialog(cache),
       onConfirm: () => submit({ ...payload, _cache_action: cache.scope }),
       onSecondary: () => submit({ ...payload, _cache_action: 'keep' }),
     });
   },
 
-  _cacheRebuildDialog(cache, preparingCache = false) {
+  _cacheRebuildDialog(cache) {
     // A pending poll may still contain the preparation task that the server just released.
     this._statePollDiscard = true;
     this._applyTaskView('IDLE');
@@ -783,13 +702,13 @@ window.trainingTomlMixin = {
       .replace('{latents}', String(cache.latents))
       .replace('{text}', String(cache.text))
       .replace('{directories}', () => cache.directories.join('\n'));
-    const message = preparingCache ? scope : scope + '\n\n' + this.t('trainingCache.trainingNote');
+    const message = scope + '\n\n' + this.t('trainingCache.trainingNote');
     return {
       title: this.t('trainingCache.title'),
       message,
       tone: 'danger',
-      actionLabel: this.t(preparingCache ? 'trainingCache.rebuild' : 'trainingCache.rebuildStart'),
-      secondaryLabel: this.t(preparingCache ? 'trainingCache.continue' : 'trainingCache.keepStart'),
+      actionLabel: this.t('trainingCache.rebuildStart'),
+      secondaryLabel: this.t('trainingCache.keepStart'),
     };
   },
 

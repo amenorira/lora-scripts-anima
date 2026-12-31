@@ -9,10 +9,10 @@ window.trainingValidation = {
     if (!message) return '';
     const names = ['checkpointOffloadConflict', 'blockSwapOffloadConflict', 'blockSwapFullgraphConflict',
       'compile_fullgraphAttentionConflict', 'compile_fullgraphMossConflict', 'partialCheckpointH2dConflict',
-      'blockSwapH2dRequiresBlocks', 'blockSwapH2dRequiresCheckpoint', 'base_weightsConvrotConflict', 'adamwFusedForeachConflict',
+      'blockSwapH2dRequiresBlocks', 'blockSwapH2dRequiresCheckpoint', 'base_weightsConvrotConflict',
+      'base_weightsKreaQuantConflict', 'adamwFusedForeachConflict',
       'adamwFusedDifferentiableConflict', 'muonNonMatrixConflict', 'kreaQuantizationConflict',
-      'kreaTurboBlockSwapConflict', 'kreaTurboQuantizationConflict', 'kreaTurboSourceConflict',
-      'krea_dora_fp8Conflict', 'krea_loraplus_structureConflict'];
+      'krea_dora_fp8Conflict'];
     // Unknown/server messages are always plain escaped text. Only local,
     // translated conflicts may link to fields present in this training form.
     const name = names.find(name => message === this.t('field.' + name));
@@ -22,8 +22,7 @@ window.trainingValidation = {
     const fields = this._allSections().flatMap(section => section.fields || []);
     return template.split(/(\{[a-zA-Z0-9_]+\})/).map(part => {
       if (!/^\{\w+\}$/.test(part)) return this.esc(part);
-      let target = part.slice(1, -1);
-      if (target === 'adamw_fused' && this.form.model_train_type === 'krea2-lora') target = 'krea_adamw_fused';
+      const target = part.slice(1, -1);
       const field = fields.find(field => field.key === target);
       const label = this.esc(field?.argKey || target);
       if (target === key || !field || !this._fieldShowIfMet(field)) return label;
@@ -115,8 +114,7 @@ window.trainingValidation = {
       while (literal.startsWith('(') && literal.endsWith(')')) literal = literal.slice(1, -1).trim();
       values[match[1]] = { True: true, False: false, None: null }[literal];
     }
-    const fusedKey = value('model_train_type') === 'krea2-lora' ? 'krea_adamw_fused' : 'adamw_fused';
-    for (const [key, argument] of [[fusedKey, 'fused'], ['foreach', 'foreach']]) {
+    for (const [key, argument] of [['adamw_fused', 'fused'], ['foreach', 'foreach']]) {
       const literal = String(value(key));
       if (literal === 'true') values[argument] = true;
       else if (literal === 'false') values[argument] = false;
@@ -125,13 +123,12 @@ window.trainingValidation = {
   },
 
   _adamwOptionDisabledReason(key, value) {
-    const fusedKey = this.form.model_train_type === 'krea2-lora' ? 'krea_adamw_fused' : 'adamw_fused';
-    if (this.form.optimizer_type !== 'AdamW' || !['foreach', fusedKey].includes(key)) return '';
+    if (this.form.optimizer_type !== 'AdamW' || !['foreach', 'adamw_fused'].includes(key)) return '';
     // Auto can restore a custom True, so evaluate the prospective exported values.
     const values = this._adamwOptionValues({ [key]: value });
     if (values.fused === true) {
       if (values.foreach === true) return this.t('field.adamwFusedForeachConflict');
-      if (key === fusedKey && values.differentiable === true) return this.t('field.adamwFusedDifferentiableConflict');
+      if (key === 'adamw_fused' && values.differentiable === true) return this.t('field.adamwFusedDifferentiableConflict');
     }
     return '';
   },
@@ -140,12 +137,11 @@ window.trainingValidation = {
     const values = this._adamwOptionValues();
     if (values.fused !== true) return {};
     const errors = {};
-    const fusedKey = this.form.model_train_type === 'krea2-lora' ? 'krea_adamw_fused' : 'adamw_fused';
     if (values.foreach === true) {
-      errors.foreach = errors[fusedKey] = this.t('field.adamwFusedForeachConflict');
+      errors.foreach = errors.adamw_fused = this.t('field.adamwFusedForeachConflict');
     }
     if (values.differentiable === true) {
-      errors.optimizer_args_custom = errors[fusedKey] = this.t('field.adamwFusedDifferentiableConflict');
+      errors.optimizer_args_custom = errors.adamw_fused = this.t('field.adamwFusedDifferentiableConflict');
     }
     return errors;
   },
@@ -156,13 +152,6 @@ window.trainingValidation = {
     const swapping = Number(this.form.blocks_to_swap || 0) > 0;
     if (this.form.block_swap_h2d_only && !swapping) {
       errors.block_swap_h2d_only = this.t('field.blockSwapH2dRequiresBlocks');
-    }
-    // Musubi uses different offload and compile paths; only the H2D prerequisite is shared.
-    if (this.form.model_train_type === 'krea2-lora') {
-      if (this.form.block_swap_h2d_only && !errors.block_swap_h2d_only && this.form.gradient_checkpointing !== true) {
-        errors.block_swap_h2d_only = this.t('field.blockSwapH2dRequiresCheckpoint');
-      }
-      return errors;
     }
     const cpu = this.form.cpu_offload_checkpointing, unsloth = this.form.unsloth_offload_checkpointing;
     const checkpointing = this.form.gradient_checkpointing === true || cpu || unsloth;
@@ -191,7 +180,7 @@ window.trainingValidation = {
   },
 
   _timestepOptionErrors() {
-    if (!['anima-lora', 'moss-image-lora'].includes(this.form.model_train_type)
+    if (!['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(this.form.model_train_type)
       || this.form.timestep_sampling !== 'truncated_logit_normal') return {};
     const errors = {};
     for (const [key, fallback, maximum, inclusive] of [
@@ -209,14 +198,16 @@ window.trainingValidation = {
   _kreaOptionErrors() {
     if (this.form.model_train_type !== 'krea2-lora') return {};
     const errors = {};
-    if (this.form.krea_attention_backend === 'xformers' && this.form.krea_split_attn === 'false') {
-      errors.krea_split_attn = this.t('field.split_attnXformersLocked');
+    if (this.form.fp8_scaled && this.form.convrot_int8) {
+      errors.convrot_int8 = this.t('field.kreaQuantizationConflict');
     }
-    if ((this.form.network_module === 'networks.lora_krea2' || this.form.lycoris_algo === 'lora')
-        && this.form.enable_loraplus && this.form.dim_from_weights) {
-      errors.dim_from_weights = this.t('field.krea_loraplus_structureConflict');
+    const weights = this.form.base_weights;
+    const hasWeights = (Array.isArray(weights) ? weights : String(weights || '').split(','))
+      .some(value => String(value).trim());
+    if (hasWeights && (this.form.convrot_int8 || this.form.fp8_scaled)) {
+      errors.base_weights = this.t('field.base_weightsKreaQuantConflict');
     }
-    if (this.form.network_module === 'lycoris.kohya' && (this.form.fp8_base || this.form.convrot_int8) && this.form.dora_wd) {
+    if (this.form.network_module === 'lycoris.kohya' && (this.form.fp8_scaled || this.form.convrot_int8) && this.form.dora_wd) {
       errors.dora_wd = this.t('field.krea_dora_fp8Conflict');
     }
     if (this.form.network_module === 'lycoris.kohya' && this.form.lycoris_algo === 'lora'
@@ -225,27 +216,18 @@ window.trainingValidation = {
     }
     if (['vendor.lora_muon.LoRA_Muon', 'pytorch_optimizer.LoRARite'].includes(this.form.optimizer_type)) {
       if (this.form.network_module === 'lycoris.kohya'
-        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd)) {
+        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd || this.form.train_norm)) {
         errors.optimizer_type = this.t('field.krea_paired_optimizerHint');
       }
     }
     if (this.form.krea_target_mode === 'custom' && !String(this.form.krea_target_include || '').trim()) {
       errors.krea_target_include = this.t('common.fieldRequired');
     }
-    if (this.form.enable_krea_samples && String(this.form.turbo_dit || '').trim()
-        && Number(this.form.blocks_to_swap || 0) > 0) {
-      errors.turbo_dit = this.t('field.kreaTurboBlockSwapConflict');
-    }
-    if (this.form.fp8_base && this.form.convrot_int8) errors.convrot_int8 = this.t('field.kreaQuantizationConflict');
-    if (this.form.enable_krea_samples && String(this.form.turbo_dit || '').trim()) {
-      if (this.form.convrot_int8) errors.turbo_dit = this.t('field.kreaTurboQuantizationConflict');
-      if (String(this.form.turbo_lora || '').trim()) errors.turbo_lora = this.t('field.kreaTurboSourceConflict');
-    }
     const minTsRaw = this.form.min_timestep;
     const maxTsRaw = this.form.max_timestep;
     const minTs = this._isEmptyValue(minTsRaw) ? 0 : Number(minTsRaw);
     const maxTs = this._isEmptyValue(maxTsRaw) ? 1000 : Number(maxTsRaw);
-    if (!(minTs < maxTs)) {
+    if (Number.isFinite(minTs) && Number.isFinite(maxTs) && !(minTs < maxTs)) {
       errors.max_timestep = this.t('field.kreaTimestepRangeError');
     }
     return errors;
@@ -286,9 +268,8 @@ window.trainingValidation = {
     }
     if (this.form.network_module !== 'lycoris.kohya'
       || ['sdxl-lora', 'moss-image-lora'].includes(this.form.model_train_type)) return errors;
-    const isKrea = this.form.model_train_type === 'krea2-lora';
     const hasScalar = ['lora', 'loha', 'lokr'].includes(String(this.form.lycoris_algo || 'lora').toLowerCase());
-    const keys = [...(hasScalar ? ['use_scalar'] : []), ...(isKrea ? [] : ['train_norm'])];
+    const keys = [...(hasScalar ? ['use_scalar'] : []), 'train_norm'];
     for (const key of keys) {
       if (this.form[key] === true) errors[key] = this.t('field.muonNonMatrixConflict');
     }
@@ -360,7 +341,7 @@ window.trainingValidation = {
       errors.step_rules = this.t('field.step_rulesError');
     }
     Object.assign(errors, this._collectTrainingOptionErrors());
-    if (this.form.model_train_type !== 'krea2-lora' && this.form.enable_preview && this.form.sample_interval_mode !== 'none') {
+    if (this.form.enable_preview && this.form.sample_interval_mode !== 'none') {
       const key = this.form.sample_interval_mode === 'steps' ? 'sample_every_n_steps' : 'sample_every_n_epochs';
       if (this._isEmptyValue(this.form[key])) errors[key] = this.t('common.fieldRequired');
     }
@@ -368,48 +349,39 @@ window.trainingValidation = {
     const trainType = String(this.form.model_train_type || '');
     const resRaw = this.form.resolution;
     if (!this._isEmptyValue(resRaw)) {
-      const isKrea = trainType === 'krea2-lora';
       const step = ['anima-lora', 'moss-image-lora', 'krea2-lora'].includes(trainType) ? 16 : 32;
-      const resParts = (isKrea ? (Array.isArray(resRaw) ? resRaw : String(resRaw).split(','))
-        : String(resRaw).trim().split(/\s*[,xX]\s*/)).map(p => String(p ?? '').trim());
-      const validCount = isKrea ? resParts.length === 2 : resParts.length <= 2;
-      if (!validCount || resParts.some(p => !/^\d+$/.test(p) || Number(p) <= 0 || Number(p) % step !== 0)) {
+      const resParts = String(resRaw).trim().split(/\s*[,xX]\s*/).map(p => String(p ?? '').trim());
+      if (resParts.length > 2 || resParts.some(p => !/^\d+$/.test(p) || Number(p) <= 0 || Number(p) % step !== 0)) {
         errors.resolution = this.t('common.resolutionStepError').replaceAll('{step}', String(step));
       }
     }
 
-    if (trainType !== 'krea2-lora') {
-      const splitList = v => (Array.isArray(v) ? v : String(v ?? '').split(','))
-        .filter(p => !(typeof p === 'string' && !p.trim()));
-      const weights = this._isEmptyValue(this.form.base_weights) ? [] : splitList(this.form.base_weights);
-      const multipliers = this._isEmptyValue(this.form.base_weights_multiplier) ? [] : splitList(this.form.base_weights_multiplier);
-      const invalidMultiplier = multipliers.some(p => {
-        if (typeof p === 'boolean') return true;
-        const n = Number(typeof p === 'string' ? p.trim() : p);
-        return !Number.isFinite(n);
-      });
-      if (weights.length && multipliers.length) {
-        if (invalidMultiplier) {
-          errors.base_weights_multiplier = this.t('common.invalidNumericValue');
-        } else if (weights.length !== multipliers.length) {
-          errors.base_weights_multiplier = this.t('common.baseWeightsMultiplierError');
-        }
+    const splitList = v => (Array.isArray(v) ? v : String(v ?? '').split(','))
+      .filter(p => !(typeof p === 'string' && !p.trim()));
+    const weights = this._isEmptyValue(this.form.base_weights) ? [] : splitList(this.form.base_weights);
+    const multipliers = this._isEmptyValue(this.form.base_weights_multiplier) ? [] : splitList(this.form.base_weights_multiplier);
+    const invalidMultiplier = multipliers.some(p => {
+      if (typeof p === 'boolean') return true;
+      const n = Number(typeof p === 'string' ? p.trim() : p);
+      return !Number.isFinite(n);
+    });
+    if (weights.length && multipliers.length) {
+      if (invalidMultiplier) {
+        errors.base_weights_multiplier = this.t('common.invalidNumericValue');
+      } else if (weights.length !== multipliers.length) {
+        errors.base_weights_multiplier = this.t('common.baseWeightsMultiplierError');
       }
     }
 
     const networkModule = this.form.network_module;
     const lycorisAlgo = String(this.form.lycoris_algo || 'lora').toLowerCase();
-    const loraPlusApplies = trainType === 'krea2-lora'
-      ? (networkModule === 'networks.lora_krea2' || (networkModule === 'lycoris.kohya' && lycorisAlgo === 'lora'))
-      : ([
-        'networks.lora', 'networks.lora_anima', 'networks.lora_generic', 'networks.loha', 'networks.lokr',
-      ].includes(networkModule) || (networkModule === 'lycoris.kohya' && lycorisAlgo === 'lora'));
+    const loraPlusApplies = [
+      'networks.lora', 'networks.lora_anima', 'networks.lora_generic', 'amecore.lora_krea2', 'networks.loha', 'networks.lokr',
+    ].includes(networkModule) || (networkModule === 'lycoris.kohya' && lycorisAlgo === 'lora');
     if (this.form.enable_loraplus && loraPlusApplies) {
-      const ratioKeys = trainType === 'krea2-lora'
-        ? ['loraplus_lr_ratio']
-        : trainType === 'moss-image-lora'
-          ? ['loraplus_lr_ratio', 'loraplus_unet_lr_ratio']
-          : ['loraplus_lr_ratio', 'loraplus_unet_lr_ratio', 'loraplus_text_encoder_lr_ratio'];
+      const ratioKeys = ['moss-image-lora', 'krea2-lora'].includes(trainType)
+        ? ['loraplus_lr_ratio', 'loraplus_unet_lr_ratio']
+        : ['loraplus_lr_ratio', 'loraplus_unet_lr_ratio', 'loraplus_text_encoder_lr_ratio'];
       const hasRatio = ratioKeys.some(k => !this._isEmptyValue(this.form[k]));
       if (!hasRatio) errors.loraplus_lr_ratio = this.t('common.loraplusRatioRequired');
     }

@@ -1,7 +1,7 @@
 <a name="guide-title"></a>
 # Dataset Diagnostics
 
-Supports **SDXL**, **Anima**, and **MOSS-Image** (`musubi-tuner` / Krea 2 does not write `loss.jsonl`).
+Supports **SDXL**, **Anima**, **MOSS-Image**, and **Krea 2 (ameCORE)**.
 
 Every training step draws a random noise timestep per sample, and raw loss varies severalfold across noise levels. Building on the per-sample residual analysis in Kohya `sd-scripts` (see upstream [`loss.jsonl` and residual analysis](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#analyzing-the-loss-log--loss-%E3%83%AD%E3%82%B0%E3%81%AE%E5%88%86%E6%9E%90)), Dataset Diagnostics compares each sample against **peers in the same timestep bin**:
 
@@ -67,7 +67,7 @@ Open a high-residual image and check **slope, timestep curve (high noise left / 
 
 ### Practical Caveats
 
-- **Mid-run caption or image edits do not affect live cached runs**: When text encoder outputs (default for Anima / MOSS-Image) or latents are cached, editing `.txt` files or images on disk will not change the active run; deleting images mid-run without caching can also break data loading. Note or fix issues as you inspect, then restart or re-cache cleanly.
+- **Mid-run caption or image edits do not affect live cached runs**: When text encoder outputs (enabled by default) or latents are cached, editing `.txt` files or images on disk will not change the active run; deleting images mid-run without caching can also break data loading. Note or fix issues as you inspect, then restart or re-cache cleanly.
 - **Augmentation and masked loss increase per-step variance**: `caption_dropout_rate`, `shuffle_caption`, `random_crop`, and `color_aug` add step-to-step noise—raise **Min samples** to `5` or `10` and wait for more epochs before judging. With `masked_loss`, images whose mask coverage differs sharply can show systematically shifted residuals.
 - **2D scatter plot can show fewer dots than status counts**: In 2D mode, only images with both `≥ Min samples` and a computed slope are plotted; `NaN / Inf`, few-sample, and `< 3`-epoch images remain visible under **Images**.
 
@@ -87,7 +87,7 @@ Open a high-residual image and check **slope, timestep curve (high noise left / 
 <a name="residual"></a>
 ## Calculation Details and Upstream Differences
 
-Diagnostics reads `loss.jsonl` emitted by `sd-scripts` `--run_control` and extends upstream [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) in three ways:
+Diagnostics reads `loss.jsonl` emitted by `sd-scripts` `--run_control` and `ameCORE`, extending upstream [`tools/analyze_run_loss.py`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/tools/analyze_run_loss.py) in three ways:
 
 <a name="residual-bins"></a>
 ### Residual baseline (10 equal-width bins)
@@ -114,5 +114,5 @@ Per-epoch residuals are measured against the positive (`> 0`) mean loss of **oth
 <a name="timestep-deweighting"></a>
 ### Timestep deweighting and log flushing
 
-- **Timestep deweighting**: Recorded `loss` values include `--weighting_scheme` (see [Timesteps](timesteps.en-US.md#weighting)) and masked-loss weights, while excluding sample `loss_weight` (such as `--prior_loss_weight`) and `--min_snr_gamma`. On **Anima** and **MOSS-Image** runs using `sigma_sqrt` or `cosmap`, diagnostics divides out the timestep weight before computing bin baselines and residuals.
+- **Timestep deweighting**: Recorded `loss` values include `--weighting_scheme` (see [Timesteps](timesteps.en-US.md#weighting)) and masked-loss weights, while excluding sample `loss_weight` (such as `--prior_loss_weight`) and `--min_snr_gamma`. On **Anima**, **MOSS-Image**, and **Krea 2** runs using `sigma_sqrt` or `cosmap`, diagnostics divides out the timestep weight before computing bin baselines and residuals.
 - **Flush interval and multi-GPU**: `loss.jsonl` is flushed roughly every 5 seconds alongside `status.json`; multi-GPU runs log rank 0 samples only. Full schema details are documented in upstream [`run_control.md#lossjsonl`](https://github.com/kohya-ss/sd-scripts/blob/v0.13.1/docs/run_control.md#lossjsonl).

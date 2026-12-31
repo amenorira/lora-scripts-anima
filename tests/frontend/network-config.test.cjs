@@ -171,7 +171,7 @@ test('focused _shapeEstimatePayload matches _collectTrainingPayload subset acros
     ['anima-lora', { network_module: 'lycoris.kohya', lycoris_algo: 'lokr', lycoris_preset: 'attn-mlp', lokr_factor: 8, dora_wd: true, mixed_precision: 'fp16', full_bf16: true }],
     ['moss-image-lora', { network_module: 'networks.lokr', network_dim: 32, train_text_embedder: false, network_train_unet_only: false }],
     ['sdxl-lora', { network_module: 'lycoris.kohya', lycoris_algo: 'loha', conv_dim: 8, use_tucker: true, cache_text_encoder_outputs: true }],
-    ['krea2-lora', { network_module: 'lycoris.kohya', lycoris_algo: 'lokr', fp8_base: true, convrot_int8: false, krea_target_mode: 'custom', krea_target_include: 'attn' }],
+    ['krea2-lora', { network_module: 'lycoris.kohya', lycoris_algo: 'lokr', fp8_scaled: true, convrot_int8: false, krea_target_mode: 'custom', krea_target_include: 'attn' }],
   ];
   for (const [profile, overrides] of cases) {
     const app = application(profile, overrides);
@@ -180,7 +180,7 @@ test('focused _shapeEstimatePayload matches _collectTrainingPayload subset acros
       .filter(section => section.key === 'network')
       .flatMap(section => section.fields.map(field => field.key));
     expectedKeys.push('model_train_type', 'qwen3', 'save_precision', 'save_model_as',
-      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8');
+      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'fp8_scaled', 'convrot_int8');
     if (profile === 'anima-lora') expectedKeys.push('pretrained_model_name_or_path');
     const expected = Object.fromEntries(expectedKeys.filter(key => key in full).map(key => [key, full[key]]));
 

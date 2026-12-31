@@ -11,6 +11,9 @@ from tools.python_startup.import_hooks import watch_imports
 
 
 def install_import_hook(config_path):
+    arch = os.environ.get("ANIMA_TRAIN_ARCH")
+    if arch == "krea2" or os.environ.get("ANIMA_TRAIN_ENGINE") == "amecore":
+        return
     from backend.training.preview.compat import MODULES, PreviewCompatibilityError
 
     def patch(name, module):
@@ -27,7 +30,6 @@ def install_import_hook(config_path):
 
             module.sample_images = wrap_sampler(function, document)
 
-    arch = os.environ.get("ANIMA_TRAIN_ARCH")
     targets = (MODULES[arch],) if arch in MODULES else MODULES.values()
     # Errors must reach the trainer, never silently drop an adapter.
     watch_imports("_anima_preview_sampling_hook", targets, patch)

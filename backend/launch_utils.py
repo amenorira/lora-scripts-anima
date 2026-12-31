@@ -474,15 +474,11 @@ def prepare_runtime_env() -> None:
 
 
 def _is_fast_env_baseline_ready() -> bool:
-    """Verify Stage 1 (GPU runtime) and Stage 2 (shared musubi metadata) are healthy."""
+    """Verify Stage 1 (GPU runtime) baseline is healthy."""
     try:
-        from backend.training.execution.musubi_runtime import shared_runtime_status
         from tools.ensure_runtime import is_runtime_baseline_healthy
 
-        return bool(
-            is_runtime_baseline_healthy()
-            and shared_runtime_status(verify_imports=False).get("ok")
-        )
+        return bool(is_runtime_baseline_healthy())
     except Exception:
         return False
 

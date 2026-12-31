@@ -42,7 +42,6 @@
     let stampFrameId = null;
     let lastX = null;
     let lastY = null;
-    let inViewport = true;
     let destroyed = false;
 
     function isReducedMotion() {
@@ -96,32 +95,35 @@
       const label = (titleEl.textContent || 'lora-scripts-anima').trim();
       const computed = window.getComputedStyle(host);
       const ink = computed.color || '#d4e3f8';
+      const align = host.dataset.align === 'left' || computed.textAlign === 'left' ? 'left' : 'center';
+      const isLeft = align === 'left';
 
       offCtx.clearRect(0, 0, width, height);
       offCtx.fillStyle = ink;
-      offCtx.textAlign = 'center';
+      offCtx.textAlign = isLeft ? 'left' : 'center';
       offCtx.textBaseline = 'alphabetic';
       if ('letterSpacing' in offCtx) {
-        offCtx.letterSpacing = '-0.035em';
+        offCtx.letterSpacing = '-0.032em';
       }
 
-      const maxTextWidth = width * 0.94;
-      let fontSize = Math.floor(height * 0.78);
-      const minFontSize = Math.round(24 * dpr);
+      const horizontalPad = 0;
+      const maxTextWidth = isLeft ? Math.max(1, width - horizontalPad * 2) : width * 0.94;
+      let fontSize = Math.floor(height * (isLeft ? 0.78 : 0.78));
+      const minFontSize = Math.round((isLeft ? 20 : 24) * dpr);
       const step = Math.max(1, Math.round(2 * dpr));
 
       while (fontSize > minFontSize) {
-        offCtx.font = `900 ${fontSize}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+        offCtx.font = `800 ${fontSize}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
         if (offCtx.measureText(label).width <= maxTextWidth) break;
         fontSize -= step;
       }
-      offCtx.font = `900 ${fontSize}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
+      offCtx.font = `800 ${fontSize}px "Inter", system-ui, -apple-system, "Segoe UI", sans-serif`;
 
       const metrics = offCtx.measureText(label);
       const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.72;
       const descent = metrics.actualBoundingBoxDescent || fontSize * 0.14;
       const baselineY = (height + ascent - descent) / 2;
-      offCtx.fillText(label, width / 2, baselineY);
+      offCtx.fillText(label, isLeft ? horizontalPad : width / 2, baselineY);
 
       const glyphHeight = Math.max(20 * dpr, ascent + descent);
       cellSize = Math.round(clamp(glyphHeight / 4.5, 7 * dpr, 14 * dpr));
@@ -205,17 +207,40 @@
       }
     }
 
-    function onPointerMove(event) {
-      if (!inViewport || isReducedMotion() || host.getAttribute('data-canvas-active') !== 'true') return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const px = (event.clientX - rect.left) * dpr;
-      const py = (event.clientY - rect.top) * dpr;
-      if (lastX !== null && lastY !== null) {
-        applyImpulse(px, py, px - lastX, py - lastY);
+    function ensureActiveCanvas() {
+      if (destroyed || isReducedMotion()) return false;
+      if (host.getAttribute('data-canvas-active') !== 'true' || width <= 0 || height <= 0) {
+        stamp();
       }
-      lastX = px;
-      lastY = py;
+      return host.getAttribute('data-canvas-active') === 'true' && width > 0 && height > 0;
+    }
+
+    function readPointerCoords(event) {
+      const rect = host.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return null;
+      return {
+        x: (event.clientX - rect.left) * dpr,
+        y: (event.clientY - rect.top) * dpr,
+      };
+    }
+
+    function onPointerEnter(event) {
+      if (!ensureActiveCanvas()) return;
+      const point = readPointerCoords(event);
+      if (!point) return;
+      lastX = point.x;
+      lastY = point.y;
+    }
+
+    function onPointerMove(event) {
+      if (!ensureActiveCanvas()) return;
+      const point = readPointerCoords(event);
+      if (!point) return;
+      if (lastX !== null && lastY !== null) {
+        applyImpulse(point.x, point.y, point.x - lastX, point.y - lastY);
+      }
+      lastX = point.x;
+      lastY = point.y;
     }
 
     function onPointerLeave() {
@@ -229,6 +254,8 @@
         offsetX.fill(0);
         offsetY.fill(0);
         drawStatic();
+      } else if (host.getAttribute('data-canvas-active') !== 'true' || width <= 0 || height <= 0) {
+        scheduleStamp();
       }
     }
 
@@ -240,9 +267,10 @@
       }
     }
 
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerleave', onPointerLeave);
-    canvas.addEventListener('pointercancel', onPointerLeave);
+    host.addEventListener('pointerenter', onPointerEnter);
+    host.addEventListener('pointermove', onPointerMove);
+    host.addEventListener('pointerleave', onPointerLeave);
+    host.addEventListener('pointercancel', onPointerLeave);
     document.addEventListener('visibilitychange', onVisibilityChange);
     if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === 'function') {
       reducedMotionQuery.addEventListener('change', onReducedMotionChange);
@@ -259,14 +287,16 @@
     let intersectionObserver = null;
     if (typeof IntersectionObserver === 'function') {
       intersectionObserver = new IntersectionObserver((entries) => {
-        const entry = entries[0];
+        if (!entries || !entries.length) return;
+        const entry = entries[entries.length - 1];
         if (!entry) return;
-        inViewport = entry.isIntersecting;
-        if (!inViewport) {
+        if (!entry.isIntersecting) {
           stopLoop();
           offsetX.fill(0);
           offsetY.fill(0);
           drawStatic();
+        } else if (host.getAttribute('data-canvas-active') !== 'true' || width <= 0 || height <= 0) {
+          scheduleStamp();
         }
       });
       intersectionObserver.observe(host);
@@ -281,8 +311,12 @@
       });
     }
 
-    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
-      document.fonts.ready.then(() => scheduleStamp()).catch(() => {});
+    const fonts = document.fonts;
+    if (fonts && fonts.ready && typeof fonts.ready.then === 'function') {
+      fonts.ready.then(() => scheduleStamp()).catch(() => {});
+    }
+    if (fonts && typeof fonts.addEventListener === 'function') {
+      fonts.addEventListener('loadingdone', scheduleStamp);
     }
 
     scheduleStamp();
@@ -296,12 +330,16 @@
           cancelAnimationFrame(stampFrameId);
           stampFrameId = null;
         }
-        canvas.removeEventListener('pointermove', onPointerMove);
-        canvas.removeEventListener('pointerleave', onPointerLeave);
-        canvas.removeEventListener('pointercancel', onPointerLeave);
+        host.removeEventListener('pointerenter', onPointerEnter);
+        host.removeEventListener('pointermove', onPointerMove);
+        host.removeEventListener('pointerleave', onPointerLeave);
+        host.removeEventListener('pointercancel', onPointerLeave);
         document.removeEventListener('visibilitychange', onVisibilityChange);
         if (reducedMotionQuery && typeof reducedMotionQuery.removeEventListener === 'function') {
           reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
+        }
+        if (fonts && typeof fonts.removeEventListener === 'function') {
+          fonts.removeEventListener('loadingdone', scheduleStamp);
         }
         if (resizeObserver) resizeObserver.disconnect();
         else window.removeEventListener('resize', scheduleStamp);

@@ -246,20 +246,6 @@ def _read_config_file(path: Path) -> dict:
         return {}
 
 
-def _preview_enabled(run_dir: Path, extra: dict[str, Any]) -> bool | None:
-    """Recover Krea 2 records created before preview metadata was accurate."""
-    enabled = extra.get("preview_enabled")
-    if enabled is not False or extra.get("profile_id") != "krea2-lora" or extra.get("operation") == "krea2_cache":
-        return enabled
-    if "sample_prompts" in extra:
-        return bool(extra["sample_prompts"])
-    config = read_run_config(run_dir)
-    if not config:
-        return None
-    # The Krea launcher writes this field only when sampling is enabled.
-    return bool(config.get("sample_prompts"))
-
-
 def _run_dir_holds_artifacts(run_dir: Path) -> bool:
     """运行目录自身是否承载训练产物（整个运行目录被拷贝/搬迁的场景）。
 
@@ -363,7 +349,7 @@ def load_run_record(
         "artifact_path": artifact,
         "artifact_available": artifact_available,
         "artifact_external": artifact != internal,
-        "preview_enabled": _preview_enabled(internal, extra),
+        "preview_enabled": extra.get("preview_enabled"),
         "output_base_dir": str(output_base),
         "deleted": bool(meta.get("deleted", False)),
         "imported": bool(meta.get("imported", False)),

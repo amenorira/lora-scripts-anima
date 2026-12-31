@@ -417,8 +417,6 @@ window.monitorSummaryMixin = {
       resuming_state: 'activityResumingState',
       compiling: 'activityCompiling',
       warming_up: 'activityWarmingUp',
-      turbo_loading: 'activityTurboLoading',
-      turbo_restoring: 'activityTurboRestoring',
       validating: 'activityValidating',
       saving_checkpoint: 'activitySavingCheckpoint',
       saving_state: 'activitySavingState',
@@ -1638,13 +1636,13 @@ window.monitorSummaryMixin = {
       return null;
     };
     const enabled = value => ['true', '1'].includes(String(value).trim().toLowerCase());
-    const relativeStep = optimizerArg('relative_step', 'adafactor_relative_step', 'krea_adafactor_relative_step');
-    const warmupInit = optimizerArg('warmup_init', 'adafactor_warmup_init', 'krea_adafactor_warmup_init');
+    const relativeStep = optimizerArg('relative_step', 'adafactor_relative_step');
+    const warmupInit = optimizerArg('warmup_init', 'adafactor_warmup_init');
     const adaptive = ['automagic', 'automagic3', 'automagic4', 'automagic5', 'emosens', 'prodigyplus', 'prodigyplusschedulefree'].includes(optimizer)
       || optimizer === 'prodigy' || optimizer.startsWith('dadapt')
       || (optimizer === 'adafactor' && (relativeStep == null || enabled(relativeStep) || enabled(warmupInit)));
     const externalAdaptive = optimizer === 'prodigy' || optimizer.startsWith('dadapt');
-    const scaleParameter = optimizerArg('scale_parameter', 'adafactor_scale_parameter', 'krea_adafactor_scale_parameter');
+    const scaleParameter = optimizerArg('scale_parameter', 'adafactor_scale_parameter');
     const parameterScaled = optimizer === 'adafactor' && (scaleParameter == null || enabled(scaleParameter));
     return this._summaryScheduleCache = { source: this.trainParams, version: this.trainParamsVersion, params,
       optimizer, optimizerArg, adaptive, externalAdaptive, parameterScaled,
@@ -1660,7 +1658,7 @@ window.monitorSummaryMixin = {
     // RAdamScheduleFree uses rectification for its warmup and has no warmup_steps argument.
     if (optimizer === 'radamschedulefree') return 'Schedule-Free';
     if (['adamwschedulefree', 'sgdschedulefree'].includes(optimizer)) {
-      const raw = optimizerArg('warmup_steps', 'schedulefree_warmup_steps', 'krea_schedulefree_warmup_steps');
+      const raw = optimizerArg('warmup_steps', 'schedulefree_warmup_steps');
       const warmup = raw == null || raw === '' ? 0 : Number(raw);
       const detail = Number.isFinite(warmup) && warmup >= 0
         ? (warmup > 0 ? t('lrWarmupSteps').replace('{n}', Math.floor(warmup)) : t('lrNoWarmup')) : '';
@@ -1816,7 +1814,7 @@ window.monitorSummaryMixin = {
     const snapshot = this.selectedRunDir ? this.runDetailData : this.monitorData;
     const values = new Map((this.trainParams || []).map(param => [param.key, param.value]));
     const profile = snapshot?.training_profile || snapshot?.config?.model_train_type || values.get('model_train_type')
-      || (values.has('dit') ? 'krea2-lora' : ({ 'networks.lora_anima': 'anima-lora', 'networks.lora_generic': 'moss-image-lora', 'networks.lora': 'sdxl-lora' }[values.get('network_module')] || ''))
+      || ({ 'networks.lora_anima': 'anima-lora', 'networks.lora_generic': 'moss-image-lora', 'amecore.lora_krea2': 'krea2-lora', 'networks.lora': 'sdxl-lora' }[values.get('network_module')] || '')
       || (cached?.params === this.trainParams ? cached.profile : '');
     const cachedSchema = window.Alpine?.raw ? window.Alpine.raw(cached?.schema) : cached?.schema;
     if (cached?.params === this.trainParams && cached.version === this.trainParamsVersion && cached.locale === locale && cached.profile === profile && cachedSchema === window.TRAIN_SECTIONS) return cached;
@@ -1894,7 +1892,7 @@ window.monitorSummaryMixin = {
   },
 
   _monitorSnapshotParamModel(snapshot, t) {
-    const profile = snapshot.training_profile || snapshot.params?.model_train_type || snapshot.reuse_params?.model_train_type || (snapshot.params?.dit ? 'krea2-lora' : '');
+    const profile = snapshot.training_profile || snapshot.params?.model_train_type || snapshot.reuse_params?.model_train_type || '';
     if (Array.isArray(snapshot.train_params)) return this._buildMonitorParamModel(snapshot.train_params, profile, t);
     const params = [];
     for (const [key, value] of Object.entries(snapshot.params || {})) {
@@ -1929,7 +1927,7 @@ window.monitorSummaryMixin = {
     field('lokr_factor');
     group('paramNetwork');
 
-    const stepsMode = raw('krea_training_duration_mode') === 'steps' || !(Number(raw('max_train_epochs')) > 0);
+    const stepsMode = !(Number(raw('max_train_epochs')) > 0);
     field(stepsMode ? 'max_train_steps' : 'max_train_epochs');
     field('train_batch_size');
     field('gradient_accumulation_steps');
@@ -1950,14 +1948,12 @@ window.monitorSummaryMixin = {
 
     field('mixed_precision');
     field('gradient_checkpointing');
-    field('gradient_checkpointing_cpu_offload');
+    field('cpu_offload_checkpointing');
+    field('unsloth_offload_checkpointing');
     field('cache_latents');
     field('cache_latents_to_disk');
     field('cache_text_encoder_outputs');
     field('cache_text_encoder_outputs_to_disk');
-    field('krea_latent_cache_device');
-    field('krea_text_cache_device');
-    field('krea_cache_reuse');
     field('blocks_to_swap');
     group('paramPerformance');
     return groups;
@@ -1977,7 +1973,7 @@ window.monitorSummaryMixin = {
     html += '<button type="button" class="btn btn-sm btn-primary" :disabled="!currentOutputRunDir || !!historyReuseBusy" @click="reuseConfig(currentOutputRunDir)" x-text="t(historyReuseBusy === currentOutputRunDir ? \'monitor.copyingConfig\' : \'monitor.reuseRunConfig\')">' + this.esc(t('reuseRunConfig')) + '</button></div></div>';
     const source = (...keys) => keys.map(key => p.get(key)).find(param => param?.raw);
     const datasetConfig = source('dataset_config');
-    const sources = [source('dit', 'pretrained_model_name_or_path'), datasetConfig || source('train_data_dir'), source('network_weights')].filter(Boolean);
+    const sources = [source('pretrained_model_name_or_path'), datasetConfig || source('train_data_dir'), source('network_weights')].filter(Boolean);
     if (sources.length) {
       html += '<dl class="m-param-sources">';
       for (const param of sources) {

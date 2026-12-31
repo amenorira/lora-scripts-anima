@@ -15,20 +15,9 @@ from PIL import Image
 
 from backend import constants
 from backend.tasks import TaskManager
-from backend.training.cache.krea2_cache import (
-    get_krea2_cache_status,
-    mark_cache_manifest,
-    prepare_cache_manifest,
-)
 from backend.training.cache.rebuild import delete_te_cache, sd_scripts_cache_files
 from backend.training.config.adapter import adapt_config
-from backend.training.config.musubi_krea2 import (
-    KREA2_FIELDS,
-    build_krea2_dataset_config,
-    build_krea2_train_config,
-    krea2_auto_cache_dir,
-    validate_krea2_config,
-)
+from backend.training.config import krea2 as krea2_config_mod
 from backend.training.config.storage_paths import (
     normalize_training_path,
     resolve_training_path,
@@ -38,12 +27,9 @@ from backend.training.datasets.crop_preview import inspect_crops
 from backend.training.datasets.prompt_tags import inspect_prompt_tags
 from backend.training.datasets.sd_dataset_config import build_sd_scripts_dataset_config
 from backend.training.datasets.step_estimator import estimate_training_steps
-from backend.training.execution import launch, launch_krea2, launch_sd_scripts, sd_scripts_preflight
-from backend.training.execution.krea2_preflight import (
-    inspect_krea2_checkpoint_format,
-    krea2_preflight,
-)
+from backend.training.execution import launch, launch_sd_scripts, sd_scripts_preflight
 from backend.training.execution.preparation import TrainingPreparation
+from backend.training.fields.field_registry import FIELDS, field_applies_to_profile
 from backend.training.preview.config import normalize_loras
 
 STORAGE_ENV_KEYS = (
@@ -91,8 +77,17 @@ def _write_minimal_safetensors(path: Path, tensors: dict[str, dict]) -> None:
 
 
 def _krea2_default_form() -> dict:
-    form = {field["key"]: field["default"] for field in KREA2_FIELDS if "default" in field}
+    form = {}
+    for field in FIELDS:
+        if not field_applies_to_profile(field, "krea2-lora"):
+            continue
+        default_by_group = field.get("default_by_group") or {}
+        if "krea2" in default_by_group:
+            form[field["key"]] = default_by_group["krea2"]
+        elif "default" in field:
+            form[field["key"]] = field["default"]
     form["model_train_type"] = "krea2-lora"
+    form["output_name"] = "ext_krea2"
     return form
 
 
@@ -375,13 +370,13 @@ class SdScriptsExternalDataDirTests(unittest.TestCase):
 
 class Krea2ExternalDataDirTests(unittest.TestCase):
     def _populate_external_krea2(self, ext: Path) -> None:
-        bf16_header = {"layers.0.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}}
+        bf16_header = {"blocks.0.attn.wq.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}}
         _write_minimal_safetensors(ext / "models" / "krea2_raw_bf16.safetensors", bf16_header)
         _write_minimal_safetensors(ext / "models" / "qwen_image_vae.safetensors", bf16_header)
         _write_minimal_safetensors(ext / "models" / "qwen3vl_4b_bf16.safetensors", bf16_header)
-        _write_minimal_safetensors(ext / "models" / "krea2_turbo.safetensors", bf16_header)
-        _write_png(ext / "train" / "portrait.png")
-        (ext / "train" / "portrait.txt").write_text("a krea portrait", encoding="utf-8")
+        subset = ext / "train" / "2_krea_subj"
+        _write_png(subset / "portrait.png")
+        (subset / "portrait.txt").write_text("a krea portrait", encoding="utf-8")
 
     def test_krea2_validation_preflight_cache_dataset_and_launch_use_external_data_dir(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -394,69 +389,59 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
             with storage_env(ANIMA_DATA_DIR=ext):
                 form = _krea2_default_form()
                 form["network_weights"] = str(outside_weights)
+                form["subset_timestep_offsets"] = {"2_krea_subj": 0.1}
+                form["enable_preview"] = False
 
-                # Inspect checkpoint format with relative path.
-                fmt = inspect_krea2_checkpoint_format(Path("./models/krea2_raw_bf16.safetensors"))
-                self.assertEqual(fmt["format"], "unquantized")
-
-                # Step estimation with default ./train.
+                # Step estimation with default ./train (DreamBooth subfolder structure).
                 est = estimate_training_steps(dict(form))
                 self.assertEqual(est["original_images"], 1)
+                self.assertEqual(est["repeated_samples"], 2)
 
-                # Validate normalizes logical paths and preserves explicit absolute path.
-                cfg = dict(form)
-                errors = validate_krea2_config(cfg)
-                self.assertEqual(errors, [])
-                self.assertEqual(Path(cfg["dit"]), (ext / "models" / "krea2_raw_bf16.safetensors").resolve())
-                self.assertEqual(Path(cfg["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
-                self.assertEqual(Path(cfg["text_encoder"]), (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve())
-                self.assertEqual(Path(cfg["train_data_dir"]), (ext / "train").resolve())
-                self.assertEqual(Path(cfg["dataset_cache_dir"]), (ext / "train" / ".krea2-cache").resolve())
-                self.assertEqual(Path(cfg["network_weights"]), outside_weights)
+                # Unified validation + adapt_config normalize logical paths and keep explicit absolute path.
+                from backend.training.config.validation import validate_training_config
 
-                # Preflight (cache creation mode) passes even with raw un-normalized form.
-                with patch("backend.training.execution.krea2_preflight.shared_runtime_status", return_value={"errors": []}):
-                    pf = krea2_preflight(dict(form), require_cache=False)
-                self.assertTrue(pf["ok"], pf["errors"])
-                self.assertEqual(pf["cache"]["image_count"], 1)
-
-                # Dataset config & train config point to external storage root.
-                ds_cfg = build_krea2_dataset_config(dict(form))
-                self.assertEqual(Path(ds_cfg["datasets"][0]["image_directory"]), (ext / "train").resolve())
-                self.assertEqual(Path(ds_cfg["datasets"][0]["cache_directory"]), (ext / "train" / ".krea2-cache").resolve())
-
-                train_cfg = build_krea2_train_config(
-                    dict(form),
-                    ext / "output" / "run" / "dataset.toml",
-                    ext / "output" / "run",
-                    ext / "output" / "run" / "log",
+                self.assertEqual(validate_training_config(dict(form)), [])
+                adapted, _ = adapt_config(dict(form))
+                self.assertEqual(
+                    Path(adapted["pretrained_model_name_or_path"]),
+                    (ext / "models" / "krea2_raw_bf16.safetensors").resolve(),
                 )
-                self.assertEqual(Path(train_cfg["dit"]), (ext / "models" / "krea2_raw_bf16.safetensors").resolve())
-                self.assertEqual(Path(train_cfg["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
-                self.assertEqual(Path(train_cfg["network_weights"]), outside_weights)
+                self.assertEqual(Path(adapted["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
+                self.assertEqual(Path(adapted["text_encoder"]), (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve())
+                self.assertEqual(Path(adapted["train_data_dir"]), (ext / "train").resolve())
+                self.assertEqual(Path(adapted["network_weights"]), outside_weights)
+                self.assertEqual(krea2_config_mod.validate_model_files(dict(form)), [])
 
-                # Simulate completed cache under external TRAIN_DIR/.krea2-cache, then launch training!
-                prepare_cache_manifest(cfg)
-                cache_dir = (ext / "train" / ".krea2-cache").resolve()
-                (cache_dir / "portrait_1024x1024_kr2.safetensors").write_bytes(b"latent")
-                (cache_dir / "portrait_kr2_te.safetensors").write_bytes(b"text")
-                self.assertIsNone(mark_cache_manifest(cfg, "completed"))
-                status = get_krea2_cache_status(dict(form))
-                self.assertTrue(status["ready"], status)
+                # Cache scan finds _krea2.npz / _krea2_te.npz under external TRAIN_DIR.
+                latent_cache = ext / "train" / "2_krea_subj" / "portrait_1024x1024_krea2.npz"
+                text_cache = ext / "train" / "2_krea_subj" / "portrait_krea2_te.npz"
+                latent_cache.write_bytes(b"lat")
+                text_cache.write_bytes(b"txt")
+                self.assertEqual(
+                    sd_scripts_cache_files({"train_data_dir": "./train"}, "krea2-lora"),
+                    ({latent_cache.resolve()}, {text_cache.resolve()}),
+                )
 
+                # Unified launch.prepare_run resolves output_dir, writes TOML/dataset.toml, and passes --arch krea2.
                 captured: dict = {}
 
                 def fake_launcher(toml_file, trainer_file, gpu_ids, cpu_threads, **kwargs):
                     captured["toml_file"] = Path(toml_file)
+                    captured["trainer_file"] = trainer_file
                     captured["kwargs"] = kwargs
                     return {"status": "success", "data": {"task_id": kwargs["reserved_task"].task_id}}
 
                 manager = TaskManager()
                 task = manager.reserve_task()
                 prep = TrainingPreparation(task, fake_launcher)
-                with patch("backend.training.execution.krea2_preflight.shared_runtime_status", return_value={"errors": []}):
-                    result = asyncio.run(launch.prepare_run(dict(form), prep))
+                result = asyncio.run(launch.prepare_run({**form, "_cache_action": "keep"}, prep))
                 self.assertEqual(result["status"], "success", result)
+                self.assertEqual(captured["trainer_file"], "./amecore/cli.py")
+                self.assertEqual(captured["kwargs"]["engine_id"], "amecore")
+                extra_args = captured["kwargs"]["extra_args"]
+                self.assertEqual(extra_args[:2], ["--arch", "krea2"])
+                self.assertIn("--dataset_config", extra_args)
+
                 run_dir = Path(captured["kwargs"]["run_dir"])
                 artifact_dir = Path(captured["kwargs"]["artifact_dir"])
                 self.assertEqual(run_dir, artifact_dir)
@@ -464,52 +449,18 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                 self.assertEqual(captured["toml_file"].parent, (ext / "config" / "autosave").resolve())
 
                 parsed_krea_toml = tomllib.loads((run_dir / "config.toml").read_text(encoding="utf-8"))
-                self.assertEqual(Path(parsed_krea_toml["dit"]), (ext / "models" / "krea2_raw_bf16.safetensors").resolve())
+                self.assertEqual(
+                    Path(parsed_krea_toml["pretrained_model_name_or_path"]),
+                    (ext / "models" / "krea2_raw_bf16.safetensors").resolve(),
+                )
                 self.assertEqual(Path(parsed_krea_toml["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
+                self.assertEqual(Path(parsed_krea_toml["text_encoder"]), (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve())
                 self.assertEqual(Path(parsed_krea_toml["network_weights"]), outside_weights)
+                self.assertEqual(parsed_krea_toml["network_module"], "amecore.lora_krea2")
                 parsed_krea_ds = tomllib.loads((run_dir / "dataset.toml").read_text(encoding="utf-8"))
-                self.assertEqual(Path(parsed_krea_ds["datasets"][0]["image_directory"]), (ext / "train").resolve())
-                self.assertEqual(Path(parsed_krea_ds["datasets"][0]["cache_directory"]), (ext / "train" / ".krea2-cache").resolve())
-
-                # Verify prepare_cache detects existing cache under external TRAIN_DIR,
-                # and with _cache_action="keep" passes external --vae and --text-encoder CLI args.
-                cache_captured: dict = {}
-
-                def fake_cache_launcher(dataset_file, script, gpu_ids, cpu_threads, **kwargs):
-                    cache_captured.update(kwargs)
-                    return {"status": "success", "data": {"task_id": kwargs["reserved_task"].task_id}}
-
-                manager2 = TaskManager()
-                task2 = manager2.reserve_task()
-                prep2 = TrainingPreparation(task2, fake_cache_launcher)
-                with patch("backend.training.execution.krea2_preflight.shared_runtime_status", return_value={"errors": []}):
-                    prompt_res = asyncio.run(launch_krea2.prepare_cache(dict(form), prep2))
-                self.assertEqual(prompt_res["status"], "error")
-                self.assertEqual(prompt_res["data"]["errorCode"], "trainingCacheFound")
                 self.assertEqual(
-                    [Path(d) for d in prompt_res["data"]["directories"]],
-                    [(ext / "train" / ".krea2-cache").resolve()],
-                )
-
-                manager3 = TaskManager()
-                task3 = manager3.reserve_task()
-                prep3 = TrainingPreparation(task3, fake_cache_launcher)
-                with patch("backend.training.execution.krea2_preflight.shared_runtime_status", return_value={"errors": []}):
-                    cache_res = asyncio.run(
-                        launch_krea2.prepare_cache({**form, "_cache_action": "keep"}, prep3)
-                    )
-                self.assertEqual(cache_res["status"], "success", cache_res)
-                env = cache_captured["extra_env"]
-                self.assertEqual(env["ANIMA_SAMPLE_METADATA"], "0")
-                self.assertFalse(env["ANIMA_TENSORBOARD_DIR"] or env["ANIMA_PREVIEW_LORAS_CONFIG"])
-                extra_args = cache_captured["extra_args"]
-                self.assertEqual(
-                    Path(extra_args[extra_args.index("--vae") + 1]),
-                    (ext / "models" / "qwen_image_vae.safetensors").resolve(),
-                )
-                self.assertEqual(
-                    Path(extra_args[extra_args.index("--text-encoder") + 1]),
-                    (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve(),
+                    Path(parsed_krea_ds["datasets"][0]["subsets"][0]["image_dir"]),
+                    (ext / "train" / "2_krea_subj").resolve(),
                 )
 
 
@@ -541,11 +492,11 @@ class DefaultLocalInstallPreservationTests(unittest.TestCase):
             self.assertEqual(adapted["output_dir"], "./output")
             self.assertEqual(adapted["logging_dir"], "./logs")
 
-            krea_form = _krea2_default_form()
-            self.assertEqual(validate_krea2_config(krea_form), [])
-            self.assertEqual(krea_form["dit"], "./models/krea2_raw_bf16.safetensors")
-            self.assertEqual(krea_form["train_data_dir"], "./train")
-            self.assertEqual(krea2_auto_cache_dir("./train"), str(Path("./train") / ".krea2-cache"))
+            krea_adapted, _ = adapt_config(_krea2_default_form())
+            self.assertEqual(krea_adapted["pretrained_model_name_or_path"], "./models/krea2_raw_bf16.safetensors")
+            self.assertEqual(krea_adapted["vae"], "./models/qwen_image_vae.safetensors")
+            self.assertEqual(krea_adapted["text_encoder"], "./models/qwen3vl_4b_bf16.safetensors")
+            self.assertEqual(krea_adapted["train_data_dir"], "./train")
 
 
 if __name__ == "__main__":

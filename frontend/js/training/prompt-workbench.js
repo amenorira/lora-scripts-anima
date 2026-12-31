@@ -192,7 +192,7 @@ window.trainingPromptWorkbenchMixin = {
   },
 
   async openPromptWorkbench(field = 'positive_prompts') {
-    if (!['positive_prompts', 'krea_sample_prompts'].includes(field)) return;
+    if (field !== 'positive_prompts') return;
     this.promptWorkbenchRendered = true;
     finishPromptWorkbenchSort(this, false, false);
     this.tagDictionaryCloseHover?.();

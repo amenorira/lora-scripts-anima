@@ -16,15 +16,19 @@ class TrainingParameterTests(unittest.TestCase):
 
     def test_native_arguments_and_boolean_states_remain_available(self):
         config = {
-            "dit": "models/krea.safetensors",
+            "pretrained_model_name_or_path": "models/krea.safetensors",
             "network_module": "lycoris.kohya",
             "network_args": ["algo=lokr", "factor=8"],
             "optimizer_args": ["weight_decay=0.01", "fused=false"],
             "gradient_checkpointing": False,
+            "fp8_scaled": True,
+            "krea_target_mode": "blocks",
             "max_train_steps": 1200,
         }
         params = {param["key"]: param for param in extract_train_params(config, "krea2-lora")}
-        self.assertEqual(params["dit"]["desc_key"], "field.krea_dit")
+        self.assertEqual(params["pretrained_model_name_or_path"]["desc_key"], "field.pretrained_model_name_or_path")
+        self.assertEqual(params["fp8_scaled"]["value"], "true")
+        self.assertEqual(params["krea_target_mode"]["value"], "blocks")
         self.assertEqual(params["network_args.factor"]["value"], "8")
         self.assertEqual(params["optimizer_args.fused"]["value"], "false")
         self.assertEqual(params["gradient_checkpointing"]["value"], "false")

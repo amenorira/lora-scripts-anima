@@ -20,22 +20,22 @@ window.TrainingTimestepPreview = (() => {
       ? subsetOffsets[name] : '';
     const sampling = String(source.timestep_sampling || 'sigmoid');
     const weighting = String(source.weighting_scheme || 'uniform');
-    const isKrea2 = String(source.model_train_type || '') === 'krea2-lora';
-    const truncated = !isKrea2 && sampling === 'truncated_logit_normal';
+    const truncated = sampling === 'truncated_logit_normal';
     const sigmoidScale = numberValue(source.sigmoid_scale, 1.0);
     const configuredFlowShift = Math.max(0.0001, numberValue(source.discrete_flow_shift, 1.0));
-    // The current Krea 2 scheduler leaves its sigma table unshifted.
-    const flowShift = isKrea2 && sampling === 'sigma'
-      ? 1.0
-      : configuredFlowShift;
+    const flowShift = configuredFlowShift;
     const logitMean = numberValue(source.logit_mean, 0.0);
     const logitStd = Math.max(0, numberValue(source.logit_std, 1.0));
     const cutoff = Math.max(Number.MIN_VALUE, Math.min(1, numberValue(source.timestep_cutoff, 0.95)));
     const uniformRatio = Math.max(0, Math.min(1, numberValue(source.timestep_uniform_ratio, 0.01)));
     const modeScale = numberValue(source.mode_scale, 1.29);
-    const rangeMin = isKrea2 ? Math.max(0, Number(source.min_timestep || 0)) / 1000 : 0;
-    const rangeMax = isKrea2 ? Math.min(1000, Number(source.max_timestep ?? 1000)) / 1000 : 1;
+    const hasMin = source.min_timestep !== '' && source.min_timestep !== null && source.min_timestep !== undefined;
+    const hasMax = source.max_timestep !== '' && source.max_timestep !== null && source.max_timestep !== undefined;
+    const rangeMin = hasMin ? Math.max(0, Math.min(1000, numberValue(source.min_timestep, 0))) / 1000 : 0;
+    const rangeMax = hasMax ? Math.max(0, Math.min(1000, numberValue(source.max_timestep, 1000))) / 1000 : 1;
+    const hasRange = (hasMin && rangeMin > 0) || (hasMax && rangeMax < 1);
     const rangeWidth = rangeMax - rangeMin;
+    const preserveShape = Boolean(source.preserve_distribution_shape);
     const [width, height] = parseResolution(source.resolution);
     const pointCount = 120;
     const sigmoid = value => 1 / (1 + Math.exp(-Math.max(-60, Math.min(60, value))));
@@ -50,7 +50,7 @@ window.TrainingTimestepPreview = (() => {
     const latentCompression = source.model_train_type === 'moss-image-lora' ? 16 : 8;
     const latentH = Math.floor(height / latentCompression);
     const latentW = Math.floor(width / latentCompression);
-    const tokenCount = Math.floor(latentH / 2) * Math.floor(latentW / 2);
+    const tokenCount = Math.max(1, Math.floor(latentH / 2) * Math.floor(latentW / 2));
     const getShiftParam = maxTokens => {
       const mu = 0.5 + ((1.15 - 0.5) / (maxTokens - 256)) * (tokenCount - 256);
       return Math.exp(mu);
@@ -66,18 +66,22 @@ window.TrainingTimestepPreview = (() => {
     }
 
     const shiftSigma = (u, shift) => u * shift / (1 + (shift - 1) * u);
-    const schedulerSigma = u => shiftSigma(1 - Math.min(999, Math.floor((rangeMin + u * rangeWidth) * 1000)) / 1000, flowShift);
+    const schedulerSigma = u => shiftSigma(1 - Math.min(999, Math.floor(u * 1000)) / 1000, flowShift);
+    const hasSubsetOffsets = scope !== 'base' && Object.values(subsetOffsets || source.subset_timestep_offsets || {}).some(Number);
     let fixedSigma = null;
-    if (['sigmoid', 'shift', 'flux_shift', 'krea2_shift'].includes(sampling) && sigmoidScale === 0) {
+    if (hasRange && rangeWidth <= 0) {
+      fixedSigma = rangeMin;
+    } else if (['sigmoid', 'shift', 'flux_shift', 'krea2_shift'].includes(sampling) && sigmoidScale === 0) {
       fixedSigma = shiftSigma(0.5, activeShift);
-    } else if (sampling === 'sigma' && weighting === 'logit_normal' && logitStd === 0 &&
-        (isKrea2 || scope === 'base' || !Object.values(source.subset_timestep_offsets || {}).some(Number))) {
+    } else if (sampling === 'sigma' && weighting === 'logit_normal' && logitStd === 0 && !hasSubsetOffsets) {
       fixedSigma = schedulerSigma(sigmoid(logitMean));
-    } else if (sampling === 'logsnr' && logitStd === 0) {
+    } else if (sampling === 'logsnr' && logitStd === 0 && !hasSubsetOffsets) {
       fixedSigma = sigmoid(-logitMean / 2);
     }
-    if (fixedSigma !== null && sampling !== 'sigma' && !source.preserve_distribution_shape) {
-      fixedSigma = rangeMin + fixedSigma * rangeWidth;
+    if (fixedSigma !== null && hasRange && rangeWidth > 0) {
+      fixedSigma = preserveShape
+        ? Math.max(rangeMin, Math.min(rangeMax, fixedSigma))
+        : (rangeMin + fixedSigma * rangeWidth);
     }
 
     // Normal CDF approximation (absolute error < 7.5e-8).
@@ -128,7 +132,7 @@ window.TrainingTimestepPreview = (() => {
         const s = inverseShift(sigma, flowShift);
         if (weighting === 'mode') return modeCdf(s);
         if (weighting === 'logit_normal') {
-          const mean = logitMean - (isKrea2 ? 0 : offset);
+          const mean = logitMean - offset;
           if (logitStd === 0) return sigma < schedulerSigma(sigmoid(mean)) ? 0 : 1;
           return normalCdf((logit(s) + mean) / logitStd);
         }
@@ -155,21 +159,24 @@ window.TrainingTimestepPreview = (() => {
         }
         return uniformRatio * s + (1 - uniformRatio) * truncatedMass;
       }
-      if (sampling === 'logsnr') return normalCdf((2 * logit(sigma) + logitMean) / logitStd);
-      const appliedOffset = ['sigmoid', 'shift', 'flux_shift'].includes(sampling) ? offset : 0;
+      if (sampling === 'logsnr') {
+        const mean = logitMean - 2 * offset;
+        if (logitStd === 0) return sigma < sigmoid(-mean / 2) ? 0 : 1;
+        return normalCdf((2 * logit(sigma) + mean) / logitStd);
+      }
+      const appliedOffset = ['sigmoid', 'shift', 'flux_shift', 'krea2_shift'].includes(sampling) ? offset : 0;
       const s = inverseShift(sigma, activeShift);
       return normalCdf((logit(s) - sigmoidScale * appliedOffset) / Math.abs(sigmoidScale));
     };
     const evaluateCdf = (sigma, offset) => {
       if (fixedSigma !== null) return sigma < fixedSigma ? 0 : 1;
-      if (!isKrea2 || !(rangeWidth > 0)) return unboundedCdf(sigma, offset);
-      if (sampling === 'sigma') {
-        // Musubi ranges scheduler indices; its sigma table runs in reverse.
-        return unboundedCdf((sigma - (1 - rangeMax)) / rangeWidth, offset);
-      }
-      if (!source.preserve_distribution_shape) return unboundedCdf((sigma - rangeMin) / rangeWidth, offset);
+      if (!hasRange) return unboundedCdf(sigma, offset);
+      if (!(rangeWidth > 0)) return sigma < rangeMin ? 0 : 1;
+      if (!preserveShape) return unboundedCdf((sigma - rangeMin) / rangeWidth, offset);
+      if (sigma <= rangeMin) return 0;
+      if (sigma >= rangeMax) return 1;
       const left = unboundedCdf(rangeMin, offset), mass = unboundedCdf(rangeMax, offset) - left;
-      if (!(mass > 0)) return unboundedCdf(sigma, offset);
+      if (!(mass > 0)) return sigma < rangeMin ? 0 : 1;
       return Math.max(0, Math.min(1, (unboundedCdf(sigma, offset) - left) / mass));
     };
 
@@ -293,7 +300,10 @@ window.TrainingTimestepPreview = (() => {
         percentile10Sigma = null;
         percentile90Sigma = null;
         for (let k = 1; k <= 1000; k++) {
-          const sigma = shiftSigma(k / 1000, flowShift);
+          const rawSigma = shiftSigma(k / 1000, flowShift);
+          const sigma = (hasRange && rangeWidth > 0 && !preserveShape)
+            ? (rangeMin + rawSigma * rangeWidth)
+            : rawSigma;
           const cumulative = cdf(sigma);
           const mass = cumulative - previous;
           if (sigma < 1 / 3) low += mass;
@@ -319,9 +329,11 @@ window.TrainingTimestepPreview = (() => {
     const baselineStats = computeStats(baselineCdf);
     const currentStats = currentCdf === baselineCdf ? baselineStats : computeStats(currentCdf);
     const noteKeys = [];
-    if (isKrea2 && (rangeMin > 0 || rangeMax < 1)) noteKeys.push('timestepPreview.kreaRangeNote');
+    if (hasRange) {
+      noteKeys.push(preserveShape ? 'timestepPreview.rangePreserveNote' : 'timestepPreview.rangeScaleNote');
+    }
     const shiftIgnored = Math.abs(configuredFlowShift - 1) > 1e-9
-      && (isKrea2 ? sampling !== 'shift' : !['shift', 'sigma', 'truncated_logit_normal'].includes(sampling));
+      && !['shift', 'sigma', 'truncated_logit_normal'].includes(sampling);
     if (shiftIgnored) {
       noteKeys.push('timestepPreview.shiftIgnored');
     }
@@ -355,6 +367,7 @@ window.TrainingTimestepPreview = (() => {
       cutoffCard: truncated ? fmtParam(cutoff) : null,
       uniformRatioCard: truncated ? fmtParam(uniformRatio) : null,
       modeScaleCard: sampling === 'sigma' && weighting === 'mode' ? fmtParam(modeScale) : null,
+      rangeCard: hasRange ? `${Math.round(rangeMin * 1000)}–${Math.round(rangeMax * 1000)}` : null,
       resolution: `${width} × ${height}`,
       fixedTimestep: fixedSigma === null ? null : Math.round(fixedSigma * 1000),
       densities,

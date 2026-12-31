@@ -2,10 +2,9 @@
 训练字段注册表 — Single Source of Truth
 
 统一管理所有训练参数的元数据：类型、默认值、所属分类、i18n key、
-是否传递给 sd-scripts、条件显示规则、训练类型适用性、自动填值规则等。
+是否传递给训练引擎、条件显示规则、训练类型适用性、自动填值规则等。
 前后端共享此定义。
 
-与 Musubi 语义一致的基础控件复用 shared_fields；默认值和适用范围仍由各训练配置定义。
 前端通过 /api/fields 读取这里的字段定义。
 合并参数、网络映射和跨字段约束仍需同步相应配置契约。
 """
@@ -133,6 +132,7 @@ NATIVE_NETWORK_ARG_MAP = {
         "networks.lora": ("conv_dim", "conv_alpha", "rank_dropout", "module_dropout"),
         "networks.lora_anima": ("rank_dropout", "module_dropout", "train_llm_adapter"),
         "networks.lora_generic": ("rank_dropout", "module_dropout"),
+        "amecore.lora_krea2": ("rank_dropout", "module_dropout"),
         "networks.loha": ("conv_dim", "conv_alpha", "rank_dropout", "module_dropout", "use_tucker", "train_llm_adapter"),
         "networks.lokr": (*LYCORIS_COMMON_ARG_MAP, "train_llm_adapter"),
     }.items()
@@ -142,6 +142,7 @@ LORAPLUS_NETWORK_MODULES = (
     "networks.lora",
     "networks.lora_anima",
     "networks.lora_generic",
+    "amecore.lora_krea2",
     "networks.loha",
     "networks.lokr",
 )
@@ -431,7 +432,7 @@ shared_training_field('network_dropout', default=0, target="toml"),
     # lycoris.kohya 算法子参数：算法特定的挂 lycoris_algo 下（show_if 末位是 lycoris_algo），
     # 对所有算法生效的 train_norm/bypass_mode 挂 network_module 下。
     {"key": "full_matrix", "type": "toggle", "default": False, "section": "network", "desc_key": "field.full_matrix", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lokr"}], "doc_slug": "network-parameters", "doc_anchor": "full-matrix", "omit_default": True},
-    {"key": "train_norm", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_norm", "target": "ui", "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "omit_default": True},
+    {"key": "train_norm", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_norm", "target": "ui", "group": ["anima", "sdxl", "moss_image"], "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "omit_default": True},
     {"key": "dora_wd", "type": "toggle", "default": False, "section": "network", "desc_key": "field.dora_wd", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lora", "_or": ["loha", "lokr"]}], "hint_key": "field.dora_wdHint", "doc_slug": "network-parameters", "doc_anchor": "dora-bypass", "omit_default": True},
     {"key": "bypass_mode", "type": "toggle", "default": False, "section": "network", "desc_key": "field.bypass_mode", "target": "ui", "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "doc_slug": "network-parameters", "doc_anchor": "dora-bypass", "omit_default": True},
     {"key": "rs_lora", "type": "toggle", "default": False, "section": "network", "desc_key": "field.rs_lora", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lora", "_or": ["loha", "lokr"]}], "hint_key": "field.rs_loraHint", "doc_slug": "network-parameters", "doc_anchor": "alpha", "omit_default": True},
@@ -647,7 +648,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 # to_disk 联动 cache=true 已由 sd-scripts 后端兜底（anima_train_network.py:56-58），不在前端用规则反向改写 cache。
 {"key": "cache_text_encoder_outputs_to_disk", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.cache_text_encoder_outputs_to_disk", "hint_key": "field.cache_text_encoder_outputs_to_diskHint", "target": "toml", "locks": deepcopy(_TEXT_CACHE_LOCKS)},
 {"key": "no_half_vae", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.no_half_vae", "target": "toml", "group": "sdxl", "omit_default": True},
-{"key": "lowram", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.lowram", "target": "toml", "omit_default": True},
+{"key": "lowram", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.lowram", "target": "toml", "group": ["anima", "sdxl", "moss_image"], "omit_default": True},
     # Anima: VAE performance
     {"key": "qwen_image_vae_2d", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.qwen_image_vae_2d", "hint_key": "field.qwen_image_vae_2dHint", "target": "toml", "group": "anima"},
     {"key": "vae_chunk_size", "type": "number", "default": "", "section": "performance", "desc_key": "field.vae_chunk_size", "target": "toml", "min": 2, "step": 2, "group": "anima", "hint_key": "field.vae_chunk_sizeHint"},
@@ -687,7 +688,7 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
     shared_training_field('save_last_n_epochs_state', default="", target="toml"),
     shared_training_field('save_state_on_train_end', default=False, target="toml", omit_default=True),
 {"key": "logging_dir", "type": "text", "default": "./logs", "section": "save", "desc_key": "field.logging_dir", "target": "toml", "hidden": True},
-{"key": "log_with", "type": "select", "default": "tensorboard", "section": "save", "desc_key": "field.log_with", "target": "toml", "hidden": True, "options": [{"v": "tensorboard", "l": "TensorBoard", "dk": "opt.log_with_tensorboard"}, {"v": "wandb", "l": "Weights & Biases", "dk": "opt.log_with_wandb"}, {"v": "all", "l": "TensorBoard + WandB", "dk": "opt.log_with_all"}]},
+{"key": "log_with", "type": "select", "default": "tensorboard", "section": "save", "desc_key": "field.log_with", "target": "toml", "hidden": True, "options": [{"v": "tensorboard", "l": "TensorBoard", "dk": "opt.log_with_tensorboard"}]},
 # ── Caption ──
 {"key": "caption_extension", "type": "text", "default": ".txt", "section": "caption", "desc_key": "field.caption_extension", "target": "toml"},
 {"key": "max_token_length", "type": "select", "default": 225, "section": "caption", "desc_key": "field.max_token_length", "target": "toml", "group": "sdxl", "options": [{"v": 150, "l": "150", "dk": "opt.max_token_length_150"}, {"v": 225, "l": "225", "dk": "opt.max_token_length_225"}]},
@@ -716,10 +717,10 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
 *quality_prompt_fields("enable_preview"),
 # Only imported prompt files need a path control; clearing it restores inline prompts.
 {"key": "sample_prompts", "type": "text", "default": "", "section": "preview", "desc_key": "field.previewPromptFile", "hint_key": "field.previewPromptFileHint", "target": "toml", "nested": False, "show_if": {"key": "sample_prompts", "neq": ""}},
-{"key": "positive_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.sample_prompts", "target": "ui", "hint_key": "field.sample_promptsHint", "show_if": {"key": "enable_preview", "eq": True}},
+{"key": "positive_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.sample_prompts", "target": "ui", "hint_key": "field.sample_promptsHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 # Retain existing saved configurations. New manual prompts are edited in the running task's preview dialog.
 {"key": "reserved_prompts", "type": "hidden", "default": "", "section": "preview", "desc_key": "control.reserved", "target": "ui", "group": ["anima", "sdxl", "moss_image"], "hidden": True},
-{"key": "negative_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.negative_prompts", "target": "ui", "show_if": {"key": "enable_preview", "eq": True}},
+{"key": "negative_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.negative_prompts", "target": "ui", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
     # 仅 SDXL 暴露采样器（sd-scripts 的 diffusers scheduler 路径）。
     # Anima 采样写死 Euler flow-match，sample_sampler 是假参数，故按 group:sdxl 隐藏。
     {"key": "sample_sampler", "type": "select", "default": "euler_a", "section": "preview", "desc_key": "field.sample_sampler", "target": "toml", "group": "sdxl", "show_if": {"key": "enable_preview", "eq": True}, "options": [
@@ -738,20 +739,22 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
     {"key": "sample_every_n_epochs", "type": "number", "default": 2, "section": "preview", "desc_key": "field.sample_every_n_epochs", "target": "toml", "min": 1, "step": 1, "layout_parent": "sample_interval_mode", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_interval_mode", "eq": "epochs"}]},
     {"key": "sample_every_n_steps", "type": "number", "default": 100, "section": "preview", "desc_key": "field.sample_every_n_steps", "target": "toml", "min": 1, "step": 1, "layout_parent": "sample_interval_mode", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_interval_mode", "eq": "steps"}]},
     {"key": "sample_at_first", "type": "toggle", "default": False, "section": "preview", "desc_key": "field.sample_at_first", "target": "toml", "omit_default": True, "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_cfg", "type": "number", "default": 7, "section": "preview", "desc_key": "field.sample_cfg", "target": "ui", "min": 1, "step": 0.5, "hint_key": "field.sample_cfgHint", "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_cfg", "type": "number", "default": 7, "section": "preview", "desc_key": "field.sample_cfg", "target": "ui", "min": 1, "step": 0.5, "hint_key": "field.sample_cfgHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 # 预览分辨率默认 1024（SDXL/Anima 训练基准），原 512 在高分辨率模型下采样不具代表性
-    {"key": "sample_width", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_width", "target": "ui", "hint_key": "field.sampleResolutionHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_height", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_height", "target": "ui", "hint_key": "field.sampleResolutionHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_seed", "type": "number", "default": 2333, "section": "preview", "desc_key": "field.sample_seed", "target": "ui", "hint_key": "field.sample_seedHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_steps", "type": "number", "default": 24, "section": "preview", "desc_key": "field.sample_steps", "target": "ui", "min": 1, "step": 1, "hint_key": "field.sample_stepsHint", "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_width", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_width", "target": "ui", "hint_key": "field.sampleResolutionHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_height", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_height", "target": "ui", "hint_key": "field.sampleResolutionHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_seed", "type": "number", "default": 2333, "section": "preview", "desc_key": "field.sample_seed", "target": "ui", "hint_key": "field.sample_seedHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_steps", "type": "number", "default": 24, "section": "preview", "desc_key": "field.sample_steps", "target": "ui", "min": 1, "step": 1, "hint_key": "field.sample_stepsHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
     # Anima flow-match 采样时间表 shift（类比 Karras 的 sigma 偏移）。
     # 由 get_sample_prompts 拼成 --fs 传入 sd-scripts；SDXL 不读，故 group:anima 仅 Anima 显示。
-    {"key": "sample_flow_shift", "type": "number", "default": 3.0, "section": "preview", "desc_key": "field.sample_flow_shift", "hint_key": "field.sample_flow_shiftHint", "target": "ui", "group": "anima", "min": 0.01, "step": 0.05, "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_flow_shift", "type": "number", "default": 3.0, "section": "preview", "desc_key": "field.sample_flow_shift", "hint_key": "field.sample_flow_shiftHint", "target": "ui", "group": "anima", "min": 0.01, "step": 0.05, "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 ]
 
 from backend.training.config.moss_image import NETWORK_MODULES as MOSS_NETWORK_MODULES, extend_fields as _extend_moss_fields
+from backend.training.config.krea2 import extend_fields as _extend_krea2_fields
 
 _extend_moss_fields(FIELDS)
+_extend_krea2_fields(FIELDS)
 
 # 各训练配置共用弹窗的分组与稳定顺序；字段支持面和参数语义仍由各自定义。
 apply_lycoris_panel_layout(FIELDS)
@@ -988,8 +991,6 @@ def field_applies_to_profile(field: dict, profile_id: str) -> bool:
     profiles = field.get("profiles")
     if isinstance(profiles, list):
         return profile_id in profiles
-    if profile_id == "krea2-lora":
-        return field.get("key") == "model_train_type"
     group = field.get("group")
     profile = PROFILES.get(profile_id)
     target = profile.group if profile else None
@@ -997,90 +998,8 @@ def field_applies_to_profile(field: dict, profile_id: str) -> bool:
 
 
 def get_all_fields() -> list[dict]:
-    """Return every frontend field, including profile-scoped external cores.
-
-    ``FIELDS`` deliberately remains the sd-scripts schema because it is also
-    used by the legacy TOML adapter.  Consumers that render or describe a run
-    must use this helper so a musubi profile does not silently lose labels.
-
-    Profile-scoped Krea definitions intentionally come first.  A few keys
-    (for example ``optimizer_type``) have distinct schemas per runtime; the
-    legacy definition must remain the last one for older consumers that build
-    a key-indexed map without profile filtering.
-    """
-    from backend.training.fields.krea2_fields import KREA2_FIELDS
-
-    return [*_krea2_ui_fields(KREA2_FIELDS), *FIELDS]
-
-
-def _krea2_ui_fields(fields: list[dict]) -> list[dict]:
-    """Align equivalent presentation while preserving Musubi values and conditions."""
-    from backend.training.config.krea2_options import OPTIMIZER_ARGUMENTS
-    from backend.training.config.krea2_optimizers import FIELD_ALIASES
-
-    aliases = {
-        "dit": "pretrained_model_name_or_path", "text_encoder": "qwen3",
-        **{alias: key for key, alias in FIELD_ALIASES.items()},
-        "krea_attention_backend": "attn_mode", "krea_split_attn": "split_attn",
-        "enable_krea_samples": "enable_preview", "krea_sample_prompts": "positive_prompts",
-    }
-    # New Krea-only controls sit beside their corresponding shared control.
-    anchors = {
-        "dataset_cache_dir": ("train_data_dir", 0.1), "caption_extension": ("train_data_dir", 0.2),
-        "krea_num_repeats": ("train_data_dir", 0.3), "krea_target_mode": ("network_module", 0.1),
-        "krea_target_include": ("network_module", 0.2), "krea_target_exclude": ("network_module", 0.3),
-        "krea_training_duration_mode": ("max_train_epochs", -0.1), "max_train_steps": ("max_train_epochs", 0.1),
-        "gradient_checkpointing_cpu_offload": ("gradient_checkpointing", 0.1),
-        "preserve_distribution_shape": ("max_timestep", 0.1), "num_timestep_buckets": ("max_timestep", 0.2),
-        "krea_adamw_fused": ("optimizer_type", 0.1),
-        "krea_latent_cache_device": ("cache_latents", 0),
-        "krea_latent_cache_batch_size": ("cache_latents", 0.1),
-        "krea_cache_vae_tiling": ("cache_latents", 0.2),
-        "krea_text_cache_device": ("cache_text_encoder_outputs", 0),
-        "text_cache_batch_size": ("cache_text_encoder_outputs", 0.1),
-        "krea_cache_num_workers": ("cache_text_encoder_outputs", 0.2),
-        "krea_cache_reuse": ("cache_text_encoder_outputs", 0.3),
-        "fp8_base": ("convrot_int8", -0.1),
-        "turbo_dit": ("sample_flow_shift", 0.1), "turbo_dit_cache": ("sample_flow_shift", 0.2),
-        "turbo_lora": ("sample_flow_shift", 0.3), "turbo_lora_multiplier": ("sample_flow_shift", 0.4),
-        "save_last_n_steps": ("save_every_n_steps", 0.1), "save_last_n_steps_state": ("save_last_n_epochs_state", 0.1),
-    }
-    references = {field["key"]: field for field in FIELDS}
-    order = {field["key"]: index for index, field in enumerate(FIELDS)}
-    # Match equivalent options by meaning when the two engines use different values.
-    option_aliases = {
-        "network_module": {"networks.lora_krea2": "networks.lora_anima"},
-        "krea_attention_backend": {"sdpa": "torch", "flash_attn": "flash"},
-        "weighting_scheme": {"none": "uniform"},
-    }
-    result = deepcopy(fields)
-    positions = {}
-    for index, field in enumerate(result):
-        key = field["key"]
-        if key in OPTIMIZER_ARGUMENTS:
-            field["arg_key"] = OPTIMIZER_ARGUMENTS[key].argument
-        shared_key = aliases.get(key, key)
-        reference = references.get(shared_key)
-        if reference:
-            # Preserve dedicated Krea descriptions (field.krea_*) and sample switches.
-            if (key not in {"enable_krea_samples"}
-                    and not str(field.get("desc_key") or "").startswith("field.krea_")):
-                field["desc_key"] = reference["desc_key"]
-            has_explicit_doc_anchor = "doc_anchor" in field
-            for metadata in ("doc_slug", "doc_anchor_by_profile", "doc_anchor", "keep_children_position", "optimizer_arg_values"):
-                if metadata == "doc_anchor_by_profile" and has_explicit_doc_anchor:
-                    continue
-                if metadata in reference:
-                    field.setdefault(metadata, reference[metadata])
-            if key == "resume":
-                field["section"] = reference["section"]
-            option_order = {o["v"]: i for i, o in enumerate(reference.get("options", []))}
-            if option_order and field.get("options"):
-                field["options"].sort(key=lambda o: option_order.get(
-                    option_aliases.get(key, {}).get(o["v"], o["v"]), len(option_order)))
-        anchor, offset = anchors.get(key, (shared_key, 0))
-        positions[key] = order.get(anchor, len(order) + index) + offset
-    return sorted(result, key=lambda f: positions[f["key"]])
+    """Return every frontend field from the unified field registry."""
+    return list(FIELDS)
 
 
 def get_fields_json() -> dict:

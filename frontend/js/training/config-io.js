@@ -5,7 +5,6 @@ window.trainingConfigIoMixin = {
 
   async downloadConfig() {
     try {
-      if (!await this.ensureKreaDitFormat()) return;
       const response = await fetch(window.animaUrl('/api/training/export-config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -81,10 +80,6 @@ window.trainingConfigIoMixin = {
     if (Object.hasOwn(imported, 'attn_mode')) {
       if (imported.attn_mode === 'flash' && flashUnsupported) record('attn_mode', 'torch');
       else if (imported.attn_mode === 'xformers' && xformersUnsupported) record('attn_mode', 'torch');
-    }
-    if (Object.hasOwn(imported, 'krea_attention_backend')) {
-      if (imported.krea_attention_backend === 'flash_attn' && flashUnsupported) record('krea_attention_backend', 'sdpa');
-      else if (imported.krea_attention_backend === 'xformers' && xformersUnsupported) record('krea_attention_backend', 'sdpa');
     }
     for (const key of ['compile', 'torch_compile']) {
       if (tritonUnsupported && imported[key] === true && this._compileUsesInductor(key, imported)) record(key, false);
@@ -195,7 +190,6 @@ window.trainingConfigIoMixin = {
           adjustments.push({ key, from, to });
         });
       }
-      if (importedType === 'krea2-lora') this._syncKrea2CacheDir();
       this._captureProfileDraft(importedType, this.form, defaults);
       // Edits after an import must undo within that configuration's dataset.
       this.formHistory = [{ ...this.form }];

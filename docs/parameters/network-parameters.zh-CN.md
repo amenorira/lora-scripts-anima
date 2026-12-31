@@ -23,7 +23,7 @@
 
 - **Anima、SDXL**：可选 `sd-scripts` 原生模块（`networks.lora_anima` / `networks.lora`、`networks.loha`、`networks.lokr`）或 `lycoris.kohya`（LoCon、LoHa、LoKr）。
 - **MOSS-Image**：目标均为线性层，限定使用原生 `networks.lora_generic`、`networks.loha`、`networks.lokr`。三者均支持秩/模块丢弃、[LoRA+](lora-plus.zh-CN.md)、按正则表达式覆盖局部 Rank / 学习率（`network_reg_dims` / `network_reg_lrs`），以及可选的 [DiT 文本投影与细化层](#moss-text-embedder)；Qwen 文本编码器保持冻结。
-- **Krea 2**：可选原生 LoRA（`networks.lora_krea2`）或 LyCORIS（LoCon、LoHa、LoKr），覆盖最多 264 个 DiT 线性层，筛选规则见 [Krea 2 训练范围与筛选](#krea-targets)。
+- **Krea 2**：可选原生 LoRA（`amecore.lora_krea2`）或 LyCORIS（LoCon、LoHa、LoKr），覆盖最多 264 个 DiT 线性层，筛选规则见 [Krea 2 训练范围与筛选](#krea-targets)。
 
 对比不同算法时，先在[结构预览](matrix-preview.zh-CN.md)中对齐总可训练参数量，再用相同提示词与种子评估还原度和泛化表现（对照步骤见[时间步指南](timesteps.zh-CN.md#comparison-method)）。
 
@@ -127,7 +127,7 @@ LyCORIS 提供 `dora_wd`（DoRA 权重分解）与 `bypass_mode`（旁路前向�
 - **旁路模式（`bypass_mode`）**：不合并底模权重，改为单独计算适配器分支输出 `W(x) + ΔW(x)`。底模处于无法直接合并的低精度量化状态时必须启用旁路模式。
 - **量化与算法限制**：
   - **Anima（LyCORIS）**：线性层与卷积层的 LoCon、LoHa、LoKr 在关闭 `bypass_mode` 时均可启用 DoRA。
-  - **Krea 2（LyCORIS）**：开启 `DiT FP8 动态量化`（`fp8_base`）或 `ConvRot INT8`（`convrot_int8`）会强制启用 `bypass_mode`。若要使用 DoRA，须同时关闭这两种底模量化与 `bypass_mode`；LyCORIS LoCon 还需将普通 `dropout` 保持为 `0`（正数普通丢弃会自动切回旁路模式）。
+  - **Krea 2（LyCORIS）**：开启 `DiT Scaled FP8`（`fp8_scaled`）或 `ConvRot INT8`（`convrot_int8`）会强制启用 `bypass_mode`。若要使用 DoRA，须同时关闭这两种底模量化与 `bypass_mode`；LyCORIS LoCon 还需将普通 `dropout` 保持为 `0`。
 
 <a name="dropout"></a>
 ## 网络丢弃与标注丢弃
@@ -139,12 +139,12 @@ LyCORIS 提供 `dora_wd`（DoRA 权重分解）与 `bypass_mode`（旁路前向�
 | 特征丢弃 `network_dropout` | 适配器中间特征元素 | 缓解对固定局部特征组合的依赖 |
 | 秩丢弃 `rank_dropout` | 部分低秩通道 | 避免少数通道独占表达 |
 | 模块丢弃 `module_dropout` | 整层适配器分支 | 被屏蔽层在该步直接使用底模原输出 |
-| 整段标注丢弃 `caption_dropout_rate` | 整条文本提示词（SDXL） | 混入无条件训练样本；`keep_tokens` 无法阻止整段丢弃 |
+| 整段标注丢弃 `caption_dropout_rate` | 整条文本提示词 | 按概率替换为空文本以混入无条件训练样本；`keep_tokens` 无法阻止整段丢弃 |
 | 标签丢弃 `caption_tag_dropout_rate` | 逗号分隔的单个标签 | 减弱角色触发词与背景/服装标签的死绑；受 `keep_tokens`（保留前 N 个标签）保护 |
 
-**与文本编码器缓存的互斥限制**：只要 `caption_tag_dropout_rate > 0`（或 SDXL 中 `caption_dropout_rate > 0`），每步都需要实时随机抽样标签并重新编码文本，界面会**自动关闭并锁定“缓存文本编码”**，显存占用和单步耗时都会上升。
+**与文本编码器缓存的关系**：只要 `caption_tag_dropout_rate > 0`（或 SDXL 中 `caption_dropout_rate > 0`），每步都需要实时随机处理并重新编码文本，界面会**自动关闭并锁定“缓存文本编码”**，显存占用和单步耗时都会上升。Anima、MOSS-Image 与 Krea 2 的 `caption_dropout_rate` 兼容文本编码缓存：Anima / MOSS-Image 修改概率后须重建已有的磁盘文本缓存，Krea 2（ameCORE）复用磁盘缓存时会直接按最新配置生效。
 
-Anima / SDXL 的 LyCORIS LoKr 中，不同前向路径支持的丢弃类型也不同（Krea 2 的 LyCORIS LoKr 界面仅开放 `module_dropout`）：
+在 LyCORIS LoKr 中，不同前向路径支持的丢弃类型也不同：
 
 | LyCORIS LoKr 计算路径 | 普通特征 `dropout` | `rank_dropout` | `module_dropout` |
 | --- | --- | --- | --- |
@@ -159,18 +159,20 @@ Krea 2 默认 Rank / Alpha 为 `32 / 32`，覆盖 DiT 全部 264 个线性层（
 原生 LoRA 与 LyCORIS（LoCon、LoKr、LoHa）共用“训练目标层”预设：
 
 - **全部 Linear（264 层）**：包含主干、输入/输出、时间步投影及文本融合层。
+- **主干块 Attention + MLP（224 层）**：覆盖主干核心变换层，排除外围与文本融合投影。
 - **主干 Attention（140 层）**：仅训练主干块的注意力投影层，体积最小。
-- **主干 Attention + MLP（224 层）**：覆盖主干核心变换层，排除外围与文本融合投影。
 - **自定义正则表达式**：每行一条，对原始 Linear 层名做整串匹配（`fullmatch`，无需手写 `^` 和 `$`），**排除规则优先于包含规则**。例如包含 `blocks\.[0-9]+\.attn\..*` 等效于主干注意力；包含 `.*` 同时排除 `txtfusion\..*` 可单独剔除文本融合层。匹配结果为空时会在启动前直接报错。
 
 | Krea 2 网络方式 | 丢弃与 LoRA+ 支持 |
 | --- | --- |
-| 原生 LoRA | 支持 `rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md) |
+| 原生 LoRA（`amecore.lora_krea2`） | 支持 `network_dropout`、`rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md) |
 | LyCORIS LoCon | 支持普通 `dropout`、`rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md)；开启 [DoRA](#dora-bypass) 时普通 `dropout` 须设为 `0` |
 | LyCORIS LoHa | 支持 `rank_dropout`、`module_dropout` |
-| LyCORIS LoKr | 当前仅开放 `module_dropout` |
+| LyCORIS LoKr | 随 `bypass_mode` 切换有效丢弃类型（见上方表格） |
 
-保存或迁移配置请使用导出的 `training.yaml`（运行目录中的目标预设文件会在启动时自动生成）。旧版原生 LoRA 在“全部 Linear（264 层）”下仍兼容在“自定义网络参数”中填写 `exclude_patterns=['.*\.mlp\..*','first','last\.linear','tmlp\..*','txtmlp\..*','tproj\.1','txtfusion\..*']`（`include_patterns` 仅用于加回被排除层）；新建配置请直接使用“训练目标层”选择器，切勿将原生参数混入 LyCORIS。参见 [Krea 2 上游目标层文档](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/docs/krea2.md#lora-target-layers--loraの対象レイヤー)。
+在 Krea 2 中设置 `module_dropout > 0` 且开启 `torch.compile` 时，运行阶段会自动降级为 `fullgraph = false` 并跳过 Linear 层编译（详见[显存与速度实测指南](memory-optimization.zh-CN.md#block-swap)）。
+
+保存或迁移配置请使用导出的 `training.yaml`，目标层筛选会按所选预设或自定义正则自动应用到原生 LoRA 与 LyCORIS。
 
 <a name="moss-text-embedder"></a>
 ## MOSS 文本投影与细化层

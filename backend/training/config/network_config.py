@@ -41,9 +41,6 @@ def extract_network_form(config: dict[str, Any], *, model_train_type: str = "ani
     """Restore registered controls; preserve unrecognized arguments verbatim."""
     result = dict(config)
     profile = result.get("model_train_type") or model_train_type
-    if profile == "krea2-lora":
-        from backend.training.config.krea2_network import extract_krea2_network_form
-        return extract_krea2_network_form(result)
     if profile not in PROFILES:
         raise TrainingConfigError(
             f"Unsupported model_train_type: {profile}",
@@ -52,7 +49,10 @@ def extract_network_form(config: dict[str, Any], *, model_train_type: str = "ani
         )
     group = PROFILES[profile].group
     module = result.get("network_module") or {
-        "anima": "networks.lora_anima", "sdxl": "networks.lora", "moss_image": "networks.lora_generic",
+        "anima": "networks.lora_anima",
+        "sdxl": "networks.lora",
+        "moss_image": "networks.lora_generic",
+        "krea2": "amecore.lora_krea2",
     }[group]
     fields = {}
     for section in get_fields_json()["sections"]:

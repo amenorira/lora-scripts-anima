@@ -3,7 +3,6 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from backend.training.cache.krea2_cache import krea2_cache_files
 from backend.training.cache.rebuild import clear_cache_files, prepare_cache_choice, sd_scripts_cache_files
 
 
@@ -45,16 +44,22 @@ class CacheRebuildTest(unittest.IsolatedAsyncioTestCase):
     async def test_krea2_scans_active_cache_namespace_and_reports_delete_failure(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            source, cache = root / "source", root / "cache"
-            source.mkdir()
-            cache.mkdir()
-            (source / "sample.png").touch()
-            (source / "sample.txt").touch()
-            latent, text = cache / "sample_0512x0512_kr2.safetensors", cache / "sample_kr2_te.safetensors"
-            for path in (latent, text, cache / "weights.safetensors"):
+            train, reg, ignored = (root / name for name in ("train/1_subject", "reg/1_class", "train/0_disabled"))
+            for directory in (train, reg, ignored):
+                directory.mkdir(parents=True)
+            latent = train / "sample_0512x0512_krea2.npz"
+            text = reg / "sample_krea2_te.npz"
+            protected = (
+                train / "sample.png",
+                train / "sample.txt",
+                train / "sample_anima_te.npz",
+                train / "weights.safetensors",
+                ignored / "sample_krea2_te.npz",
+            )
+            for path in (latent, text, *protected):
                 path.touch()
-            config = {"train_data_dir": str(source), "dataset_cache_dir": str(cache)}
-            self.assertEqual(krea2_cache_files(config), ({latent}, {text}))
+            config = {"train_data_dir": str(train.parent), "reg_data_dir": str(reg.parent)}
+            self.assertEqual(sd_scripts_cache_files(config, "krea2-lora"), ({latent}, {text}))
             with patch.object(type(latent), "unlink", side_effect=PermissionError("locked")):
                 error = await clear_cache_files({latent, text})
             self.assertEqual(error["data"]["errorCode"], "trainingCacheDeleteFailed")

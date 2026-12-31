@@ -241,12 +241,12 @@ function setupMorph({reduced = false, requestAnimationFrame} = {}) {
   };
 
   const createDialog = ({
-    morph = true, hero = false,
+    morph = true, hero = false, scalePanel = false,
     modalRect = makeRect(300, 180, 600, 440),
     mediaRect = makeRect(200, 120, 400, 300),
     failTarget = null,
   } = {}) => {
-    const attrs = new Set();
+    const attrs = new Set(scalePanel ? ['data-dialog-scale-panel'] : []);
     const events = [];
     const appended = [];
     const classList = makeClassList(morph ? ['modal-overlay', 'modal-overlay--morph'] : ['modal-overlay']);
@@ -499,4 +499,49 @@ test('a menu crossing the pointer cannot settle the dialog, but an explicit clic
   assert.equal(shows, 2, 'exit must not spawn a menu');
   dialog.controller.destroy();
   await tick();
+});
+
+test('scale-panel morph from a circular button cross-fades the rectangular modal before corners appear', async () => {
+  const rafs = [];
+  const env = setupMorph({requestAnimationFrame: cb => rafs.push(cb)});
+  const orb = env.createOpener({id: 'subsetOrbBtn', rect: makeRect(900, 80, 52, 52), style: {borderRadius: '50%'}});
+  const dialog = env.createDialog({scalePanel: true});
+  env.AnimaUI.setDialogOrigin(dialog.element, orb);
+
+  dialog.controller.setOpen(true);
+  assert.ok(rafs.length > 0, 'scale-panel entrance pauses until double-rAF pre-rasterization');
+  assert.equal(dialog.element.hasAttribute('data-dialog-button-flight'), false, 'scale-panel keeps live modal surface');
+  const openPanelOpacity = env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]);
+  assert.ok(openPanelOpacity, 'circular scale-panel entrance fades modal from 0');
+  assert.equal(openPanelOpacity.frames[0].opacity, 0);
+  assert.equal(openPanelOpacity.frames.at(-1).opacity, 1);
+  assert.equal(openPanelOpacity.options.fill, 'backwards');
+  while (rafs.length) rafs.shift()();
+  env.animations.forEach(a => a.finish());
+  await tick();
+
+  env.animations.length = 0;
+  dialog.controller.setOpen(false);
+  const closePanelOpacity = env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]);
+  const closeCopyOpacity = env.animations.find(a => a.targetName === 'copy' && 'opacity' in a.frames[0]);
+  assert.ok(closePanelOpacity, 'circular scale-panel exit fades modal out before reaching orb size');
+  assert.equal(closePanelOpacity.frames[0].opacity, 1);
+  assert.equal(closePanelOpacity.frames.at(-1).opacity, 0);
+  assert.equal(closePanelOpacity.options.fill, 'both');
+  assert.equal(closePanelOpacity.frames.find(f => f.opacity === 0)?.offset, 0.44);
+  assert.equal(closeCopyOpacity.frames[1]?.offset, 0.44);
+  env.animations.forEach(a => a.finish());
+  await tick();
+  assert.equal(dialog.element.open, false);
+
+  // Rectangular scale-panel opener (e.g. LyCORIS) keeps modal opacity untouched.
+  env.animations.length = 0;
+  const rectBtn = env.createOpener({id: 'lycorisBtn', rect: makeRect(200, 80, 140, 32), style: {borderRadius: '6px'}});
+  env.AnimaUI.setDialogOrigin(dialog.element, rectBtn);
+  dialog.controller.setOpen(true);
+  assert.equal(env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]), undefined);
+  while (rafs.length) rafs.shift()();
+  env.animations.forEach(a => a.finish());
+  await tick();
+  dialog.controller.destroy();
 });

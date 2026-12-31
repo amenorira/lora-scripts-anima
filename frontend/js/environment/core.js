@@ -57,13 +57,13 @@ window.environmentCoreMixin = {
       const old = localStorage.getItem('anima_env_cards');
       if (old) {
         const s = JSON.parse(old) || {};
-        const map = { xf:'xf', sd:'sd', lycoris:'lycoris', musubi:'musubi', triton:'triton', animaModel:'animaModel', kreaModel:'krea2', animaModelLog:'animaModelLog' };
+        const map = { xf:'xf', sd:'sd', lycoris:'lycoris', amecore:'amecore', triton:'triton', animaModel:'animaModel', kreaModel:'krea2', animaModelLog:'animaModelLog' };
         for (const k of Object.keys(map)) {
           if (typeof s[k] === 'boolean' && typeof this._envCardOverrides[map[k]] === 'undefined') this._envCardOverrides[map[k]] = s[k];
         }
         if (typeof s.coreRegistry === 'boolean') {
           if (typeof this._envCardOverrides.lycoris === 'undefined') this._envCardOverrides.lycoris = s.coreRegistry;
-          if (typeof this._envCardOverrides.musubi === 'undefined') this._envCardOverrides.musubi = s.coreRegistry;
+          if (typeof this._envCardOverrides.amecore === 'undefined') this._envCardOverrides.amecore = s.coreRegistry;
         }
         localStorage.removeItem('anima_env_cards');
         this._envSaveCardState();
@@ -86,7 +86,7 @@ window.environmentCoreMixin = {
       case 'mossAccel': return !!this.mossAccelBusy;
       case 'sd': return false;
       case 'lycoris':
-      case 'musubi': return false;
+      case 'amecore': return false;
       case 'animaModel':
       case 'krea2':
       case 'moss':

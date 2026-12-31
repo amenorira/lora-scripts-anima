@@ -468,20 +468,6 @@ def estimate_training_steps(config: dict[str, Any], *, subsets: list[dict] | Non
             code="invalidConfig",
         )
 
-    if str(config.get("model_train_type") or "") == "krea2-lora":
-        from backend.training.config.musubi_krea2 import estimate_krea2_steps
-
-        try:
-            return estimate_krea2_steps(dict(config))
-        except StepEstimateError:
-            raise
-        except ValueError as exc:
-            raise StepEstimateError(
-                str(exc),
-                code="krea2EstimateInvalid",
-                detail=str(exc),
-            ) from exc
-
     train_data_value = str(config.get("train_data_dir") or "").strip()
     if not train_data_value:
         raise StepEstimateError(

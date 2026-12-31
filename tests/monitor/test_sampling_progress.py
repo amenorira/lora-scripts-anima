@@ -85,7 +85,7 @@ class SamplingLogParserTests(unittest.TestCase):
         for line in ("epoch 2/40", "steps:   3%|#---------| 51/2000 [01:01<35:00, 1.05s/it]"):
             self.assertEqual(parse_sampling_update([line], state=state), (None, 0))
 
-    def test_sdxl_and_musubi_formats_ignore_negative_prompt_and_loading_bars(self):
+    def test_sdxl_and_amecore_formats_ignore_negative_prompt_and_loading_bars(self):
         lines = [
             "generating sample images at step / サンプル画像生成 ステップ: 100",
             "prompt: a landscape",
@@ -495,85 +495,71 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         ])
         self.assertEqual(st, {"phase": "loading_model", "current": 4, "total": 7, "percent": 57, "unit": "percent"})
 
-    def test_krea2_streaming_cache_and_turbo_weight_swap(self):
-        # Real Krea 2 latent cache log sequence: singular "latent cache" -> VAE load -> cache_latents:Encoding dataset -> stream tqdm
-        st = parse_activity_update(["[Krea 2 cache] latent cache / 图像 Latent 缓存"])
-        self.assertEqual(st["phase"], "caching_latents")
-        st = parse_activity_update(["INFO:__main__:Loading VAE model from /m/ae.safetensors"], state=st)
+    def test_krea2_amecore_bilingual_lifecycle_and_prompt_guard(self):
+        # Real ameCORE Krea 2 bilingual lifecycle: buckets -> VAE -> latent cache -> TE -> text cache -> DiT -> sampling
+        st = parse_activity_update(["[ameCORE] make buckets / 构建分辨率分桶"])
+        self.assertEqual(st["phase"], "building_buckets")
+        st = parse_activity_update(["[ameCORE] Loading VAE (Krea 2) / 正在加载 VAE (Krea 2)"], state=st)
         self.assertEqual(st["phase"], "loading_vae")
         st = parse_activity_update([
-            "INFO:musubi_tuner.cache_latents:Encoding dataset [0]",
-            "12it [00:05, 2.34it/s]",
-            "Saving cache for item img12 at /c/img12.safetensors, latents shape: torch.Size([16, 1, 128, 128])",
+            "[ameCORE] caching latents / 正在缓存潜变量",
+            " 75%|#######---| 36/48 [00:08<00:02]",
         ], state=st)
-        self.assertEqual(st, {"phase": "caching_latents", "current": 12, "total": None, "percent": None, "unit": "batches"})
+        self.assertEqual(st, {"phase": "caching_latents", "current": 36, "total": 48, "percent": 75, "unit": "items"})
 
+        st = parse_activity_update(["[ameCORE] Loading text encoder (Krea 2) / 正在加载文本编码器 (Krea 2)"], state=st)
+        self.assertEqual(st["phase"], "loading_text_encoder")
         st = parse_activity_update([
-            "INFO:musubi_tuner.krea2_train_network:cache Text Encoder outputs for sample prompt: /tmp/prompts.txt",
-        ], state=st)
-        self.assertEqual(st["phase"], "encoding_prompts")
-
-        st = parse_activity_update([
-            "2026-12-09 13:52:19 INFO       cache TE outputs for: 1girl, saving checkpoint: test, running training",
-            "INFO:musubi_tuner.training.trainer_base:prompt: running training",
-            "INFO:musubi_tuner.training.trainer_base:negative_prompt: training finished",
-        ], state=st)
-        self.assertEqual(st["phase"], "encoding_prompts")
-
-        st = parse_activity_update([
-            "[Krea 2 cache] text encoder cache / 文本编码缓存",
-            "INFO:musubi_tuner.krea2_cache_text_encoder_outputs:Item 0: track_01, prompt: athlete running training outdoors, model saved",
+            "[ameCORE] caching Text Encoder outputs / 正在缓存文本编码输出",
             " 50%|#####-----| 8/16 [00:04<00:04]",
         ], state=st)
         self.assertEqual(st, {"phase": "caching_text", "current": 8, "total": 16, "percent": 50, "unit": "items"})
 
-        st = parse_activity_update(["Loading Krea 2 text encoder (Qwen3-VL) weights from /m/te.safetensors"], state=st)
-        self.assertEqual(st["phase"], "loading_text_encoder")
+        st = parse_activity_update([
+            "[ameCORE] cache Text Encoder outputs for sample prompts: prompts.json / 正在预编码预览提示词",
+        ], state=st)
+        self.assertEqual(st["phase"], "encoding_prompts")
+
+        # User prompt lines containing phase keywords must never hijack activity phase.
+        st = parse_activity_update([
+            "2026-12-09 13:52:19 INFO       cache TE outputs for: 1girl, saving checkpoint: test, running training",
+            "INFO:amecore:prompt: running training",
+            "INFO:amecore:negative_prompt: training finished",
+        ], state=st)
+        self.assertEqual(st["phase"], "encoding_prompts")
 
         st = parse_activity_update([
-            "Loading FLUX.2 AE weights from /m/ae.safetensors",
-            "Loading ae.safetensors:  60%|######----| 60/100 [00:01<00:01]",
+            "[ameCORE] Loading DiT (Krea 2) (attn=torch) / 正在加载 DiT (Krea 2)",
+            "Loading krea2_raw_bf16.safetensors:  60%|######----| 60/100 [00:01<00:01]",
         ], state=st)
-        self.assertEqual(st, {"phase": "loading_vae", "current": 60, "total": 100, "percent": 60, "unit": "percent"})
+        self.assertEqual(st, {"phase": "loading_model", "current": 60, "total": 100, "percent": 60, "unit": "percent"})
 
-        st = parse_activity_update(["Loading Krea 2 DiT weights from /m/dit.safetensors"], state=st)
-        self.assertEqual(st["phase"], "loading_model")
+        st = parse_activity_update(["[ameCORE] prepare optimizer, data loader / 准备优化器与数据加载器"], state=st)
+        self.assertEqual(st["phase"], "preparing_optimizer")
 
-        st = parse_activity_update([
-            "Krea 2: loading Turbo weights for sampling (M2, GPU-direct) from turbo.safetensors",
-            "Loading turbo.safetensors:  64%|######----| 64/100 [00:02<00:01]",
-        ], state=st)
-        self.assertEqual(st["phase"], "turbo_loading")
-        self.assertEqual(st["percent"], 64)
-
-        # Integrated sampling -> turbo_restoring handoff without run_control last_sample_time
+        # Integrated sampling -> finish handoff
         inst = monitor.TaskMonitor()
         inst._last_progress["k2"] = {"step": 100}
         samp, _ = inst._advance_sampling_progress(
             "k2",
-            {"lines": ["Generating sample images at step 100", "prompt: cat", "Denoising steps: 100%|##########| 8/8 [00:02<00:00]"], "reset": False},
+            {"lines": ["[ameCORE] generating sample images at step: 100 / 开始生成预览样图", "prompt: cat", "Sampling: 100%|##########| 8/8 [00:02<00:00]"], "reset": False},
             {},
             {"step": 100},
         )
         self.assertEqual(samp["phase"], "decoding")
         inst._last_progress["k2"]["sampling"] = samp
-
-        restore_delta = {
-            "lines": [
-                "Krea 2: restoring RAW weights after sampling (M2)",
-                "Loading raw.safetensors:  45%|####5-----| 45/100 [00:01<00:01]",
-            ],
-            "reset": False,
-        }
-        samp2, _ = inst._advance_sampling_progress("k2", restore_delta, {}, {"step": 100})
+        samp2, _ = inst._advance_sampling_progress("k2", {"lines": ["steps:  10%|#---------| 101/1000 [01:40<10:00, 1.00s/it]"], "reset": False}, {}, {"step": 101})
         self.assertIsNone(samp2)
-        act2, _, _, _ = inst._advance_activity_progress("k2", restore_delta, {}, {"step": 100}, samp2, False)
-        self.assertEqual(act2, {"phase": "turbo_restoring", "current": 45, "total": 100, "percent": 45, "unit": "percent"})
-        inst._last_progress["k2"]["activity"] = act2
 
-        done_delta = {"lines": ["Krea 2: RAW weights restored"], "reset": False}
-        act3, _, _, _ = inst._advance_activity_progress("k2", done_delta, {}, {"step": 100}, None, False)
-        self.assertIsNone(act3)
+        # Structured ameCORE epoch line clears activity and exits sampling without waiting for the next step bar
+        for epoch_line in (
+            "2026-12-31 08:54:03 INFO     epoch 2/10  loop.py:790",
+            "[12/31/26 08:54:03] INFO     epoch 2/10  loop.py:790",
+        ):
+            st = parse_activity_update(["2026-12-31 08:54:02 INFO     saving state at step 4: out-state  loop.py:860"])
+            self.assertEqual(st["phase"], "saving_state")
+            self.assertIsNone(parse_activity_update([epoch_line], state=st))
+            self.assertEqual(parse_sampling_update([epoch_line], state=samp), (None, 0))
 
     def test_parse_log_progress_extracts_steps_per_epoch_and_non_fatal_warning_lifecycle(self):
         prog = parse_log_progress([
@@ -617,7 +603,7 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         # Prompt text containing "preview" and "failed" (with or without logger prefix) must not trigger warning.
         self.assertIsNone(detect_non_fatal_sample_error([
             "  prompt: preview of a failed experiment",
-            "INFO:musubi_tuner.training.trainer_base:prompt: Preview prompt encoding failed",
+            "INFO:amecore.loop:prompt: Preview prompt encoding failed",
         ]))
 
         # Exact line calculation from delta offset + index for WARNING-level sample error.
@@ -654,7 +640,7 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         self.assertIsNone(act1)
         act2, _, _, _ = inst2._advance_activity_progress(
             "s0",
-            {"lines": ["Krea 2: restoring RAW weights after sampling (M1)", "Krea 2: RAW weights restored"], "reset": False},
+            {"lines": ["Preview finished / 预览采样完成"], "reset": False},
             {"state": "running"},
             {"step": 0},
             None,
@@ -662,12 +648,12 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         )
         self.assertEqual(act2["phase"], "compiling")
 
-        # Standalone cache completion at step 0 must stay cleared instead of flashing back to starting.
+        # Terminal completion at step 0 must stay cleared instead of flashing back to starting.
         inst3 = monitor.TaskMonitor()
         inst3._last_progress["c0"] = {"step": 0}
         act_c1, _, _, _ = inst3._advance_activity_progress(
             "c0",
-            {"lines": ["[Krea 2 cache] latents", "[Krea 2 cache] completed"], "reset": False},
+            {"lines": ["[ameCORE] caching latents / 正在缓存潜变量", "[ameCORE] training finished / 训练完成"], "reset": False},
             {"state": "running"},
             {"step": 0},
             None,

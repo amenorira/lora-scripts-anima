@@ -8,9 +8,9 @@
 
 | 显卡显存档位 | Anima（约 2B–2.9B） | MOSS-Image / Krea 2（大模型） | 核心取舍 |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点 | Anima 跳过 `14–28` 块可缩短单步耗时约 **14%–29%**（RTX 4090）或 **14%–38%**（PRO 6000）；MOSS 开启 ConvRot INT8 + compile 较 `bf16` 缩短约 **35%–47%**（24 GB 上再跳过 `7–14` 块额外缩短 **2%–6%**） |
-| **10–12 GB** | `bf16` 全开梯度检查点即可流畅训练（1024px 峰值约 **`6.7 GB`**） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）+ `compile`（MOSS 1024px 训练峰值约 **`9.1–10.0 GB`**）；MOSS 首次生成文本缓存时开启文本编码器 `ConvRot INT8` 或设[文本编码器块交换数量](#moss-text-encoder-swap) `28–32`（UI 上限 `32`） | 兼顾低显存与高吞吐，避免启动缓存阶段爆显存 |
-| **6–8 GB** | 1024px 仍紧俏时，小幅开启 [DiT 交换块数](#block-swap)（`8–16`）+ `H2D-only` | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT FP8 动态量化**）：**MOSS-Image** 将 [DiT 交换块数](#block-swap) 调至 `20–36`（换出 `36` 块实测训练显存 `5.2 GB`），**Krea 2** 调至 `16–26`（上限 `26`，关闭 **Turbo DiT** 预览加速）；两者均可在开启梯度检查点时启用 `H2D-only` + 锁页内存（需 **16–32 GB+** 系统内存） | 用 PCIe 传输耗时与系统内存换取 6–8 GB 卡可跑 |
+| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点；**Krea 2**（28 块，UI 上限 `28`）同样支持按富余显存对末尾块跳过梯度检查点 | Anima 跳过 `14–28` 块可缩短单步耗时约 **14%–29%**（RTX 4090）或 **14%–38%**（PRO 6000）；MOSS 开启 ConvRot INT8 + compile 较 `bf16` 缩短约 **35%–47%**（24 GB 上再跳过 `7–14` 块额外缩短 **2%–6%**） |
+| **10–12 GB** | `bf16` 全开梯度检查点即可流畅训练（1024px 峰值约 **`6.7 GB`**） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）+ `compile`（MOSS 1024px 训练峰值约 **`9.1–10.0 GB`**）；MOSS 首次生成文本缓存时开启文本编码器 `ConvRot INT8` 或设[文本编码器块交换数量](#moss-text-encoder-swap) `28–32`（UI 上限 `32`） | 兼顾低显存与高吞吐，避免启动缓存阶段爆显存 |
+| **6–8 GB** | 1024px 仍紧俏时，小幅开启 [DiT 交换块数](#block-swap)（`8–16`）+ `H2D-only` | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）：**MOSS-Image** 将 [DiT 交换块数](#block-swap) 调至 `20–36`（换出 `36` 块实测训练显存 `5.2 GB`），**Krea 2** 调至 `16–26`（上限 `26`）；两者均可在开启梯度检查点时启用 `H2D-only` + 锁页内存（需 **16–32 GB+** 系统内存） | 用 PCIe 传输耗时与系统内存换取 6–8 GB 卡可跑 |
 
 <a name="block-swap"></a>
 ## DiT 交换块数与互斥限制
@@ -19,18 +19,18 @@
 
 - **各训练类型的换块上限**：
   - **Anima**：最多可换出 `总块数 - 2`（28 块 Anima-Preview 上限为 **`26`** 块，40 块 Anima-2.9B 上限为 **`38`** 块）。
-  - **Krea 2**：最多可换出 **`26`** 块（UI 上限 `26`）；换块数大于 `0` 且已开启梯度检查点时，可启用 `H2D-only` 与锁页内存。使用块交换时需关闭 **Turbo DiT** 预览加速。
+  - **Krea 2**：最多可换出 **`26`** 块（UI 上限 `26`）；换块数大于 `0` 且已开启梯度检查点时，可启用 `H2D-only` 与锁页内存。
   - **MOSS-Image**：上限为 **`40`** 块，不同换块数的显存与内存实测见下方 [MOSS-Image DiT 交换块数](#moss-block-swap)。
 - **H2D-only 与锁页内存**：开启 `H2D-only` 后，反向传播用完的块直接在 GPU 端释放，省去从显存拷回内存（D2H）的开销；配合锁页内存（Pinned Memory）在 PCIe 带宽受限环境下可缩短约 20% 步时。
 - **与其他选项的互斥规则**：
-  - 与 **梯度检查点 CPU 卸载 / Unsloth 异步激活卸载** 互斥，不可同时开启。
+  - 与 **梯度检查点 CPU 卸载 / Unsloth 异步激活卸载** 互斥，不可同时开启（Anima、MOSS-Image 与 Krea 2 均支持单独启用激活卸载）。
   - 开启 **H2D-only** 且同时设置**末尾跳过梯度检查点的块数**时，交换块数与跳过检查点块数二者中至少有一项必须 `≤ block_swap_ring_size`（默认 `2`）；因此大比例换块时请将末尾跳过梯度检查点块数保持为 `0`。
-  - 与逐块 `torch.compile` 联用时，必须关闭 `compile_fullgraph`（保持 `compile_fullgraph = false`）。
+  - **与逐块 `torch.compile` 联用**：配合块交换、拆分注意力（`split_attn`）或 `xformers` 时，Anima、MOSS-Image 与 Krea 2 均不支持开启 `compile_fullgraph`（请保持 `compile_fullgraph = false`）。此外，Krea 2 在 `module_dropout > 0` 时，运行阶段会自动降级为 `fullgraph = false` 并跳过 Linear 层编译。
 
 <a name="vram-limit-fraction"></a>
 ## 限制显存占用
 
-**限制显存占用**（`vram_limit_fraction`）按总显存比例设置训练进程的显存上限，支持 SDXL、Anima 与 MOSS-Image，留空不限制。开启多尺寸分桶或标注长度不一，且关闭梯度检查点或调高 `gradient_checkpointing_skip_blocks` 时，PyTorch 每次遇到更大输入都会新分配显存，较小尺寸的旧缓存块无法复用而一直保留；Windows 下超出专用显存后会借用共享 GPU 内存，虽不报错，但会明显拖慢训练速度。设置上限后，PyTorch 会在触及上限前主动释放空闲缓存，避免占用共享显存。
+**限制显存占用**（`vram_limit_fraction`）按总显存比例设置训练进程的显存上限，支持 SDXL、Anima、MOSS-Image 与 Krea 2，留空不限制。开启多尺寸分桶或标注长度不一，且关闭梯度检查点或调高 `gradient_checkpointing_skip_blocks` 时，PyTorch 每次遇到更大输入都会新分配显存，较小尺寸的旧缓存块无法复用而一直保留；Windows 下超出专用显存后会借用共享 GPU 内存，虽不报错，但会明显拖慢训练速度。设置上限后，PyTorch 会在触及上限前主动释放空闲缓存，避免占用共享显存。
 
 - **常用取值**：训练时若任务管理器中的共享 GPU 内存上升、单步变慢，可从 **`0.95`** 试起；显卡同时接显示器或运行其他程序时可设为 **`0.9`**；训练期间需同时运行本地 LLM、打标等程序时，在 Windows 或 Linux 下均可设为 `0.7`–`0.85` 预留显存。
 - **与梯度检查点配合**：全程开启梯度检查点且 `gradient_checkpointing_skip_blocks = 0` 时，激活缓存很小，通常保持留空即可。若此前为避开共享显存而调低了 `gradient_checkpointing_skip_blocks` 或开启了梯度检查点，设置上限减少空闲缓存占用后，可尝试重新调高跳过块数，显存充裕时也可尝试关闭梯度检查点以提升训练速度。

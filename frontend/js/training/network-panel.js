@@ -137,7 +137,7 @@ window.trainingNetworkPanel = {
     const f = this.form;
     const profile = f.model_train_type || 'anima-lora';
     const isKrea = profile === 'krea2-lora';
-    const algo = String(f.lycoris_algo || (isKrea ? 'lokr' : 'lora')).toLowerCase();
+    const algo = String(f.lycoris_algo || 'lora').toLowerCase();
     const entries = [];
     const pushText = (text, field, inPanel = true) => {
       if (text) entries.push({ text, field, inPanel });
@@ -213,8 +213,8 @@ window.trainingNetworkPanel = {
       pushText(kernelLabels[String(f.lycoris_kernel_backend)] || String(f.lycoris_kernel_backend), 'lycoris_kernel_backend');
     }
     const bypassOn = f.bypass_mode === true;
-    const dropoutEffective = isKrea ? algo === 'lora' : (algo !== 'lokr' || bypassOn);
-    const rankDropoutEffective = isKrea ? ['lora', 'loha'].includes(algo) : (algo !== 'lokr' || !bypassOn);
+    const dropoutEffective = algo !== 'lokr' || bypassOn;
+    const rankDropoutEffective = algo !== 'lokr' || !bypassOn;
     if (hasField('dropout') && dropoutEffective && nonEmpty(f.dropout) && Number(f.dropout) > 0) {
       pushPair('Dropout', f.dropout, 'dropout');
     }
@@ -347,20 +347,16 @@ window.trainingNetworkPanel = {
     const lines = [`algo = "${algo}"`];
     if (f.model_train_type === 'krea2-lora') {
       lines.push(`krea_target_mode = ${JSON.stringify(f.krea_target_mode || 'all')}`);
-      const fields = (window.getVisibleSections('krea2-lora') || []).flatMap(s => s.fields || []);
-      for (const field of fields) {
-        if (!this._fieldShowIfMet(field) || ['lycoris_algo', 'network_args_custom'].includes(field.key)) continue;
-        if (!field.lycorisGroup && !['rank_dropout', 'module_dropout', 'krea_target_include', 'krea_target_exclude'].includes(field.key)) continue;
-        const value = f[field.key];
-        if (value === undefined || value === null || value === '') continue;
-        lines.push(`${field.networkArg || field.key} = ${JSON.stringify(value)}`);
+      if (f.krea_target_mode === 'custom') {
+        if (f.krea_target_include) lines.push(`krea_target_include = ${JSON.stringify(f.krea_target_include)}`);
+        if (f.krea_target_exclude) lines.push(`krea_target_exclude = ${JSON.stringify(f.krea_target_exclude)}`);
       }
-      return lines.join('\n');
+    } else {
+      const preset = String(f.lycoris_preset || 'full');
+      if (preset !== 'full') lines.push(`preset = "${preset}"`);
+      const exclusion = this._lycorisExclusionPreview();
+      if (exclusion) lines.push(exclusion);
     }
-    const preset = String(f.lycoris_preset || 'full');
-    if (preset !== 'full') lines.push(`preset = "${preset}"`);
-    const exclusion = this._lycorisExclusionPreview();
-    if (exclusion) lines.push(exclusion);
     const fields = [
       ['conv_dim', f.conv_dim], ['conv_alpha', f.conv_alpha],
       ['factor', f.lokr_factor], ['dropout', f.dropout],
@@ -416,8 +412,7 @@ window.trainingNetworkPanel = {
     if (f.train_llm_adapter) notes.push(this.t('field.lycorisNoteTrainLlmAdapter'));
     // Full Matrix 的自动触发条件取决于每一层经过 factor 分解后的尺寸，
     // 前端没有完整模型结构时不能用固定 rank（例如 16）做静态判定。
-    if (f.lycoris_algo === 'lokr' && Number(f.network_dim || 0) > 0) notes.push(this.t(
-      f.model_train_type === 'krea2-lora' ? 'field.krea_lokr_rankHint' : 'field.lycorisNoteDimFullMatrix'));
+    if (f.lycoris_algo === 'lokr' && Number(f.network_dim || 0) > 0) notes.push(this.t('field.lycorisNoteDimFullMatrix'));
     return notes.join('\n');
   },
 };

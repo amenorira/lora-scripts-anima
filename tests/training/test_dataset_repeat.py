@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.server.routes import training as training_routes
-from backend.training.datasets.krea2_dataset import image_files
 from backend.training.datasets.sd_dataset_config import _dreambooth_subsets
 from backend.training.execution.sd_scripts_preflight import check_input_files
 from backend.training.datasets.step_estimator import _registered_dataset_subsets
@@ -60,16 +59,19 @@ class ApplySubsetRepeatsTests(unittest.TestCase):
             {"train_data_dir": str(self.train), "reg_data_dir": str(reg)}, "sdxl-lora"))
         self.assertEqual(error["data"]["errorCode"], "regDataDirNoSubfolders")
 
-    def test_krea_image_files_respect_optional_training_codecs(self):
-        subset = self.train / "1_test"
-        subset.mkdir()
-        for ext in ("BMP", "avif", "jxl", "tiff"):
-            (subset / f"image.{ext}").touch()
-        (subset / "image.txt").touch()
+    def test_dataset_discovery_respects_optional_training_codecs(self):
+        from backend.utils.image_formats import training_image_suffixes
+
         with patch("backend.utils.image_formats.find_spec", return_value=None):
-            self.assertEqual({p.suffix for p in image_files(subset)}, {".BMP", ".avif"})
+            base = set(training_image_suffixes(builtin_avif=False))
+            self.assertIn(".bmp", base)
+            self.assertNotIn(".avif", base)
+            self.assertNotIn(".jxl", base)
+            self.assertIn(".avif", set(training_image_suffixes(builtin_avif=True)))
         with patch("backend.utils.image_formats.find_spec", return_value=object()):
-            self.assertEqual({p.suffix for p in image_files(subset)}, {".BMP", ".avif", ".jxl"})
+            extended = set(training_image_suffixes(builtin_avif=False))
+            self.assertTrue({".bmp", ".avif", ".jxl"}.issubset(extended))
+            self.assertNotIn(".tiff", extended)
 
     def test_validation_failure_leaves_every_folder_untouched(self):
         # 靠前的项合法、靠后的项非法 → 因为先整体校验，第一个也不能动。

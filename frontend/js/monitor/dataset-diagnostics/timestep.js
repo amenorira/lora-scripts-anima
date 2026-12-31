@@ -57,10 +57,13 @@
 
   window.datasetDiagnosticsTimestepMixin = {
     _ddNoiseExcludedBounds(cfg) {
-      const hasMinRaw = Number.isFinite(cfg?.min_timestep);
-      const hasMaxRaw = Number.isFinite(cfg?.max_timestep);
-      const minT = hasMinRaw ? Math.max(0, Math.min(1000, Number(cfg.min_timestep))) : 0;
-      const maxT = hasMaxRaw ? Math.max(0, Math.min(1000, Number(cfg.max_timestep))) : 1000;
+      const parseBound = value => {
+        if (value === null || value === undefined || value === '') return null;
+        const num = Number(value);
+        return Number.isFinite(num) ? Math.max(0, Math.min(1000, num)) : null;
+      };
+      const minT = parseBound(cfg?.min_timestep) ?? 0;
+      const maxT = parseBound(cfg?.max_timestep) ?? 1000;
       if (minT >= maxT) return { minT: 0, maxT: 1000, hasMin: false, hasMax: false };
       return { minT, maxT, hasMin: minT > 0, hasMax: maxT < 1000 };
     },

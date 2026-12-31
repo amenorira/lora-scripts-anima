@@ -1,4 +1,4 @@
-/* Training step estimates, output path inspection and Krea model format checks.
+/* Training step estimates and output path inspection.
  * Composed into trainingCoreMixin with property descriptors intact.
  */
 (() => {
@@ -25,10 +25,6 @@ window.trainingPreflight = {
   _outputPathInfoTimer: null,
   _outputPathInfoRequestSeq: 0,
   _outputPathInfoSignature: '',
-  _kreaDitFormatTimer: null,
-  _kreaDitFormatRequestSeq: 0,
-  _kreaDitFormatCheck: null,
-  _kreaDitFormatWatcher: null,
   _cancelTrainingPreflight(preserveCompletedEstimate = false) {
     clearTimeout(this._stepEstimateTimer);
     this._stepEstimateTimer = null;
@@ -44,9 +40,8 @@ window.trainingPreflight = {
 
   _trainingDatasetPayload(form = this.form) {
     return trainingPreflightFields(form, [
-      'model_train_type', 'train_data_dir', 'caption_extension', 'enable_reg_data', 'reg_data_dir', 'dataset_cache_dir', 'resolution', 'enable_bucket',
+      'model_train_type', 'train_data_dir', 'caption_extension', 'enable_reg_data', 'reg_data_dir', 'resolution', 'enable_bucket',
       'bucket_no_upscale', 'min_bucket_reso', 'max_bucket_reso', 'bucket_reso_steps',
-      'krea_num_repeats',
     ]);
   },
 
@@ -54,7 +49,7 @@ window.trainingPreflight = {
     return {
       ...this._trainingDatasetPayload(form),
       ...trainingPreflightFields(form, [
-        'train_batch_size', 'gradient_accumulation_steps', 'krea_training_duration_mode',
+        'train_batch_size', 'gradient_accumulation_steps',
         'max_train_epochs', 'max_train_steps', 'gpu_ids',
       ]),
     };
@@ -180,8 +175,6 @@ window.trainingPreflight = {
     const params = errorData.errorParams && typeof errorData.errorParams === 'object'
       ? { ...errorData.errorParams }
       : {};
-    // Older Krea 2 servers sent a generic code without the detail parameter.
-    if (code === 'krea2EstimateInvalid' && !params.detail) params.detail = result?.message || this.t('stepEstimate.failed');
     this._setStepEstimateError(
       code ? `stepEstimate.errors.${code}` : '',
       result && result.message
@@ -529,27 +522,21 @@ window.trainingPreflight = {
       undefined,
       { samples: fmt(estimate.repeated_samples) }
     );
-    const isMusubi = estimate.engine_id === 'musubi_tuner';
-    const batchExpr = isMusubi
-      ? this._stepEstimateText('stepEstimate.kreaBatchExpr', undefined, {
+    const batchExpr = estimate.enable_bucket
+      ? this._stepEstimateText('stepEstimate.bucketExpr', undefined, {
         sampleSubject,
+        buckets: fmt(estimate.bucket_count),
         batch: fmt(estimate.batch_size),
       })
-      : estimate.enable_bucket
-        ? this._stepEstimateText('stepEstimate.bucketExpr', undefined, {
-          sampleSubject,
-          buckets: fmt(estimate.bucket_count),
-          batch: fmt(estimate.batch_size),
-        })
-        : this._stepEstimateText('stepEstimate.batchExpr', undefined, {
-          sampleSubject,
-          batch: fmt(estimate.batch_size),
-        });
+      : this._stepEstimateText('stepEstimate.batchExpr', undefined, {
+        sampleSubject,
+        batch: fmt(estimate.batch_size),
+      });
     rows.push({
       key: 'batches',
       label: this._stepEstimateText('stepEstimate.rowBatchesPerEpoch'),
       expr: batchExpr,
-      op: isMusubi ? '≈' : '=',
+      op: '=',
       result: this._stepEstimateText('stepEstimate.batchesValue', undefined, { batches: fmt(estimate.batches_per_epoch) }),
       isTotal: false,
     });
@@ -631,89 +618,8 @@ window.trainingPreflight = {
             </template>
           </tbody>
         </table>
-        <div class="step-estimate-note" x-show="stepEstimate?.engine_id === 'musubi_tuner'" x-text="t('stepEstimate.kreaNote')"></div>
       </div>
     </div>`;
-  },
-  _disposeKreaDitFormatWatcher() {
-    if (typeof this._kreaDitFormatWatcher === 'function') this._kreaDitFormatWatcher();
-    this._kreaDitFormatWatcher = null;
-    this._cancelKreaDitFormatCheck();
-  },
-
-  setupKreaDitFormatWatcher() {
-    if (typeof this._kreaDitFormatWatcher === 'function') this._kreaDitFormatWatcher();
-    this._kreaDitFormatWatcher = this.form.model_train_type === 'krea2-lora'
-      ? this._watchTrainingState(() => this.form.dit, () => this.scheduleKreaDitFormatCheck()) : null;
-    this.scheduleKreaDitFormatCheck();
-  },
-
-  _cancelKreaDitFormatCheck() {
-    if (this._kreaDitFormatTimer !== null) clearTimeout(this._kreaDitFormatTimer);
-    this._kreaDitFormatTimer = null;
-    this._kreaDitFormatCheck = null;
-    this._kreaDitFormatRequestSeq += 1;
-  },
-
-  scheduleKreaDitFormatCheck() {
-    const path = String(this.form.dit || '').trim();
-    if (this.form.model_train_type !== 'krea2-lora' || !path) {
-      this._cancelKreaDitFormatCheck();
-      return;
-    }
-    // setField and the path watcher may both schedule the same selection.
-    if (this._kreaDitFormatCheck?.path === path) return;
-    this._cancelKreaDitFormatCheck();
-    const check = { path, sequence: this._kreaDitFormatRequestSeq, promise: null };
-    this._kreaDitFormatCheck = check;
-    this._kreaDitFormatTimer = setTimeout(() => this._runKreaDitFormatCheck(check), 250);
-  },
-
-  _runKreaDitFormatCheck(check) {
-    if (check.sequence !== this._kreaDitFormatRequestSeq) return Promise.resolve();
-    if (this._kreaDitFormatTimer !== null) clearTimeout(this._kreaDitFormatTimer);
-    this._kreaDitFormatTimer = null;
-    if (!check.promise) {
-      check.promise = this._checkKreaDitFormat(check.path, check.sequence).finally(() => {
-        if (check.sequence === this._kreaDitFormatRequestSeq) this._kreaDitFormatCheck = null;
-      });
-    }
-    return check.promise;
-  },
-
-  async ensureKreaDitFormat() {
-    if (this.form.model_train_type !== 'krea2-lora') return true;
-    this.scheduleKreaDitFormatCheck();
-    const check = this._kreaDitFormatCheck;
-    if (!check) return true;
-    // Flush typing debounce and share any in-flight inspection before taking a snapshot.
-    await this._runKreaDitFormatCheck(check);
-    return check.sequence === this._kreaDitFormatRequestSeq
-      && this.form.model_train_type === 'krea2-lora'
-      && String(this.form.dit || '').trim() === check.path;
-  },
-
-  async _checkKreaDitFormat(path, sequence) {
-    try {
-      const response = await fetch(window.animaUrl('/api/training/krea2/model-format'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
-      });
-      if (!response.ok) return;
-      const result = await response.json();
-      if (sequence !== this._kreaDitFormatRequestSeq || this.form.model_train_type !== 'krea2-lora'
-          || String(this.form.dit || '').trim() !== path
-          || result.status !== 'success' || result.data?.format !== 'convrot_int8') return;
-      if (this.form.convrot_int8 === true && !this.form.fp8_base) return;
-      this.form.convrot_int8 = true;
-      this._setFieldSource('convrot_int8', 'auto');
-      this._reconcileTrainingForm?.({ mode: 'edit', changedKey: 'convrot_int8', deferReadonly: false });
-      this._persistProfileFieldSources();
-      this.pushHistory({ ...this.form });
-      this.updateTomlDebounced();
-      this.toast(this.t('krea2.int8ModelAutoConfigured'), 'info');
-    } catch (error) {
-      // Paths can be incomplete while typing; launch preflight remains authoritative.
-    }
   },
 };
 })();

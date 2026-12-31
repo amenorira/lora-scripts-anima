@@ -70,7 +70,7 @@
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
 | `Muon` | 对二维矩阵动量做 Newton-Schulz 正交化 | `2e-5` | MOSS / Krea 2：`1e-4`（SDXL 不支持） | 仅支持二维参数；LyCORIS 须关闭 `use_scalar` 与 `train_norm` |
-| `LoRA-Muon` | 将 `lora_down` / `lora_up` 配对做低秩流形谱下降更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 不支持） | 仅支持 Anima 原生 LoRA、Krea 2 原生 LoRA 与 **Krea 2 LoCon**（关 `use_scalar` 和 DoRA）；不支持 LoRA+ |
+| `LoRA-Muon` | 将 `lora_down` / `lora_up` 配对做低秩流形谱下降更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 不支持） | 仅支持 Anima 原生 LoRA、Krea 2 原生 LoRA 与 **Krea 2 LoCon**（关闭 `use_scalar`、DoRA 与 `train_norm`）；不支持 LoRA+ |
 | `LoRA-RITE` | 消除等价 A/B 因子缩放差异的低秩预条件更新 | `1e-4` | Krea 2：`1e-4`（SDXL / MOSS 不支持） | 支持范围同 `LoRA-Muon`；内置裁剪并将 `max_grad_norm` 锁定为 `0`；不支持 LoRA+ |
 | `SOAP` | 在梯度协方差特征基旋转坐标系内执行 Adam 更新 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 预条件矩阵增加显存与算力；项目默认最大预条件轴长 `256`、`weight_decay=0` |
 
@@ -84,14 +84,14 @@
 
 学习率过低会导致人物五官、服装结构欠拟合；过高会导致 Loss 震荡、色彩溢出或早期几个轮次迅速锁死训练图姿势与背景。更换优化器或调整网络缩放比例后，先从[上方初始学习率表](#optimizer-type)起步，并在固定提示词与种子下横向对比多个阶段的模型存档。
 
-- **组件独立学习率覆盖关系**：`unet_lr`（DiT / U-Net）与 `text_encoder_lr` 留空时默认沿用总 `learning_rate`；填入数值后分别覆盖对应参数组。使用 Krea 2 时，权重衰减、`betas`、`eps` 等使用对应的 `krea_*` 字段（含义与下方同名小节一致）。
+- **组件独立学习率覆盖关系**：`unet_lr`（DiT / U-Net）与 `text_encoder_lr` 留空时默认沿用总 `learning_rate`；填入数值后分别覆盖对应参数组。
 - **`network_alpha / network_dim` 的联动**：该比值决定 LoRA 分支的前向缩放。MOSS-Image 默认 `rank=16, alpha=1` 搭配 `1e-4`；Anima 与 Krea 2 默认 `rank=32, alpha=32`（缩放为 `1.0`）。若从上游 `alpha=1` 配方迁移到 `alpha=dim`，必须同步下调学习率。
 - **Lion 的权重衰减比例**：Lion 的初始学习率约为 AdamW 的 1/3～1/10；本项目保留自身的权重衰减默认值，若需严格复现 Lion 论文配方，可将 `weight_decay` 相应放大 3～10 倍。
 
 <a name="scheduler-warmup"></a>
 ### 学习率调度器与预热（lr_scheduler / lr_warmup_steps）
 
-新配置默认调度器：SDXL 为 `cosine_with_restarts`，Anima、MOSS-Image 和 Krea 2 为 `constant`。测试预热时建议从 `constant_with_warmup` 或 `cosine` 起步，预热步数先控制在总优化器步数的 `5%` 以内（Krea 2 与 `warmup_stable_decay` 的步数框还支持填 `[0, 1)` 的小数比例）。
+新配置默认调度器：SDXL 为 `cosine_with_restarts`，Anima、MOSS-Image 和 Krea 2 为 `constant`。测试预热时建议从 `constant_with_warmup` 或 `cosine` 起步，预热步数先控制在总优化器步数的 `5%` 以内（也支持填 `[0, 1)` 的小数比例）。
 
 **优化器对调度器的自动接管与联动：**
 
@@ -100,7 +100,7 @@
 
 | 调度器 | 曲线行为与适用场景 | 专用子参数与注意事项 |
 | --- | --- | --- |
-| `constant` / `constant_with_warmup` | 全程（或预热后）保持恒定学习率；适合短程训练并按固定间隔保存存档挑最佳轮次 | Krea 2 的 `constant` 不接受非零预热，需预热请选 `constant_with_warmup` |
+| `constant` / `constant_with_warmup` | 全程（或预热后）保持恒定学习率；适合短程训练并按固定间隔保存存档挑最佳轮次 | `constant` 不执行预热，需预热请选 `constant_with_warmup` |
 | `cosine` | 预热后按单轮余弦平滑衰减至 `0`；适合总步数确定、希望末段平稳收敛的常规训练 | 无额外参数 |
 | `cosine_with_min_lr` | 余弦衰减但保留最低学习率下限，防止末段彻底停更 | `lr_scheduler_min_lr_ratio`（终点比例 `0～1`）、`lr_scheduler_num_cycles` |
 | `cosine_with_restarts` | 按 `lr_scheduler_num_cycles` 周期衰减并跳回峰值重启；`1` 时等同单轮余弦 | 重启瞬间学习率跳升，不适合自适应步长优化器 |
@@ -108,9 +108,8 @@
 | `piecewise_constant` | 按指定步数阶梯切换倍率 | `step_rules` 格式为 `倍率:累计结束步数,...,最后倍率`（如 `1:1000,0.5:1600,0.1` 表示 0–999 步 100%、1000–1599 步 50%、1600 步起 10%）；外部预热锁定为 `0` |
 | `linear` / `polynomial` | 预热后按直线或幂函数衰减（sd-scripts 的 `polynomial` 终点为 `1e-7`） | `lr_scheduler_power` 控制多项式幂次（默认 `1.0`） |
 | `inverse_sqrt` | 预热后按 `1 / √(1 + Δstep / timescale)` 衰减 | `lr_scheduler_timescale` 自动跟随预热步数，无预热默认 `100`（上游默认 `10000` 适合万步长训） |
-| `rex`（仅 Krea 2） | 从最低学习率预热至基准值，再按 REX 倒数曲线末段加速收敛回最低值 | `lr_scheduler_min_lr_ratio` 留空默认 `0.01`（基准值的 1%）；需已知总训练步数 |
 
-在“学习率调度器”字段下点击**“查看学习率曲线”**，可实时检查预热区间、衰减拐点与开始/中途/结束三点读数；同时训练 DiT 与文本编码器或启用 Krea 2 LoRA+ 时，可在弹窗侧栏切换组件分别查看曲线。曲线展示外部调度器输出，优化器内部的自适应步长在训练中另行计算。
+在“学习率调度器”字段下点击**“查看学习率曲线”**，可实时检查预热区间、衰减拐点与开始/中途/结束三点读数；同时训练主干与文本编码器时，可在弹窗侧栏切换组件分别查看曲线。曲线展示外部调度器输出，优化器内部的自适应步长在训练中另行计算。
 
 ![ComfyUI 主题下的学习率曲线：10,000 步、500 步预热与余弦衰减](../images/lr-preview.zh-CN.png)
 
@@ -167,7 +166,7 @@
 <a name="foreach"></a>
 ### 批量张量更新（foreach）
 
-适用于 `AdamW`、`StableAdamW`、`ADOPT`、`CAME`、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree` 及 Krea 2 的 `Lion`：
+适用于 `AdamW`、`StableAdamW`、`ADOPT`、`CAME`、`Adan`、`MARS`、`RAdamScheduleFree`、`AdamWScheduleFree` 及 `Lion`：
 
 - **自动**（`auto`，默认）：沿用各优化器默认策略。
 - **启用**（`true`）：合并多张量算子减少 GPU 内核启动开销，单步更快，但会小幅提高更新瞬间的峰值显存。
@@ -256,7 +255,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 
 | 参数 | 默认 | 何时调整 |
 | --- | --- | --- |
-| `use_stableadamw`（界面为 `prodigyplus_use_stableadamw / krea_prodigyplus_use_stableadamw`） | 开启 | 按更新 RMS 限幅并将 `max_grad_norm` 锁定为 `0`；仅在排查步长过度压低时关闭对照 |
+| `use_stableadamw`（界面为 `prodigyplus_use_stableadamw`） | 开启 | 按更新 RMS 限幅并将 `max_grad_norm` 锁定为 `0`；仅在排查步长过度压低时关闭对照 |
 | `factored` / `factored_fp32` | 开启 / 开启 | 行列分解二阶矩节省显存并以 FP32 存储；遇 NaN 或 `D` 长期卡死不涨时可关闭 `factored` 测试完整二阶矩 |
 | `split_groups` / `split_groups_mean` | 开启 / 关闭 | 默认各参数组（如 DiT 与文本编码器）独立估计 `D`；开启 `split_groups_mean` 改为共用各组 `D` 的调和平均值 |
 | `weight_decay_by_lr` | 开启 | 让权重衰减乘上自适应步长；切换后数值量级变化，需重设 `weight_decay` |
@@ -275,7 +274,7 @@ Prodigy 在训练中动态估计步长尺度 `D`，**所有训练类型（含 sd
 <a name="schedulefree-warmup"></a>
 ### AdamWScheduleFree 预热（warmup_steps）
 
-`AdamWScheduleFree` 忽略外部 `lr_warmup_steps`，专用 `warmup_steps`（界面字段 `schedulefree_warmup_steps` / `krea_schedulefree_warmup_steps`）设置内部线性预热步数。项目默认 `50` 以平稳度过开局二阶矩冷启动；长程训练可按总步数的 `3%～5%` 上调，或改选免预热的 [`RAdamScheduleFree`](#radam-schedulefree-options)。
+`AdamWScheduleFree` 忽略外部 `lr_warmup_steps`，专用 `warmup_steps`（界面字段 `schedulefree_warmup_steps`）设置内部线性预热步数。项目默认 `50` 以平稳度过开局二阶矩冷启动；长程训练可按总步数的 `3%～5%` 上调，或改选免预热的 [`RAdamScheduleFree`](#radam-schedulefree-options)。
 
 <a name="adafactor-options"></a>
 ### AdaFactor 参数
@@ -370,12 +369,12 @@ Muon 对二维矩阵的一阶动量执行 Newton-Schulz 多项式正交化，分
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | 非负 / 非负 / `> 0` | 矩阵符号除零保护、Gram 正则化下限与迭代阻尼；无数值异常勿改 |
 | `gauge_rebalance`（及 `alpha` / `interval` / `power_steps`） | `False`（`1.0` / `1` / `2`） | 开关与子项 | 定期按谱范数平衡 `down/up` 两因子的数值大小；怀疑长训因子尺度严重失衡时再单独开启对照 |
 
-**支持范围与硬性约束**：仅支持 **Anima 原生 `networks.lora_anima`、Krea 2 原生 `networks.lora_krea2` 以及 Krea 2 的 `lycoris.kohya` LoCon（须关闭 `use_scalar` 与 DoRA）**；不支持 Anima LoCon、SDXL、MOSS-Image、LoHa/LoKr 及 [LoRA+](#loraplus)。FP16/BF16 权重的内部矩阵运算与一阶动量自动保持 FP32，支持常规外部调度器。
+**支持范围与硬性约束**：仅支持 **Anima 原生 `networks.lora_anima`、Krea 2 原生 `amecore.lora_krea2` 以及 Krea 2 的 `lycoris.kohya` LoCon（须关闭 `use_scalar`、DoRA 与 `train_norm`；Krea 2 表单默认隐藏 `train_norm`，导入配置或自定义网络参数传入时亦须关闭）**；不支持 Anima LoCon、SDXL、MOSS-Image、LoHa/LoKr 及 [LoRA+](#loraplus)。FP16/BF16 权重的内部矩阵运算与一阶动量自动保持 FP32，支持常规外部调度器。
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE 参数
 
-LoRA-RITE 通过消除因子缩放影响的梯度与低秩矩阵预条件，保证等价 A/B 分解下的更新一致性。支持范围与 `LoRA-Muon` 相同：**Anima 原生 LoRA、Krea 2 原生 LoRA 与 Krea 2 LoCon（关闭 `use_scalar` 与 DoRA）**，不支持 LoRA+。
+LoRA-RITE 通过消除因子缩放影响的梯度与低秩矩阵预条件，保证等价 A/B 分解下的更新一致性。支持范围与 `LoRA-Muon` 相同：**Anima 原生 LoRA、Krea 2 原生 LoRA 与 Krea 2 LoCon（关闭 `use_scalar`、DoRA 与 `train_norm`）**，不支持 LoRA+。
 
 - **学习率**：Anima 与 Krea 2 均从 `1e-4` 起步，建议在 `5e-5～2e-4` 区间对比存档。
 - **`clip_unmagnified_grad`**（默认 `1.0`）：裁剪去缩放后的内部梯度范数（越小越严，`0` 不裁剪）；界面全局 `max_grad_norm` 自动锁定为 `0`。
@@ -429,7 +428,7 @@ SOAP 每隔若干步统计梯度协方差以更新旋转特征基，在去相关
 <a name="evidence"></a>
 ## 依据与参考资料
 
-项目默认值、自动填值与参数契约定义见 `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py` 及 `backend/training/fields/krea2_fields.py`；`LoRA-Muon` 实现说明见 `vendor/lora_muon/SOURCE.md`。主要算法与上游参考：
+项目默认值、自动填值与参数契约定义见 `backend/training/fields/optimizer_metadata.py`、`backend/training/config/optimizer_contracts.py`、`backend/training/fields/field_registry.py` 及 `backend/training/config/krea2.py`；`LoRA-Muon` 实现说明见 `vendor/lora_muon/SOURCE.md`。主要算法与上游参考：
 
 - [Anima 官方模型卡](https://huggingface.co/circlestone-labs/Anima/blob/f7382c4bf9d7ffe4ceea593a0adbb470c56dd79b/README.md)；[sd-scripts Anima 训练文档](https://github.com/kohya-ss/sd-scripts/blob/37a1cbbc5725ed2a3575506e7bd2001c9908ac92/docs/anima_train_network.md)
 - [pytorch-optimizer 实现](https://github.com/kozistr/pytorch_optimizer/tree/3d08fa02cb6617d4d12365ca0f7d643b72e8cbe8)；[bitsandbytes 优化器实现](https://github.com/bitsandbytes-foundation/bitsandbytes/tree/a2b90e6eae31a958e6b4d85edf2cfb2b91e9ce29)；[Transformers 调度器实现](https://github.com/huggingface/transformers/blob/71c6f699ac9b3f8fc42a6a3e9dc59034c349a678/src/transformers/optimization.py)

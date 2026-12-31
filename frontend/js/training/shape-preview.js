@@ -54,7 +54,7 @@ window.trainingShapePreviewMixin = {
     const keys = [
       ...networkKeys,
       'model_train_type', 'qwen3', 'save_precision', 'save_model_as',
-      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_base', 'convrot_int8',
+      'full_bf16', 'full_fp16', 'cache_text_encoder_outputs', 'optimizer_type', 'fp8_scaled', 'convrot_int8',
     ];
     if (profile === 'anima-lora') keys.push('pretrained_model_name_or_path');
     const watchKeys = new Set(keys);
@@ -92,7 +92,7 @@ window.trainingShapePreviewMixin = {
         continue;
       }
       if (!field) continue;
-      if ((profile === 'krea2-lora' && field.hidden) || !this._fieldShowIfMet(field)) continue;
+      if (!this._fieldShowIfMet(field)) continue;
       const value = this.form[key];
       if ((value === '' && !field.keepEmpty) || value === null || value === undefined) continue;
       if (field.omitDefault && key !== 'train_text_embedder'
@@ -448,7 +448,7 @@ window.trainingShapePreviewMixin = {
     });
 
     const sections = [
-      { title: t('shapePreview.settingsSection'), detail: `${isLycoris ? 'LyCORIS' : f.model_train_type === 'krea2-lora' ? 'musubi-tuner' : 'sd-scripts'} / ${algoLabel}`, hint: module, rows: settings },
+      { title: t('shapePreview.settingsSection'), detail: `${isLycoris ? 'LyCORIS' : f.model_train_type === 'krea2-lora' ? 'ameCORE' : 'sd-scripts'} / ${algoLabel}`, hint: module, rows: settings },
       { title: t('shapePreview.structureSection'), rows: structure },
       { title: t('shapePreview.sizeSection'), rows: size },
     ];

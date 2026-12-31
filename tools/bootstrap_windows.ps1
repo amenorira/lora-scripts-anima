@@ -27,6 +27,7 @@ $script:Quiet = $false
 $script:SetupGit = $false
 $script:SkipGitSetup = $false
 $script:AssumeYes = $false
+$script:AutoRestart = $false
 $script:GpuBackend = "auto"
 $script:SkipRuntimeSync = $false
 $script:InvalidBackendValue = $null
@@ -79,6 +80,10 @@ for ($i = 0; $i -lt $args.Count; $i++) {
     }
     if ($arg -eq "--bootstrap-assume-yes") {
         $script:AssumeYes = $true
+        continue
+    }
+    if ($arg -eq "--bootstrap-auto-restart") {
+        $script:AutoRestart = $true
         continue
     }
     if ($arg -eq "--skip-runtime-sync") {
@@ -598,14 +603,34 @@ function Test-RepositoryValid {
 function Normalize-RepositoryLocation {
     param([string]$Location)
     if ([string]::IsNullOrWhiteSpace($Location)) { return "" }
-    $normalized = $Location.Trim().Replace('\', '/').TrimEnd('/')
-    if ($normalized -match '^git@github\.com:(.+)$') {
-        $normalized = "https://github.com/$($Matches[1])"
-    } elseif ($normalized -match '^ssh://git@github\.com/(.+)$') {
-        $normalized = "https://github.com/$($Matches[1])"
+    $value = $Location.Trim()
+    if ($value -match '(?i)^git@([^:/\s]+):(.+)$') {
+        $hostPart = $Matches[1].ToLowerInvariant()
+        $pathPart = $Matches[2].Replace('\', '/').Trim('/')
+        if ($pathPart.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
+            $pathPart = $pathPart.Substring(0, $pathPart.Length - 4).TrimEnd('/')
+        }
+        return "$hostPart/$($pathPart.ToLowerInvariant())"
     }
+    if ($value -match '(?i)^(?:https?|ssh)://(?:[^@/\s]+@)?([^/\s]+)/(.+)$') {
+        $hostPart = $Matches[1].ToLowerInvariant()
+        $pathPart = $Matches[2].Replace('\', '/').Trim('/')
+        if ($pathPart.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
+            $pathPart = $pathPart.Substring(0, $pathPart.Length - 4).TrimEnd('/')
+        }
+        return "$hostPart/$($pathPart.ToLowerInvariant())"
+    }
+    if ($value -match '(?i)^file://(.*)$') {
+        $filePath = $Matches[1]
+        if ($filePath -match '^/([A-Za-z]:/.*)$') { $filePath = $Matches[1] }
+        $value = $filePath
+    }
+    try {
+        $value = [IO.Path]::GetFullPath($value)
+    } catch {}
+    $normalized = $value.Replace('\', '/').TrimEnd('/')
     if ($normalized.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
-        $normalized = $normalized.Substring(0, $normalized.Length - 4)
+        $normalized = $normalized.Substring(0, $normalized.Length - 4).TrimEnd('/')
     }
     return $normalized.ToLowerInvariant()
 }
@@ -1000,7 +1025,8 @@ function Update-GitRepository {
         throw (Get-Text "git_update_local_changes")
     }
 
-    Write-Text "git_update_start" @($branch) -Color Cyan
+    $startKey = if ($script:AutoRestart) { "git_update_restart_start" } else { "git_update_start" }
+    Write-Text $startKey @($branch) -Color Cyan
     $remoteRef = "refs/remotes/origin/$branch"
     Invoke-NativeLive $GitExecutable ($common + @("fetch", "--progress", "--no-tags", "origin", "+refs/heads/${branch}:$remoteRef")) $Root "git fetch"
     $legacy = @(Invoke-NativeCapture $GitExecutable ($common + @("ls-files", "--", "config/sample_prompts.txt", "huggingface/accelerate/default_config.yaml", "huggingface/hub/version.txt")) $Root)
@@ -1009,7 +1035,8 @@ function Update-GitRepository {
         $legacy = @($legacy | Where-Object { $remaining -notcontains $_ })
     }
     Merge-GitUpdate $Root $GitExecutable $remoteRef $legacy
-    Write-Text "git_update_done" -Color Green
+    $doneKey = if ($script:AutoRestart) { "git_update_restart_done" } else { "git_update_done" }
+    Write-Text $doneKey -Color Green
 }
 
 function Test-CompatiblePython {
@@ -1143,30 +1170,7 @@ function Install-ProjectEnvironment {
     Invoke-NativeLive $venvPython @("-X", "utf8", "-m", "tools.ensure_runtime", "--bootstrap", "--backend", $script:GpuBackend) $script:RepositoryRoot (Get-Text "runtime_sync_label")
     Write-Text "install_project" -Color Cyan
     Invoke-PipInstall $venvPython @("install", "-r", "requirements.txt") $script:RepositoryRoot
-    Ensure-MusubiSharedRuntime $venvPython
     Write-Text "install_done" -Color Green
-}
-
-function Ensure-MusubiSharedRuntime {
-    param([string]$HostPython)
-
-    # The root requirements.txt is the single authority for the shared
-    # Krea 2 runtime; vendor requirement files are never read. The
-    # hot-path check is local/idempotent metadata only: healthy GUI
-    # launches do not invoke pip or import Qwen3-VL.
-    $checkOutput = @(Invoke-NativeCapture -FilePath $HostPython -Arguments @(
-        "-X", "utf8", "-m", "tools.ensure_musubi_runtime", "--check", "--quiet"
-    ) -WorkingDirectory $script:RepositoryRoot -AllowFailure)
-    if ($script:LastNativeExitCode -eq 0) { return }
-
-    Complete-InlineProgress
-    $checkOutput | Out-Host
-
-    Ensure-PipMirrorPrepared $HostPython
-    Write-Text "install_musubi" -Color Cyan
-    Invoke-PipInstall $HostPython @("install", "--upgrade-strategy", "only-if-needed", "-r", "requirements.txt") $script:RepositoryRoot
-    & $HostPython -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports
-    if ($LASTEXITCODE -ne 0) { throw "musubi shared runtime verification failed" }
 }
 
 function Invoke-MainBootstrap {
@@ -1223,7 +1227,6 @@ function Invoke-MainBootstrap {
     if ($runtimeExitCode -ne 0) {
         throw (Get-Text "process_failed" @((Get-Text "runtime_sync_label"), $runtimeExitCode))
     }
-    Ensure-MusubiSharedRuntime $venvPython
 
     $env:HF_HOME = Join-Path $script:RepositoryRoot "huggingface"
     $env:PYTHONUTF8 = "1"
@@ -1235,6 +1238,8 @@ function Invoke-MainBootstrap {
     Stop-StartupProgress
     Set-Location $script:RepositoryRoot
     $env:ANIMA_FAST_LAUNCH = $null
+    $env:ANIMA_MANAGED_LAUNCHER = "1"
+    $env:ANIMA_LAUNCHER_KIND = "start.bat"
     & $venvPython -m backend.gui @script:ForwardArgs
     if ($null -eq $LASTEXITCODE) {
         $script:BootstrapExitCode = 0
@@ -1274,7 +1279,21 @@ try {
 } catch {
     Stop-StartupProgress
     if ($script:Action -eq "update") {
+        try {
+            $cacheRoot = if ($env:ANIMA_CACHE_DIR) { $env:ANIMA_CACHE_DIR } else { Join-Path $script:RepositoryRoot "cache" }
+            $errDir = Join-Path $cacheRoot "updater"
+            New-Item -ItemType Directory -Path $errDir -Force | Out-Null
+            $errPayload = @{
+                message = [string]$_.Exception.Message
+                timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                launcher = "start.bat"
+            } | ConvertTo-Json
+            [IO.File]::WriteAllText((Join-Path $errDir "last-update-error.json"), $errPayload, $script:Utf8NoBom)
+        } catch {}
         Write-Text "git_update_failed" @($_.Exception.Message) -Color Red
+        if ($script:AutoRestart) {
+            Write-Text "git_update_restart_aborted" -Color Yellow
+        }
     } else {
         Write-Text "fatal_error" @($_.Exception.Message) -Color Red
     }

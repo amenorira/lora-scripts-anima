@@ -18,7 +18,7 @@ def build_sigmas(name, steps, flow_shift, architecture):
         raise ValueError("Preview steps must be a positive integer / 预览步数必须为正整数")
     if not math.isfinite(float(flow_shift)) or flow_shift <= 0:
         raise ValueError("Preview flow shift must be finite and positive / 预览偏移必须为有限正数")
-    if architecture not in ("anima", "moss_image"):
+    if architecture not in ("anima", "moss_image", "krea2"):
         raise ValueError(f"Unknown preview architecture: {architecture}")
     if name == "native":
         if architecture == "moss_image":

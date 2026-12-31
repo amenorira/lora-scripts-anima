@@ -78,13 +78,18 @@ def _git_version() -> str:
 @router.get("/health")
 async def health_check():
     """Lightweight connectivity check with training and generation activity."""
+    from backend.core.realtime import SERVER_INSTANCE_ID
+
     tasks = tm.training_dump()
     active_task = next(
         (task for task in tasks if task.get("status") in {"CREATED", "RUNNING"}),
         None,
     )
+    version = await asyncio.to_thread(_git_version)
     return {
         "status": "ok",
+        "boot_id": SERVER_INSTANCE_ID,
+        "version": version,
         "training_active": active_task is not None,
         "regularization_active": tm.regularization_active(),
         "task_id": active_task["id"] if active_task else None,

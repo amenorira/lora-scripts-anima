@@ -66,7 +66,7 @@ def _validate_resolution(value: Any, train_type: str) -> str | None:
     if len(parts) not in (1, 2) or any(not part.isdigit() for part in parts):
         return "resolution must be one or two positive integers, e.g. 1024,1024 / 分辨率格式应为正整数，如 1024,1024"
     dimensions = [int(part) for part in parts]
-    step = 16 if train_type in ("anima-lora", "moss-image-lora") else 32
+    step = 16 if train_type in ("anima-lora", "moss-image-lora", "krea2-lora") else 32
     if any(dimension <= 0 or dimension % step != 0 for dimension in dimensions):
         return f"resolution must use positive multiples of {step} / 分辨率必须为 {step} 的正整数倍"
     return None
@@ -115,7 +115,7 @@ def _validate_loraplus(
     errors: list[str] = []
     ratio_keys = (
         tuple(k for k in LORAPLUS_RATIO_KEYS if k != "loraplus_text_encoder_lr_ratio")
-        if config.get("model_train_type") == "moss-image-lora"
+        if config.get("model_train_type") in ("moss-image-lora", "krea2-lora")
         else LORAPLUS_RATIO_KEYS
     )
     if all(_is_empty(config.get(key)) for key in ratio_keys):
@@ -174,16 +174,9 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
     normalize_lora_muon_form_fields(config)
     errors: list[str] = []
     train_type = str(config.get("model_train_type", "sdxl-lora"))
-    if train_type == "krea2-lora":
-        # Krea uses musubi-tuner arguments and a separate dataset TOML. Running
-        # the sd-scripts optimizer and adapter contracts against it would reject
-        # valid Krea values and, worse, normalize them into invalid flags.
-        from backend.training.config.musubi_krea2 import validate_krea2_config
-
-        return validate_krea2_config(config, gpu_ids=gpu_ids)
     profile = PROFILES.get(train_type)
     group = profile.group if profile else None
-    if train_type in ("anima-lora", "moss-image-lora") and config.get("enable_preview"):
+    if train_type in ("anima-lora", "moss-image-lora", "krea2-lora") and config.get("enable_preview"):
         from backend.training.preview.config import normalize_loras, sampling_options
 
         try:
@@ -296,7 +289,7 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
         except (TypeError, ValueError):
             pass
         else:
-            required_step = 16 if train_type in ("anima-lora", "moss-image-lora") else 32
+            required_step = 16 if train_type in ("anima-lora", "moss-image-lora", "krea2-lora") else 32
             if (
                 not math.isfinite(bucket_step_number)
                 or not bucket_step_number.is_integer()
@@ -343,13 +336,17 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
                 + " / 文本编码器缓存与这些 Caption 选项不兼容"
             )
 
-    if train_type == "sdxl-lora":
+    if train_type in ("sdxl-lora", "krea2-lora"):
         min_ts = config.get("min_timestep")
         max_ts = config.get("max_timestep")
-        if not _is_empty(min_ts) and not _is_empty(max_ts):
+        if not _is_empty(min_ts) or not _is_empty(max_ts):
             try:
-                if float(min_ts) > float(max_ts):
-                    errors.append("min_timestep: must not exceed max_timestep / 最小时间步不能大于最大时间步")
+                min_val = 0.0 if _is_empty(min_ts) else float(min_ts)
+                max_val = 1000.0 if _is_empty(max_ts) else float(max_ts)
+                if min_val >= max_val:
+                    errors.append(
+                        "min_timestep: must be less than max_timestep / 最小时间步必须小于最大时间步"
+                    )
             except (TypeError, ValueError):
                 pass
 
@@ -383,6 +380,10 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
     errors.extend(validate_emosens(config, gpu_ids))
     if train_type == "moss-image-lora":
         from backend.training.config.moss_image import validate_config
+
+        errors.extend(validate_config(config))
+    elif train_type == "krea2-lora":
+        from backend.training.config.krea2 import validate_config
 
         errors.extend(validate_config(config))
 

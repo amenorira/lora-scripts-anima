@@ -66,7 +66,7 @@ async def prepare_settings(config, gpu_ids, profile) -> tuple[SdScriptsSettings 
         )
     except ValueError as exc:
         return None, _training_error(message=str(exc), code="invalidSubsetOffsets", details=str(exc))
-    if profile.id not in ("anima-lora", "moss-image-lora"):
+    if profile.id not in ("anima-lora", "moss-image-lora", "krea2-lora"):
         subset_timestep_offsets = {}
 
     # Strip core metadata here to preserve the legacy sd-scripts adapter input.
@@ -267,8 +267,11 @@ async def check_input_files(config, model_train_type, subsets=None) -> tuple[int
         except ValueError as exc:
             return None, _training_error(message=str(exc), code="invalidTrainingConfig", details=[str(exc)])
 
-    if model_train_type == "moss-image-lora":
-        from backend.training.config.moss_image import validate_captions, validate_model_files
+    if model_train_type in ("moss-image-lora", "krea2-lora"):
+        if model_train_type == "moss-image-lora":
+            from backend.training.config.moss_image import validate_captions, validate_model_files
+        else:
+            from backend.training.config.krea2 import validate_captions, validate_model_files
 
         model_errors = await _settled_to_thread(validate_model_files, config)
         if model_errors:

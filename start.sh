@@ -3,6 +3,7 @@
 # Run: bash start.sh [--backend auto|cuda|rocm] [--venv DIR] [--skip-runtime-sync] [--quiet] [gui args...]
 
 export ANIMA_STARTUP_STARTED_AT="$(date +%s.%N)"
+ORIG_ARGS=("$@")
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -215,6 +216,111 @@ case ":${PYTHONPATH:-}:" in
     *) export PYTHONPATH="$STARTUP_HOOKS${PYTHONPATH:+:$PYTHONPATH}" ;;
 esac
 
+_write_updater_error() {
+    local msg="$1"
+    local cache_dir="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/updater"
+    mkdir -p "$cache_dir" 2>/dev/null || return 0
+    local py_bin=""
+    if [ -x "$VENV_PYTHON" ]; then
+        py_bin="$VENV_PYTHON"
+    elif command -v python3 >/dev/null 2>&1; then
+        py_bin="$(command -v python3)"
+    fi
+    if [ -n "$py_bin" ]; then
+        "$py_bin" -c 'import json, sys, time, pathlib; p = pathlib.Path(sys.argv[1]); p.write_text(json.dumps({"message": sys.argv[2], "timestamp": time.time(), "launcher": "start.sh"}, ensure_ascii=False, indent=2), encoding="utf-8")' \
+            "$cache_dir/last-update-error.json" "$msg" 2>/dev/null || true
+    fi
+}
+
+_abort_update_reload() {
+    _write_updater_error "$1"
+    _console_message "$2"
+    _console_message "[Notice] Automatic restart was skipped. Resolve the error above and run start.sh again. / 已中止自动重启，请解决上方错误后重新运行 start.sh。"
+    exit 1
+}
+
+_normalize_repo_location() {
+    local val="$1"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    [ -z "$val" ] && return 0
+    val="$(printf '%s' "$val" | tr '\\' '/')"
+    local lower host path
+    lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower" =~ ^git@([^:/[:space:]]+):(.+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        path="${BASH_REMATCH[2]}"
+        while [[ "$path" == /* ]]; do path="${path#/}"; done
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        path="${path%.git}"
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        printf '%s/%s' "$host" "$path"
+        return 0
+    fi
+    if [[ "$lower" =~ ^(https?|ssh)://([^@/[:space:]]+@)?([^/[:space:]]+)/(.+)$ ]]; then
+        host="${BASH_REMATCH[3]}"
+        path="${BASH_REMATCH[4]}"
+        while [[ "$path" == /* ]]; do path="${path#/}"; done
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        path="${path%.git}"
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        printf '%s/%s' "$host" "$path"
+        return 0
+    fi
+    if [[ "$lower" == file://* ]]; then
+        val="${val:7}"
+    fi
+    if [ -e "$val" ] && command -v realpath >/dev/null 2>&1; then
+        val="$(realpath "$val" 2>/dev/null || printf '%s' "$val")"
+    fi
+    val="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+    while [[ "$val" == */ ]]; do val="${val%/}"; done
+    val="${val%.git}"
+    while [[ "$val" == */ ]]; do val="${val%/}"; done
+    printf '%s' "$val"
+}
+
+_apply_git_update_and_reload() {
+    if ! command -v git >/dev/null 2>&1; then
+        _abort_update_reload "git executable not found" "[ERROR] git is required to apply updates. / 应用更新需要 git。"
+    fi
+    local marker
+    for marker in "$SCRIPT_DIR"/.anima_tmp/git-*-incomplete.json; do
+        [ -e "$marker" ] || continue
+        _abort_update_reload "incomplete recovery marker present: ${marker#$SCRIPT_DIR/}" "[ERROR] Unfinished Git recovery marker found (${marker#$SCRIPT_DIR/}); update aborted. / 检测到未完成的 Git 恢复标记（${marker#$SCRIPT_DIR/}），已中止更新。"
+    done
+    if [ ! -e "$SCRIPT_DIR/.git" ]; then
+        _abort_update_reload "not a git repository" "[ERROR] Current directory is not a Git repository. / 当前目录不是 Git 仓库。"
+    fi
+    local origin_url expected_origin
+    origin_url="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)"
+    expected_origin="${ANIMA_UPDATE_ALLOWED_ORIGIN:-https://github.com/amenorira/lora-scripts-anima.git}"
+    if [ -z "$origin_url" ] || [ "$(_normalize_repo_location "$origin_url")" != "$(_normalize_repo_location "$expected_origin")" ]; then
+        _abort_update_reload "origin remote does not match official repository" "[ERROR] Origin remote does not match the official repository; update aborted. / origin 远端地址与官方仓库不一致，已中止更新。"
+    fi
+    local branch upstream
+    branch="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    upstream="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)"
+    if [ -z "$branch" ] || [ "$upstream" != "origin/$branch" ]; then
+        _abort_update_reload "branch '$branch' does not track origin/$branch" "[ERROR] Branch does not track origin/$branch. / 当前分支未追踪 origin/$branch。"
+    fi
+    local staged changed
+    staged="$(GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C "$SCRIPT_DIR" diff --cached --name-only 2>/dev/null || true)"
+    changed="$(GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C "$SCRIPT_DIR" diff --name-only HEAD -- 2>/dev/null | grep -Ev '^(\.venv|bootstrap-backups|cache|config|git|huggingface|logs|models|output|py310|python|venv|wd14_tagger_model)(/|$)' || true)"
+    if [ -n "$staged" ] || [ -n "$changed" ]; then
+        _abort_update_reload "working tree has local modifications" "[ERROR] Working tree has local modifications; update aborted. / 检测到本地未提交修改，已中止更新。"
+    fi
+    _console_message "[Update] Updating branch $branch. Keep this terminal open; the trainer will restart here automatically. / 正在更新 $branch 分支，请保持此终端开启，完成后将在此自动重启。"
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" fetch --progress --no-tags origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+        _abort_update_reload "git fetch failed" "[ERROR] Failed to fetch remote branch. / 拉取远端分支失败。"
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" merge --ff-only --no-edit "refs/remotes/origin/${branch}"; then
+        _abort_update_reload "git merge --ff-only failed" "[ERROR] Fast-forward merge failed. / 快速合并失败。"
+    fi
+    _console_message "[Done] Update complete; restarting the trainer... / 更新完成，正在重新启动训练器……"
+    exec bash "$SCRIPT_DIR/start.sh" "${ORIG_ARGS[@]}"
+}
+
 # -- Fast launch path (single Python process; falls back cleanly on exit 24) --
 FAST_CACHE_FILE="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/startup_env_ok.json"
 if [ "$USE_SYSTEM_PYTHON" != "1" ] \
@@ -224,8 +330,11 @@ if [ "$USE_SYSTEM_PYTHON" != "1" ] \
     && [ "$SKIP_FAST_STARTUP" != "1" ] \
     && [ -x "$VENV_PYTHON" ] \
     && [ -f "$FAST_CACHE_FILE" ]; then
-    ANIMA_FAST_LAUNCH=1 "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+    ANIMA_FAST_LAUNCH=1 ANIMA_MANAGED_LAUNCHER=1 ANIMA_LAUNCHER_KIND=start.sh "$VENV_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
     FAST_RC=$?
+    if [ "$FAST_RC" -eq 25 ]; then
+        _apply_git_update_and_reload
+    fi
     if [ "$FAST_RC" -ne 24 ]; then
         exit "$FAST_RC"
     fi
@@ -371,25 +480,6 @@ _pip_install() {
 }
 
 # -- Install function --
-ensure_musubi_shared_runtime() {
-    if [ ! -f "$RUNTIME_PYTHON" ]; then
-        _console_message "[ERROR] Python runtime is required before Krea 2 runtime synchronization. / 同步 Krea 2 运行时前需要可用的 Python 运行时。"
-        exit 1
-    fi
-
-    # The root requirements.txt is the single authority for the shared
-    # training stack. The hot path only reads metadata, so normal GUI
-    # launches do not download/rewrite packages or import Qwen3-VL.
-    if "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check; then
-        return
-    fi
-
-    _console_message "[Sync] Synchronizing shared training dependencies... / 正在同步共享训练依赖……"
-    _ensure_pip_mirror "$RUNTIME_PYTHON"
-    _pip_install "$RUNTIME_PYTHON" --upgrade-strategy only-if-needed -r "$SCRIPT_DIR/requirements.txt" || { _console_message "[ERROR] shared training dependencies install failed. / 共享训练依赖安装失败。"; exit 1; }
-    "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_musubi_runtime --check --verify-imports || { _console_message "[ERROR] Shared musubi runtime verification failed. / musubi 共享运行时校验失败。"; exit 1; }
-}
-
 do_install() {
     _console_message ""
     _console_message "[Install] Starting installation... / 开始安装……"
@@ -414,8 +504,6 @@ do_install() {
     _console_message "[2/2] Installing project dependencies... / 正在安装项目依赖……"
     _pip_install "$VENV_PYTHON" -r requirements.txt
     if [ $? -ne 0 ]; then _console_message "[ERROR] Project dependencies install failed. / 项目依赖安装失败。"; exit 1; fi
-
-    ensure_musubi_shared_runtime
 
     _console_message ""
     _console_message "[Done] Installation complete! / 安装完成！"
@@ -458,8 +546,10 @@ if [ "$RUNTIME_RC" -ne 0 ]; then
     exit "$RUNTIME_RC"
 fi
 
-# -- Shared Krea 2 dependency convergence --
-ensure_musubi_shared_runtime
-
 # -- Launch --
-ANIMA_FAST_LAUNCH="" "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+ANIMA_FAST_LAUNCH="" ANIMA_MANAGED_LAUNCHER=1 ANIMA_LAUNCHER_KIND=start.sh "$RUNTIME_PYTHON" -m backend.gui "${GUI_ARGS[@]}"
+GUI_RC=$?
+if [ "$GUI_RC" -eq 25 ]; then
+    _apply_git_update_and_reload
+fi
+exit "$GUI_RC"

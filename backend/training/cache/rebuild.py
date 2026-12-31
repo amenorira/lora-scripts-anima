@@ -18,6 +18,7 @@ SD_CACHE_SUFFIXES = {
     "anima-lora": ("_anima.npz", "_anima_te.npz"),
     "sdxl-lora": ("_sdxl.npz", "_te_outputs.npz"),
     "moss-image-lora": ("_moss.npz", "_moss_te.npz"),
+    "krea2-lora": ("_krea2.npz", "_krea2_te.npz"),
 }
 IMAGE_SUFFIXES = BASE_IMAGE_EXTENSIONS + (".avif", ".jxl")
 _LEGACY_LATENT_KEY_RE = re.compile(r"latents(_\d+x\d+)?\.npy")

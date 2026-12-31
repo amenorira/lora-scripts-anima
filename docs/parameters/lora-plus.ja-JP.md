@@ -29,45 +29,40 @@ SDXL・Anima・MOSS-Image の[対応ネットワークモジュール](#support)
 <div id="ratio-guidance"></div>
 
 - **試す場面**：安全な基本学習率（`2e-5〜1e-4` など）で顔立ち・衣装の細部・画風の収束が遅く、全体の学習率を引き上げるとベースモデルの破綻やノイズが出る場合に、基本学習率を据え置いたまま特徴の立ち上がりを早められます。
-- **推奨倍率（`2.0〜4.0`）**：まず既定の `2.0` をオフ（`1.0` 相当）と同一学習率・同一シードで比較してください。Krea 2 では `0.01〜1.0` の正の倍率を指定して `lora_up` を基本学習率より低く抑えることも可能です。
+- **推奨倍率（`2.0〜4.0`）**：まず既定の `2.0` をオフ（`1.0` 相当）と同一学習率・同一シードで比較してください。
 - **過大な倍率（論文例の `16` など）への注意**：元論文や `sd-scripts` 文書にある `16` は、言語モデルやごく低い基本学習率（`~1e-5`）での実験値です。画像 LoRA の一般的な学習率（`5e-5〜1e-4`）に `16` を掛けると `lora_up` が `8e-4〜1.6e-3` に達し、序盤での色飽和・ポーズや背景の固定・トリガー以外のプロンプト追従低下を招きやすくなります。
 
 <a name="parameters"></a>
 ## 設定項目と実効学習率
 
-「LoRA+ を使用」がオフのときは倍率を出力せず、オンのときは専用の倍率欄が優先されます（SDXL・Anima・MOSS-Image では「ネットワークの追加引数」内の同名 `loraplus_*` を自動除去し、Krea 2 で旧設定を読み込む際は追加引数の共通倍率を画面項目へ移行します）。Krea 2 は共通倍率のみを提供するため、有効化する際は Rank と Alpha を手動指定し、「既存の重みから LoRA のランクを取得」をオフにしてください。
+「LoRA+ を使用」がオフのときは倍率を出力せず、オンのときは専用の倍率欄が優先され、「ネットワークの追加引数」内の同名 `loraplus_*` は自動除去されます。
 
 <a name="loraplus-lr-ratio"></a>
 ### `loraplus_lr_ratio`
 
-共通倍率（既定値 `2.0`）です。バックボーンやテキストエンコーダの個別倍率が空欄のときに引き継がれます。
-
-| モデル種別 | 画面の最小値 | 刻み幅 |
-| --- | --- | --- |
-| SDXL、Anima、MOSS-Image | `1.0` | `0.5` |
-| Krea 2 | `0.01` | `0.1` |
+共通倍率（既定値 `2.0`、画面の最小値 `1.0`、刻み幅 `0.5`）です。バックボーンやテキストエンコーダの個別倍率が空欄のときに引き継がれます。
 
 <a name="loraplus-unet-lr-ratio"></a>
 ### `loraplus_unet_lr_ratio`
 
-`sd-scripts` 経路で UNet / DiT バックボーンの倍率だけを上書きします（空欄時は `loraplus_lr_ratio` を使用。Anima・MOSS-Image の DiT バックボーンも内部引数名は `unet` です）。テキストエンコーダのみを学習する場合は無効です。
+UNet / DiT バックボーンの倍率だけを上書きします（空欄時は `loraplus_lr_ratio` を使用。Anima・MOSS-Image・Krea 2 の DiT バックボーンも内部引数名は `unet` です）。テキストエンコーダのみを学習する場合は無効です。
 
 <a name="loraplus-text-encoder-lr-ratio"></a>
 ### `loraplus_text_encoder_lr_ratio`
 
-`sd-scripts` 経路でテキストエンコーダ LoRA の倍率だけを上書きします（空欄時は `loraplus_lr_ratio` を使用）。テキストエンコーダを学習する場合のみ有効で、「UNet のみを学習」（Anima は「DiT のみを学習」）または「テキストエンコーダの出力をキャッシュ」がオンのときは機能しません（MOSS-Image と Krea 2 のテキストエンコーダは常に凍結されます）。変更後はトリガーワードの効きと他タグによる制御性を確認してください。
+テキストエンコーダ LoRA の倍率だけを上書きします（空欄時は `loraplus_lr_ratio` を使用）。テキストエンコーダを学習する場合のみ有効で、「UNet のみを学習」（Anima は「DiT のみを学習」）または「テキストエンコーダの出力をキャッシュ」がオンのときは機能しません（MOSS-Image と Krea 2 のテキストエンコーダは常に凍結されます）。変更後はトリガーワードの効きと他タグによる制御性を確認してください。
 
 <a name="effective-lr"></a>
 ### 倍率の優先順と実効学習率の計算
 
-`sd-scripts` 経路ではコンポーネントごとの基本学習率（`unet_lr` / `text_encoder_lr`、空欄なら `learning_rate`。Krea 2 は `learning_rate` を DiT の基本学習率として使用）を決めてから、**コンポーネント別倍率 → 共通倍率**の順で適用します。
+コンポーネントごとの基本学習率（`unet_lr` / `text_encoder_lr`、空欄なら `learning_rate`）を決めてから、**コンポーネント別倍率 → 共通倍率**の順で適用します。
 
 | コンポーネント | 基本学習率の参照元 | 倍率の優先順 |
 | --- | --- | --- |
 | UNet / DiT バックボーン | `unet_lr`（空欄時は `learning_rate`） | `loraplus_unet_lr_ratio` → `loraplus_lr_ratio` |
 | テキストエンコーダ | `text_encoder_lr`（空欄時は `learning_rate`） | `loraplus_text_encoder_lr_ratio` → `loraplus_lr_ratio` |
 
-アプリから保存する設定ファイルは YAML 形式ですが、実行時に生成される `sd-scripts` 用の TOML では複数の倍率が 1 つの `network_args` リストにまとめられます。
+アプリから保存する設定ファイルは YAML 形式ですが、実行時に生成される学習用 TOML では複数の倍率が 1 つの `network_args` リストにまとめられます。
 
 ```toml
 network_args = [
@@ -112,7 +107,7 @@ Automagic3 / Automagic4 では上限チェックに注意してください。�
 | `networks.lora` | `lora_up` | SDXL 標準 LoRA |
 | `networks.lora_anima` | `lora_up` | Anima ネイティブ LoRA |
 | `networks.lora_generic` | `lora_up` | MOSS-Image ネイティブ LoRA |
-| `networks.lora_krea2` | `lora_up` | Krea 2 ネイティブ LoRA |
+| `amecore.lora_krea2` | `lora_up` | Krea 2 ネイティブ LoRA |
 | `networks.loha` | `hada_w2_a` | `sd-scripts` ネイティブ LoHa の拡張グループ分け |
 | `networks.lokr` | `lokr_w1` | `sd-scripts` ネイティブ LoKr の拡張グループ分け |
 | `lycoris.kohya`（LoCon / `lora` のみ） | `lora_up` など | SDXL・Anima・Krea 2 の LyCORIS は LoCon モードのみ LoRA+ に対応します（MOSS-Image は LyCORIS 非対応） |

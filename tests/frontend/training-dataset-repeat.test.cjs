@@ -244,9 +244,9 @@ test('confirmPendingDatasetRepeatBeforeStart works with real confirmation dialog
   assert.equal(await h.app.confirmPendingDatasetRepeatBeforeStart(), true);
   h.app._stepEstimateTrainDataDir = 'train';
 
-  // Invalid draft uses actionLabel for startWithoutApply and focuses train_data_dir on secondary
-  const focused = [];
-  h.app.focusTrainingField = key => focused.push(key);
+  // Invalid draft uses actionLabel for startWithoutApply and opens subset workbench on secondary
+  let openedWorkbench = 0;
+  h.app.openSubsetWorkbench = () => { openedWorkbench += 1; };
   h.app.datasetRepeatDrafts = { '8_alpha': '0' };
   const invalidPromise = h.app.confirmPendingDatasetRepeatBeforeStart();
   assert.equal(h.app.confirmDialog.actionLabel, dictionary.datasetRepeat.startWithoutApply);
@@ -254,7 +254,7 @@ test('confirmPendingDatasetRepeatBeforeStart works with real confirmation dialog
   await h.app.confirmSecondaryAction();
   h.app.confirmAfterClose();
   assert.equal(await invalidPromise, false);
-  assert.deepEqual(focused, ['train_data_dir']);
+  assert.equal(openedWorkbench, 1);
 });
 
 test('repeat drafts are scoped to their dataset directory and never rename a switched dataset', async () => {
@@ -320,4 +320,357 @@ test('switching directory hides stale subsets and shows scanning state until new
   h.app.balanceDatasetRepeatDrafts();
   assert.deepEqual(plain(h.app.datasetRepeatDrafts), { '1_main': '10' });
   assert.equal(h.app.datasetRepeatTotalSamples(), 200);
+});
+
+test('subset orb states, segmented ring, edge snapping, persistence and workbench slider work accurately', async () => {
+  const { createMemoryStorage } = require('./helpers.cjs');
+  const localStorage = createMemoryStorage();
+  const { window } = loadFrontend(['training/dataset-repeat', 'training/timestep-preview', 'training/subset-workbench'], {
+    window: { innerWidth: 1200, innerHeight: 800 },
+    document: { getElementById: () => null },
+    localStorage, setTimeout, clearTimeout,
+  });
+  const app = Object.assign({}, window.datasetRepeatMixin, window.trainingTimestepPreview, window.subsetWorkbenchMixin, {
+    currentRoute: 'train-basic',
+    _trainFormMountedRoute: 'train-basic',
+    form: { model_train_type: 'anima-lora', train_data_dir: 'train', timestep_sampling: 'sigmoid', subset_timestep_offsets: {} },
+    stepEstimate: null,
+    stepEstimateLoading: false,
+    _stepEstimateTrainDataDir: 'train',
+    datasetRepeatDrafts: {},
+    datasetRepeatDraftDir: null,
+    datasetRepeatApplying: false,
+    datasetRepeatFailure: null,
+    trainingActive: false,
+    _setFieldSource() {}, _persistProfileFieldSources() {}, pushHistory() {}, updateToml() {},
+    t: key => key.split('.').reduce((value, part) => value?.[part], dictionary) ?? key,
+  });
+
+  // Visibility: training route across all profiles (including Krea 2 ameCORE)
+  assert.equal(app.subsetOrbVisible(), true);
+  app.form.model_train_type = 'krea2-lora';
+  assert.equal(app.subsetOrbVisible(), true);
+  app.form.model_train_type = 'anima-lora';
+  app.currentRoute = 'history';
+  assert.equal(app.subsetOrbVisible(), false);
+  app.currentRoute = 'train-basic';
+
+  // 6 states & badge tones
+  assert.equal(app.subsetOrbState(), 'empty');
+  assert.equal(app.subsetOrbCenterText(), '0');
+  assert.equal(app.subsetOrbBadgeTone(), '');
+
+  app.stepEstimateLoading = true;
+  assert.equal(app.subsetOrbState(), 'loading');
+  app.stepEstimateLoading = false;
+
+  app.stepEstimate = { subsets: [{ name: '5_alpha', repeats: 5, image_count: 20, sample_count: 100, is_reg: false }] };
+  assert.equal(app.subsetOrbState(), 'single');
+  assert.equal(app.subsetOrbSegments().length, 1);
+  assert.equal(app.subsetOrbSegments()[0].ratio, 1);
+  const singleRingSvg = app.subsetOrbRingHtml();
+  assert.match(singleRingSvg, /^<svg class="subset-orb-ring" viewBox="0 0 52 52"/);
+  assert.match(singleRingSvg, /class="subset-orb-ring-seg"[^>]*stroke="var\(--subset-color-1\)"/);
+
+  app.stepEstimate = {
+    subsets: [
+      { name: '5_alpha', repeats: 5, image_count: 20, sample_count: 100, is_reg: false },
+      { name: '10_beta', repeats: 10, image_count: 30, sample_count: 300, is_reg: false },
+    ],
+  };
+  assert.equal(app.subsetOrbState(), 'multi');
+  const segs = app.subsetOrbSegments();
+  assert.equal(segs.length, 2);
+  assert.equal(segs[0].ratio, 0.25);
+  assert.equal(segs[1].ratio, 0.75);
+  const multiRingSvg = app.subsetOrbRingHtml();
+  assert.equal((multiRingSvg.match(/class="subset-orb-ring-seg"/g) || []).length, 2);
+  assert.match(multiRingSvg, /stroke="var\(--subset-color-2\)"/);
+
+  // 11-subset wrap avoids first/last color collision on the closed ring
+  assert.equal(app.subsetColorForIndex(10, 11), 'var(--subset-color-2)');
+  assert.equal(app.subsetColorForIndex(10, 12), 'var(--subset-color-1)');
+
+  // Hover peek items cap visible subsets at 8 and append a single summary row when exceeded
+  const peekItems = app.subsetOrbPeekItems();
+  assert.equal(peekItems.length, 2);
+  assert.equal(peekItems[0].imagesText, '20 张图');
+  assert.equal(peekItems[0].shareText, '25.0%');
+  assert.equal(peekItems[0].offsetText, '');
+  assert.equal(app.subsetOrbPeekHasOffset(), false);
+  assert.equal(app.subsetWorkbenchFooterStatusText(), '');
+
+  // Badge tone precedence: accent (small offset) < changed (repeat draft) < warning (|offset|>0.5) < danger (invalid/failure)
+  app.form.subset_timestep_offsets = { '5_alpha': 0.2 };
+  assert.equal(app.subsetOrbBadgeTone(), 'accent');
+  assert.equal(app.subsetOrbPeekHasOffset(), true);
+  assert.equal(app.subsetOrbPeekItems()[0].offsetText, '+0.2');
+  assert.equal(app.subsetWorkbenchOffsetBadge('5_alpha'), '+0.2');
+  // Unsupported timestep_sampling suppresses offset highlights in peek & master badge consistently
+  app.form.timestep_sampling = 'uniform';
+  assert.equal(app.subsetOrbPeekHasOffset(), false);
+  assert.equal(app.subsetOrbPeekItems()[0].offsetText, '');
+  assert.equal(app.subsetWorkbenchOffsetBadge('5_alpha'), '');
+  app.form.timestep_sampling = 'sigmoid';
+  app.setDatasetRepeatDraft(app.stepEstimate.subsets[0], '8');
+  assert.equal(app.subsetOrbBadgeTone(), 'changed');
+  assert.match(app.subsetWorkbenchFooterStatusText(), /1/);
+  app.form.subset_timestep_offsets = { '5_alpha': -0.7 };
+  assert.equal(app.subsetOrbBadgeTone(), 'warning');
+  app.setDatasetRepeatDraft(app.stepEstimate.subsets[0], '0');
+  assert.equal(app.subsetOrbBadgeTone(), 'danger');
+  assert.equal(app.subsetWorkbenchFooterStatusText(), dictionary.datasetRepeat.invalidRow);
+  app.resetDatasetRepeatDrafts();
+  app.form.subset_timestep_offsets = {};
+
+  app.trainingActive = true;
+  assert.equal(app.subsetOrbState(), 'locked');
+  assert.match(app.subsetOrbRingHtml(), /stroke="var\(--text-tertiary\)" opacity="0\.45"/);
+  assert.equal(app.subsetWorkbenchFooterStatusText(), dictionary.datasetRepeat.locked);
+  app.trainingActive = false;
+
+  // Four-edge snapping + { side, yRatio } persistence
+  const { snapCoordsToEdge, SUBSET_ORB_STORAGE_KEY, quantizeOffsetSliderValue } = app._subsetWorkbenchHelpers;
+  const bounds = { left: 200, top: 0, width: 800, height: 600, minX: 214, maxX: 934, minY: 14, maxY: 534 };
+  const snapLeft = snapCoordsToEdge(220, 274, bounds);
+  assert.equal(snapLeft.side, 'left');
+  assert.equal(snapLeft.x, 214);
+  assert.equal(snapLeft.yRatio, 0.5);
+
+  const snapTop = snapCoordsToEdge(574, 18, bounds);
+  assert.equal(snapTop.side, 'top');
+  assert.equal(snapTop.y, 14);
+
+  const snapBottom = snapCoordsToEdge(574, 528, bounds);
+  assert.equal(snapBottom.side, 'bottom');
+  assert.equal(snapBottom.y, 534);
+
+  localStorage.setItem(SUBSET_ORB_STORAGE_KEY, JSON.stringify({ side: 'left', yRatio: 0.5 }));
+  app.initSubsetOrb();
+  assert.equal(app.subsetOrbSide, 'left');
+  assert.equal(app.subsetOrbYRatio, 0.5);
+  assert.match(app.subsetOrbPeekClass(), /orb-peek--right/);
+
+  // Workbench selection tracking across rename
+  app.openSubsetWorkbench('5_alpha');
+  assert.equal(app.subsetWorkbenchOpen, true);
+  assert.equal(app.subsetWorkbenchSelectedSubset().name, '5_alpha');
+  app._syncSubsetWorkbenchSelectionAfterRename([{ oldName: '5_alpha', newName: '8_alpha' }]);
+  assert.equal(app.subsetWorkbenchSelectedName, '8_alpha');
+
+  // Bipolar slider quantization & zero snap
+  assert.equal(quantizeOffsetSliderValue(0.03), 0);
+  assert.equal(quantizeOffsetSliderValue(-0.04), 0);
+  assert.equal(quantizeOffsetSliderValue(0.24), 0.25);
+  assert.equal(quantizeOffsetSliderValue(-0.63, true), -0.63);
+  assert.equal(quantizeOffsetSliderValue(1.5), 1);
+
+  app.setSubsetTimestepOffset('5_alpha', 0.4);
+  assert.equal(app.subsetOffsetSliderPercent('5_alpha'), 70);
+  app.handleSubsetOffsetSliderDblClick('5_alpha');
+  assert.equal(app.subsetTimestepOffsetValue('5_alpha'), '');
+
+  // Escape in repeat input: intercepts only when drafts exist, lets dialog close otherwise
+  let prevented = 0;
+  app.setDatasetRepeatDraft(app.stepEstimate.subsets[0], '9');
+  app.handleDatasetRepeatKeydown(app.stepEstimate.subsets[0], { key: 'Escape', preventDefault() { prevented++; } });
+  assert.equal(prevented, 1);
+  assert.equal(app.datasetRepeatHasDraft(), false);
+  app.handleDatasetRepeatKeydown(app.stepEstimate.subsets[0], { key: 'Escape', preventDefault() { prevented++; } });
+  assert.equal(prevented, 1, 'Escape without draft must bubble to close dialog');
+
+  // Slider drag skips duplicate TOML writes when quantized value is unchanged
+  const listeners = new Map();
+  window.addEventListener = (type, fn) => listeners.set(type, fn);
+  window.removeEventListener = (type) => listeners.delete(type);
+  let tomlUpdates = 0, historyPushes = 0;
+  app.updateToml = () => { tomlUpdates++; };
+  app.pushHistory = () => { historyPushes++; };
+  const track = { getBoundingClientRect: () => ({ left: 0, width: 200 }) };
+  app.handleSubsetOffsetSliderPointerDown('5_alpha', {
+    button: 0, pointerId: 1, clientX: 150, shiftKey: false, currentTarget: track, preventDefault() {},
+  });
+  assert.equal(app.subsetTimestepOffsetValue('5_alpha'), 0.5);
+  assert.equal(tomlUpdates, 1);
+  listeners.get('pointermove')?.({ pointerId: 1, clientX: 151, shiftKey: false });
+  assert.equal(tomlUpdates, 1, 'Unchanged quantized value must not trigger updateToml');
+  listeners.get('pointerup')?.({ pointerId: 1 });
+  assert.equal(historyPushes, 1);
+
+  // disposeSubsetOrb resets dragging & click-suppression flags
+  app.subsetOrbDragging = true;
+  app._subsetOrbSuppressClick = true;
+  app.disposeSubsetOrb();
+  assert.equal(app.subsetOrbDragging, false);
+  assert.equal(app._subsetOrbSuppressClick, false);
+
+  // suspendTrainForm closes open subset workbench & timestep preview on route leave
+  const { TRAINING_CORE_SCRIPTS } = require('./helpers.cjs');
+  const coreCtx = loadFrontend([...TRAINING_CORE_SCRIPTS, 'training/subset-workbench'], {
+    window: {}, document: { getElementById: () => null }, setTimeout, clearTimeout,
+  });
+  const suspendApp = Object.assign({}, coreCtx.window.trainingCoreMixin, coreCtx.window.subsetWorkbenchMixin, {
+    _trainFormMountedRoute: 'train-basic',
+    _activeTrainType: 'anima-lora',
+    form: { model_train_type: 'anima-lora' },
+    subsetWorkbenchOpen: true,
+    timestepPreviewOpen: true,
+    _cancelKreaDitFormatCheck() {}, _invalidateTrainingPickers() {}, _cancelScheduledTrainTypeSwitch() {},
+    _captureProfileDraft() {}, _persistProfileDrafts() {}, _persistProfileFieldSources() {},
+    _persistActiveTrainingForm() {}, _saveTrainingScrollPosition() {}, _cancelTrainingPreflight() {},
+    _cancelPendingPreviewTimers() {}, stopSectionScroll() {},
+  });
+  suspendApp.suspendTrainForm('train-basic');
+  assert.equal(suspendApp.subsetWorkbenchOpen, false);
+  assert.equal(suspendApp.timestepPreviewOpen, false);
+
+  // Dialog stacking order in index.html: subsetWorkbenchDialog precedes timestepPreviewDialog
+  const html = readRepo('frontend/index.html');
+  const wbIdx = html.indexOf('id="subsetWorkbenchDialog"');
+  const tsIdx = html.indexOf('id="timestepPreviewDialog"');
+  assert.ok(wbIdx > 0 && tsIdx > 0 && wbIdx < tsIdx, 'subsetWorkbenchDialog must precede timestepPreviewDialog');
+});
+
+test('subset workbench avoids selection jump during rename, persists interrupted slider drags, normalizes orb ring, and caps peek rows', async () => {
+  // 1) Renaming a non-first subset keeps selection on it until refreshStepEstimate resolves
+  const h = application(
+    { status: 'success', data: { applied: [{ oldName: '2_beta', newName: '3_beta', repeats: 3 }] } },
+    ['5_alpha', '3_beta'],
+  );
+  const { window: wbWin } = loadFrontend(['training/subset-workbench'], {
+    window: { innerWidth: 1200, innerHeight: 800 },
+    document: { getElementById: () => null },
+    setTimeout, clearTimeout,
+  });
+  Object.assign(h.app, wbWin.subsetWorkbenchMixin);
+  h.app.datasetRepeatDrafts = { '2_beta': '3' };
+  h.app.subsetWorkbenchSelectedName = '2_beta';
+  h.state.estimatePending = deferred();
+
+  const applying = h.app.applyDatasetRepeatChanges();
+  // Flush microtasks so /dataset-repeat finishes while /estimate is still pending
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(h.app.datasetRepeatApplying, true);
+  assert.equal(h.app.datasetRepeatReadOnly(), true);
+  assert.equal(h.app.datasetRepeatCanApply(), false);
+  assert.equal(h.app.subsetWorkbenchSelectedName, '2_beta');
+  assert.equal(h.app.subsetWorkbenchSelectedSubset().name, '2_beta');
+  assert.equal(h.app.subsetTimestepOffsetNumber('2_beta'), -0.1);
+  assert.equal(h.app.datasetRepeatDrafts['2_beta'], '3');
+  // Duplicate click while /estimate is still in flight must be blocked
+  assert.equal(await h.app.applyDatasetRepeatChanges(), false);
+  assert.deepEqual(h.requests.map(item => item.url), ['/api/training/dataset-repeat', '/api/training/estimate']);
+
+  h.state.estimatePending.resolve({
+    ok: true,
+    json: async () => ({ status: 'success', data: { subsets: [subset('5_alpha', 5), subset('3_beta', 3)] } }),
+  });
+  await applying;
+  assert.equal(h.app.datasetRepeatApplying, false);
+  assert.equal(h.app.datasetRepeatReadOnly(), false);
+  assert.equal(h.app.subsetWorkbenchSelectedName, '3_beta');
+  assert.equal(h.app.subsetWorkbenchSelectedSubset().name, '3_beta');
+  assert.equal(h.app.subsetTimestepOffsetNumber('3_beta'), -0.1);
+  assert.deepEqual(plain(h.app.form.subset_timestep_offsets), { '5_alpha': 0.2, '3_beta': -0.1 });
+  assert.deepEqual(plain(h.app.datasetRepeatDrafts), {});
+
+  // 1b) If /estimate fails after a successful rename, offsets still migrate and are not wiped
+  const hFail = application(
+    { status: 'success', data: { applied: [{ oldName: '2_beta', newName: '3_beta', repeats: 3 }] } },
+    ['5_alpha', '3_beta'],
+  );
+  Object.assign(hFail.app, wbWin.subsetWorkbenchMixin);
+  hFail.app.datasetRepeatDrafts = { '2_beta': '3' };
+  hFail.app.subsetWorkbenchSelectedName = '2_beta';
+  hFail.state.estimatePending = deferred();
+  const applyingFail = hFail.app.applyDatasetRepeatChanges();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(hFail.app.datasetRepeatApplying, true);
+  hFail.state.estimatePending.reject(new Error('estimate offline'));
+  await applyingFail;
+  assert.equal(hFail.app.datasetRepeatApplying, false);
+  assert.equal(hFail.app.subsetWorkbenchSelectedName, '3_beta');
+  assert.deepEqual(plain(hFail.app.form.subset_timestep_offsets), { '5_alpha': 0.2, '3_beta': -0.1 });
+  assert.deepEqual(plain(hFail.app.datasetRepeatDrafts), {});
+
+  // 2) Interrupting slider drag via closeSubsetWorkbench / disposeSubsetOrb persists and pushes history once
+  const listeners = new Map();
+  wbWin.addEventListener = (type, fn) => listeners.set(type, fn);
+  wbWin.removeEventListener = (type) => listeners.delete(type);
+  let persistCount = 0, historyCount = 0;
+  h.app.form.timestep_sampling = 'sigmoid';
+  h.app.form.subset_timestep_offsets = {};
+  h.app._persistProfileFieldSources = () => { persistCount++; };
+  h.app.pushHistory = () => { historyCount++; };
+  const track = { getBoundingClientRect: () => ({ left: 0, width: 200 }) };
+
+  h.app.handleSubsetOffsetSliderPointerDown('3_beta', {
+    button: 0, pointerId: 7, clientX: 160, shiftKey: false, currentTarget: track, preventDefault() {},
+  });
+  assert.equal(h.app.subsetTimestepOffsetValue('3_beta'), 0.6);
+  // Interrupt via Escape / close before pointerup
+  h.app.closeSubsetWorkbench();
+  assert.equal(persistCount, 1);
+  assert.equal(historyCount, 1);
+  // Repeated cleanup or late pointerup must be idempotent
+  h.app.disposeSubsetOrb();
+  listeners.get('pointerup')?.({ pointerId: 7 });
+  assert.equal(persistCount, 1);
+  assert.equal(historyCount, 1);
+
+  // 3) subsetOrbSegments normalizes arcs after min-arc clamping so segments never exceed circumference or overlap
+  const { SUBSET_ORB_RING_CIRC, SUBSET_ORB_PEEK_MAX } = h.app._subsetWorkbenchHelpers;
+  const assertSegmentsFit = (subsets) => {
+    h.app.stepEstimate = { subsets };
+    const segs = h.app.subsetOrbSegments();
+    assert.equal(segs.length, subsets.length);
+    const gap = Math.min(2.6, SUBSET_ORB_RING_CIRC / (subsets.length * 4));
+    let arcSum = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const [arc, rest] = segs[i].dasharray.split(' ').map(Number);
+      const start = -Number(segs[i].dashoffset);
+      assert.ok(arc > 0 && rest > 0, `segment ${i} must have positive arc and rest`);
+      arcSum += arc;
+      if (i + 1 < segs.length) {
+        const nextStart = -Number(segs[i + 1].dashoffset);
+        assert.ok(start + arc <= nextStart + 0.02, `segment ${i} overlaps segment ${i + 1}`);
+      } else {
+        assert.ok(start + arc + gap <= SUBSET_ORB_RING_CIRC + 0.05, 'segments exceed ring circumference');
+      }
+    }
+    assert.ok(arcSum + gap * subsets.length <= SUBSET_ORB_RING_CIRC + 0.1);
+  };
+  // Skewed sample ratio: 1 huge + 15 tiny subsets
+  assertSegmentsFit([
+    { name: '10_huge', repeats: 10, image_count: 1000, sample_count: 10000, is_reg: false },
+    ...Array.from({ length: 15 }, (_, i) => ({
+      name: `1_tiny_${i}`, repeats: 1, image_count: 1, sample_count: 1, is_reg: false,
+    })),
+  ]);
+  // Many subsets: 60 equal subsets
+  assertSegmentsFit(Array.from({ length: 60 }, (_, i) => ({
+    name: `1_many_${i}`, repeats: 1, image_count: 5, sample_count: 5, is_reg: false,
+  })));
+
+  // 4) subsetOrbPeekItems shows exact list up to 8 and caps >8 with a single overflow summary row
+  h.app.stepEstimate = {
+    subsets: Array.from({ length: SUBSET_ORB_PEEK_MAX }, (_, i) => ({
+      name: `1_s${i}`, repeats: 1, image_count: 10, sample_count: 10, is_reg: false,
+    })),
+  };
+  assert.equal(h.app.subsetOrbPeekItems().length, SUBSET_ORB_PEEK_MAX);
+  assert.equal(h.app.subsetOrbPeekItems().some(item => item.isOverflow), false);
+
+  h.app.stepEstimate = {
+    subsets: Array.from({ length: 10 }, (_, i) => ({
+      name: `1_s${i}`, repeats: 1, image_count: 10, sample_count: 10, is_reg: false,
+    })),
+  };
+  const capped = h.app.subsetOrbPeekItems();
+  assert.equal(capped.length, SUBSET_ORB_PEEK_MAX + 1);
+  const overflow = capped[capped.length - 1];
+  assert.equal(overflow.isOverflow, true);
+  assert.equal(overflow.displayName, '另有 2 个子集');
+  assert.equal(overflow.imagesText, '20 张图');
+  assert.equal(overflow.shareText, '20.0%');
 });

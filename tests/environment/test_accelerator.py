@@ -530,24 +530,28 @@ class AcceleratorCapabilitiesTests(unittest.TestCase):
         # 2. Torch change or probe_ok=False with torch absent uses subprocess probe & guards devices.
         new_report = {"torch_version": "2.13.0+cu130", "cuda_available": True, "backend": "CUDA 13.0", "backend_type": "cuda", "vendor": "nvidia", "gpus": []}
         new_caps = {**snap, "torch_version": "2.13.0+cu130"}
-        sys.modules.pop("torch", None)
-        with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
-             patch.object(accel, "run_probe_subprocess", return_value=(new_report, new_caps, ("2.13.0+cu130", None, True))) as sub, \
-             patch("backend.utils.devices.apply_torch_gpu_report") as apply_dev:
-            accel.apply_capabilities_snapshot(snap, hw_fp=("2.12.1+cu130", None, True))
-            pkgs["torch"] = "2.13.0+cu130"
-            self.assertEqual(accel.get_accelerator_capabilities(refresh_packages=True)["torch_version"], "2.13.0+cu130")
-            sub.assert_called_once()
-            apply_dev.assert_called_once()
-        # Subprocess failure degrades to CPU without importing torch.
-        with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
-             patch.object(accel, "run_probe_subprocess", side_effect=RuntimeError("boom")):
-            accel.clear_accelerator_cache()
-            fallback = accel.get_accelerator_capabilities()
-            self.assertEqual(fallback["backend"], "cpu")
-            self.assertNotIn("torch", sys.modules)
-            self.assertFalse(accel._cache_meta[2][2])
-            self.assertIsNone(accel._pending_probe_waiter)
+        saved_torch = sys.modules.pop("torch", None)
+        try:
+            with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+                 patch.object(accel, "run_probe_subprocess", return_value=(new_report, new_caps, ("2.13.0+cu130", None, True))) as sub, \
+                 patch("backend.utils.devices.apply_torch_gpu_report") as apply_dev:
+                accel.apply_capabilities_snapshot(snap, hw_fp=("2.12.1+cu130", None, True))
+                pkgs["torch"] = "2.13.0+cu130"
+                self.assertEqual(accel.get_accelerator_capabilities(refresh_packages=True)["torch_version"], "2.13.0+cu130")
+                sub.assert_called_once()
+                apply_dev.assert_called_once()
+            # Subprocess failure degrades to CPU without importing torch.
+            with patch.object(accel, "_package_version", side_effect=lambda name: pkgs.get(name)), \
+                 patch.object(accel, "run_probe_subprocess", side_effect=RuntimeError("boom")):
+                accel.clear_accelerator_cache()
+                fallback = accel.get_accelerator_capabilities()
+                self.assertEqual(fallback["backend"], "cpu")
+                self.assertNotIn("torch", sys.modules)
+                self.assertFalse(accel._cache_meta[2][2])
+                self.assertIsNone(accel._pending_probe_waiter)
+        finally:
+            if saved_torch is not None:
+                sys.modules["torch"] = saved_torch
 
         # 3. Linux ROCm fast refresh skips native bnb import when .so signature is unchanged.
         rocm_snap = {**snap, "vendor": "amd", "backend": "rocm", "backend_version": "7.2", "platform": "linux",

@@ -350,18 +350,14 @@ window.trainingFieldRelations = {
 
     // AdaFactor warmup_init requires relative_step=true; force off when relative_step is false
     // so hidden warmup_init cannot keep enable_loraplus locked or fail backend validation.
-    const adafactorRelKey = trainType === 'krea2-lora' ? 'krea_adafactor_relative_step' : 'adafactor_relative_step';
-    const adafactorWarmupKey = trainType === 'krea2-lora' ? 'krea_adafactor_warmup_init' : 'adafactor_warmup_init';
-    if (this.form[adafactorRelKey] === false && this.form[adafactorWarmupKey] === true) {
-      if (setAuto(adafactorWarmupKey, false)) {
-        preAdjustments.push({ key: adafactorWarmupKey, from: true, to: false });
+    if (this.form.adafactor_relative_step === false && this.form.adafactor_warmup_init === true) {
+      if (setAuto('adafactor_warmup_init', false)) {
+        preAdjustments.push({ key: 'adafactor_warmup_init', from: true, to: false });
       }
     }
 
     // Checkpointing <-> offload / H2D
-    const dependentKeys = trainType === 'krea2-lora'
-      ? ['block_swap_h2d_only', 'gradient_checkpointing_cpu_offload']
-      : ['cpu_offload_checkpointing', 'unsloth_offload_checkpointing', 'block_swap_h2d_only'];
+    const dependentKeys = ['cpu_offload_checkpointing', 'unsloth_offload_checkpointing', 'block_swap_h2d_only'];
     if (changedKey === 'gradient_checkpointing' && this.form.gradient_checkpointing === false) {
       dependentKeys.forEach(key => setAuto(key, false));
     } else if (dependentKeys.some(key => this.form[key])) {
@@ -373,23 +369,36 @@ window.trainingFieldRelations = {
       setAuto('block_swap_h2d_only', false);
     }
 
-    if (trainType === 'krea2-lora') {
-      if (this.form.convrot_int8 && this.form.fp8_base) {
-        if (setAuto('fp8_base', false)) {
-          preAdjustments.push({ key: 'fp8_base', from: true, to: false });
-          if (mode === 'edit' && !skipUi && changedKey === 'convrot_int8') {
-            this.toast(this.t('field.krea_fp8ConvrotLocked'), 'warning');
-          }
-        }
-      }
-      if (!String(this.form.turbo_dit || '').trim() && this.form.turbo_dit_cache) {
-        if (setAuto('turbo_dit_cache', false)) {
-          preAdjustments.push({ key: 'turbo_dit_cache', from: true, to: false });
+    if (trainType === 'krea2-lora' && this.form.convrot_int8 && this.form.fp8_scaled) {
+      const targetKey = changedKey === 'fp8_scaled' ? 'convrot_int8' : 'fp8_scaled';
+      if (setAuto(targetKey, false)) {
+        preAdjustments.push({ key: targetKey, from: true, to: false });
+        if (mode === 'edit' && !skipUi) {
+          this.toast(this.t('field.kreaQuantMutuallyExclusive'), 'warning');
         }
       }
     }
 
-    if (trainType === 'moss-image-lora') {
+    if (trainType === 'krea2-lora') {
+      const quantOn = Boolean(this.form.convrot_int8 || this.form.fp8_scaled);
+      if (quantOn) {
+        if (setAuto('dora_wd', false)) {
+          preAdjustments.push({ key: 'dora_wd', from: true, to: false });
+        }
+        if (this.form.network_module === 'lycoris.kohya' && setAuto('bypass_mode', true)) {
+          preAdjustments.push({ key: 'bypass_mode', from: false, to: true });
+        }
+      }
+      if ((!quantOn || this.form.network_module !== 'lycoris.kohya')
+          && this._fieldSources?.bypass_mode === 'auto' && this.form.bypass_mode === true) {
+        this.form.bypass_mode = false;
+        this._setFieldSource('bypass_mode', 'default');
+        changedKeys.add('bypass_mode');
+        preAdjustments.push({ key: 'bypass_mode', from: true, to: false });
+      }
+    }
+
+    if (['moss-image-lora', 'krea2-lora'].includes(trainType)) {
       const prevUnet = this.form.network_train_unet_only;
       if (setAuto('network_train_unet_only', true)) {
         preAdjustments.push({ key: 'network_train_unet_only', from: prevUnet, to: true });
@@ -405,7 +414,7 @@ window.trainingFieldRelations = {
       }
     }
 
-    if (['anima-lora', 'moss-image-lora', 'sdxl-lora'].includes(trainType)) {
+    if (['anima-lora', 'moss-image-lora', 'sdxl-lora', 'krea2-lora'].includes(trainType)) {
       if (trainType === 'sdxl-lora' && this.form.xformers && this.form.sdpa) {
         if (changedKey === 'sdpa') setAuto('xformers', false);
         else setAuto('sdpa', false);
@@ -606,9 +615,6 @@ window.trainingFieldRelations = {
       postAdjustments.push({ key: 'automagic_fused', from: true, to: false });
     }
 
-    if (trainType === 'krea2-lora' && this._syncKrea2CacheDir?.()) {
-      changedKeys.add('dataset_cache_dir');
-    }
     this._syncLrTimescaleDefault?.();
 
     if (mode === 'edit' && !skipUi) {
@@ -748,19 +754,14 @@ window.trainingFieldRelations = {
       this._refreshSubsetTimestepEditor?.();
     }
     if (key === 'train_data_dir') {
-      this._syncKrea2CacheDir?.();
       if (typeof this.resetDatasetRepeatDrafts === 'function') this.resetDatasetRepeatDrafts();
       if (String(oldVal || '').trim() !== String(value || '').trim()) this._changeSubsetTimestepDataset?.();
     }
-    if (key === 'dit') this.scheduleKreaDitFormatCheck?.();
     if (key === 'output_dir') this.scheduleOutputPathInfo?.();
   },
 
   setField(key, value, options = {}) {
     if (key.startsWith('reg__')) { this.regSetField(key.slice(5), value, options); return; }
-    if (key === 'dataset_cache_dir' && this.form.model_train_type === 'krea2-lora') {
-      value = this._deriveKrea2CacheDir(this.form.train_data_dir);
-    }
     const oldVal = this.form[key];
     if (options.onlyIfChanged) {
       const edit = this._normalizeTrainingFieldEdit(key, value, oldVal, options);
@@ -775,7 +776,6 @@ window.trainingFieldRelations = {
         this._setFieldSource(key, 'user');
         this._persistProfileFieldSources();
       }
-      if (key === 'dit') this.scheduleKreaDitFormatCheck();
       return;
     }
     if (key === 'model_train_type' && !this._switchInProgress) {
@@ -868,7 +868,7 @@ window.trainingFieldRelations = {
       'warmup_type', 'decay_type', 'step_rules',
       'network_module', 'lycoris_algo', 'enable_loraplus', 'loraplus_lr_ratio',
       'network_train_unet_only', 'network_train_text_encoder_only', 'adafactor_relative_step',
-      'krea_adafactor_relative_step', 'krea_training_duration_mode', 'max_train_steps'
+      'max_train_steps'
     ].includes(key)) {
       this.refreshLrPreview();
     }
@@ -909,7 +909,7 @@ window.trainingFieldRelations = {
   _OUTPUT_NAME_IGNORED_PARENTS: Object.freeze(new Set([
     'users', 'user', 'home', 'desktop', 'documents', 'downloads',
     'appdata', 'programfiles', 'windows', 'mnt', 'media', 'volumes', 'root',
-    'lorascriptsanima', 'lorascripts', 'sdscripts', 'musubituner',
+    'lorascriptsanima', 'lorascripts', 'sdscripts',
     'comfyui', 'webui', 'stablediffusion', 'sdwebui', 'forge',
   ])),
 
@@ -961,7 +961,7 @@ window.trainingFieldRelations = {
     const lycoris = f.network_module === 'lycoris.kohya';
     const algorithm = lycoris ? f.lycoris_algo : {
       'networks.lora': 'lora', 'networks.lora_anima': 'lora',
-      'networks.lora_generic': 'lora', 'networks.lora_krea2': 'lora',
+      'networks.lora_generic': 'lora', 'amecore.lora_krea2': 'lora',
       'networks.loha': 'loha', 'networks.lokr': 'lokr',
     }[f.network_module];
     if (!shortOptimizer || !['lora', 'loha', 'lokr'].includes(algorithm)) return '';

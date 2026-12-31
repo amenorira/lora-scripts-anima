@@ -9,7 +9,7 @@ from pathlib import Path
 
 ENV_KEY = "ANIMA_PREVIEW_LORAS_CONFIG"
 CONFIG_NAME = "preview_loras.json"
-PROFILES = {"moss-image-lora": "moss_image", "anima-lora": "anima"}
+PROFILES = {"moss-image-lora": "moss_image", "anima-lora": "anima", "krea2-lora": "krea2"}
 SAMPLERS = ("euler", "er_sde", "euler_a", "dpmpp_2m", "heun")
 SCHEDULERS = ("native", "simple", "sgm_uniform", "beta", "beta57", "normal", "karras", "exponential")
 DEFAULT_QUALITY_PROMPTS = "masterpiece, best quality, highres, absurdres"
@@ -154,11 +154,13 @@ def prepare_config(form, profile_id):
     options = sampling_options(form.get("preview_sampler"), form.get("preview_scheduler"))
     if not any(row["multiplier"] != 0 for row in loras) and not custom_sampling(options):
         return None
-    from .compat import check_source
+    architecture = PROFILES[profile_id]
+    if architecture != "krea2":
+        from .compat import check_source
 
-    # External adapters also wrap the latent generator when using native Euler.
-    check_source(PROFILES[profile_id], custom_sampling=True)
-    return {"schema_version": 1, "architecture": PROFILES[profile_id], "loras": loras, **options}
+        # External adapters also wrap the latent generator when using native Euler.
+        check_source(architecture, custom_sampling=True)
+    return {"schema_version": 1, "architecture": architecture, "loras": loras, **options}
 
 
 def read_config(path):

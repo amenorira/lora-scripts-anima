@@ -8,18 +8,14 @@ from backend import constants
 
 TRAINING_PATH_FIELDS: frozenset[str] = frozenset({
     "pretrained_model_name_or_path",
-    "dit",
     "vae",
     "qwen3",
     "text_encoder",
     "t5xxl",
     "clip_l",
     "clip_g",
-    "turbo_dit",
-    "turbo_lora",
     "train_data_dir",
     "reg_data_dir",
-    "dataset_cache_dir",
     "dataset_config",
     "output_dir",
     "logging_dir",
@@ -29,19 +25,6 @@ TRAINING_PATH_FIELDS: frozenset[str] = frozenset({
     "prompt_file",
     "tokenizer_cache_dir",
 })
-
-KREA2_PATH_FIELDS: tuple[str, ...] = (
-    "dit",
-    "vae",
-    "text_encoder",
-    "train_data_dir",
-    "dataset_cache_dir",
-    "output_dir",
-    "resume",
-    "network_weights",
-    "turbo_dit",
-    "turbo_lora",
-)
 
 
 def _logical_storage_roots() -> dict[str, tuple[Path, Path]]:

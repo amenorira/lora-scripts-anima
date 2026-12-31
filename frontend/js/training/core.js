@@ -130,7 +130,6 @@ window.trainingCoreMixin = {
 
   _clearProfileFieldWatchers() {
     this._cancelProfileFieldWatcherSetup();
-    this._disposeKreaDitFormatWatcher();
     this._cancelReadonlyDomUpdate();
     ['_showIfWatchers', '_readonlyWatchers'].forEach(key => {
       (this[key] || []).forEach(stop => { if (typeof stop === 'function') stop(); });
@@ -157,7 +156,6 @@ window.trainingCoreMixin = {
       if ((this.form.model_train_type || this._activeTrainType) !== trainType) return;
       this.setupShowIfWatchers();
       this.setupReadonlyWatchers();
-      this.setupKreaDitFormatWatcher();
     };
     if (typeof requestIdleCallback === 'function') {
       this._profileWatcherSetupUsesIdle = true;
@@ -281,17 +279,14 @@ window.trainingCoreMixin = {
     this.form = this._profileFormFromDraft(v, newDefaults, nextDraft);
     this._activateProfileFieldSources(v, newDefaults, nextDraft, !!nextDraft);
     this._activateProfileLockStash?.(v);
-    if (v === 'krea2-lora') this._applyKrea2ModelDefaults(this.form, newDefaults);
     this._normalizeProfileSelectValues(v, newDefaults);
     this.formDefaults = { ...newDefaults };
     this._activeTrainType = v;
 
-    // Keep the validated MOSS algorithm from its own draft. Krea's module
-    // is musubi-specific and must never inherit an sd-scripts selection.
+    // Keep validated profile-specific network selections from their own draft.
     const targetMod = ['moss-image-lora', 'krea2-lora'].includes(v) ? this.form.network_module : this._defaultNetworkModule(v);
     if (this.form.network_module !== targetMod) this.form.network_module = targetMod;
     this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
-    this._syncKrea2CacheDir();
     this._captureProfileDraft(v, this.form, newDefaults);
     this._persistProfileDrafts();
     this._persistProfileFieldSources();
@@ -313,12 +308,12 @@ window.trainingCoreMixin = {
         this.form.network_module = targetMod;
         this.updateToml();
       }
+      this.initSubsetOrb?.();
     });
   },
 
   suspendTrainForm(route) {
     if (!route || route !== this._trainFormMountedRoute) return;
-    this._cancelKreaDitFormatCheck();
 
     this._invalidateTrainingPickers();
     this._cancelScheduledTrainTypeSwitch();
@@ -333,6 +328,9 @@ window.trainingCoreMixin = {
     this._cancelTrainingPreflight(true);
     this._cancelPendingPreviewTimers?.();
     this.stopSectionScroll();
+    this.disposeSubsetOrb?.();
+    if (this.subsetWorkbenchOpen) this.closeSubsetWorkbench?.();
+    if (this.timestepPreviewOpen) this.closeTimestepPreview?.();
   },
 
   _cancelPendingPreviewTimers() {
@@ -346,7 +344,6 @@ window.trainingCoreMixin = {
 
   _disposeTrainForm() {
     this._invalidateTrainingPickers();
-    this._disposeKreaDitFormatWatcher();
     this._cancelScheduledTrainTypeSwitch();
     this._cancelProfileFieldWatcherSetup();
     this._cancelReadonlyDomUpdate();
@@ -376,6 +373,8 @@ window.trainingCoreMixin = {
     this._conditionalMotionQueue = null;
     this._conditionalMotionEpoch += 1;
     this.stopSectionScroll();
+    this.disposeSubsetOrb?.();
+    if (this.subsetWorkbenchOpen) this.closeSubsetWorkbench?.();
 
     this._destroyTrainTypePanel();
     this._clearLycorisPanel?.();
@@ -411,7 +410,7 @@ window.trainingCoreMixin = {
     this.scheduleShapeEstimate?.();
     this.scheduleOutputPathInfo();
     this._syncTomlPreviewImmediate();
-    this.scheduleKreaDitFormatCheck();
+    this.$nextTick?.(() => this.initSubsetOrb?.());
     if (!this.systemCapabilities && typeof this.loadSystemCapabilities === 'function') {
       this.loadSystemCapabilities().then(caps => {
         if (caps && this._trainFormMountedRoute === route) {
@@ -474,13 +473,9 @@ window.trainingCoreMixin = {
     this._activateProfileLockStash?.(trainType);
     this._activeTrainType = trainType;
     this._normalizeProfileSelectValues(this.form.model_train_type, defaults);
-    if (this.form.model_train_type === 'krea2-lora') {
-      this._applyKrea2ModelDefaults(this.form, defaults);
-    }
     this.formDefaults = { ...defaults };
     if (applyPendingPath) this.regApplyPendingTrainingPath?.();
     this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
-    this._syncKrea2CacheDir();
     this._captureProfileDraft(this.form.model_train_type, this.form, defaults);
     this.formHistory = [{ ...this.form }];
     this.formHistoryIdx = 0;
@@ -518,7 +513,7 @@ window.trainingCoreMixin = {
     const focused = this._trainFormFocusedControl?.deref();
     const anchor = scroller && scrollTop > 0
       ? (focused && root.contains(focused) && visible(focused) ? focused
-        : Array.from(root.querySelectorAll('[data-field-row], .dataset-subset-row, .subset-timestep-row, .card-header')).find(visible))
+        : Array.from(root.querySelectorAll('[data-field-row], .card-header')).find(visible))
       : null;
     // Consecutive changes before Alpine settles share the original position.
     const snapshot = this._trainingLocaleScrollSnapshot?.route === route
@@ -574,7 +569,6 @@ window.trainingCoreMixin = {
     this._trainFormLocale = this.locale;
     this.setupShowIfWatchers();
     this.setupReadonlyWatchers();
-    this.setupKreaDitFormatWatcher();
     this._refreshTrainingOptionErrors?.();
     this._captureProfileDraft(this.form.model_train_type, this.form, defaults);
     this._persistProfileDrafts(r);
@@ -588,9 +582,9 @@ window.trainingCoreMixin = {
     // Keep in sync with preflight.js _trainingDatasetPayload + _stepEstimatePayload.
     const stepEstimateKeys = [
       'model_train_type', 'train_data_dir', 'caption_extension', 'enable_reg_data', 'reg_data_dir',
-      'dataset_cache_dir', 'resolution', 'enable_bucket', 'bucket_no_upscale', 'min_bucket_reso',
-      'max_bucket_reso', 'bucket_reso_steps', 'krea_num_repeats',
-      'train_batch_size', 'gradient_accumulation_steps', 'krea_training_duration_mode',
+      'resolution', 'enable_bucket', 'bucket_no_upscale', 'min_bucket_reso',
+      'max_bucket_reso', 'bucket_reso_steps',
+      'train_batch_size', 'gradient_accumulation_steps',
       'max_train_epochs', 'max_train_steps', 'gpu_ids',
     ];
     const formStops = [
@@ -675,6 +669,7 @@ window.trainingCoreMixin = {
     this.scheduleStepEstimate();
     this._syncTomlPreviewImmediate();
     this._restoreTrainingScrollPosition?.(r, trainType);
+    this.$nextTick?.(() => this.initSubsetOrb?.());
   },
 
   _mutateTrainingPanels(callback) {
@@ -752,9 +747,6 @@ window.trainingCoreMixin = {
         if (f.key === 'network_module') {
           html += this._renderLycorisConfigRow();
         }
-        if (f.key === 'mode_scale') html += this.renderSubsetTimestepOffsets();
-        // 子集重复次数挂在数据集目录字段下：repeat 就是目录名的数字前缀。
-        if (f.key === 'train_data_dir') html += this.renderDatasetSubsets();
       });
 
       html += `</div></div>`;
@@ -879,7 +871,6 @@ window.trainingCoreMixin = {
     }
     this._rewriteHistoryAfterFieldUndo?.(previous.index, previous.snapshot, keys, previous.value, inScope, baseDefaults);
     if (key === 'train_data_dir') {
-      this._syncKrea2CacheDir();
       this.resetDatasetRepeatDrafts?.();
       this._changeSubsetTimestepDataset(previous.snapshot.subset_timestep_offsets);
     }
@@ -890,8 +881,7 @@ window.trainingCoreMixin = {
 
   _defaultLrTimescale() {
     const warmup = Number(this.form.lr_warmup_steps) || 0;
-    const explicitSteps = this.form.model_train_type === 'krea2-lora' && this.form.krea_training_duration_mode === 'steps';
-    const steps = Number(explicitSteps ? this.form.max_train_steps : this.stepEstimate?.total_steps) || 10000;
+    const steps = Number(this.stepEstimate?.total_steps) || 10000;
     const processes = Math.max(1, Number(this.stepEstimate?.gpu_processes)
       || (Array.isArray(this.form.gpu_ids) ? this.form.gpu_ids.length : 1));
     const warmupSteps = warmup > 0 && warmup < 1 ? Math.floor(warmup * steps * processes) : warmup;
@@ -983,9 +973,6 @@ window.trainingCoreMixin = {
     this.formDefaults = { ...profileDefaults };
     this.form = { ...profileDefaults, model_train_type: currentTrainType };
     this._replaceProfileFieldSources(currentTrainType, profileDefaults);
-    if (currentTrainType === 'krea2-lora') {
-      this._applyKrea2ModelDefaults(this.form, profileDefaults);
-    }
     this._normalizeProfileSelectValues(currentTrainType, profileDefaults);
 
     // Adjust network_module based on train type
@@ -993,7 +980,6 @@ window.trainingCoreMixin = {
     this.form.network_module = targetNetworkModule;
     this._reconcileTrainingForm?.({ mode: 'reset', skipUi: true });
     this._activeTrainType = currentTrainType;
-    this._syncKrea2CacheDir();
     this._captureProfileDraft(currentTrainType, this.form, profileDefaults);
     this._persistProfileDrafts();
     this._persistProfileFieldSources();
@@ -1032,11 +1018,9 @@ window.trainingCoreMixin = {
     if (!skipReconcile) {
       this._reconcileTrainingForm?.({ mode: 'init', skipUi: true });
     }
-    const cachePathChanged = this._syncKrea2CacheDir();
     this.renderTrainingForm(activeType);
     this.updateReadonlyStates();
     this._refreshTrainingOptionErrors?.();
-    if (cachePathChanged) this.updateToml();
   },
 
   // ── Training status from the global task poll ─────

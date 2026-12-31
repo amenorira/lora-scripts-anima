@@ -508,30 +508,26 @@ _RE_SAMPLE_ONLY_BAR_LABEL = re.compile(
     r"(?:^|\b)(?:sampling\b|denoising steps\b|sampling timesteps\b)",
     re.IGNORECASE,
 )
+_LOG_MSG_PREFIX = (
+    r"^(?:\s*(?:(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\])\s+)?"
+    r"(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)(?::[^\s:]*:|\s+))?)?\s*"
+)
+_EPOCH_LINE_PATTERN = _LOG_MSG_PREFIX + r"epoch\s+\d+\s*/\s*\d+(?:\s+[\w.-]+\.py:\d+)?\s*$"
 _RE_ACTIVITY_TERMINAL_CLEAR = re.compile(
-    r"(?:training finished|\[Krea 2 cache\]\s*completed)",
+    r"training finished",
     re.IGNORECASE,
 )
 _RE_ACTIVITY_CLEAR = re.compile(
-    r"(?:training finished|model saved\.?|Krea 2:\s*(?:RAW weights restored|disabling Turbo LoRA after sampling)|\[Krea 2 cache\]\s*completed|^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    r"(?:training finished|model saved\.?|" + _EPOCH_LINE_PATTERN + r")",
     re.IGNORECASE,
 )
 _RE_SAVING_LATENT_CACHE_ITEM = re.compile(r"Saving cache for item\b.*latents shape:", re.IGNORECASE)
-_LOG_MSG_PREFIX = (
-    r"^(?:\s*(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?"
-    r"(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)(?::[^\s:]*:|\s+))?)?\s*"
-)
 _RE_USER_PROMPT_LINE = re.compile(
     _LOG_MSG_PREFIX
     + r"(?:(?:negative[_ ])?prompt:\s+|cache TE outputs for:\s*|cache Text Encoder outputs for prompt:\s+|Item\s+\d+:[^\n]*,\s*prompt:\s+)",
     re.IGNORECASE,
 )
 _RE_ACTIVITY_RULES: tuple[tuple[re.Pattern, str], ...] = (
-    # Krea 2 独立缓存与权重切换
-    (re.compile(r"\[Krea 2 cache\]\s*(?!reuse\b).*latents?", re.IGNORECASE), "caching_latents"),
-    (re.compile(r"\[Krea 2 cache\]\s*(?!reuse\b).*text encoder", re.IGNORECASE), "caching_text"),
-    (re.compile(r"Krea 2:\s*(?:loading|caching|swapping in|enabling)\s+Turbo|Krea 2:\s*snapshotting RAW weights", re.IGNORECASE), "turbo_loading"),
-    (re.compile(r"Krea 2:\s*restoring RAW weights", re.IGNORECASE), "turbo_restoring"),
     # 落盘保存
     (re.compile(r"saving checkpoint\s*:", re.IGNORECASE), "saving_checkpoint"),
     (re.compile(r"saving state at\b|saving last state\b|save train state to\b", re.IGNORECASE), "saving_state"),
@@ -564,7 +560,7 @@ _RE_NON_FATAL_SAMPLE_ERROR = re.compile(
 _RE_TRAINING_LOOP = re.compile(r"\brunning training\b", re.IGNORECASE)
 _PERCENT_ACTIVITY_PHASES = frozenset({
     "loading_model", "loading_text_encoder", "loading_vae", "loading_lora",
-    "quantizing_fp8", "turbo_loading", "turbo_restoring",
+    "quantizing_fp8",
 })
 _COUNT_ACTIVITY_PHASES = frozenset({
     "reading_captions", "scanning_images", "checking_cache",
@@ -588,8 +584,8 @@ _RE_NON_SAMPLE_BAR_LABEL = re.compile(
 )
 _RE_SAMPLE_EXIT = re.compile(
     r"(?:no prompt file|training finished|saving checkpoint:|saving model:|model saved|epoch is incremented|"
-    r"Krea 2:\s*(?:restoring RAW weights|RAW weights restored|disabling Turbo LoRA after sampling)|"
-    r"^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    + _EPOCH_LINE_PATTERN
+    + r")",
     re.IGNORECASE,
 )
 
@@ -693,7 +689,7 @@ def parse_activity_update(
 ) -> dict | None:
     """Advance non-step training activity phase and tqdm sub-progress from log lines.
 
-    Covers both sd-scripts (Anima / MOSS-Image) and musubi-tuner (Krea 2 train / cache).
+    Covers sd-scripts (SDXL / Anima / MOSS-Image) and ameCORE (Krea 2).
     Returns None once normal training steps are advancing or an explicit completion hits.
     """
     current = dict(state) if isinstance(state, dict) else None
@@ -781,7 +777,7 @@ def parse_activity_update(
                 current = _make_activity("caching_latents")
             continue
 
-        # Streaming tqdm without total (musubi-tuner generator caches): "12it [00:05, 2.34it/s]"
+        # Streaming tqdm without total (generator caches): "12it [00:05, 2.34it/s]"
         stream_match = _RE_TQDM_STREAM.match(line)
         if stream_match and current and current.get("phase") in _COUNT_ACTIVITY_PHASES:
             label = (stream_match.group("label") or "").strip()
@@ -955,8 +951,6 @@ def extract_train_params(config: dict, profile_id: str = "") -> list[dict]:
 
     params: list[dict] = []
     profile_id = profile_id or config.get("model_train_type", "")
-    if not profile_id and "dit" in config and "text_encoder" in config:
-        profile_id = "krea2-lora"
     seen = set()
 
     # 1) registry 字段：按 section 顺序遍历，保证分组与字段顺序稳定
@@ -966,7 +960,7 @@ def extract_train_params(config: dict, profile_id: str = "") -> list[dict]:
         for f in _REGISTRY_FIELDS:
             if not field_applies_to_profile(f, profile_id):
                 continue
-            if profile_id != "krea2-lora" and f.get("target") != "toml":
+            if f.get("target") != "toml":
                 continue
             if f["section"] != section:
                 continue

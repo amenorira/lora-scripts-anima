@@ -1390,8 +1390,6 @@ def analyze_dataset_diagnostics(
     if not record:
         return _unavailable("no_run", known_revision)
     profile = _detect_profile(record)
-    if profile == "krea2-lora":
-        return _unavailable("unsupported_engine", known_revision, profile=profile)
     loss_path = Path(record["run_path"]) / "log" / ".run-control" / LOSS_FILE
     if not loss_path.is_file():
         return _unavailable("waiting" if is_active else "not_recorded", known_revision, profile=profile)

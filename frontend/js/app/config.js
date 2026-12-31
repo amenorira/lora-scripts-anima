@@ -39,13 +39,8 @@ window.getVisibleSections = function(trainType) {
   const targetGroup = window.TRAIN_GROUP_MAP[trainType] || 'all';
   const sections = (window.TRAIN_SECTIONS || []).map(function(section) {
     const filteredFields = (section.fields || []).filter(function(field) {
-      // Profile-scoped fields belong to an independent runtime schema. Legacy
-      // sd-scripts fields deliberately do not leak into Krea 2 payloads.
       if (field.profiles && Array.isArray(field.profiles)) {
         return field.profiles.indexOf(trainType) !== -1;
-      }
-      if (trainType === 'krea2-lora') {
-        return field.key === 'model_train_type';
       }
       var g = field.group;
       if (!g || g === 'all') return true;

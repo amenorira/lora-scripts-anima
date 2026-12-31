@@ -893,10 +893,8 @@ async def get_config_from_run(run_dir: str = Query("")):
             if config_format == "toml":
                 reusable_params = import_native_training_form(params, profile_id=infer_training_profile(params, record))
             else:
-                from backend.training.config.network_config import extract_network_form, validate_network_preset
+                from backend.training.config.network_config import validate_network_preset
                 reusable_params = dict(params)
-                if reusable_params.get("model_train_type") == "krea2-lora":
-                    reusable_params = extract_network_form(reusable_params)
                 validate_network_preset(reusable_params)
             prompt_key = "prompt_file" if str(reusable_params.get("prompt_file") or "").strip() else "sample_prompts"
             prompt_file = reusable_params.get(prompt_key)

@@ -63,6 +63,7 @@ window.trainingConditions = {
     }
     const pv = state ? state[c.key] : undefined;
     if (c.eq !== undefined) {
+      if (c.eq === '' && (pv === null || pv === undefined || (typeof pv === 'string' && pv.trim() === ''))) return true;
       if (showIfValuesEqual(pv, c.eq)) return true;
       if (c.or && Array.isArray(c.or)) return c.or.some(v => showIfValuesEqual(pv, v));
       return false;
@@ -70,7 +71,7 @@ window.trainingConditions = {
     if (c.neq !== undefined) {
       const isBlank = pv === null || pv === undefined || (typeof pv === 'string' && pv.trim() === '');
       const effective = isBlank && c.key === 'max_grad_norm' ? 1 : pv;
-      if (effective === null || effective === undefined || effective === '') return false;
+      if (effective === null || effective === undefined || (typeof effective === 'string' && effective.trim() === '')) return false;
       return !showIfValuesEqual(effective, c.neq);
     }
     if (c.gt !== undefined) {
