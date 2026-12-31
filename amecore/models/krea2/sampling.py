@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from typing import Callable, Optional, Union
 
 import torch
@@ -193,8 +194,8 @@ def _normalize_text_branch(
 
 def _cpu_generator(seed: Optional[int]) -> torch.Generator:
     generator = torch.Generator(device="cpu")
-    if seed is None or int(seed) == -1:
-        generator.seed()
+    if seed is None or int(seed) < 0:
+        generator.manual_seed(int.from_bytes(os.urandom(4), "little"))
     else:
         generator.manual_seed(int(seed))
     return generator

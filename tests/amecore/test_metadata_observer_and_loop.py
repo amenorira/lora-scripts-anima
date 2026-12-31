@@ -2145,6 +2145,825 @@ class TestEndToEndRunTraining(unittest.TestCase):
             self.assertEqual(res_ext.global_step, 6)
             self.assertEqual(extended_order, full_order[7:])
 
+    def test_validate_early_break_cleans_gradient_state_and_isolates_rng(self) -> None:
+        from accelerate import Accelerator
+        import amecore.loop as loop_mod
+
+        class _CountingDataset(_TinyTorchDataset):
+            def __init__(self, num_items: int) -> None:
+                super().__init__(num_items=num_items)
+                self.fetched_indices: list[int] = []
+
+            def __getitem__(self, idx: int) -> dict:
+                self.fetched_indices.append(idx)
+                return super().__getitem__(idx)
+
+        class _CountProvider(DataProvider):
+            def __init__(self) -> None:
+                self.train_dataset = _CountingDataset(num_items=3)
+                self.val_dataset = _CountingDataset(num_items=3)
+
+            def build_dataloader(self, *, is_validation: bool = False, **_kw):
+                ds = self.val_dataset if is_validation else self.train_dataset
+                return DataLoader(ds, batch_size=1, shuffle=False, collate_fn=lambda xs: xs[0])
+
+            def to_batch(self, raw_batch: dict, *, subset_timestep_offsets=None) -> Batch:
+                te = raw_batch["text_encoder_outputs_list"]
+                return Batch(
+                    latents=raw_batch["latents"],
+                    text_embeds=te[0],
+                    text_mask=te[1],
+                    captions=list(raw_batch.get("captions") or []),
+                    loss_weights=raw_batch.get("loss_weights"),
+                    subset_id=raw_batch.get("subset_indices"),
+                    image_keys=list(raw_batch.get("image_keys") or []),
+                    raw_batch=raw_batch,
+                )
+
+        strategies = StrategyBundle(
+            tokenize_strategy=_TinyTokenizeStrategy(),
+            text_encoding_strategy=_TinyTextEncodingStrategy(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = _CountProvider()
+            cfg = TrainConfig(
+                arch="krea2",
+                output_dir=str(Path(tmp) / "val_state"),
+                output_name="val_state",
+                mixed_precision="no",
+                train_batch_size=1,
+                gradient_accumulation_steps=2,
+                max_train_epochs=1,
+                validate_every_n_steps=1,
+                max_validation_steps=1,
+                validation_seed=4242,
+                validation_timesteps=[500],
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            # 3 批 / grad_accum=2 -> step 1 在第 2 批后触发 validate(max_validation_steps=1)，
+            # 若 val_dataloader 滞留 GradientState 栈顶，第 3 批末 batch 将无法触发 sync_gradients=True
+            res = run_training(
+                cfg,
+                plugin=_TinyKrea2Plugin(),
+                data_provider=provider,
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            self.assertEqual(res.global_step, 2)
+            self.assertEqual(res.epochs_completed, 1)
+
+            # 直接验证 validate() 不滞留 GradientState、不多消费 batch、隔离 RNG 且使用 validation_seed 固定噪声
+            from accelerate.state import AcceleratorState, GradientState, PartialState
+            AcceleratorState._reset_state(reset_partial_state=True)
+            GradientState._reset_state()
+            PartialState._reset_state()
+            self.addCleanup(lambda: (
+                AcceleratorState._reset_state(reset_partial_state=True),
+                GradientState._reset_state(),
+                PartialState._reset_state(),
+            ))
+            acc = Accelerator(gradient_accumulation_steps=2, mixed_precision=None)
+            dit = _make_tiny_dit().to(acc.device)
+            net = LoRANetwork(dit, lora_dim=2, alpha=2.0)
+            net.apply_to(None, dit, apply_text_encoder=False, apply_unet=True)
+            net.to(acc.device)
+            val_ds = _CountingDataset(num_items=3)
+            val_loader = acc.prepare(DataLoader(val_ds, batch_size=1, shuffle=False, collate_fn=lambda xs: xs[0]))
+            captured_noises: list[torch.Tensor] = []
+
+            class _NoiseCapturePlugin(_TinyKrea2Plugin):
+                def forward_loss(self, dit_m, batch, noise, noisy_latents, timesteps_1000, dtype):
+                    captured_noises.append(noise.detach().clone())
+                    return super().forward_loss(dit_m, batch, noise, noisy_latents, timesteps_1000, dtype)
+
+            plugin_cap = _NoiseCapturePlugin()
+            obs = TrainingObserver(cfg)
+            rc = loop_mod._RunContext(
+                cfg=cfg,
+                plugin=plugin_cap,
+                strategies=strategies,
+                data_provider=provider,
+                accelerator=acc,
+                observer=obs,
+                dit=dit,
+                network=net,
+                vae=None,
+                text_encoder=None,
+                cached_prompt_embeds={},
+                assistant=None,
+                metadata_bundle=build_training_metadata(cfg, plugin_cap),
+                eval_fn=lambda: None,
+                train_fn=lambda: None,
+                weight_dtype=torch.float32,
+            )
+            torch.manual_seed(98765)
+            rng_before = torch.get_rng_state().clone()
+            cuda_rng_before = torch.cuda.get_rng_state(acc.device).clone() if acc.device.type == "cuda" else None
+            val_loss_1 = rc.validate(val_loader, mode="step", global_step=1, epoch=1)
+            self.assertTrue(torch.equal(torch.get_rng_state(), rng_before), "validate() 不应扰动训练 CPU RNG 状态")
+            if cuda_rng_before is not None:
+                self.assertTrue(
+                    torch.equal(torch.cuda.get_rng_state(acc.device), cuda_rng_before),
+                    "validate() 不应扰动训练 CUDA RNG 状态",
+                )
+            self.assertNotIn(val_loader, acc.gradient_state.dataloader_references)
+            # accelerate DataLoaderShard 内部自带 1-batch lookahead：循环尾部 break 只预读 1 批（[0, 1]），不会拉第 3 批 [2]
+            self.assertEqual(val_ds.fetched_indices, [0, 1])
+            self.assertEqual(len(captured_noises), 1, "max_validation_steps=1 时循环体应只执行 1 批")
+            # 改变训练 RNG 后再次验证，仍应复用 validation_seed 产生完全一致的噪声与验证 loss
+            _ = torch.randn(16)
+            if acc.device.type == "cuda":
+                _ = torch.randn(16, device=acc.device)
+            val_loss_2 = rc.validate(val_loader, mode="step", global_step=2, epoch=1)
+            self.assertEqual(len(captured_noises), 2)
+            torch.testing.assert_close(captured_noises[0], captured_noises[1])
+            self.assertAlmostEqual(val_loss_1, val_loss_2, places=6)
+
+    def test_mid_epoch_max_train_steps_skips_epoch_settlement_and_preserves_resume_epoch(self) -> None:
+        from unittest.mock import patch
+        import amecore.loop as loop_mod
+
+        class _FetchCountDataset(_TinyTorchDataset):
+            def __init__(self, num_items: int = 5) -> None:
+                super().__init__(num_items=num_items)
+                self.fetch_count = 0
+
+            def __getitem__(self, idx: int) -> dict:
+                self.fetch_count += 1
+                return super().__getitem__(idx)
+
+        class _FiveItemProvider(DataProvider):
+            def __init__(self) -> None:
+                self.train_dataset = _FetchCountDataset(num_items=5)
+                self.val_dataset = _TinyTorchDataset(num_items=1)
+
+            def build_dataloader(self, *, is_validation: bool = False, **_kw):
+                ds = self.val_dataset if is_validation else self.train_dataset
+                return DataLoader(ds, batch_size=1, shuffle=False, collate_fn=lambda xs: xs[0])
+
+            def to_batch(self, raw_batch: dict, *, subset_timestep_offsets=None) -> Batch:
+                te = raw_batch["text_encoder_outputs_list"]
+                return Batch(
+                    latents=raw_batch["latents"],
+                    text_embeds=te[0],
+                    text_mask=te[1],
+                    captions=list(raw_batch.get("captions") or []),
+                    loss_weights=raw_batch.get("loss_weights"),
+                    subset_id=raw_batch.get("subset_indices"),
+                    image_keys=list(raw_batch.get("image_keys") or []),
+                    raw_batch=raw_batch,
+                )
+
+        strategies = StrategyBundle(
+            tokenize_strategy=_TinyTokenizeStrategy(),
+            text_encoding_strategy=_TinyTextEncodingStrategy(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompts_file = root / "prompts.txt"
+            prompts_file.write_text("epoch prompt --w 16 --h 16 --s 2 --l 1.0 --d 5\n", encoding="utf-8")
+            provider = _FiveItemProvider()
+            cfg = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "mid_stop"),
+                output_name="mid_stop",
+                mixed_precision="no",
+                train_batch_size=1,
+                gradient_accumulation_steps=2,
+                max_train_steps=4,
+                validate_every_n_epochs=1,
+                max_validation_steps=1,
+                validation_timesteps=[500],
+                save_every_n_epochs=1,
+                sample_every_n_epochs=1,
+                sample_prompts=str(prompts_file),
+                save_state_on_train_end=True,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+
+            epoch_end_epochs: list[int] = []
+            epoch_val_epochs: list[int] = []
+            epoch_sample_epochs: list[int] = []
+            orig_epoch_end = TrainingObserver.on_epoch_end
+            orig_validate = loop_mod._RunContext.validate
+            orig_sample = loop_mod._RunContext.sample
+
+            def _spy_epoch_end(obs_self, *, epoch, global_step):
+                epoch_end_epochs.append(epoch)
+                return orig_epoch_end(obs_self, epoch=epoch, global_step=global_step)
+
+            def _spy_validate(rc_self, dl, *, mode, global_step, epoch):
+                if mode == "epoch":
+                    epoch_val_epochs.append(epoch)
+                return orig_validate(rc_self, dl, mode=mode, global_step=global_step, epoch=epoch)
+
+            def _spy_sample(rc_self, prompts, *, step, epoch, current_epoch=None, **kw):
+                if epoch is not None and epoch > 0:
+                    epoch_sample_epochs.append(epoch)
+                return orig_sample(rc_self, prompts, step=step, epoch=epoch, current_epoch=current_epoch, **kw)
+
+            with (
+                patch.object(TrainingObserver, "on_epoch_end", _spy_epoch_end),
+                patch.object(loop_mod._RunContext, "validate", _spy_validate),
+                patch.object(loop_mod._RunContext, "sample", _spy_sample),
+            ):
+                res = run_training(
+                    cfg,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=provider,
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+
+            self.assertEqual(res.global_step, 4)
+            self.assertEqual(res.epochs_completed, 1, "第 2 轮未跑完不应计入 epochs_completed")
+            # 第 1 轮 5 批 + 第 2 轮 2 批，注意 DataLoaderShard 预读 1 批但循环在步同步处立刻 break 不多消费
+            self.assertEqual(epoch_end_epochs, [1])
+            self.assertEqual(epoch_val_epochs, [1])
+            self.assertEqual(epoch_sample_epochs, [1])
+            # DataLoaderShard 有 1-batch lookahead，第 2 轮跑 2 批只多看 1 批即停止（最多 5+3，不会拉第 4/5 批）
+            self.assertLessEqual(provider.train_dataset.fetch_count, 8)
+
+            # 最终 train_state.json 在 epoch_completed=False 时保存当前 1-based 轮 epoch=2，续训不回退第 1 轮
+            state_dir = root / "mid_stop" / "mid_stop-state"
+            st = json.loads((state_dir / "train_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["epoch"], 2)
+            self.assertFalse(st["epoch_completed"])
+            self.assertEqual(st["batches_in_epoch"], 2)
+
+            resume_provider = _FiveItemProvider()
+            cfg_resume = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "mid_resume"),
+                output_name="mid_resume",
+                resume=str(state_dir),
+                mixed_precision="no",
+                train_batch_size=1,
+                gradient_accumulation_steps=2,
+                max_train_steps=6,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            res_r = run_training(
+                cfg_resume,
+                plugin=_TinyKrea2Plugin(),
+                data_provider=resume_provider,
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            self.assertEqual(res_r.global_step, 6)
+            self.assertEqual(res_r.epochs_completed, 2)
+
+    def test_exception_preserves_run_control_error_distinguishes_interrupt_and_cleans_setup_resources(self) -> None:
+        from unittest.mock import patch
+
+        strategies = StrategyBundle(
+            tokenize_strategy=_TinyTokenizeStrategy(),
+            text_encoding_strategy=_TinyTextEncodingStrategy(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) 训练期普通异常 -> state="failed" 且保留完整 error 详情；KeyboardInterrupt -> state="interrupted"
+            for exc_obj, expected_state in (
+                (RuntimeError("train-boom"), "failed"),
+                (KeyboardInterrupt("ctrl-c"), "interrupted"),
+            ):
+                with self.subTest(expected_state=expected_state):
+                    out_dir = root / f"exc_{expected_state}"
+                    cfg = TrainConfig(
+                        arch="krea2",
+                        output_dir=str(out_dir),
+                        output_name="exc_run",
+                        mixed_precision="no",
+                        max_train_steps=2,
+                        network_dim=2,
+                        network_alpha=2.0,
+                        krea_target_mode="attention",
+                        cache_latents=True,
+                        cache_latents_to_disk=False,
+                        cache_text_encoder_outputs=True,
+                        cache_text_encoder_outputs_to_disk=False,
+                        run_control=True,
+                        log_with="",
+                        max_data_loader_n_workers=0,
+                    )
+
+                    class _CrashPlugin(_TinyKrea2Plugin):
+                        def forward_loss(self, *args, **kwargs):
+                            raise exc_obj
+
+                    with self.assertRaises(type(exc_obj)):
+                        run_training(
+                            cfg,
+                            plugin=_CrashPlugin(),
+                            data_provider=_TinyDataProvider(with_val=False),
+                            strategies=strategies,
+                            dit=_make_tiny_dit(),
+                        )
+
+                    rc_dir = out_dir / "exc_run_run"
+                    status = json.loads((rc_dir / "status.json").read_text(encoding="utf-8"))
+                    self.assertEqual(status["state"], expected_state)
+                    self.assertIsInstance(status["error"], dict)
+                    self.assertEqual(status["error"]["type"], type(exc_obj).__name__)
+                    self.assertIn(str(exc_obj), status["error"]["message"])
+                    self.assertTrue(status["error"]["traceback"])
+
+                    events = [
+                        json.loads(line)
+                        for line in (rc_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    end_events = [e for e in events if e.get("event") == "run_end"]
+                    self.assertEqual(len(end_events), 1)
+                    self.assertEqual(end_events[0]["state"], expected_state)
+                    self.assertEqual(end_events[0]["error"]["type"], type(exc_obj).__name__)
+
+            # 2) 步骤 1~7 初始化期失败时，必须关闭 TensorBoard writer 并 detach assistant
+            closed_flags: list[bool] = []
+            detached_flags: list[bool] = []
+
+            class _FakeWriter:
+                def flush(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    closed_flags.append(True)
+
+            class _FakeAssistant:
+                def __init__(self, *_a, **_kw) -> None:
+                    pass
+
+                def detach(self) -> None:
+                    detached_flags.append(True)
+
+            orig_init_tb = TrainingObserver._init_tensorboard
+
+            def _inject_writer(obs_self) -> None:
+                obs_self.writer = _FakeWriter()
+
+            cfg_setup_fail = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "setup_fail"),
+                output_name="setup_fail",
+                mixed_precision="no",
+                max_train_steps=1,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                assistant_lora_path="dummy_assistant.safetensors",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="tensorboard",
+                max_data_loader_n_workers=0,
+            )
+            with (
+                patch.object(TrainingObserver, "_init_tensorboard", _inject_writer),
+                patch("amecore.loop.AssistantAdapter", _FakeAssistant),
+                patch("amecore.loop.build_optimizer_and_scheduler", side_effect=RuntimeError("opt-init-boom")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "opt-init-boom"):
+                    run_training(
+                        cfg_setup_fail,
+                        plugin=_TinyKrea2Plugin(),
+                        data_provider=_TinyDataProvider(with_val=False),
+                        strategies=strategies,
+                        dit=_make_tiny_dit(),
+                    )
+            self.assertEqual(closed_flags, [True])
+            self.assertEqual(detached_flags, [True])
+
+    def test_manual_sample_error_reports_command_error_partial_failure_records_status_and_seed_cfg_enum(self) -> None:
+        from backend.monitor.sample_metadata import read_sample_records, file_version
+
+        strategies = StrategyBundle(
+            tokenize_strategy=_TinyTokenizeStrategy(),
+            text_encoding_strategy=_TinyTextEncodingStrategy(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) 手动 sample 命令失败：以 CommandError 报给 RunController（status="error"），且训练继续完成
+            run_manual = root / "manual_fail"
+            cmd_dir = run_manual / "mf_run" / "commands"
+            prompts_file = run_manual / "prompts.txt"
+            run_manual.mkdir(parents=True, exist_ok=True)
+            prompts_file.write_text("manual prompt --w 16 --h 16 --s 2 --l 1.0 --d 10\n", encoding="utf-8")
+
+            class _ManualFailPlugin(_TinyKrea2Plugin):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self._injected = False
+
+                def forward_loss(self, dit, batch, noise, noisy_latents, timesteps_1000, dtype):
+                    if not self._injected:
+                        self._injected = True
+                        cmd_dir.mkdir(parents=True, exist_ok=True)
+                        (cmd_dir / "001_fail_sample.json").write_text(
+                            json.dumps({"command": "sample", "indices": [0]}), encoding="utf-8"
+                        )
+                    return super().forward_loss(dit, batch, noise, noisy_latents, timesteps_1000, dtype)
+
+                def sample_latents(self, ctx, prompt_entry):
+                    raise RuntimeError("manual-sample-boom")
+
+            cfg_mf = TrainConfig(
+                arch="krea2",
+                output_dir=str(run_manual),
+                output_name="mf",
+                mixed_precision="no",
+                max_train_steps=2,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                sample_prompts=str(prompts_file),
+                run_control=True,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            res_mf = run_training(
+                cfg_mf,
+                plugin=_ManualFailPlugin(),
+                data_provider=_TinyDataProvider(with_val=False),
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            self.assertEqual(res_mf.global_step, 2)
+            receipt = json.loads((cmd_dir / "done" / "001_fail_sample.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["status"], "error")
+            self.assertIn("manual-sample-boom", receipt["error"])
+
+            # 2) 定时多提示词中途部分失败：不中断训练，记录 expected=2 与 status="failed"，
+            #    同时验证 seed=-1 生成确定性非负整数写入 metadata、cfg_scale 生效、prompt_index 优先取 enum
+            run_partial = root / "partial_fail"
+            run_partial.mkdir(parents=True, exist_ok=True)
+            prompts_json = run_partial / "prompts.json"
+            prompts_json.write_text(
+                json.dumps([
+                    {"prompt": "reserved zero", "sample_steps": 0},
+                    {"prompt": "scheduled ok", "width": 16, "height": 16, "sample_steps": 2, "cfg_scale": 3.5, "seed": -1},
+                    {"prompt": "scheduled fail", "width": 16, "height": 16, "sample_steps": 2, "cfg_scale": 2.5, "seed": -5},
+                ]),
+                encoding="utf-8",
+            )
+
+            seen_seeds: list[int] = []
+
+            class _PartialFailPlugin(_TinyKrea2Plugin):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self._decode_calls = 0
+
+                def sample_latents(self, ctx, prompt_entry):
+                    seen_seeds.append(prompt_entry["seed"])
+                    return torch.zeros((1, 4, 2, 2), device=ctx.device, dtype=torch.float32)
+
+                def decode_latents(self, vae, latents, cfg):
+                    self._decode_calls += 1
+                    if self._decode_calls == 2:
+                        raise RuntimeError("decode-second-boom")
+                    return super().decode_latents(vae, latents, cfg)
+
+            cfg_pf = TrainConfig(
+                arch="krea2",
+                output_dir=str(run_partial),
+                output_name="pf",
+                mixed_precision="no",
+                max_train_steps=1,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                sample_prompts=str(prompts_json),
+                sample_at_first=True,
+                sample_cfg=4.5,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            res_pf = run_training(
+                cfg_pf,
+                plugin=_PartialFailPlugin(),
+                data_provider=_TinyDataProvider(with_val=False),
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            self.assertEqual(res_pf.global_step, 1)
+            self.assertEqual(len(seen_seeds), 2)
+            self.assertTrue(all(isinstance(s, int) and s >= 0 for s in seen_seeds))
+
+            saved_pngs = sorted((run_partial / "sample").glob("*.png"))
+            self.assertEqual(len(saved_pngs), 1)
+            with Image.open(saved_pngs[0]) as im:
+                params = json.loads(im.info["parameters"])
+            self.assertEqual(params["seed"], seen_seeds[0])
+            self.assertAlmostEqual(params["cfg_scale"], 3.5)
+
+            rel = saved_pngs[0].resolve().relative_to(run_partial.resolve()).as_posix()
+            records = read_sample_records(run_partial, {rel: file_version(saved_pngs[0])}, force_refresh=True)
+            self.assertIn(rel, records)
+            self.assertEqual(records[rel]["batch_expected"], 2)
+            self.assertEqual(records[rel]["batch_status"], "failed")
+            self.assertEqual(records[rel]["prompt_index"], 1)  # 跳过 enum=0 保留项后取 enum=1
+
+    def test_hot_path_defers_sync_to_sync_gradients_and_p2_edge_fixes(self) -> None:
+        from unittest.mock import patch
+        from amecore.checkpointing import save_state
+        from amecore.data.cache import cache_latents_if_needed, cache_text_outputs_if_needed
+        from amecore.loop import _compute_grad_norm, _sample_noise
+        from amecore.observer import LossTracker
+
+        # 1) _sample_noise(adaptive_noise_scale) 与 LossTracker.observe_samples 不触发 Tensor.item() / Tensor.cpu()
+        sync_calls: list[str] = []
+        orig_item = torch.Tensor.item
+        orig_cpu = torch.Tensor.cpu
+
+        def _spy_item(tensor_self):
+            sync_calls.append("item")
+            return orig_item(tensor_self)
+
+        def _spy_cpu(tensor_self, *args, **kwargs):
+            sync_calls.append("cpu")
+            return orig_cpu(tensor_self, *args, **kwargs)
+
+        cfg_noise = TrainConfig(noise_offset=0.05, adaptive_noise_scale=0.1)
+        tracker = LossTracker(track_timestep_loss=True, track_timestep_count=True)
+        with (
+            patch.object(torch.Tensor, "item", _spy_item),
+            patch.object(torch.Tensor, "cpu", _spy_cpu),
+        ):
+            _ = _sample_noise(torch.randn(2, 4, 2, 2), cfg_noise)
+            tracker.observe_samples(torch.tensor([0.2, 0.4]), torch.tensor([100.0, 500.0]))
+            tracker.observe_samples(torch.tensor([0.6, 0.8]), torch.tensor([500.0, 900.0]))
+            self.assertEqual(sync_calls, [], f"热路径不应出现 CPU-GPU 同步调用: {sync_calls}")
+
+            # 仅在 finalize_step 合并执行唯一 1 次 D2H（.cpu().tolist()），0 次 .item()
+            scalars = tracker.finalize_step(0, 0, torch.tensor(0.5))
+            self.assertEqual(sync_calls, ["cpu"])
+
+        self.assertAlmostEqual(scalars["loss/current"], 0.5, places=6)
+        self.assertAlmostEqual(scalars["loss/timestep/low"], 0.2, places=6)
+        self.assertAlmostEqual(scalars["loss/timestep/mid"], 0.5, places=6)
+        self.assertAlmostEqual(scalars["loss/timestep/high"], 0.8, places=6)
+        self.assertEqual(int(tracker.timestep_counts[100]), 1)
+        self.assertEqual(int(tracker.timestep_counts[500]), 2)
+        self.assertEqual(int(tracker.timestep_counts[900]), 1)
+
+        # 2) _compute_grad_norm 在 fp16 范数真溢出 inf (>65504) 时走 vector_norm(dtype=fp32) 零拷贝回退，且保留真实 NaN
+        p_fp16 = nn.Parameter(torch.zeros((32, 32), dtype=torch.float16))
+        p_fp16.grad = torch.full((32, 32), 4000.0, dtype=torch.float16).t()  # 非连续 2D，单张量范数 128000 > 65504
+        p_fp16_4d = nn.Parameter(torch.zeros((2, 2, 16, 16), dtype=torch.float16))
+        p_fp16_4d.grad = torch.full((2, 2, 16, 16), 4000.0, dtype=torch.float16)
+        self.assertFalse(torch.isfinite(torch.nn.utils.get_total_norm([p_fp16.grad, p_fp16_4d.grad])))
+        with patch.object(torch.Tensor, "float", side_effect=AssertionError("不应整张复制 FP32 梯度")):
+            gn_fp16 = _compute_grad_norm([p_fp16, p_fp16_4d])
+        self.assertIsNotNone(gn_fp16)
+        self.assertTrue(math.isfinite(gn_fp16))
+        self.assertAlmostEqual(gn_fp16, math.sqrt(2.0) * 128000.0, places=0)
+
+        p_nan = nn.Parameter(torch.zeros(4, dtype=torch.float16))
+        p_nan.grad = torch.tensor([1.0, float("nan"), 0.0, 0.0], dtype=torch.float16)
+        gn_nan = _compute_grad_norm([p_nan])
+        self.assertIsNotNone(gn_nan)
+        self.assertTrue(math.isnan(gn_nan))
+
+        # 3) run_training 中 observe_microbatch 在 backward() 之后执行，且 grad_accum>1 在微步末尾重置数据等待计时
+        call_order: list[str] = []
+        mark_end_count = 0
+        from accelerate import Accelerator as _RealAcc
+
+        orig_bwd = _RealAcc.backward
+        orig_obs = TrainingObserver.observe_microbatch
+        orig_mark = TrainingObserver.mark_batch_end
+
+        def _spy_bwd(self_acc, loss, *args, **kwargs):
+            call_order.append("backward")
+            return orig_bwd(self_acc, loss, *args, **kwargs)
+
+        def _spy_obs(self_obs, *args, **kwargs):
+            call_order.append("observe_microbatch")
+            return orig_obs(self_obs, *args, **kwargs)
+
+        def _spy_mark(self_obs):
+            nonlocal mark_end_count
+            mark_end_count += 1
+            return orig_mark(self_obs)
+
+        strategies = StrategyBundle(
+            tokenize_strategy=_TinyTokenizeStrategy(),
+            text_encoding_strategy=_TinyTextEncodingStrategy(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_ord = TrainConfig(
+                arch="krea2",
+                output_dir=str(Path(tmp) / "ord"),
+                output_name="ord",
+                mixed_precision="no",
+                gradient_accumulation_steps=2,
+                max_train_steps=1,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=True,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            with (
+                patch.object(_RealAcc, "backward", _spy_bwd),
+                patch.object(TrainingObserver, "observe_microbatch", _spy_obs),
+                patch.object(TrainingObserver, "mark_batch_end", _spy_mark),
+            ):
+                run_training(
+                    cfg_ord,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=_TinyDataProvider(with_val=False),
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+        self.assertEqual(call_order, ["backward", "observe_microbatch", "backward", "observe_microbatch"])
+        self.assertEqual(mark_end_count, 1)  # 末步达 max_train_steps 直接 break，第 1 个非同步 microbatch 重置了计时点
+
+        # 4) checkpointing.save_state 在 anima-save-in-progress 窗口内原子写入 train_state.json
+        with tempfile.TemporaryDirectory() as tmp:
+            state_root = Path(tmp)
+            observed_in_window: list[tuple[bool, bool]] = []
+
+            class _InspectAccelerator:
+                is_main_process = True
+
+                def wait_for_everyone(self) -> None:
+                    pass
+
+                def save_state(self, output_dir: str) -> None:
+                    d = Path(output_dir)
+                    observed_in_window.append(
+                        ((d / "anima-save-in-progress").is_file(), (d / "train_state.json").is_file())
+                    )
+
+            cfg_st = TrainConfig(output_dir=str(state_root), output_name="atomic_st", run_control=False, log_with="")
+            st_path = Path(
+                save_state(
+                    cfg=cfg_st,
+                    accelerator=_InspectAccelerator(),  # type: ignore[arg-type]
+                    observer=TrainingObserver(cfg_st),
+                    step=5,
+                    epoch=2,
+                    step_in_epoch=1,
+                    batches_in_epoch=2,
+                    epoch_completed=False,
+                    data_seed=77,
+                )
+            )
+            self.assertEqual(observed_in_window, [(True, True)])
+            self.assertFalse((st_path / "anima-save-in-progress").exists())
+            saved_meta = json.loads((st_path / "train_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_meta["global_step"], 5)
+            self.assertEqual(saved_meta["epoch"], 2)
+
+        # 5) 磁盘缓存部分命中（3 张中前 2 张命中，第 3 张缺失）不重复校验前 2 张 .npz
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ["a", "b", "c"]
+            for n in names:
+                (root / f"{n}.png").write_bytes(b"img")
+            for n in ("a", "b"):
+                (root / f"{n}_lat.npz").write_bytes(b"lat")
+                (root / f"{n}_te.npz").write_bytes(b"te")
+
+            lat_checks: dict[str, int] = {}
+            te_checks: dict[str, int] = {}
+
+            class _TrackLatStrategy:
+                cache_to_disk = True
+
+                def get_latents_npz_path(self, absolute_path, _image_size):
+                    return str(Path(absolute_path).with_name(Path(absolute_path).stem + "_lat.npz"))
+
+                def is_disk_cached_latents_expected(self, _reso, npz_path, _flip, _alpha):
+                    lat_checks[npz_path] = lat_checks.get(npz_path, 0) + 1
+                    return Path(npz_path).is_file()
+
+            class _TrackTeStrategy:
+                cache_to_disk = True
+                supports_multiple_caption_candidates = False
+
+                def get_outputs_npz_path(self, absolute_path):
+                    return str(Path(absolute_path).with_name(Path(absolute_path).stem + "_te.npz"))
+
+                def is_disk_cached_outputs_expected(self, npz_path):
+                    te_checks[npz_path] = te_checks.get(npz_path, 0) + 1
+                    return Path(npz_path).is_file()
+
+            lat_strat = _TrackLatStrategy()
+            te_strat = _TrackTeStrategy()
+            infos = {
+                f"{n}.png": SimpleNamespace(
+                    image_key=f"{n}.png",
+                    absolute_path=str(root / f"{n}.png"),
+                    image_size=(64, 64),
+                    bucket_reso=(64, 64),
+                    latents_npz=None,
+                    text_encoder_outputs_npz=None,
+                    caption=f"cap {n}",
+                )
+                for n in names
+            }
+            subsets = {k: SimpleNamespace(flip_aug=False, alpha_mask=False) for k in infos}
+            ds = SimpleNamespace(image_data=infos, image_to_subset=subsets)
+
+            def _sim_new_cache_latents(_vae, _acc):
+                for info in infos.values():
+                    if info.latents_npz is not None:
+                        continue
+                    p = lat_strat.get_latents_npz_path(info.absolute_path, info.image_size)
+                    info.latents_npz = p
+                    if not lat_strat.is_disk_cached_latents_expected(info.bucket_reso, p, False, False):
+                        Path(p).write_bytes(b"lat")
+
+            def _sim_new_cache_te(_tes, _acc):
+                for info in infos.values():
+                    p = te_strat.get_outputs_npz_path(info.absolute_path)
+                    info.text_encoder_outputs_npz = p
+                    if not te_strat.is_disk_cached_outputs_expected(p):
+                        Path(p).write_bytes(b"te")
+
+            group = SimpleNamespace(
+                datasets=[ds],
+                new_cache_latents=_sim_new_cache_latents,
+                new_cache_text_encoder_outputs=_sim_new_cache_te,
+            )
+            prov = SimpleNamespace(train_dataset=group, val_dataset=None)
+            acc_dummy = SimpleNamespace(device=torch.device("cpu"), wait_for_everyone=lambda: None)
+            cfg_p = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "out"),
+                cache_latents=True,
+                cache_latents_to_disk=True,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=True,
+                run_control=False,
+                log_with="",
+            )
+            strat_p = StrategyBundle(
+                tokenize_strategy=_TinyTokenizeStrategy(),
+                text_encoding_strategy=_TinyTextEncodingStrategy(),
+                latents_caching_strategy=lat_strat,
+                text_encoder_outputs_caching_strategy=te_strat,
+            )
+            obs_p = TrainingObserver(cfg_p)
+            cache_latents_if_needed(cfg_p, _TinyKrea2Plugin(), prov, acc_dummy, obs_p, strategies=strat_p)
+            cache_text_outputs_if_needed(cfg_p, _TinyKrea2Plugin(), prov, strat_p, acc_dummy, obs_p, sample_prompts=[])
+
+            self.assertEqual(lat_checks[str(root / "a_lat.npz")], 1)
+            self.assertEqual(lat_checks[str(root / "b_lat.npz")], 1)
+            # 文本缓存不再对策略实例做原地 monkey-patch（避免忽略 caption 差异导致错用旧缓存），
+            # 因此部分命中时允许回退由数据集按真实 caption 再校验一次。
+            self.assertGreaterEqual(te_checks[str(root / "a_te.npz")], 1)
+            self.assertGreaterEqual(te_checks[str(root / "b_te.npz")], 1)
+            self.assertTrue((root / "c_lat.npz").is_file())
+            self.assertTrue((root / "c_te.npz").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

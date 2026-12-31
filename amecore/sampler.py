@@ -161,6 +161,14 @@ def resolve_sample_command_prompts(
     return entries
 
 
+def _resolve_sample_seed(entry: dict[str, Any], cfg: TrainConfig) -> int:
+    """解析确定性非负采样种子；负值或 None 生成随机 32 位非负整数，避免扰动训练 RNG。"""
+    raw = entry.get("seed") if entry.get("seed") is not None else cfg.sample_seed
+    if raw is None or int(raw) < 0:
+        return int.from_bytes(os.urandom(4), "little")
+    return int(raw)
+
+
 def run_preview_sampling(
     *,
     cfg: TrainConfig,
@@ -182,6 +190,7 @@ def run_preview_sampling(
     epoch: Optional[int],
     current_epoch: Optional[int] = None,
     sync: bool = True,
+    raise_on_error: bool = False,
 ) -> list[str]:
     """执行预览采样主流程（临时 VAE 生命周期管理、PNG info 写入、sample_records 汇总与 DDP 同步）。"""
     if not prompts:
@@ -221,15 +230,19 @@ def run_preview_sampling(
         assistant=assistant,
     )
 
+    sample_error: Optional[Exception] = None
     try:
         plugin.on_before_sample(ctx)
         generated: list[tuple[int, dict[str, Any], torch.Tensor]] = []
         with _resolve_preview_lora_context(cfg.arch, dit, cfg.preview_loras, device):
             with torch.no_grad():
                 for idx, entry in enumerate(prompts):
-                    observer.log_sample_prompt(str(entry.get("prompt", "")), str(entry.get("negative_prompt") or ""))
-                    latents = plugin.sample_latents(ctx, entry)
-                    generated.append((idx, entry, latents.detach().cpu()))
+                    run_entry = {**entry, "seed": _resolve_sample_seed(entry, cfg)}
+                    observer.log_sample_prompt(
+                        str(run_entry.get("prompt", "")), str(run_entry.get("negative_prompt") or "")
+                    )
+                    latents = plugin.sample_latents(ctx, run_entry)
+                    generated.append((idx, run_entry, latents.detach().cpu()))
         observer.log_sample_finished()
 
         if active_vae is None:
@@ -249,18 +262,33 @@ def run_preview_sampling(
                 pixels = ((pixels[0].float().clamp(-1.0, 1.0) + 1.0) * 127.5).round().to(torch.uint8)
                 img = Image.fromarray(pixels.permute(1, 2, 0).cpu().numpy())
 
-                seed = entry.get("seed") if entry.get("seed") is not None else cfg.sample_seed
-                seed_suffix = f"_{int(seed)}" if isinstance(seed, int) and seed >= 0 else ""
-                file_path = sample_dir / f"{prefix}{stage_tag}_{idx:02d}_{stamp}{seed_suffix}.png"
+                seed = int(entry["seed"])
+                is_manual = bool(entry.get("_anima_manual"))
+                preset_index = entry.get("_anima_preset_index")
+                if not (isinstance(preset_index, int) and not isinstance(preset_index, bool) and preset_index >= 0):
+                    preset_index = None
+                enum_index = entry.get("enum")
+                prompt_slot = (
+                    enum_index
+                    if isinstance(enum_index, int) and not isinstance(enum_index, bool) and enum_index >= 0
+                    else idx
+                )
+                file_idx = idx if is_manual else prompt_slot
+                file_path = sample_dir / f"{prefix}{stage_tag}_{file_idx:02d}_{stamp}_{seed}.png"
+                cfg_scale = (
+                    entry.get("scale")
+                    if entry.get("scale") is not None
+                    else (entry.get("cfg_scale") if entry.get("cfg_scale") is not None else cfg.sample_cfg)
+                )
                 params: dict[str, Any] = {
                     "architecture": cfg.arch,
                     "prompt": str(entry.get("prompt", "")),
                     "negative_prompt": str(entry.get("negative_prompt") or ""),
-                    "seed": int(seed) if isinstance(seed, int) and seed >= 0 else None,
+                    "seed": seed,
                     "width": img.size[0],
                     "height": img.size[1],
                     "steps": int(entry.get("sample_steps") or entry.get("steps") or cfg.sample_steps),
-                    "cfg_scale": float(entry.get("scale") if entry.get("scale") is not None else cfg.sample_cfg),
+                    "cfg_scale": float(cfg_scale),
                     "sampler": str(entry.get("sampler") or cfg.preview_sampler or "euler"),
                     "scheduler": str(entry.get("scheduler") or cfg.preview_scheduler or "native"),
                     "loras": [
@@ -283,13 +311,9 @@ def run_preview_sampling(
                 img.save(file_path, pnginfo=build_sample_png_info(params))
                 saved_paths.append(str(file_path))
                 rel = file_path.resolve().relative_to(output_root).as_posix()
-                is_manual = bool(entry.get("_anima_manual"))
-                preset_index = entry.get("_anima_preset_index")
-                if not (isinstance(preset_index, int) and not isinstance(preset_index, bool) and preset_index >= 0):
-                    preset_index = None
                 record: dict[str, Any] = {
                     "params": params,
-                    "prompt_index": preset_index if is_manual else idx,
+                    "prompt_index": preset_index if is_manual else prompt_slot,
                     "prompt_label": entry.get("name") or entry.get("label"),
                     "sample_origin": "manual" if is_manual else "scheduled",
                     "params_complete": True,
@@ -298,6 +322,7 @@ def run_preview_sampling(
                     record["source_prompt_index"] = preset_index
                 sample_records[rel] = record
     except Exception as exc:
+        sample_error = exc
         logger.error("Preview sample generation failed / 预览样图生成失败: %s", exc, exc_info=True)
     finally:
         if loaded_temp_vae and active_vae is not None:
@@ -313,11 +338,20 @@ def run_preview_sampling(
         train_fn()
         observer.resume_progress_bar()
 
+    batch_status = "failed" if (sample_error is not None or len(sample_records) < len(prompts)) else "complete"
     observer.on_samples_saved(
-        saved_paths, step=step, epoch=epoch, current_epoch=current_epoch, sample_records=sample_records
+        saved_paths,
+        step=step,
+        epoch=epoch,
+        current_epoch=current_epoch,
+        sample_records=sample_records,
+        expected=len(prompts),
+        status=batch_status,
     )
     if sync:
         accelerator.wait_for_everyone()
+    if sample_error is not None and raise_on_error:
+        raise sample_error
     return saved_paths
 
 

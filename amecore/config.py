@@ -6,7 +6,7 @@ import ast
 import logging
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Optional, Union, get_args, get_origin, get_type_hints
 
 try:
     import tomllib  # Python 3.11+
@@ -118,6 +118,21 @@ def _parse_float_list(value: Any) -> list[float]:
     if isinstance(value, (list, tuple)):
         return [float(item) for item in value]
     return [float(value)]
+
+
+_ARG_LIST_FIELDS = frozenset({"network_args", "optimizer_args", "lr_scheduler_args"})
+_DICT_VALUE_FIELDS = frozenset({"subset_timestep_offsets", "extra"})
+
+
+def _flatten_config_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    """展平按 TOML section 分表的配置字典，同时保留真正的字典字段。"""
+    flat: dict[str, Any] = {}
+    for key, value in raw.items():
+        if isinstance(value, dict) and key not in _DICT_VALUE_FIELDS:
+            flat.update(value)
+        else:
+            flat[key] = value
+    return flat
 
 
 @dataclass
@@ -258,7 +273,7 @@ class TrainConfig:
 
     # ── 缓存与显存优化 ──
     cache_latents: bool = True
-    cache_latents_to_disk: bool = True
+    cache_latents_to_disk: Optional[bool] = None
     cache_text_encoder_outputs: bool = True
     cache_text_encoder_outputs_to_disk: bool = False
     skip_cache_check: bool = False
@@ -348,8 +363,14 @@ class TrainConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.cache_latents and self.cache_latents_to_disk:
-            self.cache_latents_to_disk = False
+        if self.cache_latents_to_disk is None:
+            self.cache_latents_to_disk = bool(self.cache_latents)
+        elif self.cache_latents_to_disk and not self.cache_latents:
+            logger.warning(
+                "cache_latents_to_disk=True requires cache_latents=True; enabling cache_latents / "
+                "开启磁盘潜变量缓存时必须启用 cache_latents，已自动开启"
+            )
+            self.cache_latents = True
         if self.cache_text_encoder_outputs_to_disk and not self.cache_text_encoder_outputs:
             self.cache_text_encoder_outputs = True
         if self.alpha_mask and not self.masked_loss:
@@ -368,127 +389,62 @@ class TrainConfig:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TrainConfig":
         """从扁平或带段分组的 TOML/JSON 字典构建 TrainConfig。"""
-        flat: dict[str, Any] = {}
-        for key, value in raw.items():
-            # 支持 TOML 中按 section 分表（如 [model]、[training]），保留真正的字典字段
-            if isinstance(value, dict) and key not in ("subset_timestep_offsets", "extra"):
-                flat.update(value)
-            else:
-                flat[key] = value
-
-        known = {f.name: f for f in fields(cls) if f.name != "extra"}
+        flat = _flatten_config_dict(raw)
+        hints = get_type_hints(cls)
+        known = cls.field_names()
         kwargs: dict[str, Any] = {}
         extra: dict[str, Any] = {}
-
-        bool_fields = {
-            "enable_bucket", "bucket_no_upscale", "flip_aug", "random_crop", "color_aug",
-            "alpha_mask", "masked_loss", "debug_dataset", "persistent_data_loader_workers", "shuffle_caption",
-            "enable_wildcard", "enable_multiline_caption", "weighted_captions", "dim_from_weights",
-            "network_train_unet_only", "network_train_text_encoder_only", "assistant_lora_invert",
-            "gradient_checkpointing", "full_bf16", "full_fp16", "fp8_base", "fp8_scaled",
-            "convrot_int8", "preserve_distribution_shape", "ip_noise_gamma_random_strength",
-            "noise_offset_random_strength", "cache_latents", "cache_latents_to_disk",
-            "cache_text_encoder_outputs", "cache_text_encoder_outputs_to_disk", "skip_cache_check",
-            "qwen_image_vae_2d", "vae_disable_cache", "lowram", "disable_mmap_load_safetensors",
-            "block_swap_h2d_only", "use_pinned_memory_for_block_swap", "cpu_offload_checkpointing",
-            "unsloth_offload_checkpointing", "split_attn", "cuda_allow_tf32", "cuda_cudnn_benchmark",
-            "compile", "compile_fullgraph", "save_state", "save_state_on_train_end",
-            "log_grad_norm", "log_grad_clipped", "log_timestep_loss", "log_timestep_count",
-            "run_control", "no_metadata", "minimum_metadata", "sample_at_first",
-        }
-        int_fields = {
-            "min_bucket_reso", "max_bucket_reso", "bucket_reso_steps", "max_data_loader_n_workers",
-            "max_token_length", "keep_tokens", "caption_dropout_every_n_epochs", "token_warmup_min",
-            "network_dim", "train_batch_size", "gradient_accumulation_steps",
-            "gradient_checkpointing_skip_blocks", "seed", "lr_scheduler_num_cycles",
-            "lr_scheduler_timescale", "text_encoder_batch_size", "blocks_to_swap",
-            "block_swap_ring_size", "compile_seq_align", "sample_width", "sample_height",
-            "sample_steps", "sample_seed",
-        }
-        opt_int_fields = {
-            "max_train_epochs", "max_train_steps", "min_timestep", "max_timestep",
-            "multires_noise_iterations", "vae_batch_size", "vae_chunk_size",
-            "compile_cache_size_limit", "validation_seed", "validate_every_n_epochs",
-            "validate_every_n_steps", "max_validation_steps", "save_every_n_epochs",
-            "save_every_n_steps", "save_last_n_epochs", "save_last_n_steps",
-            "save_last_n_epochs_state", "save_last_n_steps_state", "sample_every_n_epochs",
-            "sample_every_n_steps",
-        }
-        float_fields = {
-            "prior_loss_weight", "caption_dropout_rate", "caption_tag_dropout_rate",
-            "network_alpha", "assistant_lora_multiplier", "max_grad_norm", "sigmoid_scale",
-            "discrete_flow_shift", "logit_mean", "logit_std", "timestep_cutoff",
-            "timestep_uniform_ratio", "mode_scale", "huber_c", "huber_scale",
-            "multires_noise_discount", "learning_rate", "lr_scheduler_power",
-            "validation_split", "sample_cfg",
-        }
-        opt_float_fields = {
-            "network_dropout", "scale_weight_norms", "ip_noise_gamma", "noise_offset",
-            "adaptive_noise_scale", "unet_lr", "text_encoder_lr", "lr_scheduler_min_lr_ratio",
-            "vram_limit_fraction", "sample_flow_shift",
-        }
-        int_or_float_fields = {"lr_warmup_steps", "lr_decay_steps", "token_warmup_step"}
-        arg_list_fields = {"network_args", "optimizer_args", "lr_scheduler_args"}
-        str_list_fields = {"base_weights"}
 
         for key, value in flat.items():
             if key not in known:
                 extra[key] = value
                 continue
+
+            tp = hints[key]
+            origin = get_origin(tp)
+            args = get_args(tp)
+            is_optional = origin is Union and type(None) in args
             if value is None:
-                # 保留非 Optional 必填字段的默认值，可选字段显式设 None
-                if key in opt_int_fields or key in opt_float_fields:
-                    kwargs[key] = None
-                elif key in ("vae", "text_encoder", "tokenizer_cache_dir", "resume", "train_data_dir",
-                             "reg_data_dir", "dataset_config", "network_weights", "logging_dir",
-                             "log_with", "log_prefix", "sample_prompts", "krea_target_include",
-                             "krea_target_exclude", "assistant_lora_path", "validation_timesteps"):
+                if is_optional:
                     kwargs[key] = None
                 continue
-            if key in bool_fields:
+
+            core_types = tuple(a for a in args if a is not type(None)) if origin is Union else (tp,)
+            if core_types == (bool,):
                 kwargs[key] = _parse_bool(value)
-            elif key in int_fields:
-                if value != "":
+            elif core_types == (int,):
+                if is_optional:
+                    kwargs[key] = _parse_opt_int(value)
+                elif value != "":
                     kwargs[key] = int(float(value))
-            elif key in opt_int_fields:
-                kwargs[key] = _parse_opt_int(value)
-            elif key in float_fields:
-                if value != "":
+            elif core_types == (float,):
+                if is_optional:
+                    kwargs[key] = _parse_opt_float(value)
+                elif value != "":
                     kwargs[key] = float(value)
-            elif key in opt_float_fields:
-                kwargs[key] = _parse_opt_float(value)
-            elif key in int_or_float_fields:
+            elif set(core_types) == {int, float}:
                 if value != "":
                     kwargs[key] = _parse_int_or_float(value)
-            elif key in arg_list_fields:
+            elif key in _ARG_LIST_FIELDS:
                 kwargs[key] = _parse_arg_list(value)
-            elif key in str_list_fields:
-                kwargs[key] = _parse_str_list(value)
-            elif key == "base_weights_multiplier":
-                kwargs[key] = _parse_float_list(value)
-            elif key == "validation_timesteps":
-                kwargs[key] = [int(v) for v in value] if isinstance(value, (list, tuple)) else [int(v) for v in _parse_str_list(value)]
-            elif key == "subset_timestep_offsets":
+            elif len(core_types) == 1 and get_origin(core_types[0]) is list:
+                elem = (get_args(core_types[0]) or (Any,))[0]
+                if elem is str:
+                    kwargs[key] = _parse_str_list(value)
+                elif elem is float:
+                    kwargs[key] = _parse_float_list(value)
+                elif elem is int:
+                    kwargs[key] = (
+                        [int(v) for v in value]
+                        if isinstance(value, (list, tuple))
+                        else [int(v) for v in _parse_str_list(value)]
+                    )
+                else:
+                    kwargs[key] = list(value) if isinstance(value, (list, tuple)) else []
+            elif len(core_types) == 1 and get_origin(core_types[0]) is dict:
                 kwargs[key] = {str(k): float(v) for k, v in value.items()} if isinstance(value, dict) else {}
-            elif key == "preview_loras":
-                kwargs[key] = list(value) if isinstance(value, (list, tuple)) else []
             else:
                 kwargs[key] = value
-
-        if kwargs.get("cache_latents_to_disk") is True and kwargs.get("cache_latents") is False:
-            logger.warning(
-                "cache_latents_to_disk=True requires cache_latents=True; enabling cache_latents / "
-                "开启磁盘潜变量缓存时必须启用 cache_latents，已自动开启"
-            )
-            kwargs["cache_latents"] = True
-        if "cache_latents" in kwargs and kwargs["cache_latents"] is False and "cache_latents_to_disk" not in kwargs:
-            kwargs["cache_latents_to_disk"] = False
-        if (
-            "cache_text_encoder_outputs" in kwargs
-            and kwargs["cache_text_encoder_outputs"] is False
-            and "cache_text_encoder_outputs_to_disk" not in kwargs
-        ):
-            kwargs["cache_text_encoder_outputs_to_disk"] = False
 
         if extra:
             logger.debug("Ignored extra config keys / 保留未建模的扩展配置键: %s", sorted(extra.keys()))
@@ -499,7 +455,7 @@ class TrainConfig:
         """从 TOML 文件加载并合并命令行覆写参数。"""
         toml_path = Path(path)
         with toml_path.open("rb") as f:
-            data = tomllib.load(f)
+            data = _flatten_config_dict(tomllib.load(f))
         if overrides:
             for k, v in overrides.items():
                 if v is not None:
@@ -574,16 +530,10 @@ class TrainConfig:
         data.setdefault("v_parameterization", False)
         data.setdefault("in_json", None)
         data.setdefault("conditioning_data_dir", None)
-        data.setdefault("masked_loss", False)
         data.setdefault("train_inpainting", False)
         data.setdefault("skip_image_resolution", None)
         data.setdefault("cache_info", False)
         data.setdefault("dataset_repeats", 1)
-        data.setdefault("caption_dropout_rate", self.caption_dropout_rate)
-        data.setdefault("caption_dropout_every_n_epochs", self.caption_dropout_every_n_epochs)
-        data.setdefault("caption_tag_dropout_rate", self.caption_tag_dropout_rate)
-        data.setdefault("validation_seed", self.validation_seed if self.validation_seed is not None else self.seed)
-        data.setdefault("save_model_as", self.save_model_as)
         data.setdefault("huggingface_token", None)
         if self.face_crop_aug_range:
             parts = [float(p.strip()) for p in str(self.face_crop_aug_range).split(",") if p.strip()]

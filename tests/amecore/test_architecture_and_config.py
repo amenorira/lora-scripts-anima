@@ -219,6 +219,43 @@ style_a = 0.5
         self.assertIn("--arch", proc.stdout)
         self.assertIn("--config_file", proc.stdout)
 
+    def test_config_consistency_optional_none_and_toml_section_overrides(self) -> None:
+        from amecore.config import TrainConfig
+
+        # 1) __post_init__ 与 from_dict 在 cache_latents=False, cache_latents_to_disk=True 行为完全一致
+        with self.assertLogs("amecore.config", level="WARNING"):
+            direct_both = TrainConfig(cache_latents=False, cache_latents_to_disk=True)
+        with self.assertLogs("amecore.config", level="WARNING"):
+            dict_both = TrainConfig.from_dict({"cache_latents": False, "cache_latents_to_disk": True})
+        self.assertEqual((direct_both.cache_latents, direct_both.cache_latents_to_disk), (True, True))
+        self.assertEqual((dict_both.cache_latents, dict_both.cache_latents_to_disk), (True, True))
+
+        # 仅关闭 cache_latents 时同步关闭 cache_latents_to_disk
+        direct_off = TrainConfig(cache_latents=False)
+        dict_off = TrainConfig.from_dict({"cache_latents": False})
+        self.assertEqual((direct_off.cache_latents, direct_off.cache_latents_to_disk), (False, False))
+        self.assertEqual((dict_off.cache_latents, dict_off.cache_latents_to_disk), (False, False))
+
+        # 2) Optional 字段显式传 None 不应被静默忽略（含 compile_dynamic=None）
+        cfg_none = TrainConfig.from_dict({"compile_dynamic": None, "caption_prefix": None})
+        self.assertIsNone(cfg_none.compile_dynamic)
+        self.assertIsNone(cfg_none.caption_prefix)
+
+        # 3) from_toml 先展平分表再合 overrides，防止分表覆盖命令行覆写参数
+        toml_text = """
+learning_rate = 5e-5
+
+[optimizer]
+learning_rate = 1e-4
+optimizer_type = "AdamW"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sectioned.toml"
+            path.write_text(toml_text, encoding="utf-8")
+            cfg = TrainConfig.from_toml(path, overrides={"learning_rate": 3e-4, "optimizer_type": "SGD"})
+        self.assertAlmostEqual(cfg.learning_rate, 3e-4)
+        self.assertEqual(cfg.optimizer_type, "SGD")
+
 
 if __name__ == "__main__":
     unittest.main()

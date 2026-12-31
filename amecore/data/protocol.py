@@ -10,22 +10,6 @@ if TYPE_CHECKING:
     from torch.utils.data import DataLoader
 
 
-def _move_obj(obj: Any, device: Any, dtype: Any = None) -> Any:
-    import torch
-
-    if obj is None:
-        return None
-    if isinstance(obj, torch.Tensor):
-        if dtype is not None and obj.is_floating_point():
-            return obj.to(device=device, dtype=dtype, non_blocking=True)
-        return obj.to(device=device, non_blocking=True)
-    if isinstance(obj, list):
-        return [_move_obj(item, device, dtype) for item in obj]
-    if isinstance(obj, tuple):
-        return tuple(_move_obj(item, device, dtype) for item in obj)
-    return obj
-
-
 @dataclass
 class Batch:
     """跨模型统一的训练/验证 Batch 数据结构。
@@ -64,28 +48,6 @@ class Batch:
         if self.captions:
             return len(self.captions)
         return 0
-
-    def to(self, device: Any, dtype: Any = None) -> "Batch":
-        """将张量字段迁移到目标设备（浮点张量可选转 dtype），返回新的 Batch 视图。"""
-        return Batch(
-            latents=_move_obj(self.latents, device, dtype),
-            images=_move_obj(self.images, device, dtype),
-            text_embeds=_move_obj(self.text_embeds, device, dtype),
-            text_mask=_move_obj(self.text_mask, device, None),
-            input_ids=_move_obj(self.input_ids, device, None),
-            captions=self.captions,
-            alpha_mask=_move_obj(self.alpha_mask, device, dtype),
-            loss_weights=_move_obj(self.loss_weights, device, None),
-            subset_id=self.subset_id,
-            image_keys=self.image_keys,
-            original_sizes=self.original_sizes,
-            target_sizes=self.target_sizes,
-            timestep_offset=_move_obj(self.timestep_offset, device, None),
-            caption_dropout_rate=self.caption_dropout_rate,
-            raw_batch=self.raw_batch,
-            cond_latents=_move_obj(self.cond_latents, device, dtype),
-            frame_counts=_move_obj(self.frame_counts, device, None),
-        )
 
 
 @dataclass

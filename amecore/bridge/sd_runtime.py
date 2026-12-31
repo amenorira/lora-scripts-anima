@@ -20,32 +20,11 @@ def clean_memory_on_device(device: Any) -> None:
     _clean(device)
 
 
-def synchronize_device(device: Any) -> None:
-    ensure_vendor_paths()
-    from library.device_utils import synchronize_device as _sync
-
-    _sync(device)
-
-
 def set_vram_limit_fraction(fraction: Optional[float], devices: Sequence[Any]) -> list[str]:
     ensure_vendor_paths()
     from library.device_utils import set_vram_limit_fraction as _set_limit
 
     return _set_limit(fraction, devices)
-
-
-def get_device_descriptions() -> list[dict[str, Any]]:
-    ensure_vendor_paths()
-    from library.device_utils import get_device_descriptions as _get_desc
-
-    return _get_desc()
-
-
-def get_device_memory_stats() -> list[dict[str, Any]]:
-    ensure_vendor_paths()
-    from library.device_utils import get_device_memory_stats as _get_stats
-
-    return _get_stats()
 
 
 # ── Safetensors 与 Model I/O ──────────────────────────────────
@@ -70,13 +49,6 @@ def open_safetensors(path: Union[str, Path], disable_numpy_memmap: bool = False)
     return MemoryEfficientSafeOpen(str(path), disable_numpy_memmap=disable_numpy_memmap)
 
 
-def mem_eff_save_file(tensors: dict[str, Any], filename: Union[str, Path], metadata: Optional[dict[str, Any]] = None) -> None:
-    ensure_vendor_paths()
-    from library.safetensors_utils import mem_eff_save_file as _save
-
-    _save(tensors, str(filename), metadata)
-
-
 def model_hash(filename: Union[str, Path]) -> str:
     ensure_vendor_paths()
     from library.model_io import model_hash as _hash
@@ -98,13 +70,6 @@ def precalculate_safetensors_hashes(tensors: dict[str, Any], metadata: dict[str,
     return _precalc(tensors, metadata)
 
 
-def load_metadata_from_safetensors(path: Union[str, Path]) -> dict[str, str]:
-    ensure_vendor_paths()
-    from library.model_io import load_metadata_from_safetensors as _load_meta
-
-    return _load_meta(str(path))
-
-
 def get_git_revision_hash() -> str:
     ensure_vendor_paths()
     from library.model_io import get_git_revision_hash as _git_hash
@@ -117,20 +82,6 @@ def get_minimum_metadata_keys() -> tuple[str, ...]:
     from library.model_io import SS_METADATA_MINIMUM_KEYS
 
     return tuple(SS_METADATA_MINIMUM_KEYS)
-
-
-def build_minimum_network_metadata(
-    v2: Optional[str],
-    base_model: Optional[str],
-    network_module: str,
-    network_dim: str,
-    network_alpha: str,
-    network_args: Optional[dict[str, Any]],
-) -> dict[str, str]:
-    ensure_vendor_paths()
-    from library.model_io import build_minimum_network_metadata as _build
-
-    return _build(v2, base_model, network_module, network_dim, network_alpha, network_args)
 
 
 # ── SAI ModelSpec ─────────────────────────────────────────────
@@ -275,34 +226,6 @@ def load_safetensors_with_fp8_optimization(
     )
 
 
-def optimize_state_dict_with_fp8(
-    state_dict: dict[str, Any],
-    calc_device: Any,
-    *,
-    target_layer_keys: Optional[list[str]] = None,
-    exclude_layer_keys: Optional[list[str]] = None,
-    exp_bits: int = 4,
-    mantissa_bits: int = 3,
-    move_to_device: bool = False,
-    quantization_mode: str = "block",
-    block_size: Optional[int] = 64,
-) -> dict[str, Any]:
-    ensure_vendor_paths()
-    from library.fp8_optimization_utils import optimize_state_dict_with_fp8 as _opt
-
-    return _opt(
-        state_dict,
-        calc_device,
-        target_layer_keys=target_layer_keys,
-        exclude_layer_keys=exclude_layer_keys,
-        exp_bits=exp_bits,
-        mantissa_bits=mantissa_bits,
-        move_to_device=move_to_device,
-        quantization_mode=quantization_mode,
-        block_size=block_size,
-    )
-
-
 def apply_fp8_monkey_patch(model: Any, optimized_state_dict: dict[str, Any], use_scaled_mm: bool = False) -> Any:
     ensure_vendor_paths()
     from library.fp8_optimization_utils import apply_fp8_monkey_patch as _patch
@@ -362,51 +285,6 @@ def create_cpu_offloading_wrapper(func: Callable, device: Any) -> Callable:
     from library.custom_offloading_utils import create_cpu_offloading_wrapper as _wrap
 
     return _wrap(func, device)
-
-
-def to_device(x: Any, device: Any) -> Any:
-    ensure_vendor_paths()
-    from library.custom_offloading_utils import to_device as _to_device
-
-    return _to_device(x, device)
-
-
-def to_cpu(x: Any) -> Any:
-    ensure_vendor_paths()
-    from library.custom_offloading_utils import to_cpu as _to_cpu
-
-    return _to_cpu(x)
-
-
-# ── Compile 与 CUDA 优化 ──────────────────────────────────────
-
-
-def apply_cuda_optimizations(*, cuda_allow_tf32: bool = False, cuda_cudnn_benchmark: bool = False) -> None:
-    import argparse
-
-    ensure_vendor_paths()
-    from library.compile_utils import apply_cuda_optimizations as _apply
-
-    _apply(argparse.Namespace(cuda_allow_tf32=cuda_allow_tf32, cuda_cudnn_benchmark=cuda_cudnn_benchmark))
-
-
-def disable_linear_from_compile(module: Any) -> None:
-    ensure_vendor_paths()
-    from library.compile_utils import disable_linear_from_compile as _disable
-
-    _disable(module)
-
-
-def compile_transformer(
-    args_like: Any,
-    transformer: Any,
-    target_blocks: list[Any],
-    disable_linear: bool,
-) -> Any:
-    ensure_vendor_paths()
-    from library.compile_utils import compile_transformer as _compile
-
-    return _compile(args_like, transformer, target_blocks, disable_linear)
 
 
 # ── Qwen-Image VAE ────────────────────────────────────────────

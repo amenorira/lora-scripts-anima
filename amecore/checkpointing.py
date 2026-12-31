@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Any, Callable, Optional
 
 import torch
@@ -98,6 +100,24 @@ def save_checkpoint(
     return str(ckpt_path)
 
 
+_SAVE_IN_PROGRESS_MARKER = "anima-save-in-progress"
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """使用同目录临时文件 + os.replace 原子写入 JSON，防止中断留下损坏文件。"""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def save_state(
     *,
     cfg: TrainConfig,
@@ -114,12 +134,12 @@ def save_state(
 ) -> str:
     """保存 Accelerate 训练状态及 train_state.json 续训元信息。"""
     state_dir = Path(cfg.output_dir) / _artifact_name(cfg, kind="state", step=step_tag, epoch=epoch_tag)
+    marker = state_dir / _SAVE_IN_PROGRESS_MARKER
     if accelerator.is_main_process:
         state_dir.mkdir(parents=True, exist_ok=True)
         observer.log_saving_state(str(state_dir), step)
-    accelerator.wait_for_everyone()
-    accelerator.save_state(str(state_dir))
-    if accelerator.is_main_process:
+        # 在 track_state_saves 防损标记窗口内先原子落盘 train_state.json，避免就绪后缺失或旧元数据残留
+        marker.touch()
         payload: dict[str, Any] = {
             "global_step": int(step),
             "epoch": int(epoch),
@@ -130,7 +150,11 @@ def save_state(
             payload["batches_in_epoch"] = int(batches_in_epoch)
         if data_seed is not None:
             payload["data_seed"] = int(data_seed)
-        (state_dir / "train_state.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _atomic_write_json(state_dir / "train_state.json", payload)
+    accelerator.wait_for_everyone()
+    accelerator.save_state(str(state_dir))
+    if accelerator.is_main_process:
+        marker.unlink(missing_ok=True)
         observer.on_state_saved(str(state_dir), step=step)
     accelerator.wait_for_everyone()
     return str(state_dir)

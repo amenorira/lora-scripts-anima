@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, Optional
 
 from amecore.bridge import sd_runtime
 
@@ -18,25 +15,6 @@ if TYPE_CHECKING:
     from amecore.observer import TrainingObserver
 
 logger = logging.getLogger(__name__)
-
-
-def build_cache_path(image_path: str | Path, suffix: str) -> Path:
-    """根据原图路径和架构缓存后缀生成 .npz 缓存路径（如 foo.png + _krea2.npz -> foo_krea2.npz）。"""
-    path = Path(image_path)
-    return path.with_name(path.stem + suffix)
-
-
-def is_valid_npz(path: str | Path, required_keys: Sequence[str] = ()) -> bool:
-    """检查磁盘 .npz 文件是否存在、可读且包含所需键。"""
-    p = Path(path)
-    if not p.is_file():
-        return False
-    try:
-        with np.load(p, allow_pickle=False) as data:
-            keys = set(data.files)
-        return all(k in keys for k in required_keys)
-    except Exception:
-        return False
 
 
 def _iter_sub_datasets(data_provider: "DataProvider") -> list[Any]:
@@ -52,13 +30,13 @@ def _iter_sub_datasets(data_provider: "DataProvider") -> list[Any]:
 
 
 def _all_latents_disk_cached(data_provider: "DataProvider", strategy: Any) -> bool:
-    """检查磁盘潜变量缓存是否全部命中；仅在 100% 命中后才绑定 `info.latents_npz`，避免冷缓存被跳过。"""
+    """检查磁盘潜变量缓存是否全部命中；已确认命中的样本即时绑定 `info.latents_npz`，避免部分命中时重复校验。"""
     if strategy is None or not getattr(strategy, "cache_to_disk", False):
         return False
     sub_datasets = _iter_sub_datasets(data_provider)
     if not sub_datasets:
         return False
-    bindings: list[tuple[Any, str]] = []
+    checked = 0
     for dataset in sub_datasets:
         image_data = getattr(dataset, "image_data", None)
         image_to_subset = getattr(dataset, "image_to_subset", None)
@@ -70,17 +48,16 @@ def _all_latents_disk_cached(data_provider: "DataProvider", strategy: Any) -> bo
             if not strategy.is_disk_cached_latents_expected(
                 info.bucket_reso, npz_path, subset.flip_aug, subset.alpha_mask
             ):
+                if info.latents_npz is not None:
+                    info.latents_npz = None
                 return False
-            bindings.append((info, npz_path))
-    if not bindings:
-        return False
-    for info, npz_path in bindings:
-        info.latents_npz = npz_path
-    return True
+            info.latents_npz = npz_path
+            checked += 1
+    return checked > 0
 
 
 def _all_text_outputs_disk_cached(data_provider: "DataProvider", strategy: Any) -> bool:
-    """检查磁盘文本编码缓存是否全部命中；仅在 100% 命中后才绑定 `info.text_encoder_outputs_npz`。"""
+    """检查磁盘文本编码缓存是否全部命中；全命中时跳过加载文本编码器。"""
     if strategy is None or not getattr(strategy, "cache_to_disk", False):
         return False
     sub_datasets = _iter_sub_datasets(data_provider)
@@ -196,17 +173,14 @@ def cache_text_outputs_if_needed(
         return text_encoder, cached_prompt_embeds
 
     te_strategy_cache = strategies.text_encoder_outputs_caching_strategy
-    if (
-        cfg.cache_text_encoder_outputs_to_disk
-        and not sample_prompts
-        and _all_text_outputs_disk_cached(data_provider, te_strategy_cache)
-    ):
-        logger.info(
-            "[ameCORE] All Text Encoder outputs already cached on disk; skipping text encoder load / "
-            "文本编码磁盘缓存已全部命中，跳过加载文本编码器"
-        )
-        accelerator.wait_for_everyone()
-        return text_encoder, cached_prompt_embeds
+    if cfg.cache_text_encoder_outputs_to_disk and not sample_prompts:
+        if _all_text_outputs_disk_cached(data_provider, te_strategy_cache):
+            logger.info(
+                "[ameCORE] All Text Encoder outputs already cached on disk; skipping text encoder load / "
+                "文本编码磁盘缓存已全部命中，跳过加载文本编码器"
+            )
+            accelerator.wait_for_everyone()
+            return text_encoder, cached_prompt_embeds
 
     if text_encoder is None:
         observer.log_loading_text_encoder(plugin.spec.display_name)
@@ -262,8 +236,6 @@ def cache_text_outputs_if_needed(
 
 
 __all__ = [
-    "build_cache_path",
-    "is_valid_npz",
     "cache_latents_if_needed",
     "cache_text_outputs_if_needed",
 ]

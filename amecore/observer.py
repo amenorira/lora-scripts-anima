@@ -17,6 +17,7 @@ import math
 import os
 from pathlib import Path
 import time
+import traceback
 from typing import Any, Optional, Sequence
 
 import numpy as np
@@ -147,9 +148,21 @@ class LossTracker:
         self._epoch_loss_sum: float = 0.0
         self._epoch_loss_count: int = 0
         self._epoch_bucket_totals: list[float] = [0.0] * 6
-        self._step_bucket_totals: list[float] = [0.0] * 6
-        self.timestep_counts = np.zeros(_TIMESTEP_BINS, dtype=np.int64)
+        self._step_bucket_tensor: Any = None
+        self._step_bucket_has_data: bool = False
+        self._timestep_counts = np.zeros(_TIMESTEP_BINS, dtype=np.int64)
+        self._pending_timestep_counts: Any = None
         self.distribution_dirty: bool = False
+
+    def _flush_timestep_counts(self) -> None:
+        if self._pending_timestep_counts is not None:
+            self._timestep_counts += self._pending_timestep_counts.detach().cpu().numpy()
+            self._pending_timestep_counts.zero_()
+
+    @property
+    def timestep_counts(self) -> np.ndarray:
+        self._flush_timestep_counts()
+        return self._timestep_counts
 
     def reset_epoch(self) -> None:
         self._epoch_loss_sum = 0.0
@@ -157,50 +170,81 @@ class LossTracker:
         self._epoch_bucket_totals = [0.0] * 6
 
     def observe_samples(self, per_sample_loss: Any, timesteps_1000: Any) -> None:
-        """原生消费未归约的每样本 loss 与 0~1000 时间步张量，不依赖任何 autograd/TorchFunction 拦截。"""
+        """原生消费未归约的每样本 loss 与 0~1000 时间步张量，在张量所在设备无同步累加。"""
         if not self.track_timestep_loss and not self.track_timestep_count:
             return
         import torch
 
         with torch.no_grad():
-            t = timesteps_1000.detach().float().reshape(-1).cpu().numpy()
-            if self.track_timestep_count and t.size > 0:
-                bins = np.clip(t.astype(np.int64), 0, _TIMESTEP_BINS - 1)
-                self.timestep_counts += np.bincount(bins, minlength=_TIMESTEP_BINS)
+            t = timesteps_1000.detach().float().reshape(-1)
+            if t.numel() == 0:
+                return
+            if self.track_timestep_count:
+                bins = t.to(torch.int64).clamp(0, _TIMESTEP_BINS - 1)
+                if self._pending_timestep_counts is None or self._pending_timestep_counts.device != t.device:
+                    if self._pending_timestep_counts is not None:
+                        self._flush_timestep_counts()
+                    self._pending_timestep_counts = torch.zeros(_TIMESTEP_BINS, device=t.device, dtype=torch.int64)
+                self._pending_timestep_counts.scatter_add_(0, bins, torch.ones_like(bins))
                 self.distribution_dirty = True
 
             if self.track_timestep_loss and per_sample_loss is not None:
-                losses = per_sample_loss.detach().float().reshape(-1).cpu().numpy()
-                if losses.size == t.size and losses.size > 0:
+                losses = per_sample_loss.detach().float().reshape(-1)
+                if losses.numel() == t.numel():
+                    if losses.device != t.device:
+                        losses = losses.to(t.device)
+                    if self._step_bucket_tensor is None or self._step_bucket_tensor.device != t.device:
+                        if self._step_bucket_tensor is not None:
+                            self._step_bucket_tensor = self._step_bucket_tensor.to(t.device)
+                        else:
+                            self._step_bucket_tensor = torch.zeros(6, device=t.device, dtype=torch.float32)
                     norm_t = t / 1000.0
                     # 三等分区间：[0, 1/3), [1/3, 2/3), [2/3, 1]，与 training_metrics.py 完全一致
-                    bucket_ids = np.digitize(norm_t, (1.0 / 3.0, 2.0 / 3.0), right=False)
-                    for b_idx in range(3):
-                        mask = bucket_ids == b_idx
-                        cnt = int(mask.sum())
-                        if cnt > 0:
-                            val_sum = float(losses[mask].sum())
-                            self._step_bucket_totals[b_idx] += val_sum
-                            self._step_bucket_totals[b_idx + 3] += cnt
-                            self._epoch_bucket_totals[b_idx] += val_sum
-                            self._epoch_bucket_totals[b_idx + 3] += cnt
+                    bucket_ids = (norm_t >= (1.0 / 3.0)).to(torch.int64) + (norm_t >= (2.0 / 3.0)).to(torch.int64)
+                    self._step_bucket_tensor[:3].scatter_add_(0, bucket_ids, losses)
+                    self._step_bucket_tensor[3:].scatter_add_(0, bucket_ids, torch.ones_like(losses))
+                    self._step_bucket_has_data = True
 
-    def finalize_step(self, epoch_zero_based: int, step_in_epoch: int, loss_value: float) -> dict[str, float]:
-        """汇总当前优化器步的滑动平均 loss 与时间步分桶标量。"""
-        avg_loss = self.rolling.add(epoch_zero_based, step_in_epoch, loss_value)
-        if math.isfinite(loss_value):
-            self._epoch_loss_sum += loss_value
+    def finalize_step(self, epoch_zero_based: int, step_in_epoch: int, loss_value: Any) -> dict[str, float]:
+        """汇总当前优化器步的滑动平均 loss 与时间步分桶标量（张量输入时合并一次 D2H 搬运）。"""
+        import torch
+
+        step_buckets: Optional[list[float]] = None
+        if isinstance(loss_value, torch.Tensor):
+            loss_t = loss_value.detach().float().reshape(1)
+            if self._step_bucket_has_data and self._step_bucket_tensor is not None:
+                buckets_t = self._step_bucket_tensor
+                if buckets_t.device != loss_t.device:
+                    buckets_t = buckets_t.to(loss_t.device)
+                values = torch.cat((loss_t, buckets_t)).cpu().tolist()
+                loss_float = float(values[0])
+                step_buckets = [float(v) for v in values[1:]]
+                self._step_bucket_tensor.zero_()
+                self._step_bucket_has_data = False
+            else:
+                loss_float = float(loss_t.item())
+        else:
+            loss_float = float(loss_value)
+            if self._step_bucket_has_data and self._step_bucket_tensor is not None:
+                step_buckets = [float(v) for v in self._step_bucket_tensor.cpu().tolist()]
+                self._step_bucket_tensor.zero_()
+                self._step_bucket_has_data = False
+
+        avg_loss = self.rolling.add(epoch_zero_based, step_in_epoch, loss_float)
+        if math.isfinite(loss_float):
+            self._epoch_loss_sum += loss_float
             self._epoch_loss_count += 1
 
         scalars: dict[str, float] = {
-            "loss/current": float(loss_value),
+            "loss/current": loss_float,
             "loss/average": float(avg_loss),
         }
-        if self.track_timestep_loss and any(self._step_bucket_totals[3:]):
-            self.bucket_rolling.add(epoch_zero_based, step_in_epoch, self._step_bucket_totals)
-            scalars.update(_bucket_scalars(self._step_bucket_totals))
+        if self.track_timestep_loss and step_buckets is not None and any(step_buckets[3:]):
+            for idx, val in enumerate(step_buckets):
+                self._epoch_bucket_totals[idx] += val
+            self.bucket_rolling.add(epoch_zero_based, step_in_epoch, step_buckets)
+            scalars.update(_bucket_scalars(step_buckets))
             scalars.update(_bucket_scalars(self.bucket_rolling.totals, "average/"))
-        self._step_bucket_totals = [0.0] * 6
         return scalars
 
     def epoch_scalars(self) -> dict[str, float]:
@@ -496,6 +540,16 @@ class TrainingObserver:
     def on_batch_fetched(self, raw_batch: dict[str, Any], *, global_step: int) -> None:
         self.run_control.on_batch_fetched(raw_batch, global_step=global_step)
 
+    def mark_batch_end(self) -> None:
+        """在每个 microbatch 计算结束后重置数据等待计时点，避免 grad_accum > 1 时把计算耗时计入 data_wait。"""
+        controller = getattr(self.run_control, "_controller", None)
+        if (
+            controller is not None
+            and getattr(controller, "_first_step", None) is not None
+            and not getattr(controller, "paused", False)
+        ):
+            controller._last_step_end = time.perf_counter()
+
     def observe_microbatch(self, per_sample_loss: Any, timesteps_1000: Any, raw_batch: dict[str, Any]) -> None:
         if not self.is_main_process:
             return
@@ -509,7 +563,7 @@ class TrainingObserver:
         global_step: int,
         epoch_zero_based: int,
         step_in_epoch: int,
-        loss_value: float,
+        loss_value: Any,
         optimizer: Any,
         lr_scheduler: Any,
         grad_norm: Optional[float] = None,
@@ -519,6 +573,7 @@ class TrainingObserver:
     ) -> dict[str, float]:
         self._last_step = global_step
         scalars = self.loss_tracker.finalize_step(epoch_zero_based, step_in_epoch, loss_value)
+        loss_float = scalars["loss/current"]
         scalars.update(self._collect_lr_scalars(optimizer, lr_scheduler, lr_descriptions))
 
         if self.log_grad_norm and grad_norm is not None and math.isfinite(float(grad_norm)):
@@ -545,7 +600,7 @@ class TrainingObserver:
                 self.write_timestep_distribution(global_step)
             self.run_control.on_step_end(
                 global_step=global_step,
-                loss=loss_value,
+                loss=loss_float,
                 average_loss=scalars["loss/average"],
                 logs=scalars,
             )
@@ -598,6 +653,8 @@ class TrainingObserver:
         epoch: Optional[int],
         current_epoch: Optional[int] = None,
         sample_records: Optional[dict[str, dict[str, Any]]] = None,
+        expected: Optional[int] = None,
+        status: Optional[str] = None,
     ) -> None:
         if not self.is_main_process:
             return
@@ -615,14 +672,20 @@ class TrainingObserver:
                     session_num = int(time.time() * 1000)
                 session = str(session_num)
                 task_id = os.environ.get("ANIMA_TASK_ID", "amecore")
+                expected_count = len(sample_records) if expected is None else int(expected)
+                batch_status = (
+                    status
+                    if status is not None
+                    else ("complete" if len(sample_records) >= expected_count else "failed")
+                )
                 batch = {
                     "id": f"{task_id}:{session}:{self.cfg.arch}:{epoch}:{step}:{self._sample_batch_counter}",
                     "order": session_num // 1000 + self._sample_batch_counter,
                     "step": step,
                     "epoch": epoch,
                     "current_epoch": current_epoch,
-                    "expected": len(sample_records),
-                    "status": "complete",
+                    "expected": expected_count,
+                    "status": batch_status,
                 }
                 write_sample_batch(Path(self.cfg.output_dir).resolve(), batch, sample_records)
             except Exception as exc:
@@ -632,7 +695,7 @@ class TrainingObserver:
         if self.writer is not None:
             self.writer.flush()
 
-    def close(self, state: str = "finished") -> None:
+    def close(self, state: Optional[str] = "finished", *, error: Optional[BaseException] = None) -> None:
         if self.is_main_process:
             self.write_timestep_distribution(self._last_step)
         if self.writer is not None:
@@ -648,17 +711,25 @@ class TrainingObserver:
             except Exception:
                 pass
             self.progress_bar = None
-        self.run_control.finish(state)
+        if error is not None:
+            state = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+            controller = getattr(self.run_control, "_controller", None)
+            if controller is not None and not getattr(controller, "_finished", False):
+                lines = traceback.format_exception(type(error), error, error.__traceback__)
+                controller._error = {
+                    "type": type(error).__name__,
+                    "message": str(error),
+                    "traceback": "".join(lines).splitlines()[-30:],
+                }
+        self.run_control.finish(state or "finished")
 
 
-def build_sample_png_info(params: dict[str, Any], *, batch_meta: Optional[dict[str, Any]] = None) -> Any:
-    """为预览 PNG 构造标准 parameters 与 anima_sample 元数据 chunk，无缝对接样本浏览器。"""
+def build_sample_png_info(params: dict[str, Any]) -> Any:
+    """为预览 PNG 构造标准 parameters 元数据 chunk，无缝对接样本浏览器。"""
     from PIL.PngImagePlugin import PngInfo
 
     info = PngInfo()
     info.add_text("parameters", json.dumps(params, ensure_ascii=False, allow_nan=False))
-    if batch_meta is not None:
-        info.add_itxt("anima_sample", json.dumps(batch_meta, ensure_ascii=False, allow_nan=False))
     return info
 
 

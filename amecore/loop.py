@@ -74,9 +74,11 @@ class TrainResult:
 def _sample_noise(latents: torch.Tensor, cfg: TrainConfig) -> torch.Tensor:
     noise = torch.randn_like(latents, dtype=torch.float32)
     if cfg.noise_offset and cfg.noise_offset > 0:
-        strength = float(cfg.noise_offset) * (random.random() if cfg.noise_offset_random_strength else 1.0)
+        strength: float | torch.Tensor = float(cfg.noise_offset) * (
+            random.random() if cfg.noise_offset_random_strength else 1.0
+        )
         if cfg.adaptive_noise_scale:
-            strength += abs(float(cfg.adaptive_noise_scale)) * float(latents.float().mean().abs().item())
+            strength = strength + abs(float(cfg.adaptive_noise_scale)) * latents.float().mean().abs()
         offset_shape = (latents.shape[0], latents.shape[1], *([1] * (latents.ndim - 2)))
         noise = noise + strength * torch.randn(offset_shape, device=latents.device, dtype=torch.float32)
 
@@ -107,12 +109,32 @@ def _compute_grad_norm(parameters, scaler: Any = None) -> Optional[float]:
     grads = [p.grad.detach() for p in parameters if p.grad is not None]
     if not grads:
         return None
-    norm = float(torch.nn.utils.get_total_norm(grads).item())
+    total_norm = torch.nn.utils.get_total_norm(grads)
+    if not torch.isfinite(total_norm):
+        first_device = grads[0].device
+        acc_dtype = torch.float64 if any(g.dtype == torch.float64 for g in grads) else torch.float32
+        norms = [
+            torch.linalg.vector_norm(g, 2.0, dtype=acc_dtype).to(first_device)
+            for g in grads
+        ]
+        total_norm = torch.linalg.vector_norm(torch.stack(norms), 2.0)
+    norm = float(total_norm.item())
     if scaler is not None:
         scale = float(scaler.get_scale())
         if scale > 0.0:
             norm /= scale
     return norm
+
+
+def _end_dataloader_if_active(accelerator: Accelerator, dataloader: Any) -> None:
+    """若因提前 break/异常跳过 DataLoaderShard.end()，安全将其从 GradientState 栈中弹出。"""
+    refs = getattr(accelerator.gradient_state, "dataloader_references", ())
+    cur = dataloader
+    while cur is not None:
+        if hasattr(cur, "end") and cur in refs:
+            cur.end()
+            refs = getattr(accelerator.gradient_state, "dataloader_references", ())
+        cur = getattr(cur, "base_dataloader", None)
 
 
 def _use_alpha_mask(cfg: TrainConfig, batch: Batch, weight_mask: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
@@ -231,33 +253,42 @@ class _RunContext:
             self.dit.switch_block_swap_for_inference()
         max_steps = self.cfg.max_validation_steps or len(val_dataloader)
         val_timesteps = self.cfg.validation_timesteps or [250, 500, 750]
+        val_seed = int(self.cfg.validation_seed if self.cfg.validation_seed is not None else self.cfg.seed)
+        cpu_rng_state = torch.get_rng_state()
+        cuda_rng_states = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
         losses: list[float] = []
 
         try:
-            with torch.no_grad():
-                for idx, raw_batch in enumerate(val_dataloader):
-                    if idx >= max_steps:
-                        break
-                    batch = self.prepare_batch(raw_batch)
-                    noise = torch.randn_like(batch.latents)
-                    for t_val in val_timesteps:
-                        t_1000 = torch.full((batch.batch_size,), float(t_val), device=self.device, dtype=torch.float32)
-                        sigmas = t_1000 / 1000.0
-                        noisy = self.plugin.prepare_noisy_latents(batch.latents, noise, sigmas)
-                        with self.accelerator.autocast():
-                            out = self.plugin.forward_loss(self.dit, batch, noise, noisy, t_1000, self.weight_dtype)
-                            res = compute_training_loss_from_config(
-                                self.cfg,
-                                out.pred,
-                                out.target,
-                                t_1000,
-                                sigmas,
-                                alpha_mask=_use_alpha_mask(self.cfg, batch, out.weight_mask),
-                                weight_mask=out.weight_mask,
-                                loss_weights=batch.loss_weights,
-                            )
-                        losses.append(float(res.loss.detach().item()))
+            torch.manual_seed(val_seed)
+            if max_steps > 0:
+                with torch.no_grad():
+                    for idx, raw_batch in enumerate(val_dataloader):
+                        batch = self.prepare_batch(raw_batch)
+                        noise = torch.randn_like(batch.latents)
+                        for t_val in val_timesteps:
+                            t_1000 = torch.full((batch.batch_size,), float(t_val), device=self.device, dtype=torch.float32)
+                            sigmas = t_1000 / 1000.0
+                            noisy = self.plugin.prepare_noisy_latents(batch.latents, noise, sigmas)
+                            with self.accelerator.autocast():
+                                out = self.plugin.forward_loss(self.dit, batch, noise, noisy, t_1000, self.weight_dtype)
+                                res = compute_training_loss_from_config(
+                                    self.cfg,
+                                    out.pred,
+                                    out.target,
+                                    t_1000,
+                                    sigmas,
+                                    alpha_mask=_use_alpha_mask(self.cfg, batch, out.weight_mask),
+                                    weight_mask=out.weight_mask,
+                                    loss_weights=batch.loss_weights,
+                                )
+                            losses.append(float(res.loss.detach().item()))
+                        if idx + 1 >= max_steps:
+                            break
         finally:
+            _end_dataloader_if_active(self.accelerator, val_dataloader)
+            torch.set_rng_state(cpu_rng_state)
+            if cuda_rng_states is not None:
+                torch.cuda.set_rng_state_all(cuda_rng_states)
             if swapped and hasattr(self.dit, "switch_block_swap_for_training"):
                 self.dit.switch_block_swap_for_training()
             self.network.train()
@@ -276,6 +307,7 @@ class _RunContext:
         epoch: Optional[int],
         current_epoch: Optional[int] = None,
         sync: bool = True,
+        raise_on_error: bool = False,
     ) -> list[str]:
         return run_preview_sampling(
             cfg=self.cfg,
@@ -297,6 +329,7 @@ class _RunContext:
             epoch=epoch,
             current_epoch=current_epoch,
             sync=sync,
+            raise_on_error=raise_on_error,
         )
 
 
@@ -336,221 +369,234 @@ def run_training(
         is_main_process=accelerator.is_main_process,
         is_local_main_process=accelerator.is_local_main_process,
     )
-
-    # 1. 策略、数据集与分桶
-    strategies = strategies if strategies is not None else plugin.build_strategies(cfg)
-    if data_provider is None:
-        observer.log_make_buckets()
-        data_provider = SDDatasetProvider.build(
-            cfg, strategies, reso_step=plugin.spec.reso_step, validation_seed=data_seed
-        )
-    sample_prompts = _load_prompts(cfg)
-    is_manual_placeholder = _is_manual_preview_placeholder(cfg, observer.run_control.run_dir)
-    scheduled_prompts = [] if is_manual_placeholder else _scheduled_prompts(cfg, sample_prompts, observer.run_control.run_dir)
-    prompts_to_cache = [] if is_manual_placeholder else sample_prompts
-
-    # 2. 懒加载缓存（VAE/TE）并释放编码器（磁盘缓存全命中且无真实预览提示词时跳过加载）
-    vae = cache_latents_if_needed(cfg, plugin, data_provider, accelerator, observer, strategies=strategies, vae=vae)
-    text_encoder, cached_prompt_embeds = cache_text_outputs_if_needed(
-        cfg, plugin, data_provider, strategies, accelerator, observer,
-        text_encoder=text_encoder, sample_prompts=prompts_to_cache,
-    )
-
-    # 3. 加载 DiT，按需预合并 base_weights，应用 Offload / 梯度检查点
-    is_swapping = (cfg.blocks_to_swap or 0) > 0
-    if dit is None:
-        observer.log_loading_dit(plugin.spec.display_name, f"attn={cfg.attn_mode}")
-        dit = plugin.load_dit(cfg, torch.device("cpu") if is_swapping else device, weight_dtype, calc_device=device)
-    dit.requires_grad_(False)
-    if cfg.base_weights:
-        if is_quantized_model(dit) or cfg.fp8_scaled or cfg.convrot_int8:
-            raise ValueError(
-                "base_weights cannot be merged into a quantized base model (FP8 / ConvRot INT8) / "
-                "预合并 base_weights 不支持量化底模（FP8 / ConvRot INT8），请使用未量化底模权重"
-            )
-        from amecore.network.loader import merge_base_weights
-
-        merge_base_weights(dit, cfg.base_weights, cfg.base_weights_multiplier)
-    is_swapping = apply_offload_and_checkpointing(dit, cfg, device, supports_backward=True)
-    if not is_swapping:
-        dit.to(device)
-    dit.train()
-
-    # 4. 挂载网络（原生 LoRA / lycoris.kohya）、可选辅助适配器与 per-block 编译
-    te_list = [text_encoder] if (text_encoder is not None and not cfg.network_train_unet_only) else None
-    network, recorded_net_kwargs = create_network(
-        cfg, plugin, dit, text_encoders=te_list, vae=vae, is_quantized=is_quantized_model(dit)
-    )
-    if cfg.full_bf16:
-        network.to(dtype=torch.bfloat16)
-    elif cfg.full_fp16:
-        network.to(dtype=torch.float16)
-
-    assistant = (
-        AssistantAdapter(
-            dit,
-            cfg.assistant_lora_path,
-            mode=cfg.assistant_lora_mode,  # type: ignore[arg-type]
-            multiplier=cfg.assistant_lora_multiplier,
-            invert=cfg.assistant_lora_invert,
-            device=device,
-            dtype=weight_dtype,
-        )
-        if cfg.assistant_lora_path
-        else None
-    )
-    compile_transformer(cfg, dit, plugin.get_transformer_blocks(dit), disable_linear=is_swapping)
-
-    # 5. DataLoader、步数计算、优化器与调度器
-    shared_epoch, shared_step = Value("i", 0), Value("i", 0)
-    train_dataloader = _build_dataloader_compat(
-        data_provider,
-        is_validation=False, num_workers=cfg.max_data_loader_n_workers,
-        persistent_workers=cfg.persistent_data_loader_workers, shared_epoch=shared_epoch, shared_step=shared_step,
-        seed=data_seed,
-    )
-    val_dataloader = _build_dataloader_compat(
-        data_provider,
-        is_validation=True, num_workers=cfg.max_data_loader_n_workers,
-        persistent_workers=False, shared_epoch=shared_epoch, shared_step=shared_step,
-        seed=data_seed,
-    )
-
-    num_processes = max(1, int(accelerator.num_processes))
-    num_batches_per_epoch = max(1, math.ceil(len(train_dataloader) / num_processes))
-    steps_per_epoch = max(1, math.ceil(num_batches_per_epoch / grad_accum))
-    if cfg.max_train_steps is not None and cfg.max_train_steps > 0:
-        max_train_steps = int(cfg.max_train_steps)
-        num_train_epochs = max(1, math.ceil(max_train_steps / steps_per_epoch))
-    else:
-        num_train_epochs = max(1, int(cfg.max_train_epochs or 1))
-        max_train_steps = num_train_epochs * steps_per_epoch
-    if hasattr(data_provider.train_dataset, "set_max_train_steps"):
-        data_provider.train_dataset.set_max_train_steps(max_train_steps)
-
-    opt_bundle = build_optimizer_and_scheduler(
-        cfg, network, total_steps=max_train_steps, num_processes=num_processes
-    )
-    if opt_bundle.uses_internal_scheduler:
-        network, optimizer, train_dataloader = accelerator.prepare(network, opt_bundle.optimizer, train_dataloader)
-        lr_scheduler = opt_bundle.lr_scheduler
-    else:
-        network, optimizer, train_dataloader, lr_scheduler = accelerator.prepare(
-            network, opt_bundle.optimizer, train_dataloader, opt_bundle.lr_scheduler
-        )
-    if val_dataloader is not None:
-        val_dataloader = accelerator.prepare(val_dataloader)
-
-    # accelerator.prepare 分片后，用实际单卡批次数同步校正轮数与元数据统计
-    num_batches_per_epoch = len(train_dataloader)
-    steps_per_epoch = max(1, math.ceil(num_batches_per_epoch / grad_accum))
-    num_train_epochs = max(1, math.ceil(max_train_steps / steps_per_epoch))
-
-    observer.log_prepare_optimizer(
-        num_batches_per_epoch=num_batches_per_epoch, grad_accum=grad_accum,
-        max_train_steps=max_train_steps, num_epochs=num_train_epochs,
-    )
-    logger.info("[ameCORE] %s", describe_timestep_sampling(cfg))
-
-    # 6. 断点续训状态恢复
-    global_step, starting_epoch, resume_skip_batches = load_resume_state(
-        cfg, accelerator, observer, grad_accum=grad_accum, num_batches_per_epoch=num_batches_per_epoch
-    )
-
-    # 7. 元数据、RunController 与运行态上下文
-    total_batch_size = cfg.train_batch_size * accelerator.num_processes * grad_accum
-    metadata_bundle = build_training_metadata(
-        cfg, plugin,
-        train_dataset_group=data_provider.train_dataset, val_dataset_group=data_provider.val_dataset,
-        num_batches_per_epoch=num_batches_per_epoch, num_train_epochs=num_train_epochs,
-        max_train_steps=max_train_steps, total_batch_size=total_batch_size,
-        optimizer_name=opt_bundle.optimizer_name, optimizer_args_str=opt_bundle.optimizer_args_str,
-        network_args=recorded_net_kwargs, dit=dit,
-    )
-    observer.start_run_control(
-        metadata=metadata_bundle.full_metadata,
-        training_info={
-            "max_train_steps": max_train_steps, "num_train_epochs": num_train_epochs,
-            "num_batches_per_epoch": num_batches_per_epoch, "total_batch_size": total_batch_size,
-            "num_processes": accelerator.num_processes,
-        },
-        max_train_steps=max_train_steps, num_train_epochs=num_train_epochs,
-    )
-    if accelerator.num_processes > 1:
-        observer.run_control.disable_commands("commands are not supported in multi-process training")
-
-    rc = _RunContext(
-        cfg=cfg, plugin=plugin, strategies=strategies, data_provider=data_provider,
-        accelerator=accelerator, observer=observer, dit=dit, network=network,
-        vae=vae, text_encoder=text_encoder, cached_prompt_embeds=cached_prompt_embeds,
-        assistant=assistant, metadata_bundle=metadata_bundle,
-        eval_fn=opt_bundle.eval_fn, train_fn=opt_bundle.train_fn, weight_dtype=weight_dtype,
-    )
-
-    CommandError = get_command_error_type()
-    saved_step_ckpts, saved_epoch_ckpts = [], []
-    saved_step_states, saved_epoch_states = [], []
-    current_epoch_num, current_step_in_epoch, current_batches_in_epoch = starting_epoch, 0, 0
-
-    def _cmd_save(cmd: dict[str, Any]) -> dict[str, Any]:
-        ckpt = rc.save_checkpoint(step=global_step, epoch=current_epoch_num, step_tag=global_step)
-        result: dict[str, Any] = {"path": str(Path(ckpt).resolve()) if ckpt else None}
-        if cmd.get("save_state"):
-            result["state"] = _cmd_save_state(cmd)["path"]
-        return result
-
-    def _cmd_save_state(_cmd: dict[str, Any]) -> dict[str, Any]:
-        st = rc.save_state(
-            step=global_step, epoch=current_epoch_num,
-            step_in_epoch=current_step_in_epoch,
-            batches_in_epoch=current_batches_in_epoch,
-            epoch_completed=(current_batches_in_epoch >= num_batches_per_epoch),
-            data_seed=data_seed,
-            step_tag=global_step,
-        )
-        return {"path": str(Path(st).resolve())}
-
-    def _cmd_stop(cmd: dict[str, Any]) -> dict[str, Any]:
-        result: dict[str, Any] = {"stopping": True}
-        if cmd.get("save", False):
-            result["checkpoint"] = _cmd_save({})["path"]
-        if cmd.get("save_state", False):
-            result["state"] = _cmd_save_state({})["path"]
-        observer.run_control.request_stop()
-        return result
-
-    def _cmd_sample(cmd: dict[str, Any]) -> dict[str, Any]:
-        entries = resolve_sample_command_prompts(
-            cmd,
-            sample_prompts=sample_prompts,
-            scheduled_prompts=scheduled_prompts,
-            cached_prompt_embeds=cached_prompt_embeds,
-            resolve_command_data_path=observer.run_control.resolve_command_data_path,
-            command_error_type=CommandError,
-        )
-        files = rc.sample(entries, step=global_step, epoch=None, current_epoch=current_epoch_num, sync=False)
-        return {"files": [str(Path(p).resolve()) for p in files]}
-
-    command_handlers = {
-        "pause": lambda _: (observer.run_control.set_paused(True, step=global_step), {"paused": True})[1],
-        "resume": lambda _: {"paused": False, "paused_sec": observer.run_control.set_paused(False, step=global_step)},
-        "stop": _cmd_stop,
-        "save": _cmd_save,
-        "save_state": _cmd_save_state,
-        "sample": _cmd_sample,
-    }
-
-    # 8. 训练循环
-    observer.log_running_training()
-    observer.start_progress_bar(max_train_steps, initial_step=global_step)
-    if cfg.sample_at_first and global_step == 0 and scheduled_prompts:
-        rc.sample(scheduled_prompts, step=0, epoch=0, current_epoch=0)
-
-    last_loss: Optional[float] = None
-    final_ckpt: Optional[str] = None
-    epochs_completed = starting_epoch
+    assistant: Optional[AssistantAdapter] = None
 
     try:
+        # 1. 策略、数据集与分桶
+        strategies = strategies if strategies is not None else plugin.build_strategies(cfg)
+        if data_provider is None:
+            observer.log_make_buckets()
+            data_provider = SDDatasetProvider.build(
+                cfg, strategies, reso_step=plugin.spec.reso_step, validation_seed=data_seed
+            )
+        sample_prompts = _load_prompts(cfg)
+        is_manual_placeholder = _is_manual_preview_placeholder(cfg, observer.run_control.run_dir)
+        scheduled_prompts = [] if is_manual_placeholder else _scheduled_prompts(cfg, sample_prompts, observer.run_control.run_dir)
+        prompts_to_cache = [] if is_manual_placeholder else sample_prompts
+
+        # 2. 懒加载缓存（VAE/TE）并释放编码器（磁盘缓存全命中且无真实预览提示词时跳过加载）
+        vae = cache_latents_if_needed(cfg, plugin, data_provider, accelerator, observer, strategies=strategies, vae=vae)
+        text_encoder, cached_prompt_embeds = cache_text_outputs_if_needed(
+            cfg, plugin, data_provider, strategies, accelerator, observer,
+            text_encoder=text_encoder, sample_prompts=prompts_to_cache,
+        )
+
+        # 3. 加载 DiT，按需预合并 base_weights，应用 Offload / 梯度检查点
+        is_swapping = (cfg.blocks_to_swap or 0) > 0
+        if dit is None:
+            observer.log_loading_dit(plugin.spec.display_name, f"attn={cfg.attn_mode}")
+            dit = plugin.load_dit(cfg, torch.device("cpu") if is_swapping else device, weight_dtype, calc_device=device)
+        dit.requires_grad_(False)
+        if cfg.base_weights:
+            if is_quantized_model(dit) or cfg.fp8_scaled or cfg.convrot_int8:
+                raise ValueError(
+                    "base_weights cannot be merged into a quantized base model (FP8 / ConvRot INT8) / "
+                    "预合并 base_weights 不支持量化底模（FP8 / ConvRot INT8），请使用未量化底模权重"
+                )
+            from amecore.network.loader import merge_base_weights
+
+            merge_base_weights(dit, cfg.base_weights, cfg.base_weights_multiplier)
+        is_swapping = apply_offload_and_checkpointing(dit, cfg, device, supports_backward=True)
+        if not is_swapping:
+            dit.to(device)
+        dit.train()
+
+        # 4. 挂载网络（原生 LoRA / lycoris.kohya）、可选辅助适配器与 per-block 编译
+        te_list = [text_encoder] if (text_encoder is not None and not cfg.network_train_unet_only) else None
+        network, recorded_net_kwargs = create_network(
+            cfg, plugin, dit, text_encoders=te_list, vae=vae, is_quantized=is_quantized_model(dit)
+        )
+        if cfg.full_bf16:
+            network.to(dtype=torch.bfloat16)
+        elif cfg.full_fp16:
+            network.to(dtype=torch.float16)
+
+        assistant = (
+            AssistantAdapter(
+                dit,
+                cfg.assistant_lora_path,
+                mode=cfg.assistant_lora_mode,  # type: ignore[arg-type]
+                multiplier=cfg.assistant_lora_multiplier,
+                invert=cfg.assistant_lora_invert,
+                device=device,
+                dtype=weight_dtype,
+            )
+            if cfg.assistant_lora_path
+            else None
+        )
+        compile_transformer(cfg, dit, plugin.get_transformer_blocks(dit), disable_linear=is_swapping)
+
+        # 5. DataLoader、步数计算、优化器与调度器
+        shared_epoch, shared_step = Value("i", 0), Value("i", 0)
+        train_dataloader = _build_dataloader_compat(
+            data_provider,
+            is_validation=False, num_workers=cfg.max_data_loader_n_workers,
+            persistent_workers=cfg.persistent_data_loader_workers, shared_epoch=shared_epoch, shared_step=shared_step,
+            seed=data_seed,
+        )
+        val_dataloader = _build_dataloader_compat(
+            data_provider,
+            is_validation=True, num_workers=cfg.max_data_loader_n_workers,
+            persistent_workers=False, shared_epoch=shared_epoch, shared_step=shared_step,
+            seed=data_seed,
+        )
+
+        num_processes = max(1, int(accelerator.num_processes))
+        num_batches_per_epoch = max(1, math.ceil(len(train_dataloader) / num_processes))
+        steps_per_epoch = max(1, math.ceil(num_batches_per_epoch / grad_accum))
+        if cfg.max_train_steps is not None and cfg.max_train_steps > 0:
+            max_train_steps = int(cfg.max_train_steps)
+            num_train_epochs = max(1, math.ceil(max_train_steps / steps_per_epoch))
+        else:
+            num_train_epochs = max(1, int(cfg.max_train_epochs or 1))
+            max_train_steps = num_train_epochs * steps_per_epoch
+        if hasattr(data_provider.train_dataset, "set_max_train_steps"):
+            data_provider.train_dataset.set_max_train_steps(max_train_steps)
+
+        opt_bundle = build_optimizer_and_scheduler(
+            cfg, network, total_steps=max_train_steps, num_processes=num_processes
+        )
+        if opt_bundle.uses_internal_scheduler:
+            network, optimizer, train_dataloader = accelerator.prepare(network, opt_bundle.optimizer, train_dataloader)
+            lr_scheduler = opt_bundle.lr_scheduler
+        else:
+            network, optimizer, train_dataloader, lr_scheduler = accelerator.prepare(
+                network, opt_bundle.optimizer, train_dataloader, opt_bundle.lr_scheduler
+            )
+        if val_dataloader is not None:
+            val_dataloader = accelerator.prepare(val_dataloader)
+
+        # accelerator.prepare 分片后，用实际单卡批次数同步校正轮数与元数据统计
+        num_batches_per_epoch = len(train_dataloader)
+        steps_per_epoch = max(1, math.ceil(num_batches_per_epoch / grad_accum))
+        num_train_epochs = max(1, math.ceil(max_train_steps / steps_per_epoch))
+
+        observer.log_prepare_optimizer(
+            num_batches_per_epoch=num_batches_per_epoch, grad_accum=grad_accum,
+            max_train_steps=max_train_steps, num_epochs=num_train_epochs,
+        )
+        logger.info("[ameCORE] %s", describe_timestep_sampling(cfg))
+
+        # 6. 断点续训状态恢复
+        global_step, starting_epoch, resume_skip_batches = load_resume_state(
+            cfg, accelerator, observer, grad_accum=grad_accum, num_batches_per_epoch=num_batches_per_epoch
+        )
+
+        # 7. 元数据、RunController 与运行态上下文
+        total_batch_size = cfg.train_batch_size * accelerator.num_processes * grad_accum
+        metadata_bundle = build_training_metadata(
+            cfg, plugin,
+            train_dataset_group=data_provider.train_dataset, val_dataset_group=data_provider.val_dataset,
+            num_batches_per_epoch=num_batches_per_epoch, num_train_epochs=num_train_epochs,
+            max_train_steps=max_train_steps, total_batch_size=total_batch_size,
+            optimizer_name=opt_bundle.optimizer_name, optimizer_args_str=opt_bundle.optimizer_args_str,
+            network_args=recorded_net_kwargs, dit=dit,
+        )
+        observer.start_run_control(
+            metadata=metadata_bundle.full_metadata,
+            training_info={
+                "max_train_steps": max_train_steps, "num_train_epochs": num_train_epochs,
+                "num_batches_per_epoch": num_batches_per_epoch, "total_batch_size": total_batch_size,
+                "num_processes": accelerator.num_processes,
+            },
+            max_train_steps=max_train_steps, num_train_epochs=num_train_epochs,
+        )
+        if accelerator.num_processes > 1:
+            observer.run_control.disable_commands("commands are not supported in multi-process training")
+
+        rc = _RunContext(
+            cfg=cfg, plugin=plugin, strategies=strategies, data_provider=data_provider,
+            accelerator=accelerator, observer=observer, dit=dit, network=network,
+            vae=vae, text_encoder=text_encoder, cached_prompt_embeds=cached_prompt_embeds,
+            assistant=assistant, metadata_bundle=metadata_bundle,
+            eval_fn=opt_bundle.eval_fn, train_fn=opt_bundle.train_fn, weight_dtype=weight_dtype,
+        )
+
+        CommandError = get_command_error_type()
+        saved_step_ckpts, saved_epoch_ckpts = [], []
+        saved_step_states, saved_epoch_states = [], []
+        current_epoch_num, current_step_in_epoch, current_batches_in_epoch = starting_epoch, 0, 0
+
+        def _cmd_save(cmd: dict[str, Any]) -> dict[str, Any]:
+            ckpt = rc.save_checkpoint(step=global_step, epoch=current_epoch_num, step_tag=global_step)
+            result: dict[str, Any] = {"path": str(Path(ckpt).resolve()) if ckpt else None}
+            if cmd.get("save_state"):
+                result["state"] = _cmd_save_state(cmd)["path"]
+            return result
+
+        def _cmd_save_state(_cmd: dict[str, Any]) -> dict[str, Any]:
+            st = rc.save_state(
+                step=global_step, epoch=current_epoch_num,
+                step_in_epoch=current_step_in_epoch,
+                batches_in_epoch=current_batches_in_epoch,
+                epoch_completed=(current_batches_in_epoch >= num_batches_per_epoch),
+                data_seed=data_seed,
+                step_tag=global_step,
+            )
+            return {"path": str(Path(st).resolve())}
+
+        def _cmd_stop(cmd: dict[str, Any]) -> dict[str, Any]:
+            result: dict[str, Any] = {"stopping": True}
+            if cmd.get("save", False):
+                result["checkpoint"] = _cmd_save({})["path"]
+            if cmd.get("save_state", False):
+                result["state"] = _cmd_save_state({})["path"]
+            observer.run_control.request_stop()
+            return result
+
+        def _cmd_sample(cmd: dict[str, Any]) -> dict[str, Any]:
+            entries = resolve_sample_command_prompts(
+                cmd,
+                sample_prompts=sample_prompts,
+                scheduled_prompts=scheduled_prompts,
+                cached_prompt_embeds=cached_prompt_embeds,
+                resolve_command_data_path=observer.run_control.resolve_command_data_path,
+                command_error_type=CommandError,
+            )
+            try:
+                files = rc.sample(
+                    entries,
+                    step=global_step,
+                    epoch=None,
+                    current_epoch=current_epoch_num,
+                    sync=False,
+                    raise_on_error=True,
+                )
+            except CommandError:
+                raise
+            except Exception as exc:
+                raise CommandError(f"Preview sample generation failed / 预览样图生成失败: {exc}") from exc
+            return {"files": [str(Path(p).resolve()) for p in files]}
+
+        command_handlers = {
+            "pause": lambda _: (observer.run_control.set_paused(True, step=global_step), {"paused": True})[1],
+            "resume": lambda _: {"paused": False, "paused_sec": observer.run_control.set_paused(False, step=global_step)},
+            "stop": _cmd_stop,
+            "save": _cmd_save,
+            "save_state": _cmd_save_state,
+            "sample": _cmd_sample,
+        }
+
+        # 8. 训练循环
+        observer.log_running_training()
+        observer.start_progress_bar(max_train_steps, initial_step=global_step)
+        if cfg.sample_at_first and global_step == 0 and scheduled_prompts:
+            rc.sample(scheduled_prompts, step=0, epoch=0, current_epoch=0)
+
+        last_loss: Optional[float] = None
+        final_ckpt: Optional[str] = None
+        epochs_completed = starting_epoch
+
         for epoch_idx in range(starting_epoch, num_train_epochs):
             if global_step >= max_train_steps or observer.run_control.stop_requested:
                 break
@@ -565,7 +611,8 @@ def run_training(
             opt_bundle.train_fn()
             network.train()
             dit.train()
-            step_in_epoch, batches_in_epoch, accum_loss_sum, accum_micro_count = 0, 0, 0.0, 0
+            step_in_epoch, batches_in_epoch, accum_micro_count = 0, 0, 0
+            accum_loss_sum: Optional[torch.Tensor] = None
 
             active_loader = train_dataloader
             if resume_skip_batches > 0 and epoch_idx == starting_epoch:
@@ -575,104 +622,120 @@ def run_training(
                 resume_skip_batches = 0
             current_step_in_epoch = step_in_epoch
             current_batches_in_epoch = batches_in_epoch
+            ended_early = False
 
-            for raw_batch in active_loader:
-                if global_step >= max_train_steps or observer.run_control.stop_requested:
-                    break
-                shared_step.value = global_step
-                batches_in_epoch += 1
-                current_batches_in_epoch = batches_in_epoch
-                observer.on_batch_fetched(raw_batch, global_step=global_step)
+            try:
+                for raw_batch in active_loader:
+                    if global_step >= max_train_steps or observer.run_control.stop_requested:
+                        ended_early = True
+                        break
+                    shared_step.value = global_step
+                    batches_in_epoch += 1
+                    current_batches_in_epoch = batches_in_epoch
+                    observer.on_batch_fetched(raw_batch, global_step=global_step)
 
-                with accelerator.accumulate(network):
-                    batch = rc.prepare_batch(raw_batch)
-                    ts = sample_timesteps_from_config(cfg, batch.latents, timestep_offset=batch.timestep_offset, device=device)
-                    noise = _sample_noise(batch.latents, cfg)
-                    noisy_latents = (
-                        add_flow_matching_noise(
-                            batch.latents, noise, ts.sigmas,
-                            ip_noise_gamma=cfg.ip_noise_gamma,
-                            ip_noise_gamma_random_strength=cfg.ip_noise_gamma_random_strength,
-                        )
-                        if (cfg.ip_noise_gamma and cfg.ip_noise_gamma > 0)
-                        else plugin.prepare_noisy_latents(batch.latents, noise, ts.sigmas)
-                    )
-
-                    with accelerator.autocast():
-                        loss_out = plugin.forward_loss(dit, batch, noise, noisy_latents, ts.timesteps, weight_dtype)
-                        loss_res = compute_training_loss_from_config(
-                            cfg, loss_out.pred, loss_out.target, ts.timesteps, ts.sigmas,
-                            alpha_mask=_use_alpha_mask(cfg, batch, loss_out.weight_mask),
-                            weight_mask=loss_out.weight_mask, loss_weights=batch.loss_weights,
-                        )
-
-                    observer.observe_microbatch(loss_res.raw_per_sample_loss, ts.timesteps, raw_batch)
-                    accum_loss_sum += float(loss_res.loss.detach().item())
-                    accum_micro_count += 1
-                    accelerator.backward(loss_res.loss)
-
-                    grad_norm: Optional[float] = None
-                    if accelerator.sync_gradients:
-                        trainable = [p for p in network.parameters() if p.requires_grad]
-                        if cfg.max_grad_norm and cfg.max_grad_norm > 0:
-                            if any(p.grad is not None for p in trainable):
-                                gn = accelerator.clip_grad_norm_(trainable, cfg.max_grad_norm)
-                                grad_norm = float(gn.item()) if isinstance(gn, torch.Tensor) else float(gn)
-                        elif observer.log_grad_norm:
-                            grad_norm = _compute_grad_norm(trainable, scaler=getattr(accelerator, "scaler", None))
-
-                        optimizer.step()
-                        if not accelerator.optimizer_step_was_skipped:
-                            lr_scheduler.step()
-                        optimizer.zero_grad(set_to_none=True)
-
-                        if cfg.scale_weight_norms and cfg.scale_weight_norms > 0:
-                            unwrapped = accelerator.unwrap_model(network)
-                            if hasattr(unwrapped, "apply_max_norm_regularization"):
-                                unwrapped.apply_max_norm_regularization(cfg.scale_weight_norms, device)
-
-                if accelerator.sync_gradients:
-                    global_step += 1
-                    last_loss = accum_loss_sum / max(1, accum_micro_count)
-                    accum_loss_sum, accum_micro_count = 0.0, 0
-                    observer.on_step_end(
-                        global_step=global_step, epoch_zero_based=epoch_idx, step_in_epoch=step_in_epoch,
-                        loss_value=last_loss, optimizer=optimizer, lr_scheduler=lr_scheduler,
-                        grad_norm=grad_norm, max_grad_norm=float(cfg.max_grad_norm or 0.0),
-                        lr_descriptions=opt_bundle.lr_descriptions, extra_scalars=loss_out.extra_metrics or None,
-                    )
-                    step_in_epoch += 1
-                    current_step_in_epoch = step_in_epoch
-
-                    if val_dataloader is not None and cfg.validate_every_n_steps and global_step % cfg.validate_every_n_steps == 0:
-                        rc.validate(val_dataloader, mode="step", global_step=global_step, epoch=current_epoch_num)
-                    if cfg.save_every_n_steps and global_step % cfg.save_every_n_steps == 0 and global_step < max_train_steps:
-                        ckpt = rc.save_checkpoint(step=global_step, epoch=current_epoch_num, step_tag=global_step)
-                        if ckpt:
-                            saved_step_ckpts.append(Path(ckpt))
-                            _prune_old(saved_step_ckpts, cfg.save_last_n_steps)
-                        if cfg.save_state:
-                            st = rc.save_state(
-                                step=global_step, epoch=current_epoch_num,
-                                step_in_epoch=step_in_epoch,
-                                batches_in_epoch=batches_in_epoch,
-                                epoch_completed=(batches_in_epoch >= num_batches_per_epoch),
-                                data_seed=data_seed,
-                                step_tag=global_step,
+                    with accelerator.accumulate(network):
+                        batch = rc.prepare_batch(raw_batch)
+                        ts = sample_timesteps_from_config(cfg, batch.latents, timestep_offset=batch.timestep_offset, device=device)
+                        noise = _sample_noise(batch.latents, cfg)
+                        noisy_latents = (
+                            add_flow_matching_noise(
+                                batch.latents, noise, ts.sigmas,
+                                ip_noise_gamma=cfg.ip_noise_gamma,
+                                ip_noise_gamma_random_strength=cfg.ip_noise_gamma_random_strength,
                             )
-                            if accelerator.is_main_process:
-                                saved_step_states.append(Path(st))
-                                _prune_old(saved_step_states, cfg.save_last_n_steps_state, is_dir=True)
-                    if scheduled_prompts and cfg.sample_every_n_steps and global_step % cfg.sample_every_n_steps == 0:
-                        rc.sample(scheduled_prompts, step=global_step, epoch=None, current_epoch=current_epoch_num)
+                            if (cfg.ip_noise_gamma and cfg.ip_noise_gamma > 0)
+                            else plugin.prepare_noisy_latents(batch.latents, noise, ts.sigmas)
+                        )
 
-                    observer.run_control.process_commands(command_handlers, step=global_step)
-                    if observer.run_control.paused:
-                        observer.pause_progress_bar()
-                        observer.run_control.wait_while_paused(command_handlers, step=global_step)
-                        observer.resume_progress_bar()
+                        with accelerator.autocast():
+                            loss_out = plugin.forward_loss(dit, batch, noise, noisy_latents, ts.timesteps, weight_dtype)
+                            loss_res = compute_training_loss_from_config(
+                                cfg, loss_out.pred, loss_out.target, ts.timesteps, ts.sigmas,
+                                alpha_mask=_use_alpha_mask(cfg, batch, loss_out.weight_mask),
+                                weight_mask=loss_out.weight_mask, loss_weights=batch.loss_weights,
+                            )
 
-            if observer.run_control.stop_requested:
+                        accelerator.backward(loss_res.loss)
+                        observer.observe_microbatch(loss_res.raw_per_sample_loss, ts.timesteps, raw_batch)
+                        loss_det = loss_res.loss.detach().float()
+                        accum_loss_sum = loss_det if accum_loss_sum is None else (accum_loss_sum + loss_det)
+                        accum_micro_count += 1
+
+                        grad_norm: Optional[float] = None
+                        if accelerator.sync_gradients:
+                            trainable = [p for p in network.parameters() if p.requires_grad]
+                            if cfg.max_grad_norm and cfg.max_grad_norm > 0:
+                                if any(p.grad is not None for p in trainable):
+                                    gn = accelerator.clip_grad_norm_(trainable, cfg.max_grad_norm)
+                                    grad_norm = float(gn.item()) if isinstance(gn, torch.Tensor) else float(gn)
+                            elif observer.log_grad_norm:
+                                grad_norm = _compute_grad_norm(trainable, scaler=getattr(accelerator, "scaler", None))
+
+                            optimizer.step()
+                            if not accelerator.optimizer_step_was_skipped:
+                                lr_scheduler.step()
+                            optimizer.zero_grad(set_to_none=True)
+
+                            if cfg.scale_weight_norms and cfg.scale_weight_norms > 0:
+                                unwrapped = accelerator.unwrap_model(network)
+                                if hasattr(unwrapped, "apply_max_norm_regularization"):
+                                    unwrapped.apply_max_norm_regularization(cfg.scale_weight_norms, device)
+
+                    if accelerator.sync_gradients:
+                        global_step += 1
+                        step_loss = accum_loss_sum / max(1, accum_micro_count)
+                        accum_loss_sum, accum_micro_count = None, 0
+                        step_scalars = observer.on_step_end(
+                            global_step=global_step, epoch_zero_based=epoch_idx, step_in_epoch=step_in_epoch,
+                            loss_value=step_loss, optimizer=optimizer, lr_scheduler=lr_scheduler,
+                            grad_norm=grad_norm, max_grad_norm=float(cfg.max_grad_norm or 0.0),
+                            lr_descriptions=opt_bundle.lr_descriptions, extra_scalars=loss_out.extra_metrics or None,
+                        )
+                        last_loss = step_scalars["loss/current"]
+                        step_in_epoch += 1
+                        current_step_in_epoch = step_in_epoch
+
+                        if val_dataloader is not None and cfg.validate_every_n_steps and global_step % cfg.validate_every_n_steps == 0:
+                            rc.validate(val_dataloader, mode="step", global_step=global_step, epoch=current_epoch_num)
+                        if cfg.save_every_n_steps and global_step % cfg.save_every_n_steps == 0 and global_step < max_train_steps:
+                            ckpt = rc.save_checkpoint(step=global_step, epoch=current_epoch_num, step_tag=global_step)
+                            if ckpt:
+                                saved_step_ckpts.append(Path(ckpt))
+                                _prune_old(saved_step_ckpts, cfg.save_last_n_steps)
+                            if cfg.save_state:
+                                st = rc.save_state(
+                                    step=global_step, epoch=current_epoch_num,
+                                    step_in_epoch=step_in_epoch,
+                                    batches_in_epoch=batches_in_epoch,
+                                    epoch_completed=(batches_in_epoch >= num_batches_per_epoch),
+                                    data_seed=data_seed,
+                                    step_tag=global_step,
+                                )
+                                if accelerator.is_main_process:
+                                    saved_step_states.append(Path(st))
+                                    _prune_old(saved_step_states, cfg.save_last_n_steps_state, is_dir=True)
+                        if scheduled_prompts and cfg.sample_every_n_steps and global_step % cfg.sample_every_n_steps == 0:
+                            rc.sample(scheduled_prompts, step=global_step, epoch=None, current_epoch=current_epoch_num)
+
+                        observer.run_control.process_commands(command_handlers, step=global_step)
+                        if observer.run_control.paused:
+                            observer.pause_progress_bar()
+                            observer.run_control.wait_while_paused(command_handlers, step=global_step)
+                            observer.resume_progress_bar()
+
+                        if observer.run_control.stop_requested:
+                            ended_early = True
+                            break
+                        if global_step >= max_train_steps:
+                            ended_early = batches_in_epoch < num_batches_per_epoch
+                            break
+
+                    observer.mark_batch_end()
+            finally:
+                _end_dataloader_if_active(accelerator, active_loader)
+
+            if observer.run_control.stop_requested or ended_early:
                 break
 
             epochs_completed = current_epoch_num
@@ -705,12 +768,13 @@ def run_training(
         if not stopped:
             final_ckpt = rc.save_checkpoint(step=global_step, epoch=epochs_completed, switch_eval=True)
             if cfg.save_state or cfg.save_state_on_train_end:
+                final_epoch_completed = current_batches_in_epoch == 0 or current_batches_in_epoch >= num_batches_per_epoch
                 rc.save_state(
                     step=global_step,
-                    epoch=epochs_completed,
+                    epoch=epochs_completed if final_epoch_completed else current_epoch_num,
                     step_in_epoch=current_step_in_epoch,
                     batches_in_epoch=current_batches_in_epoch,
-                    epoch_completed=(current_batches_in_epoch == 0 or current_batches_in_epoch >= num_batches_per_epoch),
+                    epoch_completed=final_epoch_completed,
                     data_seed=data_seed,
                 )
             observer.log_training_finished()
@@ -724,8 +788,8 @@ def run_training(
             average_loss=observer.loss_tracker.rolling.moving_average,
             stopped_early=stopped,
         )
-    except BaseException:
-        observer.close(state="failed")
+    except BaseException as exc:
+        observer.close(error=exc)
         raise
     finally:
         if assistant is not None:

@@ -92,13 +92,11 @@ class SDDatasetProvider(DataProvider):
         *,
         cfg: TrainConfig,
         use_user_config: bool,
-        use_dreambooth_method: bool = True,
     ) -> None:
         self.train_dataset = train_dataset
         self.val_dataset = val_dataset
         self.cfg = cfg
         self.use_user_config = use_user_config
-        self.use_dreambooth_method = use_dreambooth_method
         self._subset_name_map: dict[tuple[int, int], str] = {}
         self._subset_attr_offsets: dict[tuple[int, int], float] = {}
         self._subset_caption_dropout: dict[tuple[int, int], float] = {}
@@ -206,7 +204,6 @@ class SDDatasetProvider(DataProvider):
             val_group,
             cfg=cfg,
             use_user_config=use_user_config,
-            use_dreambooth_method=True,
         )
 
     def build_dataloader(
