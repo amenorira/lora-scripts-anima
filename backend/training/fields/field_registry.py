@@ -432,7 +432,7 @@ shared_training_field('network_dropout', default=0, target="toml"),
     # lycoris.kohya 算法子参数：算法特定的挂 lycoris_algo 下（show_if 末位是 lycoris_algo），
     # 对所有算法生效的 train_norm/bypass_mode 挂 network_module 下。
     {"key": "full_matrix", "type": "toggle", "default": False, "section": "network", "desc_key": "field.full_matrix", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lokr"}], "doc_slug": "network-parameters", "doc_anchor": "full-matrix", "omit_default": True},
-    {"key": "train_norm", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_norm", "target": "ui", "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "omit_default": True},
+    {"key": "train_norm", "type": "toggle", "default": False, "section": "network", "desc_key": "field.train_norm", "target": "ui", "group": ["anima", "sdxl", "moss_image"], "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "omit_default": True},
     {"key": "dora_wd", "type": "toggle", "default": False, "section": "network", "desc_key": "field.dora_wd", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lora", "_or": ["loha", "lokr"]}], "hint_key": "field.dora_wdHint", "doc_slug": "network-parameters", "doc_anchor": "dora-bypass", "omit_default": True},
     {"key": "bypass_mode", "type": "toggle", "default": False, "section": "network", "desc_key": "field.bypass_mode", "target": "ui", "show_if": {"key": "network_module", "eq": "lycoris.kohya"}, "doc_slug": "network-parameters", "doc_anchor": "dora-bypass", "omit_default": True},
     {"key": "rs_lora", "type": "toggle", "default": False, "section": "network", "desc_key": "field.rs_lora", "target": "ui", "show_if": [{"key": "network_module", "eq": "lycoris.kohya"}, {"key": "lycoris_algo", "eq": "lora", "_or": ["loha", "lokr"]}], "hint_key": "field.rs_loraHint", "doc_slug": "network-parameters", "doc_anchor": "alpha", "omit_default": True},
@@ -648,7 +648,7 @@ shared_training_field('mixed_precision', default="bf16", target="toml"),
 # to_disk 联动 cache=true 已由 sd-scripts 后端兜底（anima_train_network.py:56-58），不在前端用规则反向改写 cache。
 {"key": "cache_text_encoder_outputs_to_disk", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.cache_text_encoder_outputs_to_disk", "hint_key": "field.cache_text_encoder_outputs_to_diskHint", "target": "toml", "locks": deepcopy(_TEXT_CACHE_LOCKS)},
 {"key": "no_half_vae", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.no_half_vae", "target": "toml", "group": "sdxl", "omit_default": True},
-{"key": "lowram", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.lowram", "target": "toml", "omit_default": True},
+{"key": "lowram", "type": "toggle", "default": False, "section": "performance", "desc_key": "field.lowram", "target": "toml", "group": ["anima", "sdxl", "moss_image"], "omit_default": True},
     # Anima: VAE performance
     {"key": "qwen_image_vae_2d", "type": "toggle", "default": True, "section": "performance", "desc_key": "field.qwen_image_vae_2d", "hint_key": "field.qwen_image_vae_2dHint", "target": "toml", "group": "anima"},
     {"key": "vae_chunk_size", "type": "number", "default": "", "section": "performance", "desc_key": "field.vae_chunk_size", "target": "toml", "min": 2, "step": 2, "group": "anima", "hint_key": "field.vae_chunk_sizeHint"},
@@ -688,7 +688,7 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
     shared_training_field('save_last_n_epochs_state', default="", target="toml"),
     shared_training_field('save_state_on_train_end', default=False, target="toml", omit_default=True),
 {"key": "logging_dir", "type": "text", "default": "./logs", "section": "save", "desc_key": "field.logging_dir", "target": "toml", "hidden": True},
-{"key": "log_with", "type": "select", "default": "tensorboard", "section": "save", "desc_key": "field.log_with", "target": "toml", "hidden": True, "options": [{"v": "tensorboard", "l": "TensorBoard", "dk": "opt.log_with_tensorboard"}, {"v": "wandb", "l": "Weights & Biases", "dk": "opt.log_with_wandb"}, {"v": "all", "l": "TensorBoard + WandB", "dk": "opt.log_with_all"}]},
+{"key": "log_with", "type": "select", "default": "tensorboard", "section": "save", "desc_key": "field.log_with", "target": "toml", "hidden": True, "options": [{"v": "tensorboard", "l": "TensorBoard", "dk": "opt.log_with_tensorboard"}]},
 # ── Caption ──
 {"key": "caption_extension", "type": "text", "default": ".txt", "section": "caption", "desc_key": "field.caption_extension", "target": "toml"},
 {"key": "max_token_length", "type": "select", "default": 225, "section": "caption", "desc_key": "field.max_token_length", "target": "toml", "group": "sdxl", "options": [{"v": 150, "l": "150", "dk": "opt.max_token_length_150"}, {"v": 225, "l": "225", "dk": "opt.max_token_length_225"}]},
@@ -717,10 +717,10 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
 *quality_prompt_fields("enable_preview"),
 # Only imported prompt files need a path control; clearing it restores inline prompts.
 {"key": "sample_prompts", "type": "text", "default": "", "section": "preview", "desc_key": "field.previewPromptFile", "hint_key": "field.previewPromptFileHint", "target": "toml", "nested": False, "show_if": {"key": "sample_prompts", "neq": ""}},
-{"key": "positive_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.sample_prompts", "target": "ui", "hint_key": "field.sample_promptsHint", "show_if": {"key": "enable_preview", "eq": True}},
+{"key": "positive_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.sample_prompts", "target": "ui", "hint_key": "field.sample_promptsHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 # Retain existing saved configurations. New manual prompts are edited in the running task's preview dialog.
 {"key": "reserved_prompts", "type": "hidden", "default": "", "section": "preview", "desc_key": "control.reserved", "target": "ui", "group": ["anima", "sdxl", "moss_image"], "hidden": True},
-{"key": "negative_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.negative_prompts", "target": "ui", "show_if": {"key": "enable_preview", "eq": True}},
+{"key": "negative_prompts", "type": "textarea", "default": "", "section": "preview", "desc_key": "field.negative_prompts", "target": "ui", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
     # 仅 SDXL 暴露采样器（sd-scripts 的 diffusers scheduler 路径）。
     # Anima 采样写死 Euler flow-match，sample_sampler 是假参数，故按 group:sdxl 隐藏。
     {"key": "sample_sampler", "type": "select", "default": "euler_a", "section": "preview", "desc_key": "field.sample_sampler", "target": "toml", "group": "sdxl", "show_if": {"key": "enable_preview", "eq": True}, "options": [
@@ -739,15 +739,15 @@ shared_training_field('save_state', default=False, target="toml", omit_default=T
     {"key": "sample_every_n_epochs", "type": "number", "default": 2, "section": "preview", "desc_key": "field.sample_every_n_epochs", "target": "toml", "min": 1, "step": 1, "layout_parent": "sample_interval_mode", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_interval_mode", "eq": "epochs"}]},
     {"key": "sample_every_n_steps", "type": "number", "default": 100, "section": "preview", "desc_key": "field.sample_every_n_steps", "target": "toml", "min": 1, "step": 1, "layout_parent": "sample_interval_mode", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_interval_mode", "eq": "steps"}]},
     {"key": "sample_at_first", "type": "toggle", "default": False, "section": "preview", "desc_key": "field.sample_at_first", "target": "toml", "omit_default": True, "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_cfg", "type": "number", "default": 7, "section": "preview", "desc_key": "field.sample_cfg", "target": "ui", "min": 1, "step": 0.5, "hint_key": "field.sample_cfgHint", "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_cfg", "type": "number", "default": 7, "section": "preview", "desc_key": "field.sample_cfg", "target": "ui", "min": 1, "step": 0.5, "hint_key": "field.sample_cfgHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 # 预览分辨率默认 1024（SDXL/Anima 训练基准），原 512 在高分辨率模型下采样不具代表性
-    {"key": "sample_width", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_width", "target": "ui", "hint_key": "field.sampleResolutionHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_height", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_height", "target": "ui", "hint_key": "field.sampleResolutionHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_seed", "type": "number", "default": 2333, "section": "preview", "desc_key": "field.sample_seed", "target": "ui", "hint_key": "field.sample_seedHint", "show_if": {"key": "enable_preview", "eq": True}},
-    {"key": "sample_steps", "type": "number", "default": 24, "section": "preview", "desc_key": "field.sample_steps", "target": "ui", "min": 1, "step": 1, "hint_key": "field.sample_stepsHint", "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_width", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_width", "target": "ui", "hint_key": "field.sampleResolutionHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_height", "type": "number", "default": 1024, "section": "preview", "desc_key": "field.sample_height", "target": "ui", "hint_key": "field.sampleResolutionHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_seed", "type": "number", "default": 2333, "section": "preview", "desc_key": "field.sample_seed", "target": "ui", "hint_key": "field.sample_seedHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
+    {"key": "sample_steps", "type": "number", "default": 24, "section": "preview", "desc_key": "field.sample_steps", "target": "ui", "min": 1, "step": 1, "hint_key": "field.sample_stepsHint", "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
     # Anima flow-match 采样时间表 shift（类比 Karras 的 sigma 偏移）。
     # 由 get_sample_prompts 拼成 --fs 传入 sd-scripts；SDXL 不读，故 group:anima 仅 Anima 显示。
-    {"key": "sample_flow_shift", "type": "number", "default": 3.0, "section": "preview", "desc_key": "field.sample_flow_shift", "hint_key": "field.sample_flow_shiftHint", "target": "ui", "group": "anima", "min": 0.01, "step": 0.05, "show_if": {"key": "enable_preview", "eq": True}},
+    {"key": "sample_flow_shift", "type": "number", "default": 3.0, "section": "preview", "desc_key": "field.sample_flow_shift", "hint_key": "field.sample_flow_shiftHint", "target": "ui", "group": "anima", "min": 0.01, "step": 0.05, "layout_parent": "enable_preview", "show_if": [{"key": "enable_preview", "eq": True}, {"key": "sample_prompts", "eq": ""}]},
 ]
 
 from backend.training.config.moss_image import NETWORK_MODULES as MOSS_NETWORK_MODULES, extend_fields as _extend_moss_fields

@@ -412,6 +412,7 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
     option_errors = validate_sd_option_dependencies(source)
     if option_errors:
         raise ValueError("\n".join(option_errors))
+    legacy_log_with = str(source.get("log_with") or "").strip().lower()
     normalize_sd_options(source)
     is_moss = source.get("model_train_type") == "moss-image-lora"
     is_krea2 = source.get("model_train_type") == "krea2-lora"
@@ -452,6 +453,11 @@ def adapt_config(config: dict[str, Any], gpu_ids: Any = None) -> tuple[dict[str,
         source.pop("prior_loss_weight", None)
     adapted: dict[str, Any] = {}
     warnings: list[str] = []
+    if legacy_log_with in ("wandb", "all"):
+        warnings.append(
+            f"[Adjusted] log_with={legacy_log_with} is not supported; switched to tensorboard / "
+            f"不支持 log_with={legacy_log_with}，已自动切换为 tensorboard"
+        )
 
     # Single-process loading has no workers to keep alive. Also covers imported presets.
     workers = source.get("max_data_loader_n_workers")

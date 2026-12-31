@@ -339,10 +339,14 @@ def validate_training_config(config: dict[str, Any], gpu_ids: Any = None) -> lis
     if train_type in ("sdxl-lora", "krea2-lora"):
         min_ts = config.get("min_timestep")
         max_ts = config.get("max_timestep")
-        if not _is_empty(min_ts) and not _is_empty(max_ts):
+        if not _is_empty(min_ts) or not _is_empty(max_ts):
             try:
-                if float(min_ts) > float(max_ts):
-                    errors.append("min_timestep: must not exceed max_timestep / 最小时间步不能大于最大时间步")
+                min_val = 0.0 if _is_empty(min_ts) else float(min_ts)
+                max_val = 1000.0 if _is_empty(max_ts) else float(max_ts)
+                if min_val >= max_val:
+                    errors.append(
+                        "min_timestep: must be less than max_timestep / 最小时间步必须小于最大时间步"
+                    )
             except (TypeError, ValueError):
                 pass
 

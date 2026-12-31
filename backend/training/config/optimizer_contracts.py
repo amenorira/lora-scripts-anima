@@ -1180,29 +1180,51 @@ def validate_optimizer_contract(
             "支持 Anima、MOSS-Image 和 Krea 2 LoRA"
         )
 
-    krea_pair_network = config.get("model_train_type") == "krea2-lora" and (
-        config.get("network_module") == "amecore.lora_krea2" or (
-            config.get("network_module") == "lycoris.kohya" and config.get("lycoris_algo") == "lora"))
-    if optimizer_type == LORA_MUON_OPTIMIZER_TYPE and not krea_pair_network and (
-        config.get("model_train_type") != "anima-lora"
-        or config.get("network_module") != "networks.lora_anima"
-    ):
-        errors.append(
-            "LoRA-Muon: use Anima native LoRA, Krea native LoRA or Krea LoCon / "
-            "LoRA-Muon 支持 Anima 原生 LoRA、Krea 原生 LoRA 和 Krea LoCon"
-        )
+    if optimizer_type in (LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE):
+        opt_label = "LoRA-Muon" if optimizer_type == LORA_MUON_OPTIMIZER_TYPE else "LoRA-RITE"
+        effective_lycoris_args: dict[str, str] = {}
+        if config.get("network_module") == "lycoris.kohya":
+            from backend.training.config.adapter import (
+                _merge_custom_args, _merge_network_fields, _normalize_network_args,
+            )
 
-    if (
-        optimizer_type == LORARITE_OPTIMIZER_TYPE and not krea_pair_network
-        and (
-            config.get("model_train_type") != "anima-lora"
-            or config.get("network_module") != "networks.lora_anima"
+            probe = dict(config)
+            _merge_custom_args(probe, "network_args_custom", "network_args")
+            net_args = _normalize_network_args(probe.get("network_args"))
+            _merge_network_fields(probe, net_args, {
+                "lycoris_algo": "algo",
+                "use_scalar": "use_scalar",
+                "dora_wd": "dora_wd",
+                "train_norm": "train_norm",
+            })
+            effective_lycoris_args = dict(item.split("=", 1) for item in _normalize_network_args(net_args))
+        effective_algo = (effective_lycoris_args.get("algo") or "lora").strip().lower()
+        krea_pair_network = config.get("model_train_type") == "krea2-lora" and (
+            config.get("network_module") == "amecore.lora_krea2"
+            or (config.get("network_module") == "lycoris.kohya" and effective_algo == "lora")
         )
-    ):
-        errors.append(
-            "LoRA-RITE: use Anima native LoRA, Krea native LoRA or Krea LoCon / "
-            "LoRA-RITE 支持 Anima 原生 LoRA、Krea 原生 LoRA 和 Krea LoCon"
+        anima_native_lora = (
+            config.get("model_train_type") == "anima-lora"
+            and config.get("network_module") == "networks.lora_anima"
         )
+        if not krea_pair_network and not anima_native_lora:
+            errors.append(
+                f"{opt_label}: use Anima native LoRA, Krea native LoRA or Krea LoCon / "
+                f"{opt_label} 支持 Anima 原生 LoRA、Krea 原生 LoRA 和 Krea LoCon"
+            )
+        elif config.get("network_module") == "lycoris.kohya":
+            # LyCORIS str_bool treats every supplied value except "false" as enabled.
+            blocked_flags = [
+                key
+                for key in ("use_scalar", "dora_wd", "train_norm")
+                if key in effective_lycoris_args and effective_lycoris_args[key].strip().lower() != "false"
+            ]
+            if blocked_flags:
+                joined = ", ".join(blocked_flags)
+                errors.append(
+                    f"{opt_label}: disable {joined} when using LoCon (paired LoRA updates only) / "
+                    f"{opt_label} 使用 LoCon 时需关闭 {joined}（仅支持上下矩阵成对更新）"
+                )
 
     contract = OPTIMIZER_CONTRACTS.get(optimizer_type)
     if contract is None:

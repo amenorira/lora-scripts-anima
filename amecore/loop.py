@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 import importlib
+import inspect
 import json
 import logging
 import math
@@ -23,7 +24,7 @@ from typing import Any, Callable, Optional
 
 from PIL import Image
 import torch
-from accelerate import Accelerator
+from accelerate import Accelerator, DataLoaderConfiguration
 from accelerate.utils import set_seed
 
 from amecore.bridge import sd_runtime
@@ -151,10 +152,37 @@ def _sample_noise(latents: torch.Tensor, cfg: TrainConfig) -> torch.Tensor:
     return noise.to(dtype=latents.dtype)
 
 
-def _compute_grad_norm(parameters, scaler: Any = None) -> float:
+def _resolve_resume_data_seed(cfg: TrainConfig) -> Optional[int]:
+    """解析用于确定性采样的数据种子：续训时优先复用 train_state.json 中保存的 data_seed。"""
+    if cfg.resume:
+        state_file = Path(cfg.resume) / "train_state.json"
+        if state_file.is_file():
+            try:
+                saved = json.loads(state_file.read_text(encoding="utf-8"))
+                if isinstance(saved, dict) and saved.get("data_seed") is not None:
+                    return int(saved["data_seed"])
+            except Exception as exc:
+                logger.warning("Failed to read data_seed from train_state.json / 读取续训采样种子失败: %s", exc)
+        logger.warning(
+            "Checkpoint has no saved sampling seed. Sample order may differ on resume. / "
+            "旧断点缺少采样种子，本次续训的样本顺序可能不同。"
+        )
+    return int(cfg.seed) if cfg.seed is not None else None
+
+
+def _build_dataloader_compat(data_provider: DataProvider, **kwargs: Any):
+    """兼容未声明 seed 参数的自定义/测试 DataProvider 实现。"""
+    sig = inspect.signature(data_provider.build_dataloader)
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if not accepts_var_kw and "seed" not in sig.parameters:
+        kwargs.pop("seed", None)
+    return data_provider.build_dataloader(**kwargs)
+
+
+def _compute_grad_norm(parameters, scaler: Any = None) -> Optional[float]:
     grads = [p.grad.detach() for p in parameters if p.grad is not None]
     if not grads:
-        return 0.0
+        return None
     norm = float(torch.nn.utils.get_total_norm(grads).item())
     if scaler is not None:
         scale = float(scaler.get_scale())
@@ -275,7 +303,9 @@ class _RunContext:
         step: int,
         epoch: int,
         step_in_epoch: int = 0,
+        batches_in_epoch: Optional[int] = None,
         epoch_completed: bool = False,
+        data_seed: Optional[int] = None,
         step_tag: Optional[int] = None,
         epoch_tag: Optional[int] = None,
     ) -> str:
@@ -286,12 +316,16 @@ class _RunContext:
         self.accelerator.wait_for_everyone()
         self.accelerator.save_state(str(state_dir))
         if self.accelerator.is_main_process:
-            payload = {
+            payload: dict[str, Any] = {
                 "global_step": int(step),
                 "epoch": int(epoch),
                 "step_in_epoch": int(step_in_epoch),
                 "epoch_completed": bool(epoch_completed),
             }
+            if batches_in_epoch is not None:
+                payload["batches_in_epoch"] = int(batches_in_epoch)
+            if data_seed is not None:
+                payload["data_seed"] = int(data_seed)
             (state_dir / "train_state.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
             self.observer.on_state_saved(str(state_dir), step=step)
         self.accelerator.wait_for_everyone()
@@ -505,9 +539,15 @@ def run_training(
     plugin.validate_config(cfg)
 
     set_seed(cfg.seed)
+    data_seed = _resolve_resume_data_seed(cfg)
     mp = (cfg.mixed_precision or "no").lower()
     grad_accum = max(1, int(cfg.gradient_accumulation_steps))
-    accelerator = Accelerator(gradient_accumulation_steps=grad_accum, mixed_precision=None if mp == "no" else mp)
+    dataloader_config = DataLoaderConfiguration(use_seedable_sampler=True, data_seed=data_seed)
+    accelerator = Accelerator(
+        gradient_accumulation_steps=grad_accum,
+        mixed_precision=None if mp == "no" else mp,
+        dataloader_config=dataloader_config,
+    )
     device = accelerator.device
     weight_dtype = cfg.weight_dtype()
     if cfg.vram_limit_fraction is not None:
@@ -523,7 +563,9 @@ def run_training(
     strategies = strategies if strategies is not None else plugin.build_strategies(cfg)
     if data_provider is None:
         observer.log_make_buckets()
-        data_provider = SDDatasetProvider.build(cfg, strategies, reso_step=plugin.spec.reso_step)
+        data_provider = SDDatasetProvider.build(
+            cfg, strategies, reso_step=plugin.spec.reso_step, validation_seed=data_seed
+        )
     sample_prompts = _load_prompts(cfg)
     is_manual_placeholder = _is_manual_preview_placeholder(cfg, observer.run_control.run_dir)
     scheduled_prompts = [] if is_manual_placeholder else _scheduled_prompts(cfg, sample_prompts, observer.run_control.run_dir)
@@ -583,13 +625,17 @@ def run_training(
 
     # 5. DataLoader、步数计算、优化器与调度器
     shared_epoch, shared_step = Value("i", 0), Value("i", 0)
-    train_dataloader = data_provider.build_dataloader(
+    train_dataloader = _build_dataloader_compat(
+        data_provider,
         is_validation=False, num_workers=cfg.max_data_loader_n_workers,
         persistent_workers=cfg.persistent_data_loader_workers, shared_epoch=shared_epoch, shared_step=shared_step,
+        seed=data_seed,
     )
-    val_dataloader = data_provider.build_dataloader(
+    val_dataloader = _build_dataloader_compat(
+        data_provider,
         is_validation=True, num_workers=cfg.max_data_loader_n_workers,
         persistent_workers=False, shared_epoch=shared_epoch, shared_step=shared_step,
+        seed=data_seed,
     )
 
     num_processes = max(1, int(accelerator.num_processes))
@@ -642,8 +688,15 @@ def run_training(
                 if saved.get("epoch_completed", True):
                     starting_epoch = saved_epoch
                 else:
-                    starting_epoch = max(0, saved_epoch - 1)
-                    resume_skip_batches = max(0, int(saved.get("step_in_epoch", 0)) * grad_accum)
+                    if saved.get("batches_in_epoch") is not None:
+                        resume_skip_batches = max(0, int(saved["batches_in_epoch"]))
+                    else:
+                        resume_skip_batches = max(0, int(saved.get("step_in_epoch", 0)) * grad_accum)
+                    if resume_skip_batches >= num_batches_per_epoch:
+                        starting_epoch = saved_epoch
+                        resume_skip_batches = 0
+                    else:
+                        starting_epoch = max(0, saved_epoch - 1)
             except Exception as exc:
                 logger.warning("Failed to read train_state.json / 读取续训状态元信息失败: %s", exc)
 
@@ -680,7 +733,7 @@ def run_training(
     CommandError = get_command_error_type()
     saved_step_ckpts, saved_epoch_ckpts = [], []
     saved_step_states, saved_epoch_states = [], []
-    current_epoch_num, current_step_in_epoch = starting_epoch, 0
+    current_epoch_num, current_step_in_epoch, current_batches_in_epoch = starting_epoch, 0, 0
 
     def _cmd_save(cmd: dict[str, Any]) -> dict[str, Any]:
         ckpt = rc.save_checkpoint(step=global_step, epoch=current_epoch_num, step_tag=global_step)
@@ -692,7 +745,11 @@ def run_training(
     def _cmd_save_state(_cmd: dict[str, Any]) -> dict[str, Any]:
         st = rc.save_state(
             step=global_step, epoch=current_epoch_num,
-            step_in_epoch=current_step_in_epoch, epoch_completed=False, step_tag=global_step,
+            step_in_epoch=current_step_in_epoch,
+            batches_in_epoch=current_batches_in_epoch,
+            epoch_completed=(current_batches_in_epoch >= num_batches_per_epoch),
+            data_seed=data_seed,
+            step_tag=global_step,
         )
         return {"path": str(Path(st).resolve())}
 
@@ -787,24 +844,30 @@ def run_training(
             shared_epoch.value = current_epoch_num
             if hasattr(data_provider.train_dataset, "set_current_epoch"):
                 data_provider.train_dataset.set_current_epoch(current_epoch_num)
+            if hasattr(train_dataloader, "set_epoch"):
+                train_dataloader.set_epoch(epoch_idx)
             observer.log_epoch_start(current_epoch_num, num_train_epochs)
 
             opt_bundle.train_fn()
             network.train()
             dit.train()
-            step_in_epoch, accum_loss_sum, accum_micro_count = 0, 0.0, 0
+            step_in_epoch, batches_in_epoch, accum_loss_sum, accum_micro_count = 0, 0, 0.0, 0
 
             active_loader = train_dataloader
             if resume_skip_batches > 0 and epoch_idx == starting_epoch:
                 active_loader = accelerator.skip_first_batches(train_dataloader, resume_skip_batches)
+                batches_in_epoch = resume_skip_batches
                 step_in_epoch = resume_skip_batches // grad_accum
                 resume_skip_batches = 0
             current_step_in_epoch = step_in_epoch
+            current_batches_in_epoch = batches_in_epoch
 
             for raw_batch in active_loader:
                 if global_step >= max_train_steps or observer.run_control.stop_requested:
                     break
                 shared_step.value = global_step
+                batches_in_epoch += 1
+                current_batches_in_epoch = batches_in_epoch
                 observer.on_batch_fetched(raw_batch, global_step=global_step)
 
                 with accelerator.accumulate(network):
@@ -838,8 +901,9 @@ def run_training(
                     if accelerator.sync_gradients:
                         trainable = [p for p in network.parameters() if p.requires_grad]
                         if cfg.max_grad_norm and cfg.max_grad_norm > 0:
-                            gn = accelerator.clip_grad_norm_(trainable, cfg.max_grad_norm)
-                            grad_norm = float(gn.item()) if isinstance(gn, torch.Tensor) else float(gn)
+                            if any(p.grad is not None for p in trainable):
+                                gn = accelerator.clip_grad_norm_(trainable, cfg.max_grad_norm)
+                                grad_norm = float(gn.item()) if isinstance(gn, torch.Tensor) else float(gn)
                         elif observer.log_grad_norm:
                             grad_norm = _compute_grad_norm(trainable, scaler=getattr(accelerator, "scaler", None))
 
@@ -876,7 +940,11 @@ def run_training(
                         if cfg.save_state:
                             st = rc.save_state(
                                 step=global_step, epoch=current_epoch_num,
-                                step_in_epoch=step_in_epoch, epoch_completed=False, step_tag=global_step,
+                                step_in_epoch=step_in_epoch,
+                                batches_in_epoch=batches_in_epoch,
+                                epoch_completed=(batches_in_epoch >= num_batches_per_epoch),
+                                data_seed=data_seed,
+                                step_tag=global_step,
                             )
                             if accelerator.is_main_process:
                                 saved_step_states.append(Path(st))
@@ -906,7 +974,11 @@ def run_training(
                 if cfg.save_state:
                     st = rc.save_state(
                         step=global_step, epoch=current_epoch_num,
-                        step_in_epoch=step_in_epoch, epoch_completed=True, epoch_tag=current_epoch_num,
+                        step_in_epoch=step_in_epoch,
+                        batches_in_epoch=batches_in_epoch,
+                        epoch_completed=True,
+                        data_seed=data_seed,
+                        epoch_tag=current_epoch_num,
                     )
                     if accelerator.is_main_process:
                         saved_epoch_states.append(Path(st))
@@ -920,7 +992,12 @@ def run_training(
             final_ckpt = rc.save_checkpoint(step=global_step, epoch=epochs_completed, switch_eval=True)
             if cfg.save_state or cfg.save_state_on_train_end:
                 rc.save_state(
-                    step=global_step, epoch=epochs_completed, epoch_completed=(global_step >= max_train_steps)
+                    step=global_step,
+                    epoch=epochs_completed,
+                    step_in_epoch=current_step_in_epoch,
+                    batches_in_epoch=current_batches_in_epoch,
+                    epoch_completed=(current_batches_in_epoch == 0 or current_batches_in_epoch >= num_batches_per_epoch),
+                    data_seed=data_seed,
                 )
             observer.log_training_finished()
 

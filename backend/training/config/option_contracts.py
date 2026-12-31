@@ -86,6 +86,8 @@ def normalize_sd_options(config: dict) -> None:
     if str(config.get("krea_target_mode") or "all").strip().lower() != "custom":
         config.pop("krea_target_include", None)
         config.pop("krea_target_exclude", None)
+    if str(config.get("log_with") or "").strip().lower() in ("wandb", "all"):
+        config["log_with"] = "tensorboard"
 
 
 def validate_sd_option_dependencies(config: dict) -> list[str]:

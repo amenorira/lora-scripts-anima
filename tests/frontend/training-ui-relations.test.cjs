@@ -1041,3 +1041,44 @@ test('preview header step summary reflects states and focusStepEstimate expands 
   listeners.animationend();
   assert.equal(classes.has('step-estimate-located'), false);
 });
+
+test('Krea 2 hides invalid fields, removes wandb, and hides inline preview fields when sample_prompts is set', () => {
+  const krea = application('krea2-lora');
+  krea._reconcileTrainingForm({ mode: 'init' });
+
+  const kreaFields = krea._allSections().flatMap(s => s.fields);
+  const kreaByKey = new Map(kreaFields.map(f => [f.key, f]));
+  assert.equal(kreaByKey.has('lowram'), false, 'krea2 should hide lowram');
+  assert.equal(kreaByKey.has('train_norm'), false, 'krea2 should hide train_norm');
+
+  const logWith = kreaByKey.get('log_with');
+  assert.deepEqual(logWith.options.map(o => o.v), ['tensorboard']);
+
+  // Inline preview inputs are visible when enable_preview=true and sample_prompts is empty or whitespace.
+  krea.form.enable_preview = true;
+  const inlineKeys = [
+    'positive_prompts',
+    'negative_prompts',
+    'sample_cfg',
+    'sample_width',
+    'sample_height',
+    'sample_seed',
+    'sample_steps',
+    'sample_flow_shift',
+  ];
+  for (const emptyVal of ['', '   ', null, undefined]) {
+    krea.form.sample_prompts = emptyVal;
+    for (const key of inlineKeys) {
+      const def = kreaByKey.get(key);
+      assert.equal(def.layoutParent, 'enable_preview', `${key} layoutParent`);
+      assert.equal(krea._evalShowIfCond(def.showIf), true, `${key} should show when sample_prompts=${JSON.stringify(emptyVal)}`);
+    }
+  }
+
+  // Setting an external sample_prompts file hides all overridden inline preview fields.
+  krea.form.sample_prompts = '/path/to/prompts.toml';
+  for (const key of inlineKeys) {
+    const def = kreaByKey.get(key);
+    assert.equal(krea._evalShowIfCond(def.showIf), false, `${key} should hide when sample_prompts is set`);
+  }
+});

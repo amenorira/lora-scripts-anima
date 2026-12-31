@@ -779,6 +779,59 @@ class TestKrea2CudaQuantAndBlockSwap(unittest.TestCase):
                         del dit
                         torch.cuda.empty_cache()
 
+    def test_disk_cached_te_uses_live_caption_dropout_rate(self) -> None:
+        from types import SimpleNamespace
+        from amecore.bridge.sd_dataset import SDDatasetProvider
+
+        plugin = Krea2ModelPlugin()
+        mmdit_cfg = _tiny_mmdit_config(layers=1, features=32, txtdim=8, heads=2, kvheads=2)
+        dit = SingleStreamDiT(mmdit_cfg, attn_mode="torch", seq_align=0).train()
+
+        cond_embeds = torch.full((1, 2, int(mmdit_cfg.txtlayers) * int(mmdit_cfg.txtdim)), 3.0)
+        cond_mask = torch.ones((1, 2), dtype=torch.int32)
+        uncond_embeds = torch.full((1, 2, int(mmdit_cfg.txtlayers) * int(mmdit_cfg.txtdim)), -7.0)
+        uncond_mask = torch.ones((1, 2), dtype=torch.int32)
+
+        def _make_provider(live_dropout: float) -> SDDatasetProvider:
+            subset = SimpleNamespace(image_dir="10_subj", caption_dropout_rate=live_dropout, custom_attributes={})
+            ds_group = SimpleNamespace(datasets=[SimpleNamespace(subsets=[subset])])
+            return SDDatasetProvider(
+                ds_group,
+                None,
+                cfg=TrainConfig(arch="krea2", caption_dropout_rate=live_dropout),
+                use_user_config=False,
+            )
+
+        # 场景 1：旧磁盘缓存写入了 0.0，但当前训练改为 1.0 -> 必须实时生效并替换为 uncond_embeds
+        raw_cached_zero = {
+            "text_encoder_outputs_list": [
+                cond_embeds,
+                cond_mask,
+                uncond_embeds,
+                uncond_mask,
+                torch.tensor([0.0], dtype=torch.float32),
+            ],
+            "subset_indices": [(0, 0)],
+        }
+        batch_drop = _make_provider(1.0).to_batch(raw_cached_zero)
+        ctx_drop, _ = plugin._resolve_batch_text(dit, batch_drop, torch.device("cpu"), torch.float32)
+        self.assertTrue(torch.allclose(ctx_drop, torch.full_like(ctx_drop, -7.0)))
+
+        # 场景 2：旧磁盘缓存写入了 1.0，但当前训练改为 0.0 -> 必须实时关闭 dropout 并保留 cond_embeds
+        raw_cached_one = {
+            "text_encoder_outputs_list": [
+                cond_embeds,
+                cond_mask,
+                uncond_embeds,
+                uncond_mask,
+                torch.tensor([1.0], dtype=torch.float32),
+            ],
+            "subset_indices": [(0, 0)],
+        }
+        batch_keep = _make_provider(0.0).to_batch(raw_cached_one)
+        ctx_keep, _ = plugin._resolve_batch_text(dit, batch_keep, torch.device("cpu"), torch.float32)
+        self.assertTrue(torch.allclose(ctx_keep, torch.full_like(ctx_keep, 3.0)))
+
 
 if __name__ == "__main__":
     unittest.main()

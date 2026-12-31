@@ -46,6 +46,7 @@ class Batch:
     original_sizes: Optional["torch.Tensor"] = None
     target_sizes: Optional["torch.Tensor"] = None
     timestep_offset: Optional["torch.Tensor"] = None
+    caption_dropout_rate: Optional["torch.Tensor"] = None
     raw_batch: dict[str, Any] = field(default_factory=dict)
 
     # 面向多图编辑 / 视频扩展预留的可选字段
@@ -80,6 +81,7 @@ class Batch:
             original_sizes=self.original_sizes,
             target_sizes=self.target_sizes,
             timestep_offset=_move_obj(self.timestep_offset, device, None),
+            caption_dropout_rate=self.caption_dropout_rate,
             raw_batch=self.raw_batch,
             cond_latents=_move_obj(self.cond_latents, device, dtype),
             frame_counts=_move_obj(self.frame_counts, device, None),
@@ -111,6 +113,7 @@ class DataProvider(ABC):
         persistent_workers: bool = False,
         shared_epoch: Any = None,
         shared_step: Any = None,
+        seed: Optional[int] = None,
     ) -> "DataLoader":
         """构建训练或验证 DataLoader。"""
 

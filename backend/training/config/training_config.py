@@ -132,6 +132,8 @@ def _condition_matches(condition: dict[str, Any], form: dict[str, Any]) -> bool:
     value = form.get(condition.get("key"))
     if "eq" in condition:
         expected = condition["eq"]
+        if expected == "":
+            return value is None or (isinstance(value, str) and value.strip() == "")
         if _values_equal(value, expected):
             return True
         alternatives = condition.get("or")
@@ -139,7 +141,10 @@ def _condition_matches(condition: dict[str, Any], form: dict[str, Any]) -> bool:
             _values_equal(value, item) for item in alternatives
         )
     if "neq" in condition:
-        return value not in (None, "") and not _values_equal(value, condition["neq"])
+        expected = condition["neq"]
+        if expected == "":
+            return value is not None and not (isinstance(value, str) and value.strip() == "")
+        return value not in (None, "") and not _values_equal(value, expected)
     return True
 
 

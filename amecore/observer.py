@@ -266,8 +266,14 @@ class TrainingObserver:
 
     def _init_tensorboard(self) -> None:
         env_dir = os.environ.get("ANIMA_TENSORBOARD_DIR")
-        log_with = (self.cfg.log_with or "").lower()
-        if not env_dir and (not self.cfg.logging_dir or log_with not in ("tensorboard", "all", "")):
+        log_with = (self.cfg.log_with or "").strip().lower()
+        if log_with in ("wandb", "all"):
+            self.logger.warning(
+                "WandB logging is not supported; falling back to TensorBoard / "
+                "当前不支持 WandB 日志，已自动回退为 TensorBoard"
+            )
+            log_with = "tensorboard"
+        if not env_dir and (not self.cfg.logging_dir or log_with not in ("tensorboard", "")):
             return
         try:
             from torch.utils.tensorboard import SummaryWriter

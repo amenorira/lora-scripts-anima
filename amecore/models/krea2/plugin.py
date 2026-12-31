@@ -435,11 +435,11 @@ class Krea2ModelPlugin(ModelPlugin):
         text_embeds = batch.text_embeds
         text_mask = batch.text_mask
 
-        # 训练态且携带缓存无条件嵌入时，支持缓存态 caption dropout
+        # 训练态且携带缓存无条件嵌入时，支持缓存态 caption dropout（优先采用当前实时配置/subset dropout 率）
         if dit.training and batch.raw_batch:
             te_list = batch.raw_batch.get("text_encoder_outputs_list")
             if isinstance(te_list, (list, tuple)) and len(te_list) == 5:
-                dropout_rates = te_list[4]
+                dropout_rates = batch.caption_dropout_rate if batch.caption_dropout_rate is not None else te_list[4]
                 if isinstance(dropout_rates, torch.Tensor) and bool(torch.any(dropout_rates > 0.0).item()):
                     from amecore.models.krea2.strategy import Krea2TextEncodingStrategy
 

@@ -73,6 +73,8 @@ def import_native_training_form(params: dict, *, profile_id: str | None = None) 
             # A cached run without scheduled prompts creates its own reference embedding.
             form.pop("sample_prompts")
     form = extract_network_form(form, model_train_type=imported_type)
+    if str(form.get("log_with") or "").strip().lower() in ("wandb", "all"):
+        form["log_with"] = "tensorboard"
     from backend.training.preview.config import normalize_form
 
     try:

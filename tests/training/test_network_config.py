@@ -166,20 +166,22 @@ class NetworkConfigTests(unittest.TestCase):
         self.assertLess(moss_no_mlp["estimatedBytes"], moss_base["estimatedBytes"])
 
     def test_validation_contract_parity_cases(self):
-        # SDXL min_timestep > max_timestep rejected; min == max (single timestep) and empty allowed.
-        self.assertTrue(any(
-            "min_timestep" in e for e in validate_training_config({
-                "model_train_type": "sdxl-lora", "min_timestep": 600, "max_timestep": 500,
-            })
-        ))
-        for valid_ts in (
-            {"min_timestep": 500, "max_timestep": 500},
-            {"min_timestep": "", "max_timestep": 500},
-            {"min_timestep": 200, "max_timestep": 600},
-        ):
-            self.assertFalse(any(
-                "min_timestep" in e for e in validate_training_config({"model_train_type": "sdxl-lora", **valid_ts})
-            ), valid_ts)
+        # SDXL & Krea 2 reject min_timestep >= max_timestep; empty or strictly smaller values are allowed.
+        for profile in ("sdxl-lora", "krea2-lora"):
+            for bad_ts in (
+                {"min_timestep": 600, "max_timestep": 500},
+                {"min_timestep": 500, "max_timestep": 500},
+            ):
+                self.assertTrue(any(
+                    "min_timestep" in e for e in validate_training_config({"model_train_type": profile, **bad_ts})
+                ), (profile, bad_ts))
+            for valid_ts in (
+                {"min_timestep": "", "max_timestep": 500},
+                {"min_timestep": 200, "max_timestep": 600},
+            ):
+                self.assertFalse(any(
+                    "min_timestep" in e for e in validate_training_config({"model_train_type": profile, **valid_ts})
+                ), (profile, valid_ts))
 
         # Both native networks.lokr and lycoris.kohya(lokr) reject bool/non-finite/decimal/0/<-1, allow -1/8/""/None/omitted.
         from backend.training.config.option_contracts import validate_lokr_factor

@@ -868,7 +868,7 @@ class TestEndToEndRunTraining(unittest.TestCase):
         p2.grad = torch.arange(10, dtype=torch.float32).reshape(2, 5) * 0.5
         expected_norm = float(torch.linalg.vector_norm(torch.cat([p1.grad.flatten(), p2.grad.flatten()])).item())
         self.assertAlmostEqual(_compute_grad_norm([p1, p2]), expected_norm, places=5)
-        self.assertEqual(_compute_grad_norm([nn.Parameter(torch.zeros(2))]), 0.0)
+        self.assertIsNone(_compute_grad_norm([nn.Parameter(torch.zeros(2))]))
 
         # 2) 磁盘缓存全命中时跳过加载 VAE / Text Encoder，冷缓存时正常加载；manual-preview.json 占位同样跳过 TE
         with tempfile.TemporaryDirectory() as tmp:
@@ -1772,6 +1772,378 @@ class TestEndToEndRunTraining(unittest.TestCase):
         finally:
             root.handlers = orig_handlers
             root.setLevel(orig_level)
+
+    def test_resume_deterministic_seed_epoch_boundary_grad_norm_and_wandb_fallback(self) -> None:
+        from unittest.mock import patch
+        from torch.utils.data import DataLoader, Dataset
+        from amecore.observer import TrainingObserver
+
+        # 1) 旧配置 log_with="wandb"/"all" 告警并平滑回退 TensorBoard，而非报 unsupported
+        for legacy in ("wandb", "all"):
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_tb = TrainConfig(
+                    arch="krea2",
+                    output_dir=tmp,
+                    logging_dir=str(Path(tmp) / "logs"),
+                    log_with=legacy,
+                )
+                with self.assertLogs("amecore", level="WARNING") as cm:
+                    obs = TrainingObserver(cfg_tb, is_main_process=True)
+                self.assertTrue(any("WandB" in msg for msg in cm.output), cm.output)
+                self.assertIsNotNone(obs.writer)
+                obs.close()
+
+        # 2) 无梯度（模拟 Automagic fused 在 backward 期间原地清空 .grad）时，不写入虚假 train/grad_norm = 0.0
+        for max_gn in (0.0, 1.0):
+            with tempfile.TemporaryDirectory() as tmp:
+                recorded_grad_norms: list[Optional[float]] = []
+                orig_on_step_end = TrainingObserver.on_step_end
+
+                def _spy_on_step_end(self_obs, *args, **kwargs):
+                    recorded_grad_norms.append(kwargs.get("grad_norm"))
+                    return orig_on_step_end(self_obs, *args, **kwargs)
+
+                def _clear_grads_backward(orig_backward):
+                    def _wrapped(self_acc, loss, *args, **kwargs):
+                        orig_backward(self_acc, loss, *args, **kwargs)
+                        for m in self_acc._models:
+                            for p in m.parameters():
+                                p.grad = None
+                    return _wrapped
+
+                from accelerate import Accelerator as _RealAcc
+                cfg_gn = TrainConfig(
+                    arch="krea2",
+                    output_dir=tmp,
+                    output_name="gn_test",
+                    mixed_precision="no",
+                    max_train_steps=1,
+                    max_grad_norm=max_gn,
+                    log_grad_norm=True,
+                    network_dim=2,
+                    network_alpha=2.0,
+                    krea_target_mode="attention",
+                    cache_latents=True,
+                    cache_latents_to_disk=False,
+                    cache_text_encoder_outputs=True,
+                    cache_text_encoder_outputs_to_disk=False,
+                    run_control=False,
+                    log_with="",
+                    max_data_loader_n_workers=0,
+                )
+                strategies = StrategyBundle(
+                    tokenize_strategy=_TinyTokenizeStrategy(),
+                    text_encoding_strategy=_TinyTextEncodingStrategy(),
+                )
+                with (
+                    patch.object(TrainingObserver, "on_step_end", _spy_on_step_end),
+                    patch.object(_RealAcc, "backward", _clear_grads_backward(_RealAcc.backward)),
+                ):
+                    run_training(
+                        cfg_gn,
+                        plugin=_TinyKrea2Plugin(),
+                        data_provider=_TinyDataProvider(with_val=False),
+                        strategies=strategies,
+                        dit=_make_tiny_dit(),
+                    )
+                self.assertEqual(recorded_grad_norms, [None], f"max_grad_norm={max_gn} 下无梯度应记 None")
+
+        # 3) 确定性 data_seed 续训与轮末步边界：不重复触发 on_epoch_end，样本顺序严格一致
+        class _IndexedDataset(Dataset):
+            def __init__(self, n: int = 5) -> None:
+                self.n = n
+                self.seed = 0
+                self.num_train_images = n
+                self.num_reg_images = 0
+                self.batch_size = 1
+                self.subsets = []
+
+            def set_seed(self, seed: int) -> None:
+                self.seed = int(seed)
+
+            def new_cache_latents(self, vae, accelerator) -> None:
+                pass
+
+            def new_cache_text_encoder_outputs(self, text_encoders, accelerator) -> None:
+                pass
+
+            def __len__(self) -> int:
+                return self.n
+
+            def __getitem__(self, idx: int) -> dict[str, Any]:
+                return {
+                    "latents": torch.full((1, 4, 2, 2), float(idx + 1)),
+                    "text_encoder_outputs_list": [torch.ones((1, 3, 2, 32)), torch.ones((1, 3), dtype=torch.bool)],
+                    "image_keys": [f"img_{idx}"],
+                    "captions": [f"cap_{idx}"],
+                }
+
+        class _SeededDataProvider(DataProvider):
+            def __init__(self, n: int = 5) -> None:
+                self.train_dataset = _IndexedDataset(n)
+                self.train_dataset.datasets = [self.train_dataset]
+                self.val_dataset = None
+
+            def build_dataloader(
+                self,
+                *,
+                is_validation: bool = False,
+                num_workers: int = 0,
+                persistent_workers: bool = False,
+                shared_epoch: Any = None,
+                shared_step: Any = None,
+                seed: Optional[int] = None,
+            ):
+                if is_validation:
+                    return None
+                if seed is not None:
+                    self.train_dataset.set_seed(seed)
+                return DataLoader(self.train_dataset, batch_size=1, shuffle=True, collate_fn=lambda xs: xs[0])
+
+            def to_batch(self, raw_batch: dict[str, Any], *, subset_timestep_offsets=None) -> Batch:
+                te = raw_batch["text_encoder_outputs_list"]
+                return Batch(
+                    latents=raw_batch["latents"],
+                    text_embeds=te[0],
+                    text_mask=te[1],
+                    image_keys=raw_batch["image_keys"],
+                    captions=raw_batch["captions"],
+                    raw_batch=raw_batch,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            strategies = StrategyBundle(
+                tokenize_strategy=_TinyTokenizeStrategy(),
+                text_encoding_strategy=_TinyTextEncodingStrategy(),
+            )
+
+            # 3a) 完整运行 2 轮（每轮 5 批，grad_accum=2 -> 每轮 3 步，共 6 步）记录样本顺序
+            full_order: list[str] = []
+            orig_fetch = TrainingObserver.on_batch_fetched
+
+            def _record_fetch(target_list):
+                def _fn(self_obs, raw_batch, *, global_step):
+                    target_list.extend(raw_batch["image_keys"])
+                    return orig_fetch(self_obs, raw_batch, global_step=global_step)
+                return _fn
+
+            cfg_full = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "full"),
+                output_name="res_test",
+                seed=1234,
+                mixed_precision="no",
+                max_train_epochs=2,
+                gradient_accumulation_steps=2,
+                save_every_n_steps=2,
+                save_state=True,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            with patch.object(TrainingObserver, "on_batch_fetched", _record_fetch(full_order)):
+                run_training(
+                    cfg_full,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=_SeededDataProvider(5),
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+            self.assertEqual(len(full_order), 10)
+            step2_state = root / "full" / "res_test-step00000002-state"
+            st2 = json.loads((step2_state / "train_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st2["data_seed"], 1234)
+            self.assertEqual(st2["batches_in_epoch"], 4)
+            self.assertFalse(st2["epoch_completed"])
+
+            # 3b) 故意用不同 cfg.seed=9999 从 step2_state 续训：应复用 data_seed=1234，剩余 6 批样本顺序与完整运行后 6 批完全一致
+            resumed_order: list[str] = []
+            cfg_resume_mid = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "resume_mid"),
+                output_name="res_mid",
+                seed=9999,
+                resume=str(step2_state),
+                mixed_precision="no",
+                max_train_epochs=2,
+                gradient_accumulation_steps=2,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            with patch.object(TrainingObserver, "on_batch_fetched", _record_fetch(resumed_order)):
+                res_mid = run_training(
+                    cfg_resume_mid,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=_SeededDataProvider(5),
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+            self.assertEqual(res_mid.global_step, 6)
+            self.assertEqual(resumed_order, full_order[4:])
+
+            # 3c) 轮末步断点（save_every_n_steps == steps_per_epoch == 3）：
+            # 确认 train_state.json 标记 epoch_completed=True，且模拟旧断点（epoch_completed=False, step_in_epoch=3, 无 data_seed）
+            # 恢复时也不会空跑 epoch 1 或重复触发 on_epoch_end(epoch=1)
+            cfg_boundary = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "boundary"),
+                output_name="bnd",
+                seed=1234,
+                mixed_precision="no",
+                max_train_epochs=2,
+                gradient_accumulation_steps=2,
+                save_every_n_steps=3,
+                save_state=True,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            run_training(
+                cfg_boundary,
+                plugin=_TinyKrea2Plugin(),
+                data_provider=_SeededDataProvider(5),
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            step3_state = root / "boundary" / "bnd-step00000003-state"
+            st3 = json.loads((step3_state / "train_state.json").read_text(encoding="utf-8"))
+            self.assertTrue(st3["epoch_completed"])
+            self.assertEqual(st3["batches_in_epoch"], 5)
+
+            # 篡改为旧格式断点（epoch_completed=False, step_in_epoch=3，缺少 data_seed 与 batches_in_epoch）
+            legacy_payload = {"global_step": 3, "epoch": 1, "step_in_epoch": 3, "epoch_completed": False}
+            (step3_state / "train_state.json").write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+            epoch_end_calls: list[int] = []
+            orig_epoch_end = TrainingObserver.on_epoch_end
+
+            def _spy_epoch_end(self_obs, *, epoch, global_step):
+                epoch_end_calls.append(epoch)
+                return orig_epoch_end(self_obs, epoch=epoch, global_step=global_step)
+
+            cfg_legacy_resume = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "resume_legacy"),
+                output_name="res_leg",
+                seed=1234,
+                resume=str(step3_state),
+                mixed_precision="no",
+                max_train_epochs=2,
+                gradient_accumulation_steps=2,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            with (
+                patch.object(TrainingObserver, "on_epoch_end", _spy_epoch_end),
+                self.assertLogs("amecore.loop", level="WARNING") as warn_cm,
+            ):
+                res_leg = run_training(
+                    cfg_legacy_resume,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=_SeededDataProvider(5),
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+            self.assertTrue(any("sampling seed" in m for m in warn_cm.output), warn_cm.output)
+            self.assertEqual(res_leg.global_step, 6)
+            self.assertEqual(epoch_end_calls, [2], "轮末步恢复后只应运行并结束第 2 轮，不得重复触发第 1 轮 on_epoch_end")
+
+            # 3d) 按 max_train_steps 在轮中结束（4 步 = 第 1 轮 5 批 + 第 2 轮 2 批）：最终 state 应标 epoch_completed=False，
+            # 调大 max_train_steps=6 续训时应精确补齐第 2 轮剩余 3 批
+            cfg_mid_end = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "mid_end"),
+                output_name="mid_end",
+                seed=1234,
+                mixed_precision="no",
+                max_train_steps=4,
+                gradient_accumulation_steps=2,
+                save_state_on_train_end=True,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            run_training(
+                cfg_mid_end,
+                plugin=_TinyKrea2Plugin(),
+                data_provider=_SeededDataProvider(5),
+                strategies=strategies,
+                dit=_make_tiny_dit(),
+            )
+            end_state = root / "mid_end" / "mid_end-state"
+            st_end = json.loads((end_state / "train_state.json").read_text(encoding="utf-8"))
+            self.assertFalse(st_end["epoch_completed"])
+            self.assertEqual(st_end["batches_in_epoch"], 2)
+
+            extended_order: list[str] = []
+            cfg_extend = TrainConfig(
+                arch="krea2",
+                output_dir=str(root / "mid_extend"),
+                output_name="mid_ext",
+                seed=1234,
+                resume=str(end_state),
+                mixed_precision="no",
+                max_train_steps=6,
+                gradient_accumulation_steps=2,
+                network_dim=2,
+                network_alpha=2.0,
+                krea_target_mode="attention",
+                cache_latents=True,
+                cache_latents_to_disk=False,
+                cache_text_encoder_outputs=True,
+                cache_text_encoder_outputs_to_disk=False,
+                run_control=False,
+                log_with="",
+                max_data_loader_n_workers=0,
+            )
+            with patch.object(TrainingObserver, "on_batch_fetched", _record_fetch(extended_order)):
+                res_ext = run_training(
+                    cfg_extend,
+                    plugin=_TinyKrea2Plugin(),
+                    data_provider=_SeededDataProvider(5),
+                    strategies=strategies,
+                    dit=_make_tiny_dit(),
+                )
+            self.assertEqual(res_ext.global_step, 6)
+            self.assertEqual(extended_order, full_order[7:])
 
 
 if __name__ == "__main__":

@@ -584,7 +584,6 @@ class TrainConfig:
         data.setdefault("caption_tag_dropout_rate", self.caption_tag_dropout_rate)
         data.setdefault("validation_seed", self.validation_seed if self.validation_seed is not None else self.seed)
         data.setdefault("save_model_as", self.save_model_as)
-        data.setdefault("wandb_api_key", None)
         data.setdefault("huggingface_token", None)
         if self.face_crop_aug_range:
             parts = [float(p.strip()) for p in str(self.face_crop_aug_range).split(",") if p.strip()]

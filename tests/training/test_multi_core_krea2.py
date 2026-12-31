@@ -330,6 +330,78 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
             torch.testing.assert_close(dit.blocks[0].attn.wq.weight, base_w)
             torch.testing.assert_close(dit(x), base_out)
 
+    def test_krea2_audit_field_visibility_optimizer_timestep_and_wandb_contracts(self):
+        from backend.training.config.adapter import adapt_config
+        from backend.training.config.config_import import import_native_training_form
+        from backend.training.config.optimizer_contracts import LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE
+        from backend.training.config.validation import validate_training_config
+        from backend.training.fields.field_registry import get_fields_json
+
+        # 1) Krea 2 表单隐藏 lowram 与 train_norm；log_with 移除 wandb/all
+        fields_by_key = {
+            field["key"]: field
+            for section in get_fields_json()["sections"]
+            for field in section["fields"]
+        }
+        for hidden_key in ("lowram", "train_norm"):
+            group = fields_by_key[hidden_key].get("group")
+            self.assertIsInstance(group, list)
+            self.assertNotIn("krea2", group)
+            self.assertIn("anima", group)
+        log_with_values = [opt["v"] for opt in fields_by_key["log_with"]["options"]]
+        self.assertEqual(log_with_values, ["tensorboard"])
+
+        # 2) 旧配置 log_with="wandb"/"all" 导入与适配平滑回退 tensorboard 并记录 warning
+        for legacy in ("wandb", "all"):
+            imported = import_native_training_form({"log_with": legacy}, profile_id="krea2-lora")
+            self.assertEqual(imported["log_with"], "tensorboard")
+            adapted, warnings = adapt_config({"model_train_type": "krea2-lora", "log_with": legacy})
+            self.assertEqual(adapted["log_with"], "tensorboard")
+            self.assertTrue(any(f"log_with={legacy}" in w for w in warnings), warnings)
+
+        # 3) LoRA-Muon / LoRA-RITE + lycoris.kohya：省略默认 lycoris_algo 放行；use_scalar / dora_wd / train_norm 均拦截
+        with tempfile.TemporaryDirectory() as tmp:
+            base_cfg = krea2_config(Path(tmp))
+            minimal_lyco_base = {
+                k: v for k, v in base_cfg.items()
+                if k not in ("lycoris_algo", "use_scalar", "dora_wd", "train_norm")
+            }
+            for opt_type in (LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE):
+                ok_errs = validate_training_config({
+                    **minimal_lyco_base,
+                    "network_module": "lycoris.kohya",
+                    "optimizer_type": opt_type,
+                    "max_grad_norm": 0,
+                })
+                self.assertEqual(ok_errs, [], f"{opt_type} 省略默认 lycoris_algo 不应报错: {ok_errs}")
+
+                for bad_extra in (
+                    {"use_scalar": True},
+                    {"dora_wd": True},
+                    {"train_norm": True},
+                    {"network_args": ["algo=lora", "use_scalar=true"]},
+                    {"network_args_custom": "dora_wd=true"},
+                    {"lycoris_algo": "lokr"},
+                ):
+                    errs = validate_training_config({
+                        **minimal_lyco_base,
+                        "network_module": "lycoris.kohya",
+                        "optimizer_type": opt_type,
+                        "max_grad_norm": 0,
+                        **bad_extra,
+                    })
+                    self.assertTrue(errs, f"{opt_type} 应拒绝 {bad_extra}")
+
+        # 4) Krea 2 下 min_timestep >= max_timestep（含相等与缺省边界）后端拦截
+        for bad_ts in (
+            {"min_timestep": 500, "max_timestep": 500},
+            {"min_timestep": 700, "max_timestep": 300},
+            {"min_timestep": 1000, "max_timestep": ""},
+            {"min_timestep": "", "max_timestep": 0},
+        ):
+            errs = validate_training_config({"model_train_type": "krea2-lora", **bad_ts})
+            self.assertTrue(any("min_timestep" in e for e in errs), (bad_ts, errs))
+
 
 if __name__ == "__main__":
     unittest.main()

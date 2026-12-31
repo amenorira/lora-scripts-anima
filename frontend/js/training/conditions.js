@@ -63,6 +63,7 @@ window.trainingConditions = {
     }
     const pv = state ? state[c.key] : undefined;
     if (c.eq !== undefined) {
+      if (c.eq === '' && (pv === null || pv === undefined || (typeof pv === 'string' && pv.trim() === ''))) return true;
       if (showIfValuesEqual(pv, c.eq)) return true;
       if (c.or && Array.isArray(c.or)) return c.or.some(v => showIfValuesEqual(pv, v));
       return false;

@@ -216,7 +216,7 @@ window.trainingValidation = {
     }
     if (['vendor.lora_muon.LoRA_Muon', 'pytorch_optimizer.LoRARite'].includes(this.form.optimizer_type)) {
       if (this.form.network_module === 'lycoris.kohya'
-        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd || this.form.train_norm)) {
+        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd)) {
         errors.optimizer_type = this.t('field.krea_paired_optimizerHint');
       }
     }

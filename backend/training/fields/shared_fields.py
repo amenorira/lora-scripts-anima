@@ -233,7 +233,13 @@ def show_if_one_of(key: str, values: Iterable[str]) -> dict[str, Any]:
 
 
 def quality_prompt_fields(preview_key: str, **profile: Any) -> list[dict[str, Any]]:
-    common = {"section": "preview", "target": "ui", "show_if": {"key": preview_key, "eq": True}, **profile}
+    common = {
+        "section": "preview",
+        "target": "ui",
+        "layout_parent": preview_key,
+        "show_if": [{"key": preview_key, "eq": True}, {"key": "sample_prompts", "eq": ""}],
+        **profile,
+    }
     return [
         {**common, "key": "enable_quality_prompts", "type": "toggle", "default": False,
          "desc_key": "field.quality_prompts", "hidden": True},

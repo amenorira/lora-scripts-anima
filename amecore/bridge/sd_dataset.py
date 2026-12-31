@@ -8,6 +8,7 @@ import argparse
 import logging
 import os
 from multiprocessing import Value
+from operator import itemgetter
 from typing import Any, Optional
 
 from amecore.bridge import ensure_vendor_paths
@@ -62,6 +63,25 @@ def _build_sanitizer_namespace(cfg: TrainConfig) -> argparse.Namespace:
     return argparse.Namespace(**cleaned)
 
 
+class _TrainingDataset:
+    """在样本读取前同步 epoch/step，保证多 worker 下分桶排列与续训顺序确定性。"""
+
+    def __init__(self, dataset: Any, epoch: Any, step: Any) -> None:
+        self.dataset = dataset
+        self.epoch = epoch
+        self.step = step
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, index: int) -> Any:
+        if hasattr(self.dataset, "set_current_epoch"):
+            self.dataset.set_current_epoch(self.epoch.value)
+        if hasattr(self.dataset, "set_current_step"):
+            self.dataset.set_current_step(self.step.value)
+        return self.dataset[index]
+
+
 class SDDatasetProvider(DataProvider):
     """基于 sd-scripts DatasetGroup 的数据提供者，统一输出 Batch 并提供元数据统计。"""
 
@@ -81,16 +101,23 @@ class SDDatasetProvider(DataProvider):
         self.use_dreambooth_method = use_dreambooth_method
         self._subset_name_map: dict[tuple[int, int], str] = {}
         self._subset_attr_offsets: dict[tuple[int, int], float] = {}
+        self._subset_caption_dropout: dict[tuple[int, int], float] = {}
         self._index_subsets()
 
     def _index_subsets(self) -> None:
-        """索引 (dataset_idx, subset_idx) -> 目录名与 custom_attributes 偏移，加速每步 Batch 转换。"""
+        """索引 (dataset_idx, subset_idx) -> 目录名、custom_attributes 偏移与实时 caption_dropout_rate。"""
         for ds_idx, dataset in enumerate(getattr(self.train_dataset, "datasets", [])):
             for sub_idx, subset in enumerate(getattr(dataset, "subsets", [])):
                 key = (ds_idx, sub_idx)
                 image_dir = getattr(subset, "image_dir", None)
                 if image_dir:
                     self._subset_name_map[key] = os.path.basename(os.path.normpath(str(image_dir)))
+                raw_dropout = getattr(subset, "caption_dropout_rate", None)
+                if raw_dropout is not None:
+                    try:
+                        self._subset_caption_dropout[key] = max(0.0, min(1.0, float(raw_dropout)))
+                    except (TypeError, ValueError):
+                        self._subset_caption_dropout[key] = 0.0
                 custom = getattr(subset, "custom_attributes", None) or {}
                 raw_offset = custom.get("timestep_offset")
                 if raw_offset is None and isinstance(custom.get("timestep_sampling"), dict):
@@ -108,6 +135,7 @@ class SDDatasetProvider(DataProvider):
         strategies: StrategyBundle,
         *,
         reso_step: int = 16,
+        validation_seed: Optional[int] = None,
     ) -> "SDDatasetProvider":
         """构建训练与验证 DatasetGroup，完成分桶并校验缓存兼容性。"""
         ensure_vendor_paths()
@@ -133,7 +161,8 @@ class SDDatasetProvider(DataProvider):
                 )
             user_config = {"datasets": [{"subsets": subsets}]}
 
-        blueprint = blueprint_generator.generate(user_config, ns)
+        gen_kwargs = {"validation_seed": validation_seed} if validation_seed is not None else {}
+        blueprint = blueprint_generator.generate(user_config, ns, **gen_kwargs)
         train_group, val_group = config_util.generate_dataset_group_by_blueprint(blueprint.dataset_group)
 
         if len(train_group) == 0:
@@ -188,29 +217,29 @@ class SDDatasetProvider(DataProvider):
         persistent_workers: bool = False,
         shared_epoch: Any = None,
         shared_step: Any = None,
+        seed: Optional[int] = None,
     ):
         """构建对齐 sd-scripts 的 DataLoader（批次已由 DatasetGroup 内部打包，外部 batch_size=1）。"""
-        import torch
         from torch.utils.data import DataLoader
-
-        ensure_vendor_paths()
-        from library.dataset import collator_class
 
         dataset = self.val_dataset if is_validation else self.train_dataset
         if dataset is None:
             return None
 
+        if not is_validation and seed is not None:
+            for child_dataset in getattr(dataset, "datasets", ()):
+                if hasattr(child_dataset, "set_seed"):
+                    child_dataset.set_seed(int(seed))
+
         epoch_val = shared_epoch if shared_epoch is not None else Value("i", 0)
         step_val = shared_step if shared_step is not None else Value("i", 0)
         workers = max(0, int(num_workers))
-        ds_for_collator = dataset if workers == 0 else None
-        collator = collator_class(epoch_val, step_val, ds_for_collator)
 
         return DataLoader(
-            dataset,
+            _TrainingDataset(dataset, epoch_val, step_val),
             batch_size=1,
             shuffle=not is_validation,
-            collate_fn=collator,
+            collate_fn=itemgetter(0),
             num_workers=workers,
             persistent_workers=bool(persistent_workers and workers > 0),
         )
@@ -240,8 +269,11 @@ class SDDatasetProvider(DataProvider):
         subset_indices = raw_batch.get("subset_indices")
         offsets_cfg = subset_timestep_offsets if subset_timestep_offsets is not None else self.cfg.subset_timestep_offsets
         timestep_offset: Optional[torch.Tensor] = None
+        caption_dropout_rate: Optional[torch.Tensor] = None
         if subset_indices:
+            default_dropout = max(0.0, min(1.0, float(getattr(self.cfg, "caption_dropout_rate", 0.0) or 0.0)))
             resolved_offsets: list[float] = []
+            resolved_dropouts: list[float] = []
             has_nonzero = False
             for ds_idx, sub_idx in subset_indices:
                 pair = (int(ds_idx), int(sub_idx))
@@ -257,8 +289,10 @@ class SDDatasetProvider(DataProvider):
                 if offset != 0.0:
                     has_nonzero = True
                 resolved_offsets.append(offset)
+                resolved_dropouts.append(self._subset_caption_dropout.get(pair, default_dropout))
             if has_nonzero:
                 timestep_offset = torch.tensor(resolved_offsets, dtype=torch.float32)
+            caption_dropout_rate = torch.tensor(resolved_dropouts, dtype=torch.float32)
 
         return Batch(
             latents=raw_batch.get("latents"),
@@ -274,6 +308,7 @@ class SDDatasetProvider(DataProvider):
             original_sizes=raw_batch.get("original_sizes_hw"),
             target_sizes=raw_batch.get("target_sizes_hw"),
             timestep_offset=timestep_offset,
+            caption_dropout_rate=caption_dropout_rate,
             raw_batch=raw_batch,
         )
 
