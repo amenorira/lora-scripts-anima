@@ -216,7 +216,7 @@ window.trainingValidation = {
     }
     if (['vendor.lora_muon.LoRA_Muon', 'pytorch_optimizer.LoRARite'].includes(this.form.optimizer_type)) {
       if (this.form.network_module === 'lycoris.kohya'
-        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd)) {
+        && (this.form.lycoris_algo !== 'lora' || this.form.use_scalar || this.form.dora_wd || this.form.train_norm)) {
         errors.optimizer_type = this.t('field.krea_paired_optimizerHint');
       }
     }
@@ -227,7 +227,7 @@ window.trainingValidation = {
     const maxTsRaw = this.form.max_timestep;
     const minTs = this._isEmptyValue(minTsRaw) ? 0 : Number(minTsRaw);
     const maxTs = this._isEmptyValue(maxTsRaw) ? 1000 : Number(maxTsRaw);
-    if (!(minTs < maxTs)) {
+    if (Number.isFinite(minTs) && Number.isFinite(maxTs) && !(minTs < maxTs)) {
       errors.max_timestep = this.t('field.kreaTimestepRangeError');
     }
     return errors;

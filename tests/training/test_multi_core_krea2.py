@@ -234,6 +234,16 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
             self.assertEqual(env["ANIMA_TRAIN_ARCH"], "krea2")
             self.assertNotIn("LORA_SCRIPTS_TRUE_LR_LOGGING", env)
 
+            # _read_run_meta prefers explicit profile_id / config model_train_type over cli.py fallback
+            custom_dir = root / "meta_probe"
+            custom_dir.mkdir()
+            (custom_dir / "config.toml").write_text('model_train_type = "future-lora"\n', encoding="utf-8")
+            self.assertEqual(supervisor._read_run_meta(custom_dir, "./amecore/cli.py")["train_type"], "future-lora")
+            self.assertEqual(
+                supervisor._read_run_meta(custom_dir, "./amecore/cli.py", profile_id="explicit-lora")["train_type"],
+                "explicit-lora",
+            )
+
     def test_prequantized_convrot_int8_checkpoint_blocks_fp8_base_weights_and_dora(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -252,6 +262,33 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
                 "dora_wd": True,
             })
             self.assertTrue(any("dora_wd" in e for e in dora_errors), dora_errors)
+
+            # After adapt_config folds top-level dora_wd into network_args, preflight must still block it.
+            from backend.training.config.adapter import adapt_config
+
+            adapted, _ = adapt_config({
+                **cfg,
+                "network_module": "lycoris.kohya",
+                "lycoris_algo": "lora",
+                "dora_wd": True,
+            })
+            self.assertNotIn("dora_wd", adapted)
+            self.assertIn("dora_wd=true", adapted.get("network_args", []))
+            folded_errors = krea2_mod.validate_model_files(adapted)
+            self.assertTrue(any("dora_wd" in e for e in folded_errors), folded_errors)
+            _, preflight_error = asyncio.run(sd_scripts_preflight.check_input_files(adapted, "krea2-lora"))
+            self.assertIsNotNone(preflight_error)
+            self.assertEqual(preflight_error["data"]["errorCode"], "modelFilesInvalid")
+
+            # Custom network_args_custom dora_wd=true is also caught without top-level dora_wd.
+            custom_cfg = {
+                k: v for k, v in cfg.items() if k != "dora_wd"
+            }
+            custom_cfg.update(network_module="lycoris.kohya", network_args_custom="dora_wd=true")
+            custom_errors = krea2_mod.validate_model_files(custom_cfg)
+            self.assertTrue(any("dora_wd" in e for e in custom_errors), custom_errors)
+            quant_custom_errors = krea2_mod.validate_config({**custom_cfg, "fp8_scaled": True})
+            self.assertTrue(any("dora_wd" in e for e in quant_custom_errors), quant_custom_errors)
 
     def test_invalid_krea2_options_are_rejected_and_release_task_slot(self):
         cases = (

@@ -1262,6 +1262,20 @@ test('frontend validation matches backend contract for timestep, resolution, bas
   });
   assert.equal(kreaMuonScalar._muonOptionErrors().use_scalar, 'field.muonNonMatrixConflict');
 
+  // Non-numeric min_timestep must not attach range error to max_timestep; valid reversed bounds still flag max_timestep.
+  const kreaNanMinTs = makeApp({
+    model_train_type: 'krea2-lora',
+    min_timestep: 'abc',
+    max_timestep: 800,
+  });
+  assert.equal(kreaNanMinTs._kreaOptionErrors().max_timestep, undefined);
+  const kreaReversedTs = makeApp({
+    model_train_type: 'krea2-lora',
+    min_timestep: 600,
+    max_timestep: 400,
+  });
+  assert.equal(kreaReversedTs._kreaOptionErrors().max_timestep, 'field.kreaTimestepRangeError');
+
   // Specialized semantic error takes precedence over generic numeric validation.
   const specializedPrecedence = realApp({
     model_train_type: 'anima-lora',

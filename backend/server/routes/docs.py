@@ -558,8 +558,6 @@ def _changelog_asset_url(url: str) -> str:
 
 class _ChangelogTreeprocessor(Treeprocessor):
     def run(self, root):
-        import xml.etree.ElementTree as etree
-
         for element in root.iter("a"):
             target = urlsplit(element.get("href", ""))
             if target.scheme.lower() in {"http", "https"} or (not target.scheme and target.netloc):
@@ -574,7 +572,7 @@ class _ChangelogTreeprocessor(Treeprocessor):
             element.set("decoding", "async")
 
         # Promote standalone image paragraphs to semantic figures with caption.
-        for parent in root.iter():
+        for parent in list(root.iter()):
             children = list(parent)
             for idx, child in enumerate(children):
                 if child.tag != "p":

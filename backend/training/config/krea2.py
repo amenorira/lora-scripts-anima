@@ -337,6 +337,23 @@ def _has_base_weights(config: dict[str, Any]) -> bool:
     return any(str(weight).strip() for weight in weights)
 
 
+def _has_dora_wd(config: dict[str, Any]) -> bool:
+    if config.get("network_module") != LYCORIS_NETWORK_MODULE:
+        return False
+    from backend.training.config.adapter import (
+        _merge_custom_args,
+        _merge_network_fields,
+        _normalize_network_args,
+    )
+
+    probe = dict(config)
+    _merge_custom_args(probe, "network_args_custom", "network_args")
+    net_args = _normalize_network_args(probe.get("network_args"))
+    _merge_network_fields(probe, net_args, {"dora_wd": "dora_wd"})
+    effective = dict(item.split("=", 1) for item in _normalize_network_args(net_args))
+    return "dora_wd" in effective and effective["dora_wd"].strip().lower() != "false"
+
+
 def _validate_quantized_options(config: dict[str, Any], *, dit_prequantized: bool = False) -> list[str]:
     errors: list[str] = []
     convrot = bool(config.get("convrot_int8"))
@@ -361,7 +378,7 @@ def _validate_quantized_options(config: dict[str, Any], *, dit_prequantized: boo
             "base_weights: cannot be merged into quantized (ConvRot INT8 / Scaled FP8) checkpoints / "
             "预合并 LoRA 不支持量化底模（ConvRot INT8 / Scaled FP8），请使用未量化权重并关闭量化开关"
         )
-    if config.get("network_module") == LYCORIS_NETWORK_MODULE and config.get("dora_wd") and (dit_prequantized or convrot or fp8):
+    if _has_dora_wd(config) and (dit_prequantized or convrot or fp8):
         errors.append(
             "dora_wd: disable base quantization (ConvRot INT8 / Scaled FP8) to use DoRA / "
             "开启基座量化（ConvRot INT8 / Scaled FP8）时不能使用 DoRA"
@@ -478,7 +495,7 @@ def validate_model_files(config: dict[str, Any]) -> list[str]:
     if not errors and (
         _has_base_weights(config)
         or config.get("fp8_scaled")
-        or (config.get("network_module") == LYCORIS_NETWORK_MODULE and config.get("dora_wd"))
+        or _has_dora_wd(config)
     ):
         try:
             dit_prequantized = _checkpoint_is_quantized(model_paths["pretrained_model_name_or_path"])

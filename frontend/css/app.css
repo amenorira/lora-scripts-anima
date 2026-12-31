@@ -2291,12 +2291,6 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
   color: var(--step-estimate-accent);
   font-weight: 600;
 }
-#trainFormContent .step-estimate-note {
-  margin-top: 7px;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-tertiary);
-}
 
 /* Field rows: subtle background on hover */
 :is(#trainFormContent .field, .tool-workspace .field-feedback, .tool-workspace .tool-form-section .field) {

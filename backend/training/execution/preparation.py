@@ -119,33 +119,6 @@ def automagic_triton_warning(accelerator: dict) -> str:
     return ""
 
 
-def attention_backend_capability_error(requested: object, accelerator: dict) -> dict | None:
-    """Validate flash_attn/xformers availability for the active accelerator backend."""
-    req = str(requested or "").strip().lower()
-    if req in ("flash", "flash_attn"):
-        from backend.training.execution.supervisor import detect_attention_backend
-
-        actual, warning = detect_attention_backend("flash")
-        if actual != "flash":
-            return training_error(warning, code="attentionUnavailable", params={"backend": "flash"}, details=warning)
-    elif req == "xformers":
-        if accelerator.get("backend", "cpu") == "rocm":
-            msg = (
-                "xFormers is not supported on AMD ROCm; please select 'sdpa' / "
-                "AMD ROCm 后端不支持 xFormers，请改用内置 SDPA"
-            )
-            return training_error(msg, code="attentionUnavailable", params={"backend": "xformers"}, details=msg)
-        from tools.flash_attention import package_version
-
-        if not package_version("xformers"):
-            msg = (
-                "xFormers is not installed. Install it in Environment or select 'sdpa' / "
-                "xFormers 未安装，请前往环境管理安装或改用内置 SDPA"
-            )
-            return training_error(msg, code="attentionUnavailable", params={"backend": "xformers"}, details=msg)
-    return None
-
-
 def resolve_automagic_triton(
     optimizer_type: object,
     optimizer_args: list[str] | None,

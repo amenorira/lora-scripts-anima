@@ -92,13 +92,16 @@ def normalize_sd_options(config: dict) -> None:
 
 def validate_sd_option_dependencies(config: dict) -> list[str]:
     errors = []
-    if (config.get("model_train_type") in ("sdxl-lora", "moss-image-lora", "krea2-lora")
+    train_type = config.get("model_train_type")
+    if (train_type in ("sdxl-lora", "moss-image-lora", "krea2-lora")
             and (config.get("cache_text_encoder_outputs") is True
                  or config.get("cache_text_encoder_outputs_to_disk") is True)
-            and (config.get("network_train_unet_only") is not True
+            and ((config.get("network_train_unet_only") is False
+                  if train_type == "krea2-lora"
+                  else config.get("network_train_unet_only") is not True)
                  or config.get("network_train_text_encoder_only") is True)):
         labels = {"moss-image-lora": "MOSS-Image", "krea2-lora": "Krea 2"}
-        label = labels.get(config.get("model_train_type"), "SDXL")
+        label = labels.get(train_type, "SDXL")
         errors.append(
             f"cache_text_encoder_outputs: {label} Text Encoder caching requires training only the backbone; "
             "disable both Text Encoder caches to train text encoders / "

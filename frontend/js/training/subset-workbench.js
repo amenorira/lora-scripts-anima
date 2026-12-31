@@ -10,6 +10,7 @@ const SUBSET_ORB_MARGIN = 14;
 const SUBSET_ORB_DRAG_THRESHOLD = 5;
 const SUBSET_ORB_RING_RADIUS = 21;
 const SUBSET_ORB_RING_CIRC = 2 * Math.PI * SUBSET_ORB_RING_RADIUS;
+const SUBSET_ORB_PEEK_MAX = 8;
 const SUBSET_OFFSET_SLIDER_SNAP_ZERO = 0.04;
 const SUBSET_ORB_COLORS = [
   'var(--subset-color-1)',
@@ -167,6 +168,7 @@ window.subsetWorkbenchMixin = {
   _subsetWorkbenchHelpers: {
     SUBSET_ORB_STORAGE_KEY,
     SUBSET_ORB_RING_CIRC,
+    SUBSET_ORB_PEEK_MAX,
     SUBSET_ORB_COLORS,
     resolveAnchoredCoords,
     snapCoordsToEdge,
@@ -221,13 +223,17 @@ window.subsetWorkbenchMixin = {
     const total = counts.reduce((sum, val) => sum + val, 0);
     const gap = Math.min(2.6, SUBSET_ORB_RING_CIRC / (subsets.length * 4));
     const usable = Math.max(1, SUBSET_ORB_RING_CIRC - gap * subsets.length);
+    const ratios = subsets.map((_, index) => (total > 0 ? counts[index] / total : 1 / subsets.length));
+    const rawArcs = ratios.map(ratio => Math.max(1.5, usable * ratio));
+    const rawTotal = rawArcs.reduce((sum, arc) => sum + arc, 0);
+    const scale = rawTotal > usable ? usable / rawTotal : 1;
     let cursor = 0;
     return subsets.map((subset, index) => {
-      const ratio = total > 0 ? counts[index] / total : 1 / subsets.length;
-      const arc = Math.max(1.5, usable * ratio);
+      const ratio = ratios[index];
+      const arc = rawArcs[index] * scale;
       const segment = {
         name: subset.name,
-        color: this.subsetColorForIndex(index),
+        color: this.subsetColorForIndex(index, subsets.length),
         dasharray: `${arc.toFixed(2)} ${(SUBSET_ORB_RING_CIRC - arc).toFixed(2)}`,
         dashoffset: (-cursor).toFixed(2),
         ratio,
@@ -292,7 +298,8 @@ window.subsetWorkbenchMixin = {
     const subsets = this.datasetRepeatSubsets ? this.datasetRepeatSubsets() : [];
     const showOffsets = !!this.timestepOffsetSupported?.();
     const multi = subsets.length > 1;
-    return subsets.map((subset, index) => {
+    const visible = subsets.length > SUBSET_ORB_PEEK_MAX ? subsets.slice(0, SUBSET_ORB_PEEK_MAX) : subsets;
+    const items = visible.map((subset, index) => {
       const parsed = this.datasetRepeatParse(subset);
       const offsetNum = showOffsets ? this.subsetTimestepOffsetNumber(subset.name) : 0;
       return {
@@ -309,12 +316,33 @@ window.subsetWorkbenchMixin = {
         offsetWarn: Math.abs(offsetNum) > 0.5,
       };
     });
+    const hidden = subsets.slice(SUBSET_ORB_PEEK_MAX);
+    if (hidden.length) {
+      const hiddenImages = hidden.reduce((sum, subset) => sum + Number(subset.image_count || 0), 0);
+      const hiddenSamples = hidden.reduce((sum, subset) => sum + this.datasetRepeatSamples(subset), 0);
+      const totalSamples = this.datasetRepeatTotalSamples();
+      items.push({
+        name: '__orb_peek_more__',
+        displayName: this._datasetRepeatText('subsetWorkbench.peekMore', { count: hidden.length }),
+        color: 'transparent',
+        imagesText: this._datasetRepeatText('datasetRepeat.imagesCount', { count: hiddenImages }),
+        shareText: totalSamples > 0 ? `${((hiddenSamples / totalSamples) * 100).toFixed(1)}%` : '',
+        repeats: 0,
+        dirty: false,
+        invalid: false,
+        offsetNum: 0,
+        offsetText: '',
+        offsetWarn: false,
+        isOverflow: true,
+      });
+    }
+    return items;
   },
 
   subsetOrbPeekHasOffset() {
     if (!this.timestepOffsetSupported?.()) return false;
     const subsets = this.datasetRepeatSubsets ? this.datasetRepeatSubsets() : [];
-    return subsets.some(subset => this.subsetTimestepOffsetNumber(subset.name) !== 0);
+    return subsets.slice(0, SUBSET_ORB_PEEK_MAX).some(subset => this.subsetTimestepOffsetNumber(subset.name) !== 0);
   },
 
   subsetOrbPeekClass(boundsOverride = null) {
@@ -671,22 +699,27 @@ window.subsetWorkbenchMixin = {
       commitIfChanged(moveEvent.clientX, moveEvent.shiftKey);
     };
 
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      this._subsetOffsetSliderCleanup = null;
+      if (this._subsetOffsetSliderCleanup === finish) {
+        this._subsetOffsetSliderCleanup = null;
+      }
       try { track.releasePointerCapture?.(pointerId); } catch (_) {}
-    };
-
-    const onUp = (upEvent) => {
-      if (pointerId !== undefined && upEvent.pointerId !== pointerId) return;
-      finish();
       const current = this.form.subset_timestep_offsets || {};
       if (JSON.stringify(current) !== initialSerialized) {
         this._persistProfileFieldSources?.();
         this.pushHistory?.({ ...this.form, subset_timestep_offsets: { ...current } });
       }
+    };
+
+    const onUp = (upEvent) => {
+      if (pointerId !== undefined && upEvent.pointerId !== pointerId) return;
+      finish();
     };
 
     if (typeof this._subsetOffsetSliderCleanup === 'function') this._subsetOffsetSliderCleanup();

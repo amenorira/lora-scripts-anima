@@ -4,7 +4,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from backend.training.execution.preparation import (
-    attention_backend_capability_error,
     automagic_triton_warning,
     discard_preparation,
 )
@@ -33,14 +32,3 @@ class TrainingPreparationCleanupTests(unittest.TestCase):
         cpu = {"backend": "cpu", "capabilities": {"triton": {"supported": False, "installed": False}}}
         self.assertIn("ROCm", automagic_triton_warning(rocm))
         self.assertIn("CUDA", automagic_triton_warning(cpu))
-        err = attention_backend_capability_error("xformers", rocm)
-        self.assertIsNotNone(err)
-        self.assertEqual(err["data"]["errorCode"], "attentionUnavailable")
-
-        from unittest.mock import patch
-        cuda = {"backend": "cuda", "capabilities": {"triton": {"supported": True, "installed": True}}}
-        with patch("tools.flash_attention.package_version", return_value=None):
-            cuda_err = attention_backend_capability_error("xformers", cuda)
-        self.assertIsNotNone(cuda_err)
-        self.assertEqual(cuda_err["data"]["errorCode"], "attentionUnavailable")
-        self.assertNotIn("falling back", cuda_err["message"])

@@ -429,21 +429,32 @@ window.datasetRepeatMixin = {
     this._stepEstimateRequestSeq = (this._stepEstimateRequestSeq || 0) + 1;
     this.stepEstimateLoading = false;
     const estimateRequestSeq = this._stepEstimateRequestSeq;
-    const refreshEstimateIfNeeded = async (changed) => {
+    const refreshEstimateIfNeeded = async (changed, reconcile = true) => {
       // Restore cancelled estimates and edits deferred while directory names were unstable.
       if (isCurrent() && (changed || estimateWasPending || this._stepEstimateRequestSeq !== estimateRequestSeq)) {
-        await this.refreshStepEstimate();
+        return await this.refreshStepEstimate(this.form, reconcile);
       }
+      return null;
     };
     try {
       const applied = (await this._postDatasetRepeatChanges(changes, dir)).applied || [];
       this._datasetRepeatMutationDir = null;
-      if (applied.length) {
-        if (isCurrent() || this.datasetRepeatDrafts === drafts) this.resetDatasetRepeatDrafts();
-        this._renameDatasetRepeatProfileOffsets(applied, dir);
-        if (isCurrent()) this._syncSubsetWorkbenchSelectionAfterRename?.(applied);
+      let refreshedEstimate = null;
+      try {
+        refreshedEstimate = await refreshEstimateIfNeeded(applied.length > 0, applied.length === 0);
+      } finally {
+        if (applied.length) {
+          this._renameDatasetRepeatProfileOffsets(applied, dir);
+          if (isCurrent() || this.datasetRepeatDrafts === drafts) this.resetDatasetRepeatDrafts();
+          if (isCurrent()) {
+            this._syncSubsetWorkbenchSelectionAfterRename?.(applied);
+            if (refreshedEstimate) {
+              this._reconcileSubsetTimestepOffsets?.(refreshedEstimate);
+              this._refreshSubsetTimestepEditor?.();
+            }
+          }
+        }
       }
-      await refreshEstimateIfNeeded(applied.length > 0);
       return applied;
     } catch (error) {
       this._datasetRepeatMutationDir = null;

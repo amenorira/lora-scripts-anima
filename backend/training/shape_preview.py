@@ -195,8 +195,13 @@ def _inspect_network(form):
         )
     is_krea2 = train_type == "krea2-lora"
     if is_krea2:
+        normalized_form = {
+            **form,
+            "network_train_unet_only": True,
+            "network_train_text_encoder_only": False,
+        }
         try:
-            config, _ = adapt_config(form)
+            config, _ = adapt_config(normalized_form)
         except ValueError as exc:
             errors = [line.strip() for line in str(exc).splitlines() if line.strip()]
             fields = list(dict.fromkeys(
@@ -207,8 +212,6 @@ def _inspect_network(form):
                 "; ".join(errors),
                 fields=", ".join(fields) if fields else "; ".join(errors),
             ) from exc
-        config["network_train_unet_only"] = True
-        config["network_train_text_encoder_only"] = False
     else:
         config, _ = adapt_config(form)
     module_name = config.get("network_module")

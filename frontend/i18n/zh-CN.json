@@ -421,9 +421,7 @@
 		"title": "检测到已有缓存",
 		"scope": "以下目录中有 {latents} 个图像 Latent 缓存、{text} 个文本编码缓存。重建会先删除这些缓存。\n{directories}",
 		"trainingNote": "训练会按本次设置重新生成已启用的缓存。",
-		"rebuild": "清除旧缓存并重建",
 		"rebuildStart": "清除旧缓存并开始训练",
-		"continue": "按当前设置继续",
 		"keepStart": "不重建，开始训练"
 	},
 	"nav": {
@@ -1565,7 +1563,7 @@
 		"krea_target_exclude": "排除目标层（正则表达式）",
 		"krea_target_excludeHint": "每行一个正则表达式，完整匹配原始层名；排除优先于包含。例如 txtfusion\\..* 排除文本融合层。",
 		"krea_locon_dropoutHint": "开启 DoRA 时普通 dropout 不生效，请设为 0；如需丢弃请改用 rank_dropout 或 module_dropout。",
-		"krea_paired_optimizerHint": "LoRA-Muon 和 LoRA-RITE 支持原生 LoRA，以及关闭 use_scalar 和 DoRA 的 LoCon。两种优化器都要求上下矩阵成对更新，不能与 LoRA+ 同时使用。",
+		"krea_paired_optimizerHint": "LoRA-Muon 和 LoRA-RITE 支持原生 LoRA，以及关闭 use_scalar、train_norm 和 DoRA 的 LoCon。两种优化器都要求上下矩阵成对更新，不能与 LoRA+ 同时使用。",
 		"krea_dora_fp8Conflict": "开启 Scaled FP8 或 ConvRot INT8 时不能使用 LyCORIS DoRA，请关闭量化或关闭 DoRA。",
 		"krea_factorRangeError": "factor 只能填 -1 或正整数；-1 表示自动。",
 		"resume": "恢复训练状态",
@@ -2361,7 +2359,6 @@
 		"stepHint": "Shift + 点击增减 0.1"
 	},
 	"datasetRepeat": {
-		"title": "数据集重复次数",
 		"hint": "应用后重命名对应子集文件夹",
 		"locked": "训练进行中，暂不可修改。",
 		"selectDir": "请先选择训练数据集目录。",
@@ -2421,7 +2418,8 @@
 		"statusPending": "待应用",
 		"statusOffset": "已设偏移",
 		"resetAllOffsets": "偏移全部归零",
-		"folderRenamePreview": "目录名将改为"
+		"folderRenamePreview": "目录名将改为",
+		"peekMore": "另有 {count} 个子集"
 	},
 	"shapePreview": {
 		"settingsSection": "分解设置",

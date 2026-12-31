@@ -312,6 +312,7 @@
 }
 .orb-peek-name.is-dirty { color: var(--state-changed); }
 .orb-peek-name.is-invalid { color: var(--danger); }
+.orb-peek-name.is-overflow { color: var(--text-tertiary); }
 .orb-peek-images {
   padding-left: 4px;
   text-align: right;

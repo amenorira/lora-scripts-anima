@@ -388,13 +388,14 @@ def run_train(
             task.control = None
 
     try:
+        profile_id = str((run_metadata or {}).get("profile_id") or "")
         env = _build_train_env(
             artifact_dir=artifacts_dir,
             task_id=task_id,
             run_dir=control_dir,
             engine_id=engine_id,
             trainer_file=trainer_file,
-            profile_id=str((run_metadata or {}).get("profile_id") or ""),
+            profile_id=profile_id,
         )
         env.update(env_extra)
         explicit_hf_endpoint = bool(extra_env and "HF_ENDPOINT" in extra_env)
@@ -406,7 +407,7 @@ def run_train(
         run_path = Path(control_dir)
         run_path.mkdir(parents=True, exist_ok=True)
         log_file = run_path / f"train_{task_id_short}.log"
-        run_meta = _read_run_meta(run_path, trainer_file)
+        run_meta = _read_run_meta(run_path, trainer_file, profile_id=profile_id)
     except Exception as exc:
         _cleanup_control()
         log.exception("Failed to prepare training launcher / 训练启动器准备失败")
@@ -614,25 +615,41 @@ def _write_error_tail(log_file: Path, run_dir: Path, task_id_short: str) -> None
 
 # ── 控制台启动/结束简短信息辅助 ──────────────────────────────
 
-def _read_run_meta(run_dir: Path, trainer_file: str) -> dict:
+def _read_run_meta(run_dir: Path, trainer_file: str, profile_id: str = "") -> dict:
     """从 run 目录的 config.toml 读取关键元信息（用于控制台简短日志）。
 
     返回 {"output_name", "model", "train_type", "epochs", "total_steps"}；
     读取失败时返回空字段，不抛异常。
     """
     meta = {"output_name": "", "model": "", "train_type": "", "epochs": "", "total_steps": ""}
-    # 训练类型从 trainer_file 或配置推断
-    if "moss_image" in trainer_file:
-        meta["train_type"] = "moss-image-lora"
-    elif "anima" in trainer_file:
-        meta["train_type"] = "anima-lora"
-    elif "sdxl" in trainer_file:
-        meta["train_type"] = "sdxl-lora"
-    elif "krea2" in trainer_file or Path(trainer_file).name == "cli.py":
-        meta["train_type"] = "krea2-lora"
     config = read_run_config(run_dir)
-    if not meta["train_type"] and config.get("arch") == "krea2":
-        meta["train_type"] = "krea2-lora"
+    # 优先按显式 profile_id 或配置中的 model_train_type / profile_id / arch 识别，
+    # 缺失时再回退到 trainer_file 推断以保持向后兼容。
+    train_type = (
+        str(profile_id or "").strip()
+        or str(config.get("model_train_type") or "").strip()
+        or str(config.get("profile_id") or "").strip()
+    )
+    if not train_type and config.get("arch"):
+        arch = str(config["arch"]).strip()
+        train_type = next((p.id for p in PROFILES.values() if p.group == arch), "")
+    if not train_type:
+        if "moss_image" in trainer_file:
+            train_type = "moss-image-lora"
+        elif "anima" in trainer_file:
+            train_type = "anima-lora"
+        elif "sdxl" in trainer_file:
+            train_type = "sdxl-lora"
+        elif "krea2" in trainer_file:
+            train_type = "krea2-lora"
+        else:
+            matches = [
+                p.id for p in PROFILES.values()
+                if Path(p.trainer_file).name == Path(trainer_file).name
+            ]
+            if len(matches) == 1:
+                train_type = matches[0]
+    meta["train_type"] = train_type
     model = config.get("pretrained_model_name_or_path")
     if model:
         meta["model"] = Path(str(model).replace("\\", "/")).name

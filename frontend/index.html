@@ -1187,7 +1187,7 @@
                   <template x-for="item in subsetOrbPeekItems()" :key="item.name">
                     <div class="orb-peek-row">
                       <span class="orb-peek-swatch" :style="{ background: item.color }"></span>
-                      <span class="orb-peek-name" :class="{ 'is-dirty': item.dirty, 'is-invalid': item.invalid }" x-text="item.displayName"></span>
+                      <span class="orb-peek-name" :class="{ 'is-dirty': item.dirty, 'is-invalid': item.invalid, 'is-overflow': item.isOverflow }" x-text="item.displayName"></span>
                       <span class="orb-peek-images" x-text="item.imagesText"></span>
                       <span class="orb-peek-share" x-show="datasetRepeatHasMultiple()" x-text="item.shareText"></span>
                       <span class="orb-peek-offset" :class="{ 'is-warn': item.offsetWarn }" x-show="subsetOrbPeekHasOffset()" x-text="item.offsetText"></span>

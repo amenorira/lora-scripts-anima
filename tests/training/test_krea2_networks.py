@@ -153,6 +153,52 @@ class Krea2NetworkConfigTests(unittest.TestCase):
                 errors = validate_training_config(dict(config))
                 self.assertTrue(any(message in e for e in errors), (changes, errors))
 
+    def test_omitted_unet_only_and_shape_preview_do_not_conflict_or_mutate_form(self):
+        from backend.training.config.option_contracts import validate_sd_option_dependencies
+
+        # Krea 2 allows omitting network_train_unet_only when TE caching is enabled
+        # (ameCORE defaults it to True), while explicit False is still rejected.
+        for cache_key in ("cache_text_encoder_outputs", "cache_text_encoder_outputs_to_disk"):
+            self.assertEqual(
+                validate_sd_option_dependencies({"model_train_type": "krea2-lora", cache_key: True}),
+                [],
+            )
+            self.assertTrue(
+                validate_sd_option_dependencies({
+                    "model_train_type": "krea2-lora",
+                    cache_key: True,
+                    "network_train_unet_only": False,
+                })
+            )
+        # SDXL and MOSS-Image still require explicit network_train_unet_only=True for TE caching
+        # (sd-scripts defaults --network_train_unet_only to False).
+        for profile in ("sdxl-lora", "moss-image-lora"):
+            self.assertTrue(
+                validate_sd_option_dependencies({
+                    "model_train_type": profile,
+                    "cache_text_encoder_outputs": True,
+                })
+            )
+
+        # Shape preview normalizes Krea 2 unet_only before adapt_config without mutating caller form.
+        for extra in (
+            {"cache_text_encoder_outputs": True},
+            {"cache_text_encoder_outputs_to_disk": True, "network_train_unet_only": False},
+        ):
+            form = {
+                "model_train_type": "krea2-lora",
+                "network_module": NATIVE_NETWORK_MODULE,
+                "network_dim": 16,
+                "network_alpha": 16,
+                "krea_target_mode": "attention",
+                "save_precision": "bf16",
+                **extra,
+            }
+            snapshot = dict(form)
+            preview = inspect_network(form)
+            self.assertEqual(preview["moduleCount"], 140)
+            self.assertEqual(form, snapshot)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -421,9 +421,7 @@
 		"title": "Existing caches found",
 		"scope": "The folders below contain {latents} image latent caches and {text} text encoder caches. Rebuilding deletes these files first.\n{directories}",
 		"trainingNote": "Training regenerates the caches enabled in the current settings.",
-		"rebuild": "Clear old caches and rebuild",
 		"rebuildStart": "Clear old caches and start training",
-		"continue": "Continue with current settings",
 		"keepStart": "Start without rebuilding"
 	},
 	"nav": {
@@ -1565,7 +1563,7 @@
 		"krea_target_exclude": "Exclude target layers (regex)",
 		"krea_target_excludeHint": "One full-match regex per line; exclusions take precedence. For example, txtfusion\\..* excludes text fusion.",
 		"krea_locon_dropoutHint": "Ordinary dropout is inactive with DoRA; set it to 0, or use rank_dropout or module_dropout instead.",
-		"krea_paired_optimizerHint": "LoRA-Muon and LoRA-RITE support native LoRA and LoCon with use_scalar and DoRA disabled. Both require paired updates and cannot be combined with LoRA+.",
+		"krea_paired_optimizerHint": "LoRA-Muon and LoRA-RITE support native LoRA and LoCon with use_scalar, train_norm, and DoRA disabled. Both require paired updates and cannot be combined with LoRA+.",
 		"krea_dora_fp8Conflict": "LyCORIS DoRA cannot be used with Scaled FP8 or ConvRot INT8; disable quantization or DoRA.",
 		"krea_factorRangeError": "factor must be -1 (automatic) or a positive integer.",
 		"resume": "Resume training state",
@@ -2361,7 +2359,6 @@
 		"stepHint": "Shift + click to step by 0.1"
 	},
 	"datasetRepeat": {
-		"title": "Dataset repeats",
 		"hint": "Applying renames the corresponding subset folders on disk",
 		"locked": "Locked while a training task is running.",
 		"selectDir": "Select a training dataset directory first.",
@@ -2421,7 +2418,8 @@
 		"statusPending": "Pending",
 		"statusOffset": "Offset active",
 		"resetAllOffsets": "Reset all offsets",
-		"folderRenamePreview": "Folder will be renamed to"
+		"folderRenamePreview": "Folder will be renamed to",
+		"peekMore": "+{count} more"
 	},
 	"shapePreview": {
 		"settingsSection": "Decomposition settings",
