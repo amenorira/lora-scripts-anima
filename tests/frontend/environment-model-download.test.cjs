@@ -147,3 +147,35 @@ test('stale animaModelJobId survives unrelated partial resync and clears + refre
   assert.equal(getFinished(), 1);
   assert.equal(refreshes, 1);
 });
+
+test('pip component installs render active mirror source, progress bar, and warning color for failover', () => {
+  const { window } = loadFrontend(['environment/core', 'environment/render', 'environment/components-render'], { window: {} });
+  const app = composeMixins(window.environmentCoreMixin, window.environmentRenderMixin, window.environmentComponentsRenderMixin, {
+    esc: v => String(v).replaceAll('<', '&lt;'),
+    escapeAttr: v => String(v).replaceAll('"', '&quot;'),
+    t: key => key,
+    _envCardOpen: () => true,
+    _refreshIconHtml: () => '',
+    _humanBytes: b => `${(b / 1048576).toFixed(1)} MB`,
+  });
+
+  app.xfBusy = true;
+  app.xfInstallElapsed = 12;
+  app.xfProgress = {
+    stage: 'downloading', source: 'mirrors.nju.edu.cn',
+    downloaded: 58 * 1048576, total: 85 * 1048576, speed: 12.4 * 1048576, pct: 68,
+  };
+  app.xfInstallLog = '! Retry / 切换源  mirrors.nju.edu.cn -> download.pytorch.org  (2/3)\nERROR: HTTPSConnectionPool RetryError max retries exceeded\n› PyTorch (cu130) / 源  mirrors.nju.edu.cn  12.4 MB/s\n✗ All PyPI sources are unreachable.';
+  const html = app._renderXfRow(k => k);
+  assert.match(html, /class="env-progress-pct">68%</);
+  assert.match(html, /class="env-progress-source">mirrors\.nju\.edu\.cn</);
+  assert.match(html, /class="env-log-line env-log-warn">! Retry \/ 切换源/);
+  assert.match(html, /class="env-log-line env-log-err">ERROR: HTTPSConnectionPool RetryError/);
+  assert.match(html, /class="env-log-line env-log-ok">› PyTorch/);
+  assert.match(html, /class="env-log-line env-log-err">✗ All PyPI/);
+
+  app.xfProgress = { stage: 'retrying', source: 'download.pytorch.org', attempt: 2, total_attempts: 3 };
+  const retryHtml = app._renderXfRow(k => k);
+  assert.match(retryHtml, /stageRetrying \(2\/3\)/);
+  assert.match(retryHtml, /class="env-progress-source">download\.pytorch\.org</);
+});
