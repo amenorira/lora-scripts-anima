@@ -8,7 +8,7 @@ Enable memory controls in order—**lossless caching → quantization + compile 
 
 | GPU VRAM tier | Anima (~2B–2.9B) | MOSS-Image / Krea 2 (large DiTs) | Key trade-off |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16` with `DiT block swap count = 0`; raise [Final blocks to skip checkpointing](#anima-partial-checkpointing) (`14–28`) to use spare VRAM | Enable **ConvRot INT8** (or Krea 2 **DiT Scaled FP8**) with `torch.compile`. When training **MOSS-Image** on a 24 GB GPU, you can skip gradient checkpointing for the last `7–14` blocks. | Anima skipping `14–28` blocks cuts step time by ~**14%–29%** (RTX 4090) or ~**14%–38%** (PRO 6000); MOSS with ConvRot INT8 + compile cuts ~**35%–47%** vs. `bf16` (skipping `7–14` blocks on 24 GB saves another **2%–6%**) |
+| **16–24 GB+** | `bf16` with `DiT block swap count = 0`; raise [Final blocks to skip checkpointing](#anima-partial-checkpointing) (`14–28`) to use spare VRAM | Enable **ConvRot INT8** (or Krea 2 **DiT Scaled FP8**) with `torch.compile`. On a 24 GB GPU, **MOSS-Image** can skip gradient checkpointing for the last `7–14` blocks, and **Krea 2** (28 blocks, UI max `28`) also supports skipping gradient checkpointing on trailing blocks when VRAM allows. | Anima skipping `14–28` blocks cuts step time by ~**14%–29%** (RTX 4090) or ~**14%–38%** (PRO 6000); MOSS with ConvRot INT8 + compile cuts ~**35%–47%** vs. `bf16` (skipping `7–14` blocks on 24 GB saves another **2%–6%**) |
 | **10–12 GB** | Runs comfortably in `bf16` with full gradient checkpointing (~**`6.7 GB`** peak at 1024px) | Enable **ConvRot INT8** (or Krea 2 **DiT Scaled FP8**) + `compile` (~**`9.1–10.0 GB`** MOSS training peak at 1024px); on MOSS, avoid startup text-caching OOMs by enabling text-encoder `ConvRot INT8` or setting [Text encoder block swap count](#moss-text-encoder-swap) to `28–32` (UI max `32`) | Balances low VRAM and high throughput without startup spikes |
 | **6–8 GB** | If 1024px is tight, swap `8–16` [DiT blocks](#block-swap) + `H2D-only` | Enable **ConvRot INT8** (or Krea 2 **DiT Scaled FP8**): on **MOSS-Image**, set [DiT block swap count](#block-swap) to `20–36` (`5.2 GB` measured training VRAM at `36` blocks); on **Krea 2**, set `16–26` (max `26`). Both can enable `H2D-only` + pinned memory when gradient checkpointing is on (**16–32 GB+** system RAM) | Trades PCIe transfer time and system RAM so 6–8 GB cards fit |
 
@@ -23,9 +23,9 @@ Enable memory controls in order—**lossless caching → quantization + compile 
   - **MOSS-Image**: Up to **`40`** blocks; see [MOSS-Image DiT block swap count](#moss-block-swap) below for measured VRAM and CPU RAM.
 - **H2D-only and pinned memory**: Enabling `H2D-only` frees GPU block copies directly after backward passes instead of copying unchanged weights back to CPU (D2H); paired with pinned memory, it cuts total step time by roughly 20% on bandwidth-limited PCIe links.
 - **Mutual-exclusion rules**:
-  - Incompatible with **Gradient-checkpoint CPU offload** and **Unsloth asynchronous activation offload**.
+  - Incompatible with **Gradient-checkpoint CPU offload** and **Unsloth asynchronous activation offload** (Anima, MOSS-Image, and Krea 2 all support enabling activation offload on its own).
   - When **`H2D-only`** is combined with **Final blocks to skip checkpointing**, at least one of the two counts must stay `≤ block_swap_ring_size` (default `2`)—keep skipped checkpoint blocks at `0` whenever swapping many blocks.
-  - Per-block `torch.compile` with block swap requires `compile_fullgraph = false`.
+  - **With per-block `torch.compile`**: Keep `compile_fullgraph = false` on Anima, MOSS-Image, and Krea 2 when using block swap, `split_attn`, or `xformers`. On Krea 2, when `module_dropout > 0`, runtime compilation automatically falls back to `fullgraph = false` and excludes Linear layers from compilation.
 
 <a name="vram-limit-fraction"></a>
 ## Limit VRAM usage

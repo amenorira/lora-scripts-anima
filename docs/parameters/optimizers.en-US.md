@@ -369,7 +369,7 @@ Plain Muon updates `lora_down` and `lora_up` independently, making optimization 
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | `≥ 0` / `≥ 0` / `> 0` | Matrix-sign floor, Gram regularization floor, and inverse-root damping |
 | `gauge_rebalance` (`alpha` / `interval` / `power_steps`) | `False` (`1.0` / `1` / `2`) | Toggle + controls | Periodically equalizes `down/up` spectral norms; enable for separate comparisons if long runs show factor imbalance |
 
-**Compatibility limits**: supports **Anima native `networks.lora_anima`, Krea 2 native `amecore.lora_krea2`, and Krea 2 `lycoris.kohya` LoCon (`use_scalar`, DoRA, and `train_norm` off)**; unsupported on Anima LoCon, SDXL, MOSS-Image, LoHa/LoKr, and [LoRA+](#loraplus). Internal matrix math and momentum stay in FP32 automatically, and standard external schedulers apply.
+**Compatibility limits**: supports **Anima native `networks.lora_anima`, Krea 2 native `amecore.lora_krea2`, and Krea 2 `lycoris.kohya` LoCon (`use_scalar`, DoRA, and `train_norm` off; `train_norm` is hidden in the Krea 2 form and must also stay off in imported configs or custom `network_args`)**; unsupported on Anima LoCon, SDXL, MOSS-Image, LoHa/LoKr, and [LoRA+](#loraplus). Internal matrix math and momentum stay in FP32 automatically, and standard external schedulers apply.
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE options

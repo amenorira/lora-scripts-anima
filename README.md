@@ -89,7 +89,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 ### 1. 训练配置、优化器与 4 项训练前预览
 
-- **分组表单与配置管理**：实时计算每轮样本与总步数并预览训练 TOML；支持导出 YAML 配置、导入 YAML 与旧版扁平 TOML（自动忽略不支持的字段并提示），并可在 **训练记录** 回看历史运行与产物。
+- **分组表单与配置管理**：实时计算每轮样本与总步数并预览训练 TOML；可通过训练页边缘的环形悬浮按钮打开 **子集配置** 弹窗，集中调整各子集重复次数与时间步偏移；支持导出 YAML 配置、导入 YAML 与旧版扁平 TOML（自动忽略不支持的字段并提示），并可在 **训练记录** 回看历史运行与产物。
 - **LyCORIS 适配器弹窗**：支持 LoCon / LoHa / LoKr，按算法动态展示专属参数，可选内核后端（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA 及按模块筛选训练目标（注意力、MLP、AdaLN 等）。
 - **20+ 内置优化器**：涵盖 AdamW（含 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（含 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE，以及内置的 Automagic3 / Automagic4 / Automagic5、实验性 LoRA-Muon 与自适应优化器 **EmoSens v3.9.3**（位于 `vendor/emo_optimizer/`，按 Loss 变化自动调节步长并在日志提示停止时机；SDXL 默认 LR `1.0`，Anima / MOSS-Image / Krea 2 默认 `0.1`，`constant` 调度、预热 `0`，要求单卡、梯度累积 `1`、禁用 fp16，不支持 LoRA+ 与分量学习率），切换优化器时自动填入对应起始值并提示约束。
 - **预览提示词编排**：采样预览支持设置质量词、正负向提示词，或直接从训练集标签中勾选编排。
@@ -139,10 +139,11 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
   - **Anima / MOSS-Image / Krea 2**：共用 `attn_mode`（`torch` / `flash` / `xformers`）与 `split_attn`，默认使用 `torch`（PyTorch SDPA；AMD ROCm 已通过内置 SDPA / AOTriton 提供 FlashAttention 加速，Windows ROCm 训练时自动启用 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`）。NVIDIA CUDA 用户如需独立加速包，可在环境管理页一键安装 FlashAttention 2、xFormers 或 **MOSS 文本加速（FLA + Conv1D）**（AMD ROCm 自动回退纯 PyTorch 原生实现，可正常训练）。
   - **SDXL**：可在性能优化中按环境启用 `sdpa`（AMD ROCm 默认）或 `xformers`（NVIDIA CUDA）。
 - **多语言与桌面主题**：支持简体中文、English、日本語界面与内置参数说明（自动识别浏览器语言并保存偏好），提供浅色、深色、ComfyUI 三种主题及后端连接状态指示。
+- **首页更新日志与内置更新器**：首页采用双栏布局浏览全部历史版本与跨版本更新汇总，并集成只读更新检查与更新重启入口（详见[后续更新](#后续更新)）。
 
 ## 训练参数指南
 
-内置参数文档位于 `docs/parameters/`（也可直接在界面侧栏 **参数说明** 或表单字段旁点开阅读）：
+内置参数文档位于 `docs/parameters/`（也可在界面侧栏 **参数说明** 中按章节、参数名与正文检索，或在表单字段旁弹窗查阅、跳转 **完整文档** 并放大文档截图）：
 
 - [网络参数指南](docs/parameters/network-parameters.zh-CN.md)：LoRA / LoHa / LoKr 算法选型、Rank / Alpha、DoRA、MOSS 文本投影层与 Krea 2 目标模块
 - [LoRA+ 指南](docs/parameters/lora-plus.zh-CN.md)：上下矩阵分设学习率的原理、推荐倍率、优化器兼容性与效果判断
@@ -157,7 +158,11 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 ### 后续更新
 
-更新前请先关闭训练器。Windows 用户双击 **`update.bat`**，更新完成后运行 `start.bat`；Linux 或手动更新在项目根目录执行 `git pull --ff-only`。更新仅快进当前分支，不会覆盖 `config/`、`models/`、`train/`、`output/` 等用户目录；遇到源码本地修改、暂存改动或分支分叉时会自动停止。
+- **内置更新器（推荐）**：通过 `start.bat` 或 `start.sh` 启动且位于官方 Git 仓库时，可在首页顶栏或 **通用设置 → 应用更新** 中检查更新，在首页预览跨版本三语更新日志，并在上述入口或左下角状态弹窗中点击 **更新并重启**。
+  - **检测与重启流程**：后台检查在缓存目录内只读进行，不会改动主仓库；点击更新后由启动器接管，完成分支快进合并、按需同步 Python 依赖并自动重启，页面在服务就绪后自动刷新。
+  - **安全保护条件**：存在运行中任务、已跟踪文件的本地修改、分支分叉或未认证的远程连接（需本机访问或开启 `--auth`）时会自动阻止更新。
+  - **自动检查与 ZIP 版**：自动检查频率可在 **通用设置 → 应用更新** 设为每次启动时、每 6 小时（默认）、每天、每周或关闭；ZIP 解压版同样支持轻量新版本检测。
+- **手动更新**：更新前请先关闭训练器。Windows 用户双击 **`update.bat`**，更新完成后运行 `start.bat`；Linux 或手动更新在项目根目录执行 `git pull --ff-only`。更新仅快进当前分支，不会覆盖 `config/`、`models/`、`train/`、`output/` 等用户目录；遇到源码本地修改、暂存改动或分支分叉时会自动停止。
 
 <details>
 <summary>旧版配置保留与跨目录升级说明</summary>
@@ -170,7 +175,7 @@ _支持 Anima、SDXL、MOSS-Image 与 Krea 2 的本地 LoRA 训练工作台_
 
 通过 SSH 远程访问时只需转发 GUI 端口；在 GUI 地址末尾加上 `/tensorboard/` 即可打开内置 TensorBoard（如 `http://127.0.0.1:12333/tensorboard/`，本地转发端口不同时请替换为对应端口；启动异常可查看 `logs/tensorboard.log`）。
 
-若远程加载预览图拖慢实时状态更新，可在 **UI 设置 → 慢速远程连接兼容** 中开启逐张加载缩略图。未手动更改时，若浏览器报告低速网络或省流量模式，该项将默认开启。
+若远程加载预览图拖慢实时状态更新，可在 **通用设置 → 慢速远程连接兼容** 中开启逐张加载缩略图。未手动更改时，若浏览器报告低速网络或省流量模式，该项将默认开启。
 
 ## 启动参数与目录结构
 
@@ -231,7 +236,7 @@ lora-scripts-anima/
 │   └── lora_muon/              ← LoRA-Muon 实验性优化器
 ├── backend/                    ← FastAPI 后端
 │   ├── server/                 ← 应用装配、HTTP 路由、静态资源与代理
-│   ├── core/                   ← 实时任务协调与安装任务生命周期
+│   ├── core/                   ← 实时任务协调、安装任务生命周期与内置更新器
 │   ├── training/               ← 字段注册表、配置校验、数据集估算、缓存与进程执行
 │   ├── monitor/                ← 训练监控、样本对比、历史记录与训练集诊断
 │   ├── tensorboard/            ← 内置 TensorBoard 服务、插件与界面集成
@@ -241,7 +246,7 @@ lora-scripts-anima/
 │   ├── lora_resize/            ← LoRA Rank 调整与逐层奇异值分析
 │   └── gui.py                  ← GUI 服务入口（由启动脚本调用）
 ├── frontend/                   ← Alpine.js SPA 前端
-│   ├── js/                     ← 按模块组织的脚本（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
+│   ├── js/                     ← 按模块组织的脚本（app / training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← 按需加载的工作区 HTML 模板
 │   ├── tensorboard/            ← TensorBoard 启动、主题与时间步图表
 │   └── css/ / i18n/ / assets/   ← 样式、三语词条与静态资源

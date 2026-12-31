@@ -139,10 +139,10 @@ LyCORIS 提供 `dora_wd`（DoRA 权重分解）与 `bypass_mode`（旁路前向�
 | 特征丢弃 `network_dropout` | 适配器中间特征元素 | 缓解对固定局部特征组合的依赖 |
 | 秩丢弃 `rank_dropout` | 部分低秩通道 | 避免少数通道独占表达 |
 | 模块丢弃 `module_dropout` | 整层适配器分支 | 被屏蔽层在该步直接使用底模原输出 |
-| 整段标注丢弃 `caption_dropout_rate` | 整条文本提示词（SDXL） | 混入无条件训练样本；`keep_tokens` 无法阻止整段丢弃 |
+| 整段标注丢弃 `caption_dropout_rate` | 整条文本提示词 | 按概率替换为空文本以混入无条件训练样本；`keep_tokens` 无法阻止整段丢弃 |
 | 标签丢弃 `caption_tag_dropout_rate` | 逗号分隔的单个标签 | 减弱角色触发词与背景/服装标签的死绑；受 `keep_tokens`（保留前 N 个标签）保护 |
 
-**与文本编码器缓存的互斥限制**：只要 `caption_tag_dropout_rate > 0`（或 SDXL 中 `caption_dropout_rate > 0`），每步都需要实时随机抽样标签并重新编码文本，界面会**自动关闭并锁定“缓存文本编码”**，显存占用和单步耗时都会上升。
+**与文本编码器缓存的关系**：只要 `caption_tag_dropout_rate > 0`（或 SDXL 中 `caption_dropout_rate > 0`），每步都需要实时随机处理并重新编码文本，界面会**自动关闭并锁定“缓存文本编码”**，显存占用和单步耗时都会上升。Anima、MOSS-Image 与 Krea 2 的 `caption_dropout_rate` 兼容文本编码缓存：Anima / MOSS-Image 修改概率后须重建已有的磁盘文本缓存，Krea 2（ameCORE）复用磁盘缓存时会直接按最新配置生效。
 
 在 LyCORIS LoKr 中，不同前向路径支持的丢弃类型也不同：
 
@@ -165,10 +165,12 @@ Krea 2 默认 Rank / Alpha 为 `32 / 32`，覆盖 DiT 全部 264 个线性层（
 
 | Krea 2 网络方式 | 丢弃与 LoRA+ 支持 |
 | --- | --- |
-| 原生 LoRA（`amecore.lora_krea2`） | 支持 `rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md) |
+| 原生 LoRA（`amecore.lora_krea2`） | 支持 `network_dropout`、`rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md) |
 | LyCORIS LoCon | 支持普通 `dropout`、`rank_dropout`、`module_dropout` 与 [LoRA+](lora-plus.zh-CN.md)；开启 [DoRA](#dora-bypass) 时普通 `dropout` 须设为 `0` |
 | LyCORIS LoHa | 支持 `rank_dropout`、`module_dropout` |
 | LyCORIS LoKr | 随 `bypass_mode` 切换有效丢弃类型（见上方表格） |
+
+在 Krea 2 中设置 `module_dropout > 0` 且开启 `torch.compile` 时，运行阶段会自动降级为 `fullgraph = false` 并跳过 Linear 层编译（详见[显存与速度实测指南](memory-optimization.zh-CN.md#block-swap)）。
 
 保存或迁移配置请使用导出的 `training.yaml`，目标层筛选会按所选预设或自定义正则自动应用到原生 LoRA 与 LyCORIS。
 

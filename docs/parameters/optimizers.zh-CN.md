@@ -70,7 +70,7 @@
 | 优化器 | 机制与定位 | Anima 初始 LR | 其他核心初始 LR | 关键限制与说明 |
 | --- | --- | ---: | --- | --- |
 | `Muon` | 对二维矩阵动量做 Newton-Schulz 正交化 | `2e-5` | MOSS / Krea 2：`1e-4`（SDXL 不支持） | 仅支持二维参数；LyCORIS 须关闭 `use_scalar` 与 `train_norm` |
-| `LoRA-Muon` | 将 `lora_down` / `lora_up` 配对做低秩流形谱下降更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 不支持） | 仅支持 Anima 原生 LoRA、Krea 2 原生 LoRA 与 **Krea 2 LoCon**（关 `use_scalar`、DoRA 和 `train_norm`）；不支持 LoRA+ |
+| `LoRA-Muon` | 将 `lora_down` / `lora_up` 配对做低秩流形谱下降更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 不支持） | 仅支持 Anima 原生 LoRA、Krea 2 原生 LoRA 与 **Krea 2 LoCon**（关闭 `use_scalar`、DoRA 与 `train_norm`）；不支持 LoRA+ |
 | `LoRA-RITE` | 消除等价 A/B 因子缩放差异的低秩预条件更新 | `1e-4` | Krea 2：`1e-4`（SDXL / MOSS 不支持） | 支持范围同 `LoRA-Muon`；内置裁剪并将 `max_grad_norm` 锁定为 `0`；不支持 LoRA+ |
 | `SOAP` | 在梯度协方差特征基旋转坐标系内执行 Adam 更新 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | 预条件矩阵增加显存与算力；项目默认最大预条件轴长 `256`、`weight_decay=0` |
 
@@ -369,7 +369,7 @@ Muon 对二维矩阵的一阶动量执行 Newton-Schulz 多项式正交化，分
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | 非负 / 非负 / `> 0` | 矩阵符号除零保护、Gram 正则化下限与迭代阻尼；无数值异常勿改 |
 | `gauge_rebalance`（及 `alpha` / `interval` / `power_steps`） | `False`（`1.0` / `1` / `2`） | 开关与子项 | 定期按谱范数平衡 `down/up` 两因子的数值大小；怀疑长训因子尺度严重失衡时再单独开启对照 |
 
-**支持范围与硬性约束**：仅支持 **Anima 原生 `networks.lora_anima`、Krea 2 原生 `amecore.lora_krea2` 以及 Krea 2 的 `lycoris.kohya` LoCon（须关闭 `use_scalar`、DoRA 与 `train_norm`）**；不支持 Anima LoCon、SDXL、MOSS-Image、LoHa/LoKr 及 [LoRA+](#loraplus)。FP16/BF16 权重的内部矩阵运算与一阶动量自动保持 FP32，支持常规外部调度器。
+**支持范围与硬性约束**：仅支持 **Anima 原生 `networks.lora_anima`、Krea 2 原生 `amecore.lora_krea2` 以及 Krea 2 的 `lycoris.kohya` LoCon（须关闭 `use_scalar`、DoRA 与 `train_norm`；Krea 2 表单默认隐藏 `train_norm`，导入配置或自定义网络参数传入时亦须关闭）**；不支持 Anima LoCon、SDXL、MOSS-Image、LoHa/LoKr 及 [LoRA+](#loraplus)。FP16/BF16 权重的内部矩阵运算与一阶动量自动保持 FP32，支持常规外部调度器。
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE 参数

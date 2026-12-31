@@ -8,7 +8,7 @@
 
 | GPU の VRAM 容量 | Anima（約 2B〜2.9B） | MOSS-Image / Krea 2（大型 DiT） | トレードオフの要点 |
 | --- | --- | --- | --- |
-| **16〜24 GB+** | `bf16`・`DiT のブロックスワップ数 = 0` のまま、空き VRAM に応じて[勾配チェックポイントを省く末尾ブロック数](#anima-partial-checkpointing)（`14〜28`）を増やす | **ConvRot INT8**（または Krea 2 の **DiT Scaled FP8**）+ `torch.compile` を有効化。24 GB の GPU で **MOSS-Image** を学習する場合は、末尾 `7〜14` ブロックの勾配チェックポイントを省略できます。 | Anima で `14〜28` ブロック省略すると 1 ステップの時間が約 **14%〜29%**（RTX 4090）または **14%〜38%**（PRO 6000）短縮。MOSS は ConvRot INT8 + compile で `bf16` 比約 **35%〜47%** 短縮（24 GB でさらに `7〜14` ブロック省略すると追加で **2%〜6%** 短縮） |
+| **16〜24 GB+** | `bf16`・`DiT のブロックスワップ数 = 0` のまま、空き VRAM に応じて[勾配チェックポイントを省く末尾ブロック数](#anima-partial-checkpointing)（`14〜28`）を増やす | **ConvRot INT8**（または Krea 2 の **DiT Scaled FP8**）+ `torch.compile` を有効化。24 GB の GPU で **MOSS-Image** を学習する場合は末尾 `7〜14` ブロックの勾配チェックポイントを省略可能。**Krea 2**（28 ブロック、UI 上限 `28`）でも空き VRAM に応じて末尾ブロックの勾配チェックポイント省略に対応 | Anima で `14〜28` ブロック省略すると 1 ステップの時間が約 **14%〜29%**（RTX 4090）または **14%〜38%**（PRO 6000）短縮。MOSS は ConvRot INT8 + compile で `bf16` 比約 **35%〜47%** 短縮（24 GB でさらに `7〜14` ブロック省略すると追加で **2%〜6%** 短縮） |
 | **10〜12 GB** | `bf16` + 勾配チェックポイント全有効でそのまま動作（1024px でピーク約 **`6.7 GB`**） | **ConvRot INT8**（または Krea 2 の **DiT Scaled FP8**）+ `compile` を有効化（MOSS 1024px の学習中ピーク約 **`9.1〜10.0 GB`**）。MOSS 初回のテキストキャッシュ作成時は、テキストエンコーダの `ConvRot INT8` または[テキストエンコーダのブロックスワップ数](#moss-text-encoder-swap) `28〜32`（UI 上限 `32`）を設定 | 起動時のキャッシュ作成ピークを抑えつつ高速に学習 |
 | **6〜8 GB** | 1024px で逼迫する場合は [DiT のブロックスワップ](#block-swap)（`8〜16`）+ `H2D-only` を追加 | **ConvRot INT8**（または Krea 2 の **DiT Scaled FP8**）に加え、**MOSS-Image** は [DiT のブロックスワップ数](#block-swap)を `20〜36`（`36` ブロック時で学習中実測 `5.2 GB`）、**Krea 2** は `16〜26`（上限 `26`）に設定。いずれも勾配チェックポイント有効時に `H2D-only` + ピン留めメモリを併用可（**16〜32 GB+** のシステム RAM を推奨） | PCIe 転送時間とシステム RAM を引き換えに 6〜8 GB 環境で動作させる |
 
@@ -23,9 +23,9 @@
   - **MOSS-Image**：最大 **`40`** ブロック。実測の VRAM・CPU RAM 使用量は下の [MOSS-Image DiT のブロックスワップ数](#moss-block-swap)を参照してください。
 - **H2D-only とピン留めメモリ**：`H2D-only` を有効にすると、逆伝播が終わったブロックを CPU へ書き戻さず（D2H 省略）GPU 側でそのまま解放します。ピン留めメモリ（Pinned Memory）と組み合わせることで、PCIe 帯域が狭い環境でも 1 ステップあたりの時間を約 2 割短縮できます。
 - **他の項目との排他制約**：
-  - **勾配チェックポイントの CPU オフロード / Unsloth 非同期活性値オフロード**とは併用できません。
+  - **勾配チェックポイントの CPU オフロード / Unsloth 非同期活性値オフロード**とは併用できません（Anima・MOSS-Image・Krea 2 はいずれも活性値オフロードの単独使用に対応します）。
   - **`H2D-only`** と**勾配チェックポイントを省く末尾ブロック数**を同時に使う場合、スワップ数と省略数の少なくとも一方を `block_swap_ring_size`（既定 `2`）以下にする必要があります。多めのブロックをスワップする際は、末尾ブロックのチェックポイント省略数を `0` に保ってください。
-  - ブロック単位の `torch.compile` と併用する場合は、`compile_fullgraph` をオフ（`false`）にする必要があります。
+  - **ブロック単位の `torch.compile` との併用**：ブロックスワップ、`split_attn`、または `xformers` と併用する場合、Anima・MOSS-Image・Krea 2 のいずれも `compile_fullgraph` は使用できません（`compile_fullgraph = false` にしてください）。さらに Krea 2 で `module_dropout > 0` の場合、実行時に自動で `fullgraph = false` へフォールバックし、Linear 層をコンパイル対象から除外します。
 
 <a name="vram-limit-fraction"></a>
 ## VRAM 使用量を制限

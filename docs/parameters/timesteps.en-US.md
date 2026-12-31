@@ -157,8 +157,9 @@ Per-subset offsets tailor noise emphasis per folder: **negative offsets increase
 **How to configure in the UI:**
 
 1. Organize subfolders named `repeats_name` (such as `10_closeup` and `5_fullbody`) inside your training folder and select that directory in the form.
-2. In the **Per-subset sampling offsets** list under Training Parameters, use each row's `− / input / +` stepper (`0.05` step) to enter an offset (start within `-0.5` to `+0.5`, adjusting one subset at a time).
-3. Click a row's chart icon or **Compare distributions** in the header to inspect the base curve, individual subsets, and the sample-weighted overall training distribution.
+2. Click the draggable floating ring button along the training page edge (hover to preview image counts, sample shares, and active offsets) to open the **Subset configuration** modal, then select a subset from the left list when multiple subsets exist.
+3. Under **Per-subset sampling offsets**, drag the bidirectional slider (double-click to reset to `0`) or use the `− / input / +` stepper (`0.05` step; `Shift + click` steps by `0.1`) to set an offset. Start within `-0.5` to `+0.5` and adjust one subset at a time.
+4. Click the chart button next to the stepper to inspect that subset's curve, or click **Compare distributions** in the footer to switch between the base curve, individual subsets, and the sample-weighted overall training distribution.
 
 Nonzero offsets persist in `training.yaml` exports and are written at launch into `dataset.toml` (`custom_attributes.timestep_sampling = { offset = ... }`), traveling per image inside mixed batches without affecting regularization images or validation loss.
 

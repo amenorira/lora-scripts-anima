@@ -70,7 +70,7 @@
 | オプティマイザ | 仕組みと用途 | Anima 開始 LR | 他のモデル種別の開始 LR | 主な制約・補足 |
 | --- | --- | ---: | --- | --- |
 | `Muon` | 2 次元行列のモメンタムを Newton-Schulz 反復で直交化 | `2e-5` | MOSS / Krea 2：`1e-4`（SDXL 非対応） | 2 次元パラメータ専用。LyCORIS では `use_scalar` と `train_norm` をオフにする |
-| `LoRA-Muon` | `lora_down` / `lora_up` をペアにして低ランク多様体上でスペクトル更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 非対応） | Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、**Krea 2 の LoCon**（`use_scalar`、DoRA、`train_norm` オフ）のみ対応。LoRA+ 非対応 |
+| `LoRA-Muon` | `lora_down` / `lora_up` をペアにして低ランク多様体上でスペクトル更新 | `0.02` | Krea 2：`0.1`（SDXL / MOSS 非対応） | Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、**Krea 2 の LoCon**（`use_scalar`・DoRA・`train_norm` オフ）のみ対応。LoRA+ 非対応 |
 | `LoRA-RITE` | 等価な A/B 因子表現の尺度差を打ち消す低ランクプリコンディショニング | `1e-4` | Krea 2：`1e-4`（SDXL / MOSS 非対応） | 対応ネットワークは `LoRA-Muon` と同じ。内部クリッピングを使い `max_grad_norm=0` に固定。LoRA+ 非対応 |
 | `SOAP` | 勾配共分散の固有基底で回転した座標系で Adam 型更新を実行 | `2e-5` | SDXL / MOSS / Krea 2：`1e-4` | プリコンディショナの行列でメモリと計算が増加。本ツールは対象軸の上限を `256`、`weight_decay=0` に設定 |
 
@@ -369,12 +369,12 @@ AI Toolkit 由来の適応オプティマイザです（[Automagic5](https://git
 | `msign_eps` / `inv_sqrt_eps` / `inv_sqrt_gamma` | `1e-20` / `1e-5` / `1.001` | `≥ 0` / `≥ 0` / `> 0` | 正規化下限、Gram 正則化下限、逆平方根の減衰係数 |
 | `gauge_rebalance`（`alpha` / `interval` / `power_steps`） | `False`（`1.0` / `1` / `2`） | 切り替えと詳細 | 定期的に `down/up` のスペクトルノルムを均等化。長期学習で因子の偏りを検証する場合に有効化 |
 
-**対応範囲と制約**：**Anima の `networks.lora_anima`、Krea 2 の `amecore.lora_krea2`、および Krea 2 の `lycoris.kohya` LoCon（`use_scalar`、DoRA、`train_norm` オフ）**のみ対応します。Anima の LoCon、SDXL、MOSS-Image、LoHa/LoKr、[LoRA+](#loraplus) は非対応です。内部の行列演算とモメンタム状態は自動で FP32 を維持し、通常の外部スケジューラが使えます。
+**対応範囲と制約**：**Anima の `networks.lora_anima`、Krea 2 の `amecore.lora_krea2`、および Krea 2 の `lycoris.kohya` LoCon（`use_scalar`・DoRA・`train_norm` オフ。`train_norm` は Krea 2 フォームでは非表示ですが、インポート設定やカスタム `network_args` でもオフにしてください）**のみ対応します。Anima の LoCon、SDXL、MOSS-Image、LoHa/LoKr、[LoRA+](#loraplus) は非対応です。内部の行列演算とモメンタム状態は自動で FP32 を維持し、通常の外部スケジューラが使えます。
 
 <a name="lorarite-options"></a>
 ### LoRA-RITE の設定
 
-因子のスケールを除いた勾配と低ランク行列のプリコンディショニングにより、等価な A/B 因子表現によらず一貫した更新を行います。対応範囲は `LoRA-Muon` と同じく **Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、Krea 2 の LoCon（`use_scalar`、DoRA、`train_norm` オフ）**で、LoRA+ は非対応です。
+因子のスケールを除いた勾配と低ランク行列のプリコンディショニングにより、等価な A/B 因子表現によらず一貫した更新を行います。対応範囲は `LoRA-Muon` と同じく **Anima ネイティブ LoRA、Krea 2 ネイティブ LoRA、Krea 2 の LoCon（`use_scalar`・DoRA・`train_norm` オフ）**で、LoRA+ は非対応です。
 
 - **学習率**：Anima・Krea 2 とも `1e-4` から始め、`5e-5〜2e-4` の範囲でチェックポイントを比較します。
 - **`clip_unmagnified_grad`**（既定 `1.0`）：スケール除去後の内部勾配ノルムを制限します（`0` で無効）。画面の `max_grad_norm` は自動で `0` に固定されます。

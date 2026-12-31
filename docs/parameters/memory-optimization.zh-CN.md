@@ -8,7 +8,7 @@
 
 | 显卡显存档位 | Anima（约 2B–2.9B） | MOSS-Image / Krea 2（大模型） | 核心取舍 |
 | --- | --- | --- | --- |
-| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点 | Anima 跳过 `14–28` 块可缩短单步耗时约 **14%–29%**（RTX 4090）或 **14%–38%**（PRO 6000）；MOSS 开启 ConvRot INT8 + compile 较 `bf16` 缩短约 **35%–47%**（24 GB 上再跳过 `7–14` 块额外缩短 **2%–6%**） |
+| **16–24 GB+** | `bf16`，`DiT 交换块数 = 0`；按富余显存调高[末尾跳过梯度检查点的块数](#anima-partial-checkpointing)（`14–28`） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）+ `torch.compile`。在 24 GB 显卡上训练 **MOSS-Image** 时，可对末尾 `7–14` 个块跳过梯度检查点；**Krea 2**（28 块，UI 上限 `28`）同样支持按富余显存对末尾块跳过梯度检查点 | Anima 跳过 `14–28` 块可缩短单步耗时约 **14%–29%**（RTX 4090）或 **14%–38%**（PRO 6000）；MOSS 开启 ConvRot INT8 + compile 较 `bf16` 缩短约 **35%–47%**（24 GB 上再跳过 `7–14` 块额外缩短 **2%–6%**） |
 | **10–12 GB** | `bf16` 全开梯度检查点即可流畅训练（1024px 峰值约 **`6.7 GB`**） | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）+ `compile`（MOSS 1024px 训练峰值约 **`9.1–10.0 GB`**）；MOSS 首次生成文本缓存时开启文本编码器 `ConvRot INT8` 或设[文本编码器块交换数量](#moss-text-encoder-swap) `28–32`（UI 上限 `32`） | 兼顾低显存与高吞吐，避免启动缓存阶段爆显存 |
 | **6–8 GB** | 1024px 仍紧俏时，小幅开启 [DiT 交换块数](#block-swap)（`8–16`）+ `H2D-only` | 开启 **ConvRot INT8**（或 Krea 2 的 **DiT Scaled FP8**）：**MOSS-Image** 将 [DiT 交换块数](#block-swap) 调至 `20–36`（换出 `36` 块实测训练显存 `5.2 GB`），**Krea 2** 调至 `16–26`（上限 `26`）；两者均可在开启梯度检查点时启用 `H2D-only` + 锁页内存（需 **16–32 GB+** 系统内存） | 用 PCIe 传输耗时与系统内存换取 6–8 GB 卡可跑 |
 
@@ -23,9 +23,9 @@
   - **MOSS-Image**：上限为 **`40`** 块，不同换块数的显存与内存实测见下方 [MOSS-Image DiT 交换块数](#moss-block-swap)。
 - **H2D-only 与锁页内存**：开启 `H2D-only` 后，反向传播用完的块直接在 GPU 端释放，省去从显存拷回内存（D2H）的开销；配合锁页内存（Pinned Memory）在 PCIe 带宽受限环境下可缩短约 20% 步时。
 - **与其他选项的互斥规则**：
-  - 与 **梯度检查点 CPU 卸载 / Unsloth 异步激活卸载** 互斥，不可同时开启。
+  - 与 **梯度检查点 CPU 卸载 / Unsloth 异步激活卸载** 互斥，不可同时开启（Anima、MOSS-Image 与 Krea 2 均支持单独启用激活卸载）。
   - 开启 **H2D-only** 且同时设置**末尾跳过梯度检查点的块数**时，交换块数与跳过检查点块数二者中至少有一项必须 `≤ block_swap_ring_size`（默认 `2`）；因此大比例换块时请将末尾跳过梯度检查点块数保持为 `0`。
-  - 与逐块 `torch.compile` 联用时，必须关闭 `compile_fullgraph`（保持 `compile_fullgraph = false`）。
+  - **与逐块 `torch.compile` 联用**：配合块交换、拆分注意力（`split_attn`）或 `xformers` 时，Anima、MOSS-Image 与 Krea 2 均不支持开启 `compile_fullgraph`（请保持 `compile_fullgraph = false`）。此外，Krea 2 在 `module_dropout > 0` 时，运行阶段会自动降级为 `fullgraph = false` 并跳过 Linear 层编译。
 
 <a name="vram-limit-fraction"></a>
 ## 限制显存占用

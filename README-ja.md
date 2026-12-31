@@ -89,7 +89,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 ### 1. 学習設定・オプティマイザ・4 種類の事前プレビュー
 
-- **グループ別フォームと設定管理**：ステップ数計算と生成される TOML をリアルタイムに確認しながら編集でき、YAML エクスポートや YAML / 旧フラット TOML のインポート（未対応項目の通知付き）に対応します。過去の実行は **学習履歴** から確認できます。
+- **グループ別フォームと設定管理**：ステップ数計算と生成される TOML をリアルタイムに確認しながら編集でき、学習画面端の円形フローティングボタンから **サブセット設定** モーダルを開いて、各サブセットの繰り返し回数やタイムステップオフセットをまとめて調整できます。YAML エクスポートや YAML / 旧フラット TOML のインポート（未対応項目の通知付き）に対応し、過去の実行は **学習履歴** から確認できます。
 - **LyCORIS アダプタ設定**：LoCon / LoHa / LoKr に対応し、カーネルバックエンド（`auto` / `Triton` / `TileLang` / `compile` / `Torch`）、LoRA+、DoRA、対象モジュール（Attention、MLP、AdaLN など）の絞り込みを設定できます。
 - **20 種類以上のオプティマイザ**：AdamW（標準 / 8-bit / Paged）、StableAdamW、ADOPT、CAME、Adan、MARS、Lion（標準 / 8-bit / Paged）、Prodigy、ProdigyPlusScheduleFree、RAdamScheduleFree、AdamWScheduleFree、AdaFactor、Muon、SOAP、LoRA-RITE に加え、内蔵の Automagic3 / Automagic4 / Automagic5、実験的な LoRA-Muon、適応型の **EmoSens v3.9.3**（`vendor/emo_optimizer/` 収録。損失変化に応じて学習率を自動調整し停止目安をログ表示。既定値は SDXL `1.0`、Anima / MOSS-Image / Krea 2 `0.1`、`constant` スケジューラ・ウォームアップ `0`、単一 GPU・勾配累積 `1`・fp16 無効が必須、LoRA+・コンポーネント別学習率は非対応）を搭載しています。切り替え時は既定の開始値を自動入力し、制約事項を案内します。
 - **プレビュープロンプト編集**：品質・ポジティブ・ネガティブプロンプトの直接入力に加え、学習データのタグから選択・並べ替えできます。
@@ -139,10 +139,11 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
   - **Anima / MOSS-Image / Krea 2**：`attn_mode`（`torch` / `flash` / `xformers`）と `split_attn` を共通で使用し、既定値は `torch` です（PyTorch SDPA。AMD ROCm では組み込みの SDPA / AOTriton による FlashAttention 高速化に対応し、Windows ROCm 学習時は `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` を自動で有効化します）。NVIDIA CUDA 環境では「環境」画面から外部 FlashAttention 2・xFormers や **MOSS テキスト高速化（FLA + Conv1D）** を追加導入できます（AMD ROCm の MOSS 学習は自動で PyTorch ネイティブ実装にフォールバックします）。
   - **SDXL**：パフォーマンス設定で `sdpa`（AMD ROCm 既定）または `xformers`（NVIDIA CUDA）を有効化できます。
 - **多言語 UI とテーマ**：日本語・中国語・英語の UI と内蔵ガイド（ブラウザ言語の自動検出と設定保存に対応）、ライト・ダーク・ComfyUI の 3 テーマ、バックエンド接続状態の表示を備えています。
+- **更新履歴と内蔵アップデータ**：ホーム画面の 2 カラム構成で全バージョンの履歴や複数バージョン横断の要約を閲覧できるほか、リポジトリを変更しない更新確認と自動再起動付きの更新に対応します（詳しくは[更新方法](#更新方法)）。
 
 ## 学習パラメータガイド
 
-詳細なガイドは `docs/parameters/` に収録しており、サイドバーの **パラメータガイド** や各設定項目のヘルプボタンからも閲覧できます。
+詳細なガイドは `docs/parameters/` に収録しており、サイドバーの **パラメータガイド** から見出し・パラメータ名・本文を検索できるほか、各設定項目のヘルプモーダルからも参照や **全文を開く** からの移動、スクリーンショットの拡大表示ができます。
 
 - [ネットワークパラメータガイド](docs/parameters/network-parameters.ja-JP.md)：LoRA / LoHa / LoKr の比較、Rank / Alpha、DoRA、MOSS テキスト層、Krea 2 対象モジュール
 - [LoRA+ ガイド](docs/parameters/lora-plus.ja-JP.md)：上下行列で学習率を分ける仕組み、推奨倍率、オプティマイザ互換性、効果の見極め方
@@ -157,7 +158,11 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 ### 更新方法
 
-更新前に本ツールを終了してください。Windows では **`update.bat`** をダブルクリックし、完了後に `start.bat` を起動します。Linux または手動更新ではプロジェクトのルートフォルダで `git pull --ff-only` を実行します。更新処理は現在のブランチをファストフォワードで進め、`config/`・`models/`・`train/`・`output/` などのユーザーデータは変更しません。追跡中のソースに未コミット・ステージ済みの変更や履歴の分岐がある場合は安全のため停止します。
+- **内蔵アップデータ（推奨）**：公式 Git リポジトリから `start.bat` または `start.sh` で起動している場合、ホーム画面上部または **一般設定 → アプリの更新** から更新確認を行い、ホーム画面で複数バージョンにまたがる 3 言語の更新履歴をプレビューできます。**更新して再起動** はこれらの画面または左下のステータス詳細から実行できます。
+  - **確認と再起動の流れ**：確認処理はキャッシュ内のみで完結し、リポジトリのファイルは変更しません。適用時は起動スクリプトへ引き継いでブランチのファストフォワード、必要に応じた Python 依存関係の同期、自動再起動を行い、準備完了後にブラウザが自動で再読み込みされます。
+  - **安全ブロック条件**：実行中のタスク、追跡中ファイルのローカル変更、ブランチの分岐がある場合、または未認証のリモート接続時（ローカル接続または `--auth` が必要）は安全のため更新がブロックされます。
+  - **自動確認と ZIP 版**：自動確認の頻度は **一般設定 → アプリの更新** で「起動ごと」「6 時間ごと（既定）」「毎日」「毎週」「オフ」から選べます。ZIP 展開版でも軽量な新バージョン確認に対応します。
+- **手動更新**：更新前に本ツールを終了してください。Windows では **`update.bat`** をダブルクリックし、完了後に `start.bat` を起動します。Linux または手動更新ではプロジェクトのルートフォルダで `git pull --ff-only` を実行します。更新処理は現在のブランチをファストフォワードで進め、`config/`・`models/`・`train/`・`output/` などのユーザーデータは変更しません。追跡中のソースに未コミット・ステージ済みの変更や履歴の分岐がある場合は安全のため停止します。
 
 <details>
 <summary>旧設定の引き継ぎと旧フォルダからの移行</summary>
@@ -170,7 +175,7 @@ _Anima・SDXL・MOSS-Image・Krea 2 対応のローカル LoRA 学習ワーク�
 
 SSH 経由で利用する場合は GUI のポートのみを転送します。URL の末尾に `/tensorboard/` を付けると内蔵 TensorBoard を開けます（例：`http://127.0.0.1:12333/tensorboard/`。ローカル側の転送ポートが異なる場合はそのポートに読み替えてください。起動に失敗した場合は `logs/tensorboard.log` を確認してください）。
 
-リモート環境でプレビュー画像の読み込みによりリアルタイム更新が遅くなる場合は、**画面設定 → 低速接続向けモード** をオンにするとサムネイルを 1 枚ずつ読み込みます。手動で変更するまでは、ブラウザが低速接続またはデータセーバーを報告した場合に自動でオンになります。
+リモート環境でプレビュー画像の読み込みによりリアルタイム更新が遅くなる場合は、**一般設定 → 低速接続向けモード** をオンにするとサムネイルを 1 枚ずつ読み込みます。手動で変更するまでは、ブラウザが低速接続またはデータセーバーを報告した場合に自動でオンになります。
 
 ## 起動引数とディレクトリ構成
 
@@ -231,7 +236,7 @@ lora-scripts-anima/
 │   └── lora_muon/              ← 実験的な LoRA-Muon オプティマイザ
 ├── backend/                    ← FastAPI バックエンド
 │   ├── server/                 ← アプリ構成、HTTP ルート、静的配信、プロキシ
-│   ├── core/                   ← リアルタイムタスク調整・インストール処理管理
+│   ├── core/                   ← リアルタイムタスク調整・インストール処理管理・内蔵アップデータ
 │   ├── training/               ← フィールド定義、設定検証、ステップ数推定、キャッシュ、実行管理
 │   ├── monitor/                ← リソース監視、サンプル比較、履歴、データセット診断
 │   ├── tensorboard/            ← 内蔵 TensorBoard サービス・プラグイン・UI 連携
@@ -241,7 +246,7 @@ lora-scripts-anima/
 │   ├── lora_resize/            ← LoRA ランク調整・層別特異値解析
 │   └── gui.py                  ← GUI サーバーの内部エントリ（起動スクリプトから呼び出し）
 ├── frontend/                   ← Alpine.js SPA フロントエンド
-│   ├── js/                     ← 機能別モジュール（training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
+│   ├── js/                     ← 機能別モジュール（app / training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared）
 │   ├── templates/              ← オンデマンド読み込みのワークスペース HTML
 │   ├── tensorboard/            ← TensorBoard 起動・テーマ・タイムステップグラフ
 │   └── css/ / i18n/ / assets/   ← スタイル、3 言語翻訳ファイル、静的アセット

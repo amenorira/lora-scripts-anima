@@ -139,10 +139,10 @@ Dropout randomly masks features, low-rank channels, adapter branches, or text co
 | Feature dropout `network_dropout` | Intermediate adapter activations | Reduces reliance on fixed local feature combinations |
 | Rank dropout `rank_dropout` | Subset of low-rank channels | Spreads representation across channels |
 | Module dropout `module_dropout` | Entire layer adapter branch | Masked layers output the unmodified base model activation for that step |
-| Full-caption dropout `caption_dropout_rate` | Entire prompt (SDXL) | Mixes unconditional steps into training; `keep_tokens` does not prevent full-caption drops |
+| Full-caption dropout `caption_dropout_rate` | Entire prompt | Replaces prompts with empty text to mix in unconditional steps; `keep_tokens` does not prevent full-caption drops |
 | Tag dropout `caption_tag_dropout_rate` | Individual comma-separated tags | Decouples trigger words from background/outfit tags; leading tags set by `keep_tokens` stay protected |
 
-**Interaction with text-encoder caching**: Setting `caption_tag_dropout_rate > 0` (or `caption_dropout_rate > 0` on SDXL) requires re-encoding randomized captions every step, so the UI **automatically disables and locks `Cache text encoder outputs`**, keeping the text encoder in VRAM and increasing step time.
+**Interaction with text-encoder caching**: Setting `caption_tag_dropout_rate > 0` (or `caption_dropout_rate > 0` on SDXL) requires re-encoding randomized captions every step, so the UI **automatically disables and locks `Cache text encoder outputs`**, keeping the text encoder in VRAM and increasing step time. On Anima, MOSS-Image, and Krea 2, `caption_dropout_rate` works with text-encoder caching: rebuild existing disk text caches after changing the rate on Anima or MOSS-Image, while Krea 2 (ameCORE) applies the latest rate directly when reusing disk caches.
 
 In LyCORIS LoKr, active dropout types also depend on the forward path:
 
@@ -165,10 +165,12 @@ Native LoRA and LyCORIS (LoCon, LoKr, LoHa) share the same target-layer selector
 
 | Krea 2 network mode | Dropout and LoRA+ support |
 | --- | --- |
-| Native LoRA (`amecore.lora_krea2`) | `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md) |
+| Native LoRA (`amecore.lora_krea2`) | `network_dropout`, `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md) |
 | LyCORIS LoCon | Ordinary `dropout`, `rank_dropout`, `module_dropout`, and [LoRA+](lora-plus.en-US.md); [DoRA](#dora-bypass) requires ordinary `dropout = 0` |
 | LyCORIS LoHa | `rank_dropout` and `module_dropout` |
 | LyCORIS LoKr | Active dropout types depend on `bypass_mode` (see table above) |
+
+On Krea 2, when `module_dropout > 0` is combined with `torch.compile`, runtime compilation automatically falls back to `fullgraph = false` and excludes Linear layers from compilation (see the [Memory and Speed Guide](memory-optimization.en-US.md#block-swap)).
 
 Export portable presets via `training.yaml`; the selected target preset or custom regex rules are applied consistently across native LoRA and LyCORIS.
 

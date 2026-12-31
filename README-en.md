@@ -89,7 +89,7 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
 
 ### 1. Training Configuration, Optimizers, and Four Pre-training Previews
 
-- **Grouped form and config management**: Edit parameters alongside live step estimates and TOML output; export YAML presets, import YAML or legacy flat TOML files (with notices for ignored fields), and inspect past runs under **Training Records**.
+- **Grouped form and config management**: Edit parameters alongside live step estimates and TOML output, and open the **Subset configuration** modal from the floating ring button on the training page to adjust per-subset repeats and timestep offsets in one place; export YAML presets, import YAML or legacy flat TOML files (with notices for ignored fields), and inspect past runs under **Training Records**.
 - **LyCORIS adapter modal**: Configure LoCon / LoHa / LoKr with algorithm-specific fields, selectable kernel backends (`auto` / `Triton` / `TileLang` / `compile` / `Torch`), LoRA+, DoRA, and module-level target filtering (attention, MLP, AdaLN, etc.).
 - **20+ built-in optimizers**: Includes AdamW (standard / 8-bit / Paged), StableAdamW, ADOPT, CAME, Adan, MARS, Lion (standard / 8-bit / Paged), Prodigy, ProdigyPlusScheduleFree, RAdamScheduleFree, AdamWScheduleFree, AdaFactor, Muon, SOAP, and LoRA-RITE, plus bundled Automagic3 / Automagic4 / Automagic5, experimental LoRA-Muon, and **EmoSens v3.9.3** (in `vendor/emo_optimizer/`, adapting step size from loss changes and logging stop hints; defaults to LR `1.0` on SDXL and `0.1` on Anima / MOSS-Image / Krea 2 with `constant` scheduler (warmup `0`); requires single GPU, gradient accumulation `1`, and no fp16, with LoRA+ and component LRs disabled), each with default starting values and constraint hints.
 - **Preview prompt authoring**: Configure quality, positive, and negative sampling prompts or assemble them directly from dataset tags.
@@ -139,10 +139,11 @@ On first launch, the launcher detects your GPU hardware, displays the exact pack
   - **Anima / MOSS-Image / Krea 2**: Share `attn_mode` (`torch` / `flash` / `xformers`) and `split_attn`, defaulting to `torch` (PyTorch SDPA; AMD ROCm provides FlashAttention acceleration via built-in SDPA / AOTriton, with `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` enabled automatically during Windows ROCm training). On NVIDIA CUDA, you can optionally install standalone FlashAttention 2, xFormers, or **MOSS Text Acceleration (FLA + Conv1D)** from the Environment page (AMD ROCm automatically uses native PyTorch fallback).
   - **SDXL**: Supports `sdpa` (default on AMD ROCm) and `xformers` (NVIDIA CUDA) in the performance section.
 - **Internationalization and desktop themes**: Chinese, English, and Japanese UI and built-in guides (auto-detects browser language and saves your choice), light / dark / ComfyUI themes, and a real-time backend connection indicator.
+- **Release history and built-in updater**: Browse all releases and cross-version summaries in the two-column home view, run read-only update checks, and apply updates with automatic restart (see [Updating](#updating)).
 
 ## Training Parameter Guides
 
-Built-in parameter documentation lives in `docs/parameters/` (also accessible from **Parameter Guide** in the sidebar or via help buttons next to form fields):
+Built-in parameter documentation lives in `docs/parameters/` (also searchable by section, parameter name, and body text under **Parameter Guide** in the sidebar, or opened inline next to form fields with a link to the **Full guide** and zoomable screenshots):
 
 - [Network Parameters Guide](docs/parameters/network-parameters.en-US.md): LoRA / LoHa / LoKr comparison, rank and alpha, DoRA, MOSS text layers, and Krea 2 target modules
 - [LoRA+ Guide](docs/parameters/lora-plus.en-US.md): Asymmetric matrix learning rates, recommended ratios, optimizer compatibility, and evaluation
@@ -157,7 +158,11 @@ Built-in parameter documentation lives in `docs/parameters/` (also accessible fr
 
 ### Updating
 
-Close the trainer before updating. On Windows, double-click **`update.bat`**, then run `start.bat` once the update completes; on Linux (or manually), run `git pull --ff-only` in the project root. Updates fast-forward the current branch without touching `config/`, `models/`, `train/`, or `output/`, and stop safely if tracked source files have local edits, staged edits, or a diverged branch.
+- **Built-in updater (recommended)**: When the trainer is launched via `start.bat` or `start.sh` from an official Git clone, you can check for updates from the home header or **General Settings → Application updates**, preview trilingual cross-release changelogs on the home page, and trigger **Update and restart** from those entry points or the bottom-left status popover.
+  - **Checks and restart flow**: Background checks run read-only inside the cache directory without touching repository files; applying an update hands off to the launcher to fast-forward the branch, sync Python dependencies if needed, and restart automatically, after which the browser reloads once ready.
+  - **Safety guards**: Updates are blocked when tasks are active, tracked files have local edits, the branch has diverged, or the request comes from an unauthenticated remote client (use localhost or `--auth`).
+  - **Automatic checks and ZIP downloads**: Automatic check frequency can be set to "On startup", "Every 6 hours" (default), "Daily", "Weekly", or "Off" under **General Settings → Application updates**; ZIP downloads also support lightweight version checks.
+- **Manual update**: Close the trainer before updating. On Windows, double-click **`update.bat`**, then run `start.bat` once the update completes; on Linux (or manually), run `git pull --ff-only` in the project root. Updates fast-forward the current branch without touching `config/`, `models/`, `train/`, or `output/`, and stop safely if tracked source files have local edits, staged edits, or a diverged branch.
 
 <details>
 <summary>Legacy configuration preservation and cross-folder migration</summary>
@@ -170,7 +175,7 @@ Default templates live in `tools/defaults/`; startup creates only missing config
 
 For SSH access, forward only the GUI port. Open the bundled TensorBoard by appending `/tensorboard/` to the GUI URL, such as `http://127.0.0.1:12333/tensorboard/` (substitute your local forwarded port if different; check `logs/tensorboard.log` if TensorBoard fails to start).
 
-If loading preview images over a remote link delays real-time status updates, enable **Slow connection compatibility** under **UI Settings** to load thumbnails one at a time. Before you choose a preference, this mode defaults on automatically when the browser reports a slow connection or data saver mode.
+If loading preview images over a remote link delays real-time status updates, enable **Slow connection compatibility** under **General Settings** to load thumbnails one at a time. Before you choose a preference, this mode defaults on automatically when the browser reports a slow connection or data saver mode.
 
 ## Launch Arguments and Project Layout
 
@@ -231,7 +236,7 @@ lora-scripts-anima/
 │   └── lora_muon/              ← LoRA-Muon experimental optimizer
 ├── backend/                    ← FastAPI backend
 │   ├── server/                 ← App assembly, HTTP routes, static assets, and proxy
-│   ├── core/                   ← Real-time task coordination and install-job lifecycle
+│   ├── core/                   ← Real-time task coordination, install-job lifecycle, and built-in updater
 │   ├── training/               ← Field registry, config validation, step estimation, caches, and execution
 │   ├── monitor/                ← Resource monitoring, sample comparison, history, and dataset diagnostics
 │   ├── tensorboard/            ← Embedded TensorBoard service, plugins, and UI integration
@@ -241,7 +246,7 @@ lora-scripts-anima/
 │   ├── lora_resize/            ← LoRA rank resizing and per-layer SVD analysis
 │   └── gui.py                  ← Internal GUI server entry (invoked by launch scripts)
 ├── frontend/                   ← Alpine.js SPA frontend
-│   ├── js/                     ← Feature modules (training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared)
+│   ├── js/                     ← Feature modules (app / training / monitor / environment / tagger / tag-editor / tag-dictionary / regularization / lora-resize / docs / shared)
 │   ├── templates/              ← On-demand workspace HTML templates
 │   ├── tensorboard/            ← TensorBoard bootstrap, themes, and timestep charts
 │   └── css/ / i18n/ / assets/   ← Stylesheets, trilingual locale bundles, and static assets

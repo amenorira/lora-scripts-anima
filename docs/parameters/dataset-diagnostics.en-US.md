@@ -67,7 +67,7 @@ Open a high-residual image and check **slope, timestep curve (high noise left / 
 
 ### Practical Caveats
 
-- **Mid-run caption or image edits do not affect live cached runs**: When text encoder outputs (default for Anima / MOSS-Image) or latents are cached, editing `.txt` files or images on disk will not change the active run; deleting images mid-run without caching can also break data loading. Note or fix issues as you inspect, then restart or re-cache cleanly.
+- **Mid-run caption or image edits do not affect live cached runs**: When text encoder outputs (enabled by default) or latents are cached, editing `.txt` files or images on disk will not change the active run; deleting images mid-run without caching can also break data loading. Note or fix issues as you inspect, then restart or re-cache cleanly.
 - **Augmentation and masked loss increase per-step variance**: `caption_dropout_rate`, `shuffle_caption`, `random_crop`, and `color_aug` add step-to-step noise—raise **Min samples** to `5` or `10` and wait for more epochs before judging. With `masked_loss`, images whose mask coverage differs sharply can show systematically shifted residuals.
 - **2D scatter plot can show fewer dots than status counts**: In 2D mode, only images with both `≥ Min samples` and a computed slope are plotted; `NaN / Inf`, few-sample, and `< 3`-epoch images remain visible under **Images**.
 

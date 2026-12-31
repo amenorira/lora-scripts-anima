@@ -139,10 +139,10 @@ LyCORIS には、アダプタの適用経路を制御する `dora_wd`（DoRA 重
 | 特徴ドロップアウト `network_dropout` | アダプタ中間特徴の要素 | 特定の特徴の組み合わせへの過度な依存を抑える |
 | ランクドロップアウト `rank_dropout` | 低ランクチャネルの一部 | 少数のチャネルへの表現の偏りを防ぐ |
 | モジュールドロップアウト `module_dropout` | 1 層のアダプタ分岐全体 | マスクされたステップではその層がベースモデルの出力をそのまま返す |
-| 全文ドロップアウト `caption_dropout_rate` | プロンプト全体（SDXL） | 条件なし学習を混ぜる。`keep_tokens` でも全文の除外は防げない |
+| 全文ドロップアウト `caption_dropout_rate` | プロンプト全体 | 指定確率で空テキストに置き換えて条件なし学習を混ぜる。`keep_tokens` でも全文の除外は防げない |
 | タグドロップアウト `caption_tag_dropout_rate` | カンマ区切りの個別タグ | トリガー語と背景・衣装タグの癒着を緩める。`keep_tokens` で指定した先頭タグは保護される |
 
-**テキストエンコーダ出力キャッシュとの排他制約**：`caption_tag_dropout_rate > 0`（または SDXL で `caption_dropout_rate > 0`）を設定すると、毎ステップ異なるタグの組み合わせを再エンコードする必要があるため、画面の**「テキストエンコーダの出力をキャッシュ」は自動的にオフで固定**され、VRAM 使用量とステップ時間が増加します。
+**テキストエンコーダ出力キャッシュとの関係**：`caption_tag_dropout_rate > 0`（または SDXL で `caption_dropout_rate > 0`）を設定すると、毎ステップ異なるテキストを再エンコードする必要があるため、画面の**「テキストエンコーダの出力をキャッシュ」は自動的にオフで固定**され、VRAM 使用量とステップ時間が増加します。Anima・MOSS-Image・Krea 2 の `caption_dropout_rate` はテキストキャッシュと併用でき、Anima / MOSS-Image では確率変更後に既存のディスクキャッシュを作り直す必要がありますが、Krea 2（ameCORE）ではディスクキャッシュ再利用時にも最新の設定値がそのまま反映されます。
 
 LyCORIS LoKr では、順伝播経路によって有効なドロップアウトも異なります。
 
@@ -165,10 +165,12 @@ Krea 2 の既定 Rank / Alpha は `32 / 32` で、DiT の全 264 個の Linear �
 
 | Krea 2 のネットワーク方式 | ドロップアウトと LoRA+ の対応 |
 | --- | --- |
-| ネイティブ LoRA（`amecore.lora_krea2`） | `rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応 |
+| ネイティブ LoRA（`amecore.lora_krea2`） | `network_dropout`・`rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応 |
 | LyCORIS LoCon | 通常の `dropout`・`rank_dropout`・`module_dropout`・[LoRA+](lora-plus.ja-JP.md) に対応。[DoRA](#dora-bypass) 使用時は通常の `dropout` を `0` に設定 |
 | LyCORIS LoHa | `rank_dropout`・`module_dropout` に対応 |
 | LyCORIS LoKr | `bypass_mode` に応じて有効なドロップアウトが切り替わります（上表参照） |
+
+Krea 2 で `module_dropout > 0` と `torch.compile` を併用すると、実行時に自動で `fullgraph = false` へフォールバックし、Linear 層をコンパイル対象から除外します（詳細は [VRAM と速度の実測ガイド](memory-optimization.ja-JP.md#block-swap)を参照してください）。
 
 設定の保存・移行には `training.yaml` を使用してください。選択した対象プリセットまたはカスタム正規表現はネイティブ LoRA と LyCORIS の双方へ一貫して適用されます。
 

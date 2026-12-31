@@ -8,6 +8,7 @@
 
 - **后端**: `backend/` — FastAPI
 - **前端**: `frontend/` — Alpine.js SPA
+- **内置训练核心**: `amecore/` — 自研可组合训练核心（当前驱动 Krea 2，独立版本号位于 `amecore/VERSION`）
 - **第三方代码**: `vendor/` — **禁止修改**（除非用户给出直接指示）
 - **配置**: `config/` — TOML 预设
 - **工具**: `tools/` — 独立工具脚本
