@@ -4,6 +4,37 @@
 
 All notable changes to this project are documented in this file.
 
+## v27.101.00001 - 2027-01-01
+
+As our New Year release entering 2027, this update introduces our built-in **ameCORE** training runtime (taking over Krea 2 training), an **in-app updater with a two-column Home view**, a rebuilt **Subset configuration** modal, and **full-text search in the Parameter Guide**, alongside extensive fixes for training stability, multi-GPU sync, and UI polish. Happy New Year!
+
+### Built-in ameCORE Runtime & Krea 2 Upgrade
+
+- **Krea 2 migrated to built-in ameCORE:** Replaces the third-party `musubi-tuner` backend with our composable `ameCORE` runtime, aligning Krea 2 form controls and workflows with Anima and MOSS-Image while displaying ameCORE version status on the Environment page.
+- **Full live controls and diagnostics:** Krea 2 runs now support pause/resume, on-demand checkpoint and state saves, manual preview sampling, checkpoint resuming, and per-sample dataset diagnostics.
+- **Lower VRAM and faster training:** Adds Scaled FP8 / ConvRot INT8 quantization, BlockSwap, trailing checkpoint skipping, and per-block `torch.compile`, paired with improved CUDA / ROCm attention dispatch, fused native LoRA ops, and dynamic-length text caching.
+- **Richer network and timestep controls:** Supports native LoRA and LyCORIS, preset or regex target-layer filtering, timestep bounds with distribution shape preservation, and live `caption_dropout_rate` updates when reusing disk text caches.
+- **Multi-GPU and stability fixes:** Fixed multi-GPU gradient sync and disk-cache consensus, CPU activation offload device mismatches, `module_dropout` with `torch.compile` crashes, and checkpoint resume edge cases.
+
+### In-App Updater & Two-Column Home View
+
+- **Check, preview, and update inside the app:** Runs read-only update checks inside the cache directory without modifying repository files. When launched via `start.bat` or `start.sh`, preview trilingual cross-release changelogs and click **Update and restart** to fast-forward, sync dependencies if needed, and reload automatically.
+- **Safety guards and check frequency:** Blocks updates when tasks are active, tracked files have local edits, the branch has diverged, or a remote client is unauthenticated. Configure five check intervals (including Off) under **General Settings → Application updates**; ZIP installs also receive lightweight version notifications.
+- **Compact header and two-column Home layout:** Consolidates the brand header and update actions at the top, pairing single-release reading on the left with a full release-history rail on the right, supporting cross-release summaries, arrow-key navigation, and a narrow-window dropdown.
+
+### Subset Configuration Modal & Parameter Guide Search
+
+- **Floating ring button and Subset configuration modal:** Moves dataset repeats and per-subset timestep offsets out of the main form into a draggable edge button (hover to preview shares and offsets). Click to open **Subset configuration** for centralized editing with bidirectional sliders and live distribution previews.
+- **Full-text Parameter Guide search and inline modal upgrades:** Organizes guides into Training & Optimization and Network Architecture with per-locale search across headings, parameter names, and body text (shortcut focus and IME support). Inline field help modals now support internal jump history, opening the **Full guide**, and click-to-zoom screenshots.
+
+### Form Validation, UI Polish & Documentation
+
+- **Cleaner form controls and unified validation:** Removes deprecated WandB logging (legacy configs warn and fall back to TensorBoard), hides unused options on Krea 2, hides inline preview fields when an external prompt file is set, and aligns timestep range, quantized DoRA, and paired-optimizer validation.
+- **UI layout and log parsing fixes:** Refines GPU and task layout in the status popover with shorter sidebar status labels, fixes clipped English descenders, and fixes Krea 2 log progress alignment and sampling status parsing.
+- **Synchronized trilingual docs and hints:** Updated Chinese, English, and Japanese READMEs, five parameter guides, and matching field hints.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v26.1229.2b052...v27.101.00001)
+
 ## v26.1229.2b052 - 2026-12-29
 
 This release upgrades **Training Monitor and output file management**, smooths out **route transitions, sidebar navigation, and TensorBoard loading**, sets **ComfyUI** as the default theme for new sessions, and adds step-estimate summaries in the preview header, full Japanese changelogs, and a fix for concurrent environment-check errors.
