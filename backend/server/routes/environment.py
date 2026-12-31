@@ -31,43 +31,50 @@ _xformers_jobs = InstallJobs("xformers", log_lines=20)
 _triton_jobs = InstallJobs("triton", log_lines=20)
 
 
-def _pip_install(emit, cmd: list[str], max_retries: int = 2) -> int:
-    """Stream pip output into the shared task log, retrying only automatic mirrors on the default index."""
-    from tools.network_mirror import select_pip_index, upgrade_http_pip_mirror_env
+def _extract_pip_install_cmd(cmd: list[str]) -> tuple[str | None, list[str] | None]:
+    """Return (python_executable, pip_args) if cmd is a pip install command, else (None, None)."""
+    if len(cmd) >= 4 and cmd[1:4] == ["-m", "pip", "install"]:
+        return cmd[0], cmd[3:]
+    if len(cmd) >= 2 and os.path.basename(cmd[0]).lower().startswith("pip") and cmd[1] == "install":
+        return sys.executable, cmd[1:]
+    return None, None
 
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-    no_index = any(arg.split("=", 1)[0] == "--no-index" for arg in cmd)
-    has_explicit_index = any(arg.split("=", 1)[0] in {"--index-url", "--pypi-url", "-i"} for arg in cmd)
-    if not no_index:
-        env, _ = upgrade_http_pip_mirror_env(env, include_index_url=not has_explicit_index)
-    auto_index = None
-    if not no_index and not has_explicit_index:
-        inherited = env.get("ANIMA_AUTO_PIP_INDEX_URL")
-        auto_index = inherited if inherited and inherited == env.get("PIP_INDEX_URL") else select_pip_index(env=env)
-        if auto_index:
-            env["PIP_INDEX_URL"] = auto_index
 
-    for attempt in range(max_retries + 1):
-        if attempt == 1 and auto_index:
-            env.pop("PIP_INDEX_URL")
-            emit(message="[RETRY] Falling back to pip's configured or default index. / 自动镜像安装失败，回退到 pip 的配置源或默认源。")
-        if attempt:
-            emit(message=f"[RETRY] Attempt {attempt + 1}/{max_retries + 1}...")
-        try:
-            # Text mode translates progress updates ending in CR. The context waits for pip
-            # even if consuming its output fails, before the installer releases the claim.
-            with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  encoding="utf-8", errors="replace") as process:
-                for line in process.stdout:
-                    emit(message=line.rstrip("\r\n"))
-            code = process.returncode
-        except OSError as exc:
-            emit(message=f"[ERROR] {exc}")
-            code = -1
-        if not code or attempt == max_retries:
-            return code
-        emit(message=f"[RETRY] Failed with code {code}, retrying in {2 ** attempt}s...")
-        time.sleep(2 ** attempt)
+def _pip_install(
+    emit,
+    cmd: list[str],
+    max_retries: int = 2,
+    pytorch_required: tuple[tuple[str, str], ...] = (),
+) -> int:
+    """Stream pip output into the shared task log with isolated env and bounded mirror failover."""
+    from tools.network_mirror import build_isolated_pip_env
+    from tools.pip_runner import run_pip_install
+
+    py_exe, pip_args = _extract_pip_install_cmd(cmd)
+    if pip_args is not None:
+        return run_pip_install(
+            pip_args,
+            python_executable=py_exe,
+            pytorch_required=pytorch_required,
+            use_uv=False,
+            interactive=False,
+            max_attempts=max(1, max_retries + 1),
+            emit=lambda msg: emit(message=msg),
+            on_progress=lambda ev: emit(**ev),
+        )
+
+    env = build_isolated_pip_env(os.environ, isolate_temp=False)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    try:
+        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              encoding="utf-8", errors="replace") as process:
+            for line in process.stdout:
+                emit(message=line.rstrip("\r\n"))
+        return process.returncode
+    except OSError as exc:
+        emit(message=f"[ERROR] {exc}")
+        return -1
 
 
 # ── Anima model downloads ─────────────────────────────────────
@@ -318,7 +325,12 @@ async def xformers_install() -> dict:
     cuda = _cuda_version_no_import(torch_ver, {}) or (status.get("env") or {}).get("cuda_ver")
     if cuda:
         command.extend(["--index-url", f"https://download.pytorch.org/whl/cu{cuda.replace('.', '')}"])
-    return await _xformers_jobs.start(_pip_install, cmd=command, message="Installation started / 安装已启动")
+    return await _xformers_jobs.start(
+        _pip_install,
+        cmd=command,
+        pytorch_required=(("xformers", XFORMERS),),
+        message="Installation started / 安装已启动",
+    )
 
 
 def _matching_triton_spec(torch_version: str | None = None) -> str:

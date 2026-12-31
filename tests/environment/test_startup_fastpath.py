@@ -273,18 +273,21 @@ class StartupFastpathTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 3)
 
     def test_run_pip_and_prepare_environment_cache_lifecycle(self):
-        with patch.object(launch_utils, "run", return_value=""), \
-             patch.object(nm, "ensure_pip_mirror_env") as mirror, \
+        from tools import pip_runner as pr
+
+        with patch.object(pr, "run_pip_install", return_value=0) as runner, \
              patch.object(launch_utils, "invalidate_fast_env_cache") as inv:
             launch_utils.run_pip("install demo-pkg", desc="demo")
-            mirror.assert_called_once_with(probe_mirror=True)
+            runner.assert_called_once()
+            self.assertEqual(runner.call_args.args[0], ["install", "demo-pkg"])
             inv.assert_called_once()
 
-        with patch.object(launch_utils, "run", return_value=""), \
-             patch.object(nm, "ensure_pip_mirror_env") as mirror, \
+        with patch.object(launch_utils, "run", return_value="") as run_mock, \
+             patch.object(pr, "run_pip_install") as runner, \
              patch.object(launch_utils, "invalidate_fast_env_cache") as inv:
             launch_utils.run_pip("uninstall demo-pkg -y", desc="demo")
-            mirror.assert_not_called()
+            runner.assert_not_called()
+            self.assertEqual(run_mock.call_args.kwargs["custom_env"]["PIP_CONFIG_FILE"], os.devnull)
             inv.assert_called_once()
 
         with patch.object(launch_utils, "prepare_runtime_env"), \
@@ -352,64 +355,39 @@ class StartupFastpathTests(unittest.TestCase):
                 rec.assert_not_called()
                 inv.assert_not_called()
 
-    def test_run_pip_mirror_env_dispatch(self):
-        cases = (
-            ("install demo-pkg", True),
-            ("install --extra-index-url https://download.pytorch.org/whl/cu130 demo-pkg", True),
-            ("install -i https://download.pytorch.org/whl/cu130 demo-pkg", False),
-            ("install --index-url=https://download.pytorch.org/whl/cu130 demo-pkg", False),
-            ("install --pypi-url https://download.pytorch.org/whl/cu130 demo-pkg", False),
-            ("install --pypi-url=https://download.pytorch.org/whl/cu130 demo-pkg", False),
-            ("install --no-index --find-links /tmp demo-pkg", None),
-            ("install --no-index -i https://download.pytorch.org/whl/cu130 demo-pkg", None),
-        )
-        for cmd, expected_probe in cases:
+    def test_run_pip_delegates_install_to_isolated_pip_runner(self):
+        from tools import pip_runner as pr
+
+        for cmd in (
+            "install demo-pkg",
+            "install --extra-index-url https://download.pytorch.org/whl/cu130 demo-pkg",
+            "install -i https://download.pytorch.org/whl/cu130 demo-pkg",
+            "install --no-index --find-links /tmp demo-pkg",
+        ):
             with self.subTest(cmd=cmd), \
-                 patch.object(launch_utils, "run", return_value=""), \
-                 patch.object(nm, "ensure_pip_mirror_env") as mirror, \
+                 patch.object(pr, "run_pip_install", return_value=0) as runner, \
                  patch.object(launch_utils, "invalidate_fast_env_cache"):
                 launch_utils.run_pip(cmd, desc="demo")
-                if expected_probe is None:
-                    mirror.assert_not_called()
-                else:
-                    mirror.assert_called_once_with(probe_mirror=expected_probe)
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.kwargs["interactive"], False)
 
-    def test_run_pip_upgrades_http_extra_index_on_explicit_index_and_skips_no_index(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ini = Path(tmp) / "pip.ini"
-            ini.write_text(
-                "[global]\nextra-index-url = http://pypi.douban.com/simple https://download.pytorch.org/whl/cu130\n",
-                encoding="utf-8",
-            )
-            with patch.dict(os.environ, {"PIP_CONFIG_FILE": str(ini)}, clear=True), \
-                 patch.object(nm, "_pip_config_checked", False), \
-                 patch.object(nm, "_pip_mirror_probed", False), \
-                 patch.object(launch_utils, "run", return_value=""), \
-                 patch.object(launch_utils, "invalidate_fast_env_cache"), \
-                 patch.object(nm, "select_pip_index", return_value=nm.PYPI_MIRRORS[0]) as select:
-                # --no-index skips both HTTP upgrade and mirror probing completely.
-                launch_utils.run_pip("install --no-index --find-links /tmp demo-pkg", desc="demo")
-                self.assertNotIn("PIP_EXTRA_INDEX_URL", os.environ)
-                self.assertNotIn("PIP_TRUSTED_HOST", os.environ)
-                self.assertNotIn("PIP_INDEX_URL", os.environ)
-                self.assertFalse(nm._pip_config_checked)
-                select.assert_not_called()
-
-                # Explicit -i upgrades http:// extra-index-url without probing mirrors.
-                launch_utils.run_pip("install -i https://download.pytorch.org/whl/cu130 demo-pkg", desc="demo")
-                self.assertEqual(
-                    os.environ.get("PIP_EXTRA_INDEX_URL"),
-                    "https://pypi.douban.com/simple https://download.pytorch.org/whl/cu130",
-                )
-                self.assertEqual(os.environ.get("PIP_TRUSTED_HOST"), "pypi.douban.com")
-                self.assertNotIn("PIP_INDEX_URL", os.environ)
-                select.assert_not_called()
-
-                # Subsequent plain install still probes mirrors because prior probe_mirror=False kept probe unlocked.
-                launch_utils.run_pip("install demo-pkg", desc="demo")
-                select.assert_called_once()
-                self.assertEqual(os.environ.get("PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
-                self.assertEqual(os.environ.get("ANIMA_AUTO_PIP_INDEX_URL"), nm.PYPI_MIRRORS[0])
+        # Host pip.ini / PIP_INDEX_URL never leaks into launch_utils.run_pip execution.
+        seen_envs: list[dict[str, str]] = []
+        cands = [nm.IndexCandidate(nm.PYPI_OFFICIAL, 20_000_000.0, is_official=True, reachable=True)]
+        with patch.dict(
+            os.environ,
+            {"PIP_CONFIG_FILE": "C:/host/pip.ini", "PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"},
+            clear=False,
+        ), patch.object(pr, "uv_executable", return_value=None), \
+             patch.object(pr, "get_cached_pypi_sources", return_value=cands), \
+             patch.object(pr, "_exec_command", side_effect=lambda c, *, env, **_kw: (seen_envs.append(dict(env)), (0, ""))[1]), \
+             patch.object(launch_utils, "invalidate_fast_env_cache"):
+            launch_utils.run_pip("install --no-index --find-links /tmp demo-pkg", desc="demo")
+            launch_utils.run_pip("install demo-pkg", desc="demo")
+        self.assertEqual(seen_envs[0]["PIP_CONFIG_FILE"], os.devnull)
+        self.assertNotIn("PIP_INDEX_URL", seen_envs[0])
+        self.assertEqual(seen_envs[1]["PIP_CONFIG_FILE"], os.devnull)
+        self.assertEqual(seen_envs[1]["PIP_INDEX_URL"], nm.PYPI_OFFICIAL)
 
     def test_is_runtime_baseline_healthy_enforces_profile_and_avoids_torch_import(self):
         from tools import ensure_runtime as er

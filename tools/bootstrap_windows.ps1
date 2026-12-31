@@ -48,6 +48,7 @@ $script:ForwardArgs = @()
 $script:BootstrapExitCode = 0
 $script:InitialSetupHeaderShown = $false
 $script:PipMirrorPrepared = $false
+$script:PipCacheFile = $null
 $script:ProtectedUserRoots = @(
     ".venv",
     "bootstrap-backups",
@@ -190,6 +191,11 @@ function Write-Text {
 function Show-InitialSetupHeader {
     if ($script:InitialSetupHeaderShown) { return }
     $script:InitialSetupHeaderShown = $true
+    $script:StartupProgressActive = $false
+    if ($null -ne $script:StartupProgressStopwatch) {
+        $script:StartupProgressStopwatch.Stop()
+        $script:StartupProgressStopwatch = $null
+    }
     Write-Text "bootstrap_start" -Color Cyan
     Write-Text "project_dir" @($script:RepositoryRoot) -Color DarkGray
 }
@@ -1096,14 +1102,40 @@ function Find-CompatiblePython {
 }
 
 function Install-Python312 {
-    $url = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
-    $downloadDir = Join-Path $env:TEMP "lora-scripts-anima-bootstrap"
+    $urls = @(
+        "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe",
+        "https://registry.npmmirror.com/-/binary/python/3.12.10/python-3.12.10-amd64.exe",
+        "https://repo.huaweicloud.com/python/3.12.10/python-3.12.10-amd64.exe"
+    )
+    $cacheRoot = if ($env:ANIMA_CACHE_DIR) { $env:ANIMA_CACHE_DIR } else { Join-Path $script:RepositoryRoot "cache" }
+    $downloadDir = Join-Path $cacheRoot "pip_tmp"
     $installer = Join-Path $downloadDir "python-3.12.10-amd64.exe"
     $installDir = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312"
     $displayName = Get-Text "python_download"
-    Download-FileWithProgress $url $installer $displayName
+    $downloaded = $false
+    $lastError = $null
+    for ($idx = 0; $idx -lt $urls.Count; $idx++) {
+        $url = $urls[$idx]
+        if ($idx -gt 0) {
+            $prevHost = ([Uri]$urls[$idx - 1]).Host
+            $nextHost = ([Uri]$url).Host
+            Write-Text "python_download_fallback" @($prevHost, $nextHost) -Color Yellow
+        }
+        try {
+            Download-FileWithProgress $url $installer $displayName
+            Assert-AuthenticodeSignature $installer $displayName "*Python Software Foundation*"
+            $downloaded = $true
+            break
+        } catch {
+            $lastError = $_
+            if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if (-not $downloaded) {
+        if ($lastError) { throw $lastError }
+        throw (Get-Text "download_failed" @($displayName, "all mirrors failed"))
+    }
     try {
-        Assert-AuthenticodeSignature $installer $displayName "*Python Software Foundation*"
         $installArgs = @(
             "/quiet", "InstallAllUsers=0", "AssociateFiles=0", "Shortcuts=0", "PrependPath=0",
             "Include_launcher=0", "Include_test=0", "Include_doc=0", "Include_tcltk=0", "TargetDir=$installDir"
@@ -1118,59 +1150,106 @@ function Install-Python312 {
     return $python
 }
 
-function Repair-PipMirrorForProcess {
-    param([string]$PythonExecutable)
-    $upgradedHosts = ""
-    $lines = @(Invoke-NativeCapture -FilePath $PythonExecutable -Arguments @("-B", "-m", "tools.network_mirror", "pip-env") -WorkingDirectory $script:RepositoryRoot -AllowFailure)
-    foreach ($entry in $lines) {
-        $parts = ([string]$entry) -split "`t", 3
-        if ($parts.Count -eq 3 -and $parts[0] -eq "ENV") {
-            $key, $value = $parts[1], $parts[2]
-            if ($key -in @("PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL") -and $value) {
-                [Environment]::SetEnvironmentVariable($key, $value, "Process")
-            }
-        } elseif ($parts.Count -ge 2 -and $parts[0] -eq "UPGRADED_HOSTS") {
-            $upgradedHosts = $parts[1].Trim()
-        }
+function Test-InteractiveInstall {
+    return (-not $script:Quiet -and -not $script:AssumeYes -and -not [Console]::IsInputRedirected)
+}
+
+function Ensure-PipSessionCache {
+    if (-not $script:PipCacheFile) {
+        $cacheRoot = if ($env:ANIMA_CACHE_DIR) { $env:ANIMA_CACHE_DIR } else { Join-Path $script:RepositoryRoot "cache" }
+        $script:PipCacheFile = Join-Path $cacheRoot ("pip_session-" + $PID + ".json")
     }
-    if ($upgradedHosts) {
-        Write-Text "pip_mirror_fixed" @($upgradedHosts) -Color Yellow
+    $env:ANIMA_PIP_CACHE_FILE = $script:PipCacheFile
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+}
+
+function Clear-PipSessionCache {
+    if ($script:PipCacheFile -and (Test-Path -LiteralPath $script:PipCacheFile)) {
+        Remove-Item -LiteralPath $script:PipCacheFile -Force -ErrorAction SilentlyContinue
+    }
+    $env:ANIMA_PIP_CACHE_FILE = $null
+    $env:ANIMA_PIP_KEEP_SESSION_TMP = $null
+}
+
+function Invoke-NativeInteractive {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory = $script:RepositoryRoot,
+        [string]$Description = $FilePath
+    )
+    Push-Location $WorkingDirectory
+    try {
+        & $FilePath @Arguments
+        $code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($code -ne 0) {
+        throw (Get-Text "process_failed" @($Description, $code))
     }
 }
 
 function Ensure-PipMirrorPrepared {
     param([string]$PythonExecutable)
+    Ensure-PipSessionCache
     if ($script:PipMirrorPrepared) { return }
     $script:PipMirrorPrepared = $true
-    Repair-PipMirrorForProcess $PythonExecutable
+    $prepareArgs = @("-B", "-m", "tools.pip_runner", "prepare")
+    if (Test-InteractiveInstall) { $prepareArgs += "--interactive" }
+    Invoke-NativeInteractive $PythonExecutable $prepareArgs $script:RepositoryRoot "PyPI mirror probe"
 }
 
 function Invoke-PipInstall {
-    param([string]$PythonExecutable, [string[]]$PipArguments, [string]$WorkingDirectory = $script:RepositoryRoot)
-    $arguments = @("-m", "pip") + $PipArguments + @("--progress-bar", "on")
-    Invoke-NativeLive $PythonExecutable $arguments $WorkingDirectory "pip"
+    param(
+        [string]$PythonExecutable,
+        [string[]]$PipArguments,
+        [string]$WorkingDirectory = $script:RepositoryRoot,
+        [switch]$NoUv
+    )
+    Ensure-PipSessionCache
+    $runnerArgs = @("-B", "-m", "tools.pip_runner", "install")
+    if (Test-InteractiveInstall) { $runnerArgs += "--interactive" }
+    if ($NoUv) { $runnerArgs += "--no-uv" }
+    $runnerArgs += "--"
+    $runnerArgs += $PipArguments
+    Invoke-NativeInteractive $PythonExecutable $runnerArgs $WorkingDirectory "pip"
 }
 
 function Install-ProjectEnvironment {
     param([string]$BootstrapPython)
     $venvPython = Join-Path $script:RepositoryRoot "venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $venvPython)) {
-        Invoke-ProcessWithSpinner $BootstrapPython @("-m", "venv", (Join-Path $script:RepositoryRoot "venv")) (Get-Text "venv_creating")
-        if (-not (Test-Path -LiteralPath $venvPython)) { throw "venv python.exe was not created" }
-        Ensure-PipMirrorPrepared $venvPython
-        Write-Text "pip_upgrade" -Color Cyan
-        Invoke-PipInstall $venvPython @("install", "--upgrade", "pip")
-    }
-    Ensure-PipMirrorPrepared $venvPython
-
-    Write-Text "install_start" -Color Cyan
+    $installWatch = [Diagnostics.Stopwatch]::StartNew()
+    $env:ANIMA_PIP_KEEP_SESSION_TMP = "1"
     $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
     $env:PIP_PREFER_BINARY = "1"
-    Write-Text "install_torch" -Color Cyan
-    Invoke-NativeLive $venvPython @("-X", "utf8", "-m", "tools.ensure_runtime", "--bootstrap", "--backend", $script:GpuBackend) $script:RepositoryRoot (Get-Text "runtime_sync_label")
-    Write-Text "install_project" -Color Cyan
-    Invoke-PipInstall $venvPython @("install", "-r", "requirements.txt") $script:RepositoryRoot
-    Write-Text "install_done" -Color Green
+    try {
+        Write-Host ""
+        Write-Text "install_step_venv" -Color Cyan
+        if (-not (Test-Path -LiteralPath $venvPython)) {
+            Invoke-ProcessWithSpinner $BootstrapPython @("-m", "venv", (Join-Path $script:RepositoryRoot "venv")) (Get-Text "venv_creating")
+            if (-not (Test-Path -LiteralPath $venvPython)) { throw "venv python.exe was not created" }
+            Ensure-PipMirrorPrepared $venvPython
+            Invoke-PipInstall $venvPython @("install", "--upgrade", "pip") -NoUv
+        }
+        Ensure-PipMirrorPrepared $venvPython
+
+        $bootstrapArgs = @("-X", "utf8", "-m", "tools.ensure_runtime", "--bootstrap", "--backend", $script:GpuBackend)
+        if (Test-InteractiveInstall) { $bootstrapArgs += "--interactive" }
+        Invoke-NativeInteractive $venvPython $bootstrapArgs $script:RepositoryRoot (Get-Text "runtime_sync_label")
+
+        Write-Host ""
+        Write-Text "install_step_project" -Color Cyan
+        Invoke-PipInstall $venvPython @("install", "-r", "requirements.txt") $script:RepositoryRoot
+
+        $env:ANIMA_PIP_KEEP_SESSION_TMP = $null
+        & $venvPython -B -m tools.pip_runner cleanup --include-rocm
+        $installWatch.Stop()
+        Write-Text "install_done_timed" @((Format-Duration $installWatch.Elapsed)) -Color Green
+    } finally {
+        $env:ANIMA_PIP_KEEP_SESSION_TMP = $null
+    }
 }
 
 function Invoke-MainBootstrap {
@@ -1200,10 +1279,10 @@ function Invoke-MainBootstrap {
     $venvPython = Join-Path $script:RepositoryRoot "venv\Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Show-InitialSetupHeader
-        Write-Text "python_using" @($python.Source, $python.Path) -Color Green
-        & $python.Path --version | Out-Host
-        Write-Text "venv_missing" -Color Yellow
-        & $python.Path -X utf8 -m tools.runtime_profiles probe --backend $script:GpuBackend --format text | Out-Host
+        Write-Text "python_using" @($python.Source, $python.Path) -Color DarkGray
+        Write-Host ""
+        & $python.Path -X utf8 -m tools.runtime_profiles probe --backend $script:GpuBackend --format text
+        Write-Host ""
         if (-not (Confirm-RequiredInstall "venv_install_prompt")) {
             Write-Text "cancelled" -Color Yellow
             $script:BootstrapExitCode = 0
@@ -1212,11 +1291,16 @@ function Invoke-MainBootstrap {
         Install-ProjectEnvironment $python.Path
     }
     Set-Location $script:RepositoryRoot
+    Ensure-PipSessionCache
     $runtimeArgs = @("-X", "utf8", "-m", "tools.ensure_runtime", "--backend", $script:GpuBackend)
     if ($script:SkipRuntimeSync) {
         $env:ANIMA_SKIP_RUNTIME_SYNC = "1"
         $runtimeArgs += "--skip-runtime-sync"
     }
+    if (Test-InteractiveInstall) {
+        $runtimeArgs += "--interactive"
+    }
+    Stop-StartupProgress
     & $venvPython @runtimeArgs
     $runtimeExitCode = $LASTEXITCODE
     if ($runtimeExitCode -eq 2) {
@@ -1235,7 +1319,6 @@ function Invoke-MainBootstrap {
     if ($pythonPathEntries -notcontains $startupHooks) {
         $env:PYTHONPATH = (@($startupHooks) + $pythonPathEntries) -join ';'
     }
-    Stop-StartupProgress
     Set-Location $script:RepositoryRoot
     $env:ANIMA_FAST_LAUNCH = $null
     $env:ANIMA_MANAGED_LAUNCHER = "1"
@@ -1298,4 +1381,6 @@ try {
         Write-Text "fatal_error" @($_.Exception.Message) -Color Red
     }
     exit 1
+} finally {
+    Clear-PipSessionCache
 }

@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from backend.core import install_jobs
 from backend.server.routes import environment as route
 from backend.tasks import TaskManager
+from tools import network_mirror as nm
+from tools import pip_runner as pr
 
 
 class PipInstallTests(unittest.TestCase):
@@ -35,10 +37,13 @@ class PipInstallTests(unittest.TestCase):
         job = asyncio.run(route.xformers_install())["job_id"]
         self.assertIsNone(self.tm.reserve_task())
         self.assertEqual(asyncio.run(route.triton_install())["error_code"], "environmentGpuTaskBusy")
-        with patch.object(route.subprocess, "Popen", return_value=nullcontext(Mock(stdout=[], returncode=0))) as pip:
+        with patch.object(
+            pr, "get_cached_pytorch_sources",
+            return_value=[nm.IndexCandidate("https://download.pytorch.org/whl/cu130", 10_000_000.0, is_official=True, reachable=True)],
+        ), patch.object(pr, "_exec_command", return_value=(0, "")) as exec_mock:
             self.thread.call_args.kwargs["target"]()
         self.assertEqual(route._xformers_jobs.snapshot(job)["status"], "finished")
-        self.assertIn("https://download.pytorch.org/whl/cu130", pip.call_args.args[0])
+        self.assertEqual(exec_mock.call_args.kwargs["env"].get("PIP_INDEX_URL"), "https://download.pytorch.org/whl/cu130")
         self.assertIsNotNone(self.tm.reserve_task())
         self.register.call_args.kwargs["on_expire"]()
         self.assertEqual(route._xformers_jobs.snapshot(job)["error_code"], "environmentJobNotFound")
@@ -55,8 +60,8 @@ class PipInstallTests(unittest.TestCase):
 
     def test_mirror_failure_finishes_job_and_releases_claim(self):
         job = asyncio.run(route.triton_install())["job_id"]
-        with patch.dict(route.os.environ, {"PIP_CONFIG_FILE": os.devnull}, clear=True), \
-             patch("tools.network_mirror.select_pip_index", side_effect=RuntimeError("mirror failed")):
+        with patch.object(pr, "get_cached_pypi_sources", return_value=None), \
+             patch.object(pr, "resolve_pypi_sources", side_effect=RuntimeError("mirror failed")):
             self.thread.call_args.kwargs["target"]()
         snapshot = route._triton_jobs.snapshot(job)
         self.register.call_args.kwargs["on_expire"]()
@@ -71,25 +76,27 @@ class PipInstallTests(unittest.TestCase):
         with patch.object(route.sys, "platform", "win32"):
             self.assertEqual(route._matching_triton_spec(), ">=3.7.1,<3.8")
 
-    def test_pip_install_upgrades_http_env_and_skips_no_index(self):
+    def test_pip_install_isolates_host_env_and_skips_probe_on_no_index(self):
         seen_envs: list[dict[str, str]] = []
 
-        def fake_popen(cmd, *, env, **_kw):
+        def fake_exec(cmd, *, env, **_kw):
             seen_envs.append(dict(env))
-            return nullcontext(Mock(stdout=[], returncode=0))
+            return 0, ""
 
+        cands = [nm.IndexCandidate(nm.PYPI_OFFICIAL, 20_000_000.0, is_official=True, reachable=True)]
         with patch.dict(
             route.os.environ,
-            {"PIP_CONFIG_FILE": os.devnull, "PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"},
-            clear=True,
-        ), patch.object(route.subprocess, "Popen", side_effect=fake_popen):
+            {"PIP_CONFIG_FILE": "C:/host/pip.ini", "PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"},
+            clear=False,
+        ), patch.object(pr, "get_cached_pypi_sources", return_value=cands), \
+             patch.object(pr, "_exec_command", side_effect=fake_exec):
             self.assertEqual(route._pip_install(Mock(), ["pip", "install", "demo"]), 0)
             self.assertEqual(route._pip_install(Mock(), ["pip", "install", "--no-index", "demo"]), 0)
 
-        self.assertEqual(seen_envs[0].get("PIP_INDEX_URL"), "https://mirrors.aliyun.com/pypi/simple")
-        self.assertEqual(seen_envs[0].get("PIP_TRUSTED_HOST"), "mirrors.aliyun.com")
-        self.assertEqual(seen_envs[1].get("PIP_INDEX_URL"), "http://mirrors.aliyun.com/pypi/simple")
-        self.assertNotIn("PIP_TRUSTED_HOST", seen_envs[1])
+        self.assertEqual(seen_envs[0].get("PIP_CONFIG_FILE"), os.devnull)
+        self.assertEqual(seen_envs[0].get("PIP_INDEX_URL"), nm.PYPI_OFFICIAL)
+        self.assertEqual(seen_envs[1].get("PIP_CONFIG_FILE"), os.devnull)
+        self.assertNotIn("PIP_INDEX_URL", seen_envs[1])
 
     def test_install_routes_offload_status_and_package_checks_off_event_loop(self):
         async def scenario():

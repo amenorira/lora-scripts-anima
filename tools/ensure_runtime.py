@@ -43,7 +43,16 @@ from tools.runtime_profiles import (
 )
 
 
-from tools.network_mirror import ensure_pip_mirror_env
+from tools.network_mirror import ENV_PIP_KEEP_SESSION_TMP, PYPI_OFFICIAL, build_isolated_pip_env
+from tools.pip_runner import (
+    build_uv_pip_command,
+    cleanup_install_caches,
+    format_duration,
+    run_pip_install,
+    style_console,
+    terminal_symbols,
+    uv_executable,
+)
 from tools.startup_fastpath import invalidate_fast_env_cache
 
 
@@ -127,17 +136,24 @@ def _spec_package_name(spec: str) -> str:
     return re.split(r"[<>=!~\[\s;]", spec, maxsplit=1)[0].strip().lower().replace("_", "-")
 
 
-def run(command: list[str], *, input_text: str | None = None, check: bool = True, timeout: float | None = None) -> int:
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
+def run(
+    command: list[str],
+    *,
+    input_text: str | None = None,
+    check: bool = True,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+) -> int:
+    run_env = os.environ.copy() if env is None else dict(env)
+    run_env["PYTHONUTF8"] = "1"
+    run_env["PYTHONIOENCODING"] = "utf-8"
     try:
         result = subprocess.run(
             command,
             input=input_text,
             text=input_text is not None,
             encoding="utf-8" if input_text is not None else None,
-            env=env,
+            env=run_env,
             check=False,
             timeout=timeout,
         )
@@ -153,52 +169,23 @@ def _env_bool(name: str) -> bool:
 
 
 def _uv_executable() -> str | None:
-    if _env_bool("ANIMA_NO_UV"):
-        return None
-    return shutil.which("uv")
+    return uv_executable()
 
 
-def _build_uv_pip_command(uv_bin: str, arguments: tuple[str, ...]) -> list[str] | None:
-    if not arguments:
-        return None
-    subcmd = arguments[0]
-    if subcmd not in {"install", "uninstall"}:
-        return None
-    raw_rest = list(arguments[1:])
-    rest: list[str] = []
-    if subcmd == "uninstall":
-        rest = [arg for arg in raw_rest if arg not in {"-y", "--yes"}]
-    else:
-        skip_next = False
-        for arg in raw_rest:
-            if skip_next:
-                skip_next = False
-                continue
-            if arg == "--upgrade-strategy":
-                skip_next = True
-                continue
-            if arg.startswith("--upgrade-strategy="):
-                continue
-            if arg == "--no-cache-dir":
-                rest.append("--no-cache")
-                continue
-            rest.append(arg)
-
-    cmd = [uv_bin, "pip", subcmd, "--python", sys.executable]
-    if subcmd == "install":
-        pip_index = os.environ.get("PIP_INDEX_URL", "").strip()
-        if pip_index and not os.environ.get("UV_INDEX_URL") and "--index-url" not in rest and "-i" not in rest:
-            cmd.extend(["--index-url", pip_index])
-        pip_extra = os.environ.get("PIP_EXTRA_INDEX_URL", "").strip()
-        if pip_extra and not os.environ.get("UV_EXTRA_INDEX_URL") and "--extra-index-url" not in rest:
-            cmd.extend(["--extra-index-url", pip_extra])
-        effective = cmd + rest
-        if (("--index-url" in effective or "-i" in effective)
-                and "--extra-index-url" in effective
-                and "--index-strategy" not in effective):
-            cmd.extend(["--index-strategy", "unsafe-best-match"])
-    cmd.extend(rest)
-    return cmd
+def _build_uv_pip_command(
+    uv_bin: str,
+    arguments: tuple[str, ...],
+    *,
+    index_url: str | None = None,
+    extra_index_url: str | None = None,
+) -> list[str] | None:
+    return build_uv_pip_command(
+        uv_bin,
+        arguments,
+        python_executable=sys.executable,
+        index_url=index_url,
+        extra_index_url=extra_index_url,
+    )
 
 
 def _is_valid_archive(path: Path, *, expected_name: str | None = None) -> bool:
@@ -348,22 +335,37 @@ def _maybe_cache_wheel_url(arg: str, *, cache_dir: Path | None = None) -> str:
         return arg
 
 
-def pip(*arguments: str, check: bool = True) -> int:
-    if arguments and arguments[0] == "install":
-        try:
-            ensure_pip_mirror_env()
-        except Exception:
-            pass
+def pip(
+    *arguments: str,
+    check: bool = True,
+    pytorch_required: tuple[tuple[str, str], ...] = (),
+    interactive: bool | None = None,
+) -> int:
+    is_install = bool(arguments and arguments[0] == "install")
     resolved_args = tuple(
-        _maybe_cache_wheel_url(arg) if (arguments and arguments[0] == "install") else arg
+        _maybe_cache_wheel_url(arg) if is_install else arg
         for arg in arguments
     )
     try:
+        if is_install:
+            effective_interactive = _env_bool("ANIMA_INTERACTIVE_INSTALL") if interactive is None else bool(interactive)
+            rc = run_pip_install(
+                resolved_args,
+                python_executable=sys.executable,
+                pytorch_required=pytorch_required,
+                use_uv=True,
+                interactive=effective_interactive,
+            )
+            if check and rc != 0:
+                raise RuntimeError(f"command failed with exit code {rc} / 命令执行失败")
+            return rc
+
+        isolated_env = build_isolated_pip_env(isolate_temp=False)
         uv_bin = _uv_executable()
         if uv_bin:
             uv_cmd = _build_uv_pip_command(uv_bin, resolved_args)
             if uv_cmd is not None:
-                rc = run(uv_cmd, check=False)
+                rc = run(uv_cmd, check=False, env=isolated_env)
                 if rc == 0:
                     return 0
                 print(
@@ -371,7 +373,7 @@ def pip(*arguments: str, check: bool = True) -> int:
                     file=sys.stderr,
                     flush=True,
                 )
-        return run([sys.executable, "-m", "pip", *resolved_args], check=check)
+        return run([sys.executable, "-m", "pip", *resolved_args], check=check, env=isolated_env)
     finally:
         invalidate_fast_env_cache(ROOT)
 
@@ -444,25 +446,22 @@ def install_profile_core(profile: RuntimeProfile) -> None:
     """Install PyTorch (and Windows ROCm SDK if applicable) for the target runtime profile."""
     if profile.profile_id == ROCM_WIN_PROFILE.profile_id:
         print(
-            f"[Runtime] Installing {profile.display_name} SDK packages... / "
-            f"正在安装 {profile.display_name} SDK 组件……",
+            f"  {style_console(terminal_symbols()['info'], 'cyan')} "
+            f"Installing {profile.display_name} SDK packages / 正在安装 {profile.display_name} SDK 组件...",
             flush=True,
         )
         pip("install", "--no-cache-dir", *profile.rocm_sdk_urls)
         print(
-            f"[Runtime] Installing {profile.display_name} PyTorch wheels... / "
-            f"正在安装 {profile.display_name} PyTorch 轮子……",
+            f"  {style_console(terminal_symbols()['info'], 'cyan')} "
+            f"Installing {profile.display_name} PyTorch wheels / 正在安装 {profile.display_name} PyTorch 轮子...",
             flush=True,
         )
         pip("install", "--no-cache-dir", *profile.torch_urls)
+        if not _env_bool(ENV_PIP_KEEP_SESSION_TMP):
+            cleanup_install_caches(include_rocm_wheels=True)
         return
 
     if profile.profile_id == ROCM_LINUX_PROFILE.profile_id:
-        try:
-            ensure_pip_mirror_env()
-        except Exception:
-            pass
-        pypi_extra = os.environ.get("PIP_INDEX_URL", "").strip() or "https://pypi.org/simple"
         pip(
             "install",
             "--upgrade",
@@ -471,7 +470,8 @@ def install_profile_core(profile: RuntimeProfile) -> None:
             "--index-url",
             profile.pytorch_index or "https://download.pytorch.org/whl/rocm7.2",
             "--extra-index-url",
-            pypi_extra,
+            PYPI_OFFICIAL,
+            pytorch_required=(("torch", profile.torch), ("torchvision", profile.torchvision)),
         )
         return
 
@@ -482,6 +482,7 @@ def install_profile_core(profile: RuntimeProfile) -> None:
         f"torchvision=={profile.torchvision}",
         "--extra-index-url",
         profile.pytorch_index or PYTORCH_INDEX,
+        pytorch_required=(("torch", profile.torch), ("torchvision", profile.torchvision)),
     )
 
 
@@ -573,14 +574,18 @@ def sync_backend_packages(
 ) -> list[str]:
     """Ensure backend-specific packages defined by the target RuntimeProfile are installed."""
     warnings: list[str] = []
-    for spec in resolve_profile_backend_packages(profile, skip_onnxruntime=skip_onnxruntime):
-        if _is_backend_package_satisfied(profile, spec):
-            continue
+    pending = [
+        spec for spec in resolve_profile_backend_packages(profile, skip_onnxruntime=skip_onnxruntime)
+        if not _is_backend_package_satisfied(profile, spec)
+    ]
+    total = len(pending)
+    for idx, spec in enumerate(pending, start=1):
         pkg_name = _spec_package_name(spec)
         if pkg_name in _ONNX_PACKAGE_NAMES:
             _uninstall_conflicting_onnxruntime(keep_package=pkg_name)
 
-        print(f"[Runtime] Installing {spec} / 正在安装 {spec}", flush=True)
+        prefix = style_console(f"[{idx}/{total}]", "muted") if total > 1 else style_console(terminal_symbols()["info"], "cyan")
+        print(f"  {prefix} {spec}", flush=True)
         if pkg_name in {"bitsandbytes", "nvidia-ml-py"}:
             rc = pip("install", "--no-deps", spec, check=strict)
         else:
@@ -622,6 +627,7 @@ def sync_optional_packages(
             "--index-url",
             active_profile.pytorch_index or PYTORCH_INDEX,
             check=False,
+            pytorch_required=(("xformers", xformers_ver),),
         ) != 0:
             pip("uninstall", "-y", "xformers", check=False)
             warnings.append("xformers upgrade failed; removed the incompatible old wheel / xformers 升级失败，已移除不兼容的旧包")
@@ -645,10 +651,8 @@ def sync_triton(profile: RuntimeProfile | None = None) -> None:
     from packaging.specifiers import SpecifierSet
 
     if not triton_version or triton_version not in SpecifierSet(triton_spec):
-        print(
-            f"[Runtime] Synchronizing {expected_triton}{triton_spec} / 正在补齐匹配的 Triton 运行时",
-            flush=True,
-        )
+        tag = style_console("[opt]", "muted")
+        print(f"  {tag} {expected_triton}{triton_spec}", flush=True)
         pip("install", "--upgrade", "--only-binary=:all:", "--no-deps", f"{expected_triton}{triton_spec}")
 
 
@@ -673,17 +677,37 @@ def _run_bootstrap(
 ) -> int:
     host_info = detect_host_gpus()
     profile = select_profile(requested_backend=requested_backend, host_gpus=host_info)
+    syms = terminal_symbols()
+
+    print("", flush=True)
     print(
-        f"[Runtime] Bootstrapping {profile.display_name} ({profile.profile_id}) / "
-        f"正在初始化 {profile.display_name} 运行环境",
+        f"{style_console('[2/4]', 'cyan', bold=True)} PyTorch Runtime / 安装 PyTorch 运行时  "
+        f"{style_console(profile.display_name, 'dim')}",
         flush=True,
     )
+    t_core = time.monotonic()
     try:
         pip("install", _SETUPTOOLS_SPEC)
         install_profile_core(profile)
+    except RuntimeError as exc:
+        print(f"  {style_console(syms['err'], 'red')} {exc}", file=sys.stderr, flush=True)
+        return 1
+    print(
+        f"  {style_console(syms['ok'], 'green')} PyTorch {profile.torch} ready  "
+        f"{style_console('(' + format_duration(time.monotonic() - t_core) + ')', 'dim')}",
+        flush=True,
+    )
+
+    print("", flush=True)
+    print(
+        f"{style_console('[3/4]', 'cyan', bold=True)} Backend Acceleration / 安装后端加速组件",
+        flush=True,
+    )
+    t_backend = time.monotonic()
+    try:
         sync_backend_packages(profile, strict=True, skip_onnxruntime=skip_onnxruntime)
     except RuntimeError as exc:
-        print(f"[Runtime][ERROR] {exc}", file=sys.stderr)
+        print(f"  {style_console(syms['err'], 'red')} {exc}", file=sys.stderr, flush=True)
         return 1
 
     if profile.backend == "cuda":
@@ -691,17 +715,19 @@ def _run_bootstrap(
             sync_triton()
         except Exception:
             print(
-                "[Runtime][WARN] Triton installation failed; startup will continue. "
-                "Retry from Environment Management / Triton 安装失败，继续启动，可在环境管理页重试。",
+                f"  {style_console(syms['warn'], 'yellow')} Triton installation failed; continuing (retry from Environment). / "
+                "Triton 安装失败，已继续启动（可在环境管理页重试）。",
                 file=sys.stderr,
+                flush=True,
             )
 
-    _record_profile_marker(venv_root, profile)
-    invalidate_fast_env_cache(ROOT)
     print(
-        f"[Runtime] {profile.display_name} bootstrap complete. / {profile.display_name} 运行环境初始化完成。",
+        f"  {style_console(syms['ok'], 'green')} Backend components ready  "
+        f"{style_console('(' + format_duration(time.monotonic() - t_backend) + ')', 'dim')}",
         flush=True,
     )
+    _record_profile_marker(venv_root, profile)
+    invalidate_fast_env_cache(ROOT)
     return 0
 
 
@@ -728,7 +754,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip ONNX Runtime installation/synchronization",
     )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Prompt to re-probe mirrors and retry when package installation fails",
+    )
     args, _ = parser.parse_known_args(argv)
+    if args.interactive:
+        os.environ["ANIMA_INTERACTIVE_INSTALL"] = "1"
 
     try:
         requested = resolve_requested_backend(args.backend)

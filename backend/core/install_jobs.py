@@ -22,11 +22,21 @@ class InstallJobs:
             if not job:
                 return {"done": True, "success": False, "status": "error", "error": "Task expired / 任务已过期",
                         "error_code": "environmentJobNotFound"}
-            return {"done": job["done"], "success": job.get("success"),
+            progress = dict(job["progress"])
+            error = job.get("error")
+            error_code = None
+            if job["done"] and not job.get("success"):
+                error_code = progress.get("error_code")
+                if not error:
+                    error = progress.get("error_summary")
+            snap = {"done": job["done"], "success": job.get("success"),
                     "returncode": job.get("returncode"),
                     "status": ("finished" if job.get("success") else "error") if job["done"] else "running",
-                    "progress": dict(job["progress"]), "lines": "\n".join(job["log"]),
-                    "elapsed": time.time() - job["start"], "error": job.get("error")}
+                    "progress": progress, "lines": "\n".join(job["log"]),
+                    "elapsed": time.time() - job["start"], "error": error}
+            if error_code:
+                snap["error_code"] = error_code
+            return snap
 
     async def start(self, installer: Callable[..., int | None], *, message: str = "", **options) -> dict:
         job_id = uuid4().hex[:12]

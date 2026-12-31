@@ -254,29 +254,44 @@ def is_installed(requirement: str, friendly: str = None) -> bool:
 # ── pip 变更 ─────────────────────────────────────────────
 
 def run_pip(command: str, desc=None, live: bool = False):
-    """通过当前解释器跑 pip。pip 可能增删改包，结束后必须失效版本与启动快路径缓存。"""
+    """通过当前解释器跑 pip（隔离宿主机配置并支持自动切源重试）；结束后失效版本与启动快路径缓存。"""
     import shlex
+
+    from tools.network_mirror import build_isolated_pip_env
+    from tools.pip_runner import run_pip_install
 
     global _PKG_VERSION_CACHE
     tokens = shlex.split(command)
-    if tokens and tokens[0] == "install":
-        has_no_index = "--no-index" in tokens[1:]
-        if not has_no_index:
-            explicit_index = any(
-                tok in ("-i", "--index-url", "--pypi-url")
-                or tok.startswith(("--index-url=", "--pypi-url="))
-                for tok in tokens[1:]
-            )
-            try:
-                from tools.network_mirror import ensure_pip_mirror_env
-
-                ensure_pip_mirror_env(probe_mirror=not explicit_index)
-            except Exception:
-                pass
+    errdesc = f"Couldn't install {desc} / 无法安装 {desc}"
     args = [python_bin, "-m", "pip"] + tokens
     try:
-        return run(args, desc=f"Installing {desc} / 正在安装 {desc}", errdesc=f"Couldn't install {desc} / 无法安装 {desc}",
-                   live=live, shell=False)
+        if tokens and tokens[0] == "install":
+            if live:
+                from backend.startup_output import finish_step
+                finish_step()
+                if desc is not None:
+                    print(f"Installing {desc} / 正在安装 {desc}")
+                rc = run_pip_install(tokens, python_executable=python_bin, use_uv=True, interactive=False)
+                if rc != 0:
+                    raise RuntimeError(_command_error(errdesc, args, rc))
+                return ""
+            captured: list[str] = []
+            rc = run_pip_install(
+                tokens, python_executable=python_bin, use_uv=True, interactive=False, emit=captured.append
+            )
+            out = "\n".join(captured)
+            if rc != 0:
+                raise RuntimeError(_command_error(errdesc, args, rc, stdout=out))
+            return out
+
+        return run(
+            args,
+            desc=f"Installing {desc} / 正在安装 {desc}" if desc is not None else None,
+            errdesc=errdesc,
+            custom_env=build_isolated_pip_env(isolate_temp=False),
+            live=live,
+            shell=False,
+        )
     finally:
         _PKG_VERSION_CACHE = None
         invalidate_fast_env_cache(base_dir_path())
