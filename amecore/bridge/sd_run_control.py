@@ -17,6 +17,19 @@ def get_command_error_type() -> type[Exception]:
     return CommandError
 
 
+def resolve_run_dir(cfg: TrainConfig) -> Optional[str]:
+    """无副作用解析运行控制目录，供所有 rank 一致判定路径（非主进程不会创建/写入控制文件）。"""
+    if not cfg.run_control:
+        return None
+    env_dir = (os.environ.get("ANIMA_RUN_CONTROL_DIR") or "").strip()
+    if env_dir:
+        return env_dir
+    ensure_vendor_paths()
+    from library.run_control import get_run_dir
+
+    return get_run_dir(cfg.to_namespace())
+
+
 class RunControlBridge:
     """薄封装 RunController：负责 manifest.json / status.json / events.jsonl / loss.jsonl 及外部命令轮询。"""
 
@@ -32,13 +45,11 @@ class RunControlBridge:
         status_interval: float = 1.0,
     ) -> "RunControlBridge":
         ensure_vendor_paths()
-        from library.run_control import RunController, get_run_dir
+        from library.run_control import RunController
 
         if not cfg.run_control or not is_main_process:
             return cls(RunController(None, status_interval=status_interval))
-        env_dir = (os.environ.get("ANIMA_RUN_CONTROL_DIR") or "").strip()
-        run_dir = env_dir if env_dir else get_run_dir(cfg.to_namespace())
-        return cls(RunController(run_dir, status_interval=status_interval))
+        return cls(RunController(resolve_run_dir(cfg), status_interval=status_interval))
 
     @property
     def enabled(self) -> bool:
@@ -188,4 +199,4 @@ class RunControlBridge:
         self._controller.process_commands(handlers, step=step, only=only)
 
 
-__all__ = ["RunControlBridge", "get_command_error_type"]
+__all__ = ["RunControlBridge", "get_command_error_type", "resolve_run_dir"]

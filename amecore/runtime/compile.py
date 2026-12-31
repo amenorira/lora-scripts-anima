@@ -169,8 +169,8 @@ def compile_blocks(
     """
     if disable_linear:
         logger.info(
-            "Excluding Linear layers in swapped blocks from torch.compile / "
-            "已为 BlockSwap 交换块中的 Linear 层跳过 torch.compile"
+            "Excluding Linear layers in target blocks from torch.compile / "
+            "已跳过目标块中 Linear 层的 torch.compile"
         )
         for blocks in target_blocks:
             for block in blocks:
@@ -198,12 +198,42 @@ def compile_blocks(
             )
 
 
+def _parse_positive_float(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return num > 0.0 and num == num and num != float("inf")
+
+
+def _has_positive_module_dropout(cfg: Any, network: Optional[nn.Module] = None) -> bool:
+    """检查已挂载适配器或配置中是否启用了 module_dropout > 0（覆盖原生 LoRA 与 LyCORIS）。"""
+    if network is not None:
+        for mod in network.modules():
+            if _parse_positive_float(getattr(mod, "module_dropout", None)):
+                return True
+    parsed_fn = getattr(cfg, "parsed_network_args", None)
+    if callable(parsed_fn):
+        try:
+            net_args = parsed_fn()
+        except Exception:
+            net_args = {}
+        if isinstance(net_args, dict) and _parse_positive_float(net_args.get("module_dropout")):
+            return True
+    if _parse_positive_float(getattr(cfg, "module_dropout", None)):
+        return True
+    return False
+
+
 def compile_transformer(
     cfg: Any,
     model: nn.Module,
     target_blocks: Sequence[Union[nn.ModuleList, list[nn.Module]]],
     *,
     disable_linear: Optional[bool] = None,
+    network: Optional[nn.Module] = None,
 ) -> nn.Module:
     """Apply CUDA switches and per-block ``torch.compile`` according to ``cfg``."""
     apply_cuda_optimizations(cfg)
@@ -213,12 +243,29 @@ def compile_transformer(
     if disable_linear is None:
         disable_linear = bool(getattr(cfg, "blocks_to_swap", 0) or 0)
 
+    fullgraph = bool(getattr(cfg, "compile_fullgraph", False))
+    if _has_positive_module_dropout(cfg, network):
+        if fullgraph:
+            logger.warning(
+                "compile_fullgraph is incompatible with module_dropout > 0 (data-dependent branching); "
+                "automatically falling back to fullgraph=False and excluding Linear layers from compile / "
+                "完整图编译与 module_dropout > 0 存在数据依赖分支冲突，已自动降级为 fullgraph=False 并跳过 Linear 层编译"
+            )
+            fullgraph = False
+        elif not disable_linear:
+            logger.warning(
+                "module_dropout > 0 uses CPU RNG branching; excluding Linear layers from torch.compile "
+                "for Inductor compatibility / "
+                "module_dropout > 0 使用 CPU 随机数分支，已跳过 Linear 层编译以兼容 Inductor"
+            )
+        disable_linear = True
+
     compile_blocks(
         target_blocks,
         backend=getattr(cfg, "compile_backend", "inductor") or "inductor",
         mode=getattr(cfg, "compile_mode", "default") or "default",
         dynamic=getattr(cfg, "compile_dynamic", None),
-        fullgraph=bool(getattr(cfg, "compile_fullgraph", False)),
+        fullgraph=fullgraph,
         cache_size_limit=getattr(cfg, "compile_cache_size_limit", None),
         disable_linear=disable_linear,
     )

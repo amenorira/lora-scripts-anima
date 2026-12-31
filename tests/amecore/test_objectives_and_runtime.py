@@ -25,7 +25,7 @@ from amecore.objectives.timesteps import (
     time_shift,
 )
 from amecore.runtime.attention import AttentionParams, attention
-from amecore.runtime.compile import align_sequence_batch, aligned_seq_len
+from amecore.runtime.compile import align_sequence_batch, aligned_seq_len, compile_transformer
 from amecore.runtime.offload import checkpointed_forward, validate_offload_config
 
 
@@ -327,12 +327,99 @@ class TestOffloadValidation(unittest.TestCase):
             {**base, "blocks_to_swap": 4, "cpu_offload_checkpointing": True},
             {**base, "blocks_to_swap": 4, "unsloth_offload_checkpointing": True},
             {**base, "blocks_to_swap": 4, "block_swap_h2d_only": True, "gradient_checkpointing": False},
+            {
+                **base,
+                "blocks_to_swap": 5,
+                "block_swap_h2d_only": True,
+                "block_swap_ring_size": 2,
+                "gradient_checkpointing": True,
+                "gradient_checkpointing_skip_blocks": 4,
+            },
             {**base, "blocks_to_swap": 27},
             {**base, "gradient_checkpointing_skip_blocks": 29},
         ]
         for case in bad_cases:
             with self.assertRaises(ValueError, msg=f"应拦截非法组合: {case}"):
                 validate_offload_config(SimpleNamespace(**case), num_blocks=28)
+
+        # H2D-only 下跳过块数或换出块数至少一项不超过环形缓冲槽数时允许通过
+        for ok_case in (
+            {
+                **base,
+                "blocks_to_swap": 2,
+                "block_swap_h2d_only": True,
+                "block_swap_ring_size": 2,
+                "gradient_checkpointing": True,
+                "gradient_checkpointing_skip_blocks": 4,
+            },
+            {
+                **base,
+                "blocks_to_swap": 5,
+                "block_swap_h2d_only": True,
+                "block_swap_ring_size": 2,
+                "gradient_checkpointing": True,
+                "gradient_checkpointing_skip_blocks": 2,
+            },
+        ):
+            validate_offload_config(SimpleNamespace(**ok_case), num_blocks=28)
+
+    def test_compile_transformer_falls_back_fullgraph_when_module_dropout_positive(self) -> None:
+        from unittest.mock import patch
+        from amecore.config import TrainConfig
+
+        class _DropMod(torch.nn.Module):
+            def __init__(self, drop: float) -> None:
+                super().__init__()
+                self.module_dropout = drop
+
+        recorded_calls: list[tuple[bool, bool]] = []
+
+        def _fake_compile_blocks(*_args, **kwargs):
+            recorded_calls.append((bool(kwargs.get("fullgraph")), bool(kwargs.get("disable_linear"))))
+
+        model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+        blocks = [torch.nn.ModuleList([torch.nn.Linear(4, 4)])]
+
+        # 1) 挂载模块存在 module_dropout > 0（覆盖原生 LoRA 与 LyCORIS）时自动降级并跳过 Linear 编译，且不篡改 cfg
+        cfg1 = TrainConfig(arch="krea2", compile=True, compile_fullgraph=True)
+        with (
+            patch("amecore.runtime.compile.apply_cuda_optimizations"),
+            patch("amecore.runtime.compile.compile_blocks", side_effect=_fake_compile_blocks),
+            self.assertLogs("amecore.runtime.compile", level="WARNING") as logs,
+        ):
+            compile_transformer(cfg1, model, blocks, network=_DropMod(0.1))
+        self.assertEqual(recorded_calls[-1], (False, True))
+        self.assertTrue(cfg1.compile_fullgraph)
+        self.assertTrue(any("fullgraph=False" in line for line in logs.output))
+
+        # 2) 未传 network 但 cfg.network_args 含 module_dropout > 0 时同样降级（含 fullgraph=False 场景保护 Inductor）
+        cfg2 = TrainConfig(
+            arch="krea2",
+            compile=True,
+            compile_fullgraph=False,
+            network_args=["module_dropout=0.25"],
+        )
+        with (
+            patch("amecore.runtime.compile.apply_cuda_optimizations"),
+            patch("amecore.runtime.compile.compile_blocks", side_effect=_fake_compile_blocks),
+            self.assertLogs("amecore.runtime.compile", level="WARNING"),
+        ):
+            compile_transformer(cfg2, model, blocks)
+        self.assertEqual(recorded_calls[-1], (False, True))
+
+        # 3) module_dropout 为 0 或未启用时保持 fullgraph=True 与 disable_linear=False
+        cfg3 = TrainConfig(
+            arch="krea2",
+            compile=True,
+            compile_fullgraph=True,
+            network_args=["module_dropout=0"],
+        )
+        with (
+            patch("amecore.runtime.compile.apply_cuda_optimizations"),
+            patch("amecore.runtime.compile.compile_blocks", side_effect=_fake_compile_blocks),
+        ):
+            compile_transformer(cfg3, model, blocks, network=_DropMod(0.0))
+        self.assertEqual(recorded_calls[-1], (True, False))
 
     def test_checkpointed_forward_infers_non_cpu_compute_device(self) -> None:
         from unittest.mock import patch

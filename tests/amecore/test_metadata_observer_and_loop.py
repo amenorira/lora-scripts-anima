@@ -2964,6 +2964,167 @@ class TestEndToEndRunTraining(unittest.TestCase):
             self.assertTrue((root / "c_lat.npz").is_file())
             self.assertTrue((root / "c_te.npz").is_file())
 
+    def test_ddp_gradient_sync_with_missing_grads_and_cache_consensus(self) -> None:
+        import json
+        import socket
+        import torch.multiprocessing as mp
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mp.spawn(_ddp_sync_and_cache_consensus_worker, args=(2, port, tmp), nprocs=2, join=True)
+            results = {
+                rank: json.loads((Path(tmp) / f"rank_{rank}.json").read_text(encoding="utf-8"))
+                for rank in (0, 1)
+            }
+
+        expected_noncontig_both = [[float(v * 2) for v in range(r * 4, (r + 1) * 4)] for r in range(3)]
+        expected_noncontig_one = [[float(v) for v in range(r * 4, (r + 1) * 4)] for r in range(3)]
+
+        for rank in (0, 1):
+            r = results[rank]
+            # 普通 fp32 参数: rank0=2.0, rank1=6.0 -> 均值 4.0
+            self.assertAlmostEqual(r["p_both"], 4.0, places=5)
+            # 仅 rank0 有梯度 5.0，rank1 为 None -> 双方均值 2.5 且无死锁
+            self.assertAlmostEqual(r["p_only_rank0"], 2.5, places=5)
+            # 双方均为 None -> 均保持 None
+            self.assertIsNone(r["p_none"])
+            # 非连续 bf16 参数（连续 vs 转置非连续）逐元素精确一致且保留 bf16 dtype
+            self.assertEqual(r["p_bf16_noncontig_dtype"], "torch.bfloat16")
+            self.assertEqual(r["p_bf16_noncontig"], expected_noncontig_both)
+            # 非连续 bf16 参数（一卡 None vs 另一卡转置非连续）逐元素精确一致且保留 bf16 dtype
+            self.assertEqual(r["p_bf16_one_noncontig_dtype"], "torch.bfloat16")
+            self.assertEqual(r["p_bf16_one_noncontig"], expected_noncontig_one)
+            # 缓存共识: (True, False) -> False; (True, True) -> True; (False, False) -> False
+            self.assertEqual(r["consensus_mixed"], False)
+            self.assertEqual(r["consensus_all_true"], True)
+            self.assertEqual(r["consensus_all_false"], False)
+
+    def test_non_main_process_resolves_manual_preview_placeholder_and_early_offload_failfast(self) -> None:
+        from unittest.mock import patch
+        from amecore.bridge.sd_run_control import RunControlBridge, resolve_run_dir
+        from amecore.loop import _is_manual_preview_placeholder, run_training
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_ctrl"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            manual_file = run_dir / "manual-preview.json"
+            manual_file.write_text('[{"prompt": "a cat", "sample_steps": 0}]', encoding="utf-8")
+
+            cfg = TrainConfig(
+                arch="krea2",
+                output_dir=str(Path(tmp) / "out"),
+                sample_prompts=str(manual_file),
+                run_control=True,
+                log_with="",
+            )
+            with patch.dict(os.environ, {"ANIMA_RUN_CONTROL_DIR": str(run_dir)}):
+                main_bridge = RunControlBridge.create(cfg, is_main_process=True)
+                worker_bridge = RunControlBridge.create(cfg, is_main_process=False)
+                self.assertEqual(main_bridge.run_dir, str(run_dir))
+                # 副进程 RunControlBridge 保持关闭状态不写控制文件
+                self.assertIsNone(worker_bridge.run_dir)
+                # 但无副作用 resolve_run_dir 让所有 rank 对 manual-preview 占位文件判定完全一致
+                resolved = worker_bridge.run_dir or resolve_run_dir(cfg)
+                self.assertEqual(resolved, str(run_dir))
+                self.assertTrue(_is_manual_preview_placeholder(cfg, resolved))
+
+            # H2D-only + skip_blocks > ring_size 在 run_training 入口（加载模型前）即刻拦截
+            bad_cfg = TrainConfig(
+                arch="krea2",
+                output_dir=str(Path(tmp) / "out_bad"),
+                blocks_to_swap=5,
+                block_swap_h2d_only=True,
+                block_swap_ring_size=2,
+                gradient_checkpointing=True,
+                gradient_checkpointing_skip_blocks=4,
+                run_control=False,
+                log_with="",
+            )
+
+            class _FailIfLoadedPlugin(_TinyKrea2Plugin):
+                def load_dit(self, *args, **kwargs):
+                    raise AssertionError("非法 offload 配置不应走到 load_dit")
+
+                def load_vae(self, *args, **kwargs):
+                    raise AssertionError("非法 offload 配置不应走到 load_vae")
+
+                def load_text_encoder(self, *args, **kwargs):
+                    raise AssertionError("非法 offload 配置不应走到 load_text_encoder")
+
+            with self.assertRaisesRegex(ValueError, "block_swap_ring_size"):
+                run_training(bad_cfg, plugin=_FailIfLoadedPlugin())
+
+
+def _ddp_sync_and_cache_consensus_worker(rank: int, world_size: int, port: int, out_dir: str) -> None:
+    import datetime
+    import json
+    import os
+    from pathlib import Path
+    import torch
+    import torch.distributed as dist
+    from amecore.data.cache import _all_ranks_true
+    from amecore.loop import _sync_ddp_gradients
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["USE_LIBUV"] = "0"
+    dist.init_process_group(
+        "gloo",
+        rank=rank,
+        world_size=world_size,
+        timeout=datetime.timedelta(seconds=30),
+    )
+    try:
+        p_both = torch.nn.Parameter(torch.zeros(4, dtype=torch.float32))
+        p_both.grad = torch.full((4,), 2.0 if rank == 0 else 6.0, dtype=torch.float32)
+
+        p_only_rank0 = torch.nn.Parameter(torch.zeros(4, dtype=torch.float32))
+        p_only_rank0.grad = torch.full((4,), 5.0, dtype=torch.float32) if rank == 0 else None
+
+        p_none = torch.nn.Parameter(torch.zeros(4, dtype=torch.float32))
+        p_none.grad = None
+
+        # rank0 连续 bf16 (3x4)，rank1 转置非连续 bf16 (3x4, stride=(1,3))，各元素互不相同以检测布局错位
+        base_grid = torch.arange(12, dtype=torch.bfloat16).reshape(3, 4)
+        p_bf16_noncontig = torch.nn.Parameter(torch.zeros((3, 4), dtype=torch.bfloat16))
+        if rank == 0:
+            p_bf16_noncontig.grad = base_grid.clone()
+        else:
+            p_bf16_noncontig.grad = (base_grid * 3.0).t().contiguous().t()
+            assert not p_bf16_noncontig.grad.is_contiguous()
+
+        # rank0 None，rank1 转置非连续 bf16 (3x4)
+        p_bf16_one_noncontig = torch.nn.Parameter(torch.zeros((3, 4), dtype=torch.bfloat16))
+        if rank == 0:
+            p_bf16_one_noncontig.grad = None
+        else:
+            p_bf16_one_noncontig.grad = (base_grid * 2.0).t().contiguous().t()
+            assert not p_bf16_one_noncontig.grad.is_contiguous()
+
+        _sync_ddp_gradients(
+            [p_both, p_only_rank0, p_none, p_bf16_noncontig, p_bf16_one_noncontig],
+            torch.device("cpu"),
+        )
+
+        payload = {
+            "p_both": float(p_both.grad.mean().item()),
+            "p_only_rank0": float(p_only_rank0.grad.mean().item()) if p_only_rank0.grad is not None else None,
+            "p_none": p_none.grad,
+            "p_bf16_noncontig": p_bf16_noncontig.grad.float().tolist(),
+            "p_bf16_noncontig_dtype": str(p_bf16_noncontig.grad.dtype),
+            "p_bf16_one_noncontig": p_bf16_one_noncontig.grad.float().tolist(),
+            "p_bf16_one_noncontig_dtype": str(p_bf16_one_noncontig.grad.dtype),
+            "consensus_mixed": _all_ranks_true(rank == 0, torch.device("cpu")),
+            "consensus_all_true": _all_ranks_true(True, torch.device("cpu")),
+            "consensus_all_false": _all_ranks_true(False, torch.device("cpu")),
+        }
+        (Path(out_dir) / f"rank_{rank}.json").write_text(json.dumps(payload), encoding="utf-8")
+    finally:
+        dist.destroy_process_group()
+
 
 if __name__ == "__main__":
     unittest.main()

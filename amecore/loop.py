@@ -22,7 +22,7 @@ from accelerate.utils import set_seed
 
 from amecore.bridge import sd_runtime
 from amecore.bridge.sd_dataset import SDDatasetProvider
-from amecore.bridge.sd_run_control import get_command_error_type
+from amecore.bridge.sd_run_control import get_command_error_type, resolve_run_dir
 from amecore.checkpointing import (
     _artifact_name,
     _prune_old,
@@ -44,7 +44,7 @@ from amecore.objectives.losses import add_flow_matching_noise, compute_training_
 from amecore.objectives.timesteps import describe_timestep_sampling, sample_timesteps_from_config
 from amecore.observer import TrainingObserver, setup_training_logging
 from amecore.runtime.compile import compile_transformer
-from amecore.runtime.offload import apply_offload_and_checkpointing
+from amecore.runtime.offload import apply_offload_and_checkpointing, validate_offload_config
 from amecore.runtime.quantize import is_quantized_model
 from amecore.sampler import (
     _apply_preview_env_config,
@@ -69,6 +69,58 @@ class TrainResult:
     last_loss: Optional[float] = None
     average_loss: Optional[float] = None
     stopped_early: bool = False
+
+
+def _sync_ddp_gradients(trainable: list[torch.nn.Parameter], device: torch.device) -> None:
+    """多卡 DDP 下手动平均 LoRA 梯度（前向经由冻结底模直接触发适配器，绕过 DDP.forward）。
+
+    先对全卡可训练参数做一次 int32 掩码 MAX 归约达成梯度存在共识，避免 module_dropout / LyCORIS
+    在个别 rank 跳过模块导致 p.grad is None 失配进而引发集合通信死锁或错位。
+    """
+    if not trainable:
+        return
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()):
+        return
+    world_size = dist.get_world_size()
+    if world_size <= 1:
+        return
+
+    backend = (dist.get_backend() or "").lower()
+    comm_device = torch.device("cpu") if backend == "gloo" else device
+    has_grad = torch.tensor(
+        [1 if p.grad is not None else 0 for p in trainable],
+        device=comm_device,
+        dtype=torch.int32,
+    )
+    dist.all_reduce(has_grad, op=dist.ReduceOp.MAX)
+    has_grad_flags = has_grad.tolist()
+
+    inv_world = 1.0 / float(world_size)
+    for p, present in zip(trainable, has_grad_flags):
+        if not present:
+            continue
+        grad = p.grad
+        if grad is None:
+            buf_dtype = torch.float32 if p.dtype in (torch.float16, torch.bfloat16) else p.dtype
+            grad_buf = torch.zeros(p.shape, device=comm_device, dtype=buf_dtype)
+            dist.all_reduce(grad_buf, op=dist.ReduceOp.SUM)
+            grad_buf.mul_(inv_world)
+            p.grad = grad_buf.to(device=p.device, dtype=p.dtype)
+        elif grad.dtype in (torch.float16, torch.bfloat16):
+            grad_buf = grad.detach().to(device=comm_device, dtype=torch.float32).contiguous()
+            dist.all_reduce(grad_buf, op=dist.ReduceOp.SUM)
+            grad_buf.mul_(inv_world)
+            grad.copy_(grad_buf.to(device=grad.device, dtype=grad.dtype))
+        elif grad.device != comm_device or not grad.is_contiguous():
+            grad_buf = grad.detach().to(device=comm_device).contiguous()
+            dist.all_reduce(grad_buf, op=dist.ReduceOp.SUM)
+            grad_buf.mul_(inv_world)
+            grad.copy_(grad_buf.to(device=grad.device, dtype=grad.dtype))
+        else:
+            dist.all_reduce(grad, op=dist.ReduceOp.SUM)
+            grad.mul_(inv_world)
 
 
 def _sample_noise(latents: torch.Tensor, cfg: TrainConfig) -> torch.Tensor:
@@ -348,6 +400,7 @@ def run_training(
     _apply_preview_env_config(cfg)
     plugin = plugin if plugin is not None else get_plugin(cfg.arch)
     plugin.validate_config(cfg)
+    validate_offload_config(cfg)
 
     set_seed(cfg.seed)
     data_seed = _resolve_resume_data_seed(cfg)
@@ -380,8 +433,9 @@ def run_training(
                 cfg, strategies, reso_step=plugin.spec.reso_step, validation_seed=data_seed
             )
         sample_prompts = _load_prompts(cfg)
-        is_manual_placeholder = _is_manual_preview_placeholder(cfg, observer.run_control.run_dir)
-        scheduled_prompts = [] if is_manual_placeholder else _scheduled_prompts(cfg, sample_prompts, observer.run_control.run_dir)
+        resolved_run_dir = observer.run_control.run_dir or resolve_run_dir(cfg)
+        is_manual_placeholder = _is_manual_preview_placeholder(cfg, resolved_run_dir)
+        scheduled_prompts = [] if is_manual_placeholder else _scheduled_prompts(cfg, sample_prompts, resolved_run_dir)
         prompts_to_cache = [] if is_manual_placeholder else sample_prompts
 
         # 2. 懒加载缓存（VAE/TE）并释放编码器（磁盘缓存全命中且无真实预览提示词时跳过加载）
@@ -434,7 +488,7 @@ def run_training(
             if cfg.assistant_lora_path
             else None
         )
-        compile_transformer(cfg, dit, plugin.get_transformer_blocks(dit), disable_linear=is_swapping)
+        compile_transformer(cfg, dit, plugin.get_transformer_blocks(dit), disable_linear=is_swapping, network=network)
 
         # 5. DataLoader、步数计算、优化器与调度器
         shared_epoch, shared_step = Value("i", 0), Value("i", 0)
@@ -665,6 +719,8 @@ def run_training(
                         grad_norm: Optional[float] = None
                         if accelerator.sync_gradients:
                             trainable = [p for p in network.parameters() if p.requires_grad]
+                            if accelerator.num_processes > 1:
+                                _sync_ddp_gradients(trainable, device)
                             if cfg.max_grad_norm and cfg.max_grad_norm > 0:
                                 if any(p.grad is not None for p in trainable):
                                     gn = accelerator.clip_grad_norm_(trainable, cfg.max_grad_norm)
@@ -677,7 +733,11 @@ def run_training(
                                 lr_scheduler.step()
                             optimizer.zero_grad(set_to_none=True)
 
-                            if cfg.scale_weight_norms and cfg.scale_weight_norms > 0:
+                            if (
+                                cfg.scale_weight_norms
+                                and cfg.scale_weight_norms > 0
+                                and not accelerator.optimizer_step_was_skipped
+                            ):
                                 unwrapped = accelerator.unwrap_model(network)
                                 if hasattr(unwrapped, "apply_max_norm_regularization"):
                                     unwrapped.apply_max_norm_regularization(cfg.scale_weight_norms, device)

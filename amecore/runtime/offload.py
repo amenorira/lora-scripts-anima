@@ -53,6 +53,12 @@ def validate_offload_config(cfg: Any, *, num_blocks: Optional[int] = None) -> No
             "block_swap_h2d_only requires gradient_checkpointing during training / "
             "训练时启用 H2D-only BlockSwap 必须同时开启 gradient_checkpointing"
         )
+    if blocks_to_swap > 0 and h2d_only and grad_ckpt and blocks_to_swap > ring_size and skip_blocks > ring_size:
+        raise ValueError(
+            "block_swap_h2d_only requires gradient_checkpointing_skip_blocks or blocks_to_swap "
+            "to fit within block_swap_ring_size / "
+            "H2D 换块时，跳过检查点的块数或换出块数至少一项不能超过环形缓冲槽数"
+        )
     if num_blocks is not None:
         if blocks_to_swap > max(0, num_blocks - 2):
             raise ValueError(

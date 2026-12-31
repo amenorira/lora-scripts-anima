@@ -17,6 +17,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _all_ranks_true(flag: bool, device: Any) -> bool:
+    """多卡真实分布式进程组下对布尔条件做 MIN 归约达成全卡共识；单卡或假多卡单测直接返回原值。"""
+    import torch
+    import torch.distributed as dist
+
+    if not (dist.is_available() and dist.is_initialized()):
+        return bool(flag)
+    if dist.get_world_size() <= 1:
+        return bool(flag)
+    backend = (dist.get_backend() or "").lower()
+    comm_device = torch.device("cpu") if backend == "gloo" else device
+    tensor = torch.tensor(1 if flag else 0, device=comm_device, dtype=torch.int32)
+    dist.all_reduce(tensor, op=dist.ReduceOp.MIN)
+    return bool(tensor.item())
+
+
 def _iter_sub_datasets(data_provider: "DataProvider") -> list[Any]:
     groups = [data_provider.train_dataset]
     if data_provider.val_dataset is not None:
@@ -110,7 +126,9 @@ def cache_latents_if_needed(
         return vae
 
     latents_strategy = strategies.latents_caching_strategy if strategies is not None else None
-    if cfg.cache_latents_to_disk and _all_latents_disk_cached(data_provider, latents_strategy):
+    if cfg.cache_latents_to_disk and _all_ranks_true(
+        _all_latents_disk_cached(data_provider, latents_strategy), device
+    ):
         logger.info(
             "[ameCORE] All latents already cached on disk; skipping VAE load / "
             "潜变量磁盘缓存已全部命中，跳过加载 VAE"
@@ -174,7 +192,7 @@ def cache_text_outputs_if_needed(
 
     te_strategy_cache = strategies.text_encoder_outputs_caching_strategy
     if cfg.cache_text_encoder_outputs_to_disk and not sample_prompts:
-        if _all_text_outputs_disk_cached(data_provider, te_strategy_cache):
+        if _all_ranks_true(_all_text_outputs_disk_cached(data_provider, te_strategy_cache), device):
             logger.info(
                 "[ameCORE] All Text Encoder outputs already cached on disk; skipping text encoder load / "
                 "文本编码磁盘缓存已全部命中，跳过加载文本编码器"
