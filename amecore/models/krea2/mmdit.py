@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import torch
 import torch.nn as nn
@@ -25,6 +25,14 @@ from einops import rearrange
 from torch import Tensor
 
 from amecore.bridge import sd_runtime
+from amecore.kernels import (
+    fused_gate_residual_add,
+    fused_mul_sigmoid,
+    fused_rms_norm,
+    fused_rms_norm_modulate,
+    fused_rope_apply,
+    fused_swiglu,
+)
 from amecore.runtime.attention import AttentionParams, attention as common_attention
 from amecore.runtime.compile import align_sequence_batch
 from amecore.runtime.offload import checkpointed_forward
@@ -32,16 +40,33 @@ from amecore.runtime.offload import checkpointed_forward
 logger = logging.getLogger(__name__)
 
 
-def rope(pos: Tensor, dim: int, theta: float = 1e4, ntk: float = 1.0) -> Tensor:
+def rope_angles(pos: Tensor, dim: int, theta: float = 1e4, ntk: float = 1.0) -> Tensor:
+    """Compute FP64 rotary phase angles ``[..., L, dim // 2]``."""
     scale = torch.arange(0, dim, 2, dtype=torch.float64, device=pos.device) / dim
     omega = 1.0 / ((theta * ntk) ** scale)
-    out = torch.einsum("...n,d->...nd", pos.to(torch.float64), omega)
+    return torch.einsum("...n,d->...nd", pos.to(torch.float64), omega)
+
+
+def rope(pos: Tensor, dim: int, theta: float = 1e4, ntk: float = 1.0) -> Tensor:
+    """Legacy 2x2 rotation matrix builder retained for external callers."""
+    out = rope_angles(pos, dim, theta=theta, ntk=ntk)
     out = torch.stack([torch.cos(out), -torch.sin(out), torch.sin(out), torch.cos(out)], dim=-1)
     out = rearrange(out, "b n d (i j) -> b n d i j", i=2, j=2)
     return out.float()
 
 
-def ropeapply(xq: Tensor, xk: Tensor, freqs: Tensor) -> tuple[Tensor, Tensor]:
+def ropeapply(
+    xq: Tensor,
+    xk: Tensor,
+    freqs: Union[Tensor, tuple[Tensor, Tensor]],
+) -> tuple[Tensor, Tensor]:
+    """Apply rotary embeddings.
+
+    Supports both the fused ``(cos, sin)`` tuple on ``[B, L, H, D]`` and the
+    legacy 5D rotation-matrix tensor on ``[B, H, L, D]``.
+    """
+    if isinstance(freqs, tuple):
+        return fused_rope_apply(xq, xk, freqs[0], freqs[1])
     xq_ = xq.float().reshape(*xq.shape[:-1], -1, 1, 2)
     xk_ = xk.float().reshape(*xk.shape[:-1], -1, 1, 2)
     freqs = freqs[:, None, :, :, :]
@@ -130,11 +155,12 @@ class PositionalEncoding(nn.Module):
         self.theta = theta
         self.ntk = ntk
 
-    def forward(self, pos: Tensor) -> Tensor:
-        return torch.cat(
-            [rope(pos[..., i], d, self.theta, self.ntk) for i, d in enumerate(self.axdims)],
-            dim=-3,
+    def forward(self, pos: Tensor) -> tuple[Tensor, Tensor]:
+        angles = torch.cat(
+            [rope_angles(pos[..., i], d, self.theta, self.ntk) for i, d in enumerate(self.axdims)],
+            dim=-1,
         )
+        return torch.cos(angles).float(), torch.sin(angles).float()
 
 
 class RMSNorm(nn.Module):
@@ -145,9 +171,12 @@ class RMSNorm(nn.Module):
         self.scale = nn.Parameter(torch.zeros(features, device=device, dtype=torch.float32))
 
     def forward(self, x: Tensor) -> Tensor:
-        t, dtype = x.float(), x.dtype
-        t = F.rms_norm(t, (self.features,), eps=self.eps, weight=(self.scale.float() + 1.0))
-        return t.to(dtype)
+        return fused_rms_norm(x, self.scale, self.eps)
+
+    def forward_modulate(self, x: Tensor, mod_scale: Tensor, mod_shift: Tensor) -> Tensor:
+        if self._forward_hooks or self._forward_pre_hooks:
+            return (1.0 + mod_scale) * self(x) + mod_shift
+        return fused_rms_norm_modulate(x, self.scale, self.eps, mod_scale, mod_shift)
 
 
 class QKNorm(nn.Module):
@@ -171,7 +200,7 @@ class SwiGLU(nn.Module):
         self.down = nn.Linear(mlpdim, features, bias=bias)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.down(F.silu(self.gate(x)) * self.up(x))
+        return self.down(fused_swiglu(self.gate(x), self.up(x)))
 
 
 class Attention(nn.Module):
@@ -191,24 +220,28 @@ class Attention(nn.Module):
     def forward(
         self,
         qkv: Tensor,
-        freqs: Optional[Tensor] = None,
+        freqs: Optional[Union[Tensor, tuple[Tensor, Tensor]]] = None,
         attn_params: Optional[AttentionParams] = None,
     ) -> Tensor:
         q, k, v, gate = self.wq(qkv), self.wk(qkv), self.wv(qkv), self.gate(qkv)
 
-        # QKNorm 与 RoPE 沿用 K2 原生 [B, H, L, D] 布局以保持精确数值对齐
-        q = rearrange(q, "B L (H D) -> B H L D", H=self.heads)
-        k = rearrange(k, "B L (H D) -> B H L D", H=self.kvheads)
-        v = rearrange(v, "B L (H D) -> B H L D", H=self.kvheads)
+        # 全程保持 [B, L, H, D] 布局原地完成 QKNorm 与 RoPE，消除每层往返转置拷贝
+        b, l, _ = q.shape
+        q = q.view(b, l, self.heads, self.headdim)
+        k = k.view(b, l, self.kvheads, self.headdim)
+        v = v.view(b, l, self.kvheads, self.headdim)
 
         q, k, v = self.qknorm(q, k, v)
         if freqs is not None:
-            q, k = ropeapply(q, k, freqs)
+            if isinstance(freqs, tuple):
+                q, k = fused_rope_apply(q, k, freqs[0], freqs[1])
+            else:
+                q, k = ropeapply(q.transpose(1, 2), k.transpose(1, 2), freqs)
+                q, k = q.transpose(1, 2), k.transpose(1, 2)
 
         # 共享注意力期望 [B, L, H, D]，返回 [B, L, H*D]；GQA 在 runtime.attention 内部统一处理
-        q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
         x = common_attention([q, k, v], attn_params=attn_params)
-        return self.wo(x * F.sigmoid(gate))
+        return self.wo(fused_mul_sigmoid(x, gate))
 
 
 class LastLayer(nn.Module):
@@ -220,7 +253,7 @@ class LastLayer(nn.Module):
 
     def forward(self, x: Tensor, tvec: Tensor) -> Tensor:
         scale, shift = self.modulation(tvec)
-        x = (1 + scale) * self.norm(x) + shift
+        x = self.norm.forward_modulate(x, scale, shift)
         return self.linear(x)
 
 
@@ -349,12 +382,14 @@ class SingleStreamBlock(nn.Module):
         self,
         x: Tensor,
         vec: Tensor,
-        freqs: Tensor,
+        freqs: Union[Tensor, tuple[Tensor, Tensor]],
         attn_params: Optional[AttentionParams] = None,
     ) -> Tensor:
         prescale, preshift, pregate, postscale, postshift, postgate = self.mod(vec)
-        x = x + pregate * self.attn((1 + prescale) * self.prenorm(x) + preshift, freqs, attn_params)
-        x = x + postgate * self.mlp((1 + postscale) * self.postnorm(x) + postshift)
+        attn_out = self.attn(self.prenorm.forward_modulate(x, prescale, preshift), freqs, attn_params)
+        x = fused_gate_residual_add(x, attn_out, pregate)
+        mlp_out = self.mlp(self.postnorm.forward_modulate(x, postscale, postshift))
+        x = fused_gate_residual_add(x, mlp_out, postgate)
         return x
 
 

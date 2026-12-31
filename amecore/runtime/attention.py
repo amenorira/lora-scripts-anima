@@ -9,11 +9,46 @@ FlashAttention 3 (``flash3``), xFormers (``xformers``), and SageAttention
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+import inspect
 from typing import Optional, Sequence, Union
 
 import torch
 import torch.nn.functional as F
+
+try:
+    from torch.nn.attention import SDPBackend, sdpa_kernel as _sdpa_kernel
+
+    _SDPA_PRIORITY_BACKENDS = [
+        SDPBackend.CUDNN_ATTENTION,
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.MATH,
+    ]
+    _HAS_SDPA_PRIORITY = "set_priority" in inspect.signature(_sdpa_kernel).parameters
+except Exception:
+    _sdpa_kernel = None
+    _SDPA_PRIORITY_BACKENDS = None
+    _HAS_SDPA_PRIORITY = False
+
+
+def _detect_sdpa_enable_gqa() -> bool:
+    """Detect at import time (CPU-only, no CUDA init) whether SDPA accepts ``enable_gqa``."""
+    try:
+        dq = torch.empty((1, 2, 1, 8), dtype=torch.float32)
+        dk = torch.empty((1, 1, 1, 8), dtype=torch.float32)
+        dv = torch.empty((1, 1, 1, 8), dtype=torch.float32)
+        F.scaled_dot_product_attention(dq, dk, dv, enable_gqa=True)
+        return True
+    except Exception:
+        return False
+
+
+_SDPA_ENABLE_GQA_SUPPORTED: bool = _detect_sdpa_enable_gqa()
+# Cache key: (device_index, dtype, has_mask, has_dropout, head_dim, head_ratio) -> supports fused native GQA
+_CUDA_FUSED_GQA_CACHE: dict[tuple[Optional[int], torch.dtype, bool, bool, int, int], bool] = {}
+_WARMED_CUDA_DEVICES: set[Optional[int]] = set()
 
 try:
     from flash_attn.flash_attn_interface import flash_attn_func, flash_attn_varlen_func
@@ -98,6 +133,9 @@ class AttentionParams:
         mode = normalize_attn_mode(attn_mode)
         if attention_mask is None:
             return AttentionParams(attn_mode=mode, split_attn=split_attn, preserve_padded_length=preserve_padded_length)
+
+        if mode == "torch" and attention_mask.device.type == "cuda":
+            _warm_cuda_gqa_cache(attention_mask.device)
 
         batch_size, txt_len = attention_mask.shape
         # Single device->host sync per model forward; blocks only see Python ints (no compile graph break).
@@ -187,6 +225,84 @@ class AttentionParams:
         )
 
 
+def _sdpa_priority_context(device_type: str):
+    """Prioritize fused SDPA backends (cuDNN / Flash / MemEfficient) ahead of Math on CUDA/ROCm.
+
+    In PyTorch 2.5+ (notably Windows cu130 builds without built-in Flash SDPA), the default
+    priority order places ``MATH`` ahead of ``CUDNN_ATTENTION`` and ``EFFICIENT_ATTENTION``
+    ahead of ``CUDNN_ATTENTION``, causing GQA to fall back to slow ``MATH`` and MHA to use
+    older CUTLASS kernels instead of native cuDNN 9.x SDPA. On ROCm, ``CUDNN_ATTENTION`` is
+    skipped automatically by the dispatcher in favor of ``FLASH_ATTENTION`` / ``EFFICIENT_ATTENTION``.
+    """
+    if (
+        device_type == "cuda"
+        and _HAS_SDPA_PRIORITY
+        and _sdpa_kernel is not None
+        and _SDPA_PRIORITY_BACKENDS is not None
+    ):
+        return _sdpa_kernel(_SDPA_PRIORITY_BACKENDS, set_priority=True)
+    return nullcontext()
+
+
+def _probe_cuda_fused_gqa(
+    device: torch.device,
+    dtype: torch.dtype,
+    has_mask: bool,
+    has_dropout: bool,
+    head_dim: int,
+    head_ratio: int,
+) -> bool:
+    """Return True iff CUDA/ROCm SDPA dispatches ``enable_gqa=True`` to a non-math fused kernel."""
+    key = (device.index, dtype, has_mask, has_dropout, head_dim, head_ratio)
+    cached = _CUDA_FUSED_GQA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not _SDPA_ENABLE_GQA_SUPPORTED or not hasattr(torch, "_fused_sdp_choice"):
+        _CUDA_FUSED_GQA_CACHE[key] = False
+        return False
+    # Never invoke non-tensor-returning _fused_sdp_choice during torch.compile tracing.
+    if hasattr(torch, "compiler") and torch.compiler.is_compiling():
+        return False
+    try:
+        dq = torch.empty((1, head_ratio, 16, head_dim), device=device, dtype=dtype)
+        dk = torch.empty((1, 1, 16, head_dim), device=device, dtype=dtype)
+        dv = torch.empty((1, 1, 16, head_dim), device=device, dtype=dtype)
+        dm = torch.ones((1, 1, 1, 16), device=device, dtype=torch.bool) if has_mask else None
+        with _sdpa_priority_context("cuda"):
+            choice = int(
+                torch._fused_sdp_choice(
+                    dq,
+                    dk,
+                    dv,
+                    attn_mask=dm,
+                    dropout_p=0.1 if has_dropout else 0.0,
+                    enable_gqa=True,
+                )
+            )
+        # 0 == SDPBackend.MATH; require a fused backend (Flash / MemEfficient / cuDNN / Overrideable).
+        supported = choice != 0
+    except Exception:
+        supported = False
+    _CUDA_FUSED_GQA_CACHE[key] = supported
+    return supported
+
+
+def _warm_cuda_gqa_cache(device: torch.device) -> None:
+    """Populate common CUDA GQA capability entries once per device before compiled blocks run."""
+    if not _SDPA_ENABLE_GQA_SUPPORTED or device.type != "cuda":
+        return
+    if device.index in _WARMED_CUDA_DEVICES:
+        return
+    if hasattr(torch, "compiler") and torch.compiler.is_compiling():
+        return
+    _WARMED_CUDA_DEVICES.add(device.index)
+    for dtype in (torch.bfloat16, torch.float16):
+        for has_mask in (False, True):
+            for head_dim in (64, 128):
+                for head_ratio in (2, 4):
+                    _probe_cuda_fused_gqa(device, dtype, has_mask, False, head_dim, head_ratio)
+
+
 def _expand_gqa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, head_dim: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Expand K/V heads to match Q heads for backends lacking fast native GQA."""
     q_heads = q.shape[head_dim]
@@ -197,6 +313,45 @@ def _expand_gqa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, head_dim: int
         raise ValueError(f"GQA head count mismatch: q_heads={q_heads} is not divisible by kv_heads={kv_heads}")
     repeats = q_heads // kv_heads
     return k.repeat_interleave(repeats, dim=head_dim), v.repeat_interleave(repeats, dim=head_dim)
+
+
+def _sdpa_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    attn_mask: Optional[torch.Tensor],
+    drop_rate: float,
+) -> torch.Tensor:
+    """Compute PyTorch SDPA with fused-first backend priority and native GQA when non-math."""
+    q_heads = q.shape[1]
+    kv_heads = k.shape[1]
+    is_gqa = q_heads != kv_heads
+    if is_gqa and q_heads % kv_heads != 0:
+        raise ValueError(f"GQA head count mismatch: q_heads={q_heads} is not divisible by kv_heads={kv_heads}")
+
+    use_native_gqa = False
+    if is_gqa and _SDPA_ENABLE_GQA_SUPPORTED:
+        if q.device.type == "cuda":
+            use_native_gqa = _probe_cuda_fused_gqa(
+                q.device,
+                q.dtype,
+                attn_mask is not None,
+                drop_rate > 0.0,
+                q.shape[-1],
+                q_heads // kv_heads,
+            )
+        else:
+            use_native_gqa = True
+
+    if is_gqa and not use_native_gqa:
+        k, v = _expand_gqa(q, k, v, head_dim=1)
+
+    with _sdpa_priority_context(q.device.type):
+        if use_native_gqa:
+            return F.scaled_dot_product_attention(
+                q, k, v, attn_mask=attn_mask, dropout_p=drop_rate, enable_gqa=True
+            )
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=drop_rate)
 
 
 def _flash3_output(result):
@@ -237,17 +392,33 @@ def attention(
 
     mode = attn_params.attn_mode
 
-    # Optional uniform-length trim: skip when preserve_padded_length=True (keeps bucket-aligned shapes for compile)
-    # or when uniform_seqlen == 0 (empty rows handled via empty_row_mask) or for flash/flash3/sageattn.
+    # Drop redundant mask/cu_seqlens when every sample is fully valid (no padding, no empty rows),
+    # preventing SDPA/Flash from taking slower masked/varlen paths.
     seqlen_trimmed = False
     original_max_seqlen = attn_params.max_seqlen
     if (
         not attn_params.split_attn
+        and (attn_params.attention_mask is not None or attn_params.cu_seqlens is not None)
+        and attn_params.uniform_seqlen is not None
+        and attn_params.uniform_seqlen >= q.shape[1]
+        and attn_params.empty_row_mask is None
+    ):
+        attn_params = AttentionParams(
+            attn_mode=mode,
+            split_attn=False,
+            max_seqlen=original_max_seqlen,
+            uniform_seqlen=attn_params.uniform_seqlen,
+            preserve_padded_length=attn_params.preserve_padded_length,
+        )
+    elif (
+        # Optional uniform-length trim: skip when preserve_padded_length=True (keeps bucket-aligned shapes for compile)
+        # or when uniform_seqlen == 0 (empty rows handled via empty_row_mask).
+        not attn_params.split_attn
         and not attn_params.preserve_padded_length
-        and attn_params.attention_mask is not None
+        and (attn_params.attention_mask is not None or attn_params.cu_seqlens is not None)
         and attn_params.uniform_seqlen is not None
         and attn_params.uniform_seqlen > 0
-        and mode in ("torch", "xformers")
+        and mode in ("torch", "xformers", "flash", "flash3", "sageattn")
     ):
         seqlen = attn_params.uniform_seqlen
         if seqlen < q.shape[1]:
@@ -295,8 +466,7 @@ def attention(
                     outputs.append(qi.new_zeros((1, target_len, qi.shape[2], qi.shape[-1])))
                 continue
             if mode == "torch":
-                ki, vi = _expand_gqa(qi, ki, vi, head_dim=1)
-                out_i = F.scaled_dot_product_attention(qi, ki, vi, dropout_p=drop_rate)
+                out_i = _sdpa_attention(qi, ki, vi, None, drop_rate)
             elif mode == "xformers":
                 if xops is None:
                     raise RuntimeError("xFormers attention selected but xformers is not installed / 未安装 xformers")
@@ -324,10 +494,7 @@ def attention(
         v = _to_backend(v)
 
         if mode == "torch":
-            # Expand KV heads explicitly rather than passing enable_gqa=True, which forces
-            # SDPA onto the slow math kernel in current PyTorch builds.
-            k, v = _expand_gqa(q, k, v, head_dim=1)
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_params.attention_mask, dropout_p=drop_rate)
+            out = _sdpa_attention(q, k, v, attn_params.attention_mask, drop_rate)
         elif mode == "xformers":
             if xops is None:
                 raise RuntimeError("xFormers attention selected but xformers is not installed / 未安装 xformers")

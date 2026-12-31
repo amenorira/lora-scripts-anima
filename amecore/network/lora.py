@@ -22,6 +22,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from amecore.bridge import sd_runtime
+from amecore.kernels.lora import fused_lora_linear
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,31 @@ class LoRAModule(nn.Module):
             if torch.rand(1).item() < self.module_dropout:
                 return org_out
 
+        use_fused = (
+            not self._is_conv
+            and not (self.training and (self.dropout is not None or self.rank_dropout is not None))
+            and not self.lora_down._forward_hooks
+            and not self.lora_up._forward_hooks
+            and not self.lora_down._backward_hooks
+            and not self.lora_up._backward_hooks
+        )
+        if use_fused:
+            x_in = self._match_input_dtype(x)
+            down_w = self.lora_down.weight
+            up_w = self.lora_up.weight
+            if self._autocast_enabled_for(x_in):
+                try:
+                    ac_dtype = torch.get_autocast_dtype(x_in.device.type)
+                except Exception:
+                    ac_dtype = org_out.dtype
+                if x_in.dtype != ac_dtype:
+                    x_in = x_in.to(ac_dtype)
+                if down_w.dtype != ac_dtype:
+                    down_w = down_w.to(ac_dtype)
+                if up_w.dtype != ac_dtype:
+                    up_w = up_w.to(ac_dtype)
+            return fused_lora_linear(org_out, x_in, down_w, up_w, self.multiplier * self.scale)
+
         lx = self.lora_down(self._match_input_dtype(x))
 
         if self.dropout is not None and self.training:
@@ -149,7 +175,9 @@ class LoRAModule(nn.Module):
             scale = self.scale
 
         lx = self.lora_up(lx)
-        return self._match_output_dtype(org_out + lx * (self.multiplier * scale), org_out)
+        eff_scale = self.multiplier * scale
+        out = org_out + lx if eff_scale == 1.0 else torch.add(org_out, lx, alpha=eff_scale)
+        return self._match_output_dtype(out, org_out)
 
 
 def _is_supported_target(module: nn.Module, *, enable_conv: bool = False) -> Tuple[bool, bool]:
