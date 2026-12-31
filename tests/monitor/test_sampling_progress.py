@@ -551,6 +551,16 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         samp2, _ = inst._advance_sampling_progress("k2", {"lines": ["steps:  10%|#---------| 101/1000 [01:40<10:00, 1.00s/it]"], "reset": False}, {}, {"step": 101})
         self.assertIsNone(samp2)
 
+        # Structured ameCORE epoch line clears activity and exits sampling without waiting for the next step bar
+        for epoch_line in (
+            "2026-12-31 08:54:03 INFO     epoch 2/10  loop.py:790",
+            "[12/31/26 08:54:03] INFO     epoch 2/10  loop.py:790",
+        ):
+            st = parse_activity_update(["2026-12-31 08:54:02 INFO     saving state at step 4: out-state  loop.py:860"])
+            self.assertEqual(st["phase"], "saving_state")
+            self.assertIsNone(parse_activity_update([epoch_line], state=st))
+            self.assertEqual(parse_sampling_update([epoch_line], state=samp), (None, 0))
+
     def test_parse_log_progress_extracts_steps_per_epoch_and_non_fatal_warning_lifecycle(self):
         prog = parse_log_progress([
             "  num batches per epoch / 1epochのバッチ数: 105",

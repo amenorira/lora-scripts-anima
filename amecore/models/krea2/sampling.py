@@ -306,7 +306,7 @@ def sample_krea2_latents(
     elif show_progress:
         from tqdm.auto import tqdm
 
-        with tqdm(total=total_steps, desc="Sampling", leave=False) as bar:
+        with tqdm(total=total_steps, desc="Sampling", leave=True) as bar:
             def _update_bar(current: int, _total: int) -> None:
                 bar.update(current - bar.n)
 

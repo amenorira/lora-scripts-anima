@@ -508,19 +508,20 @@ _RE_SAMPLE_ONLY_BAR_LABEL = re.compile(
     r"(?:^|\b)(?:sampling\b|denoising steps\b|sampling timesteps\b)",
     re.IGNORECASE,
 )
+_LOG_MSG_PREFIX = (
+    r"^(?:\s*(?:(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\])\s+)?"
+    r"(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)(?::[^\s:]*:|\s+))?)?\s*"
+)
+_EPOCH_LINE_PATTERN = _LOG_MSG_PREFIX + r"epoch\s+\d+\s*/\s*\d+(?:\s+[\w.-]+\.py:\d+)?\s*$"
 _RE_ACTIVITY_TERMINAL_CLEAR = re.compile(
     r"training finished",
     re.IGNORECASE,
 )
 _RE_ACTIVITY_CLEAR = re.compile(
-    r"(?:training finished|model saved\.?|^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    r"(?:training finished|model saved\.?|" + _EPOCH_LINE_PATTERN + r")",
     re.IGNORECASE,
 )
 _RE_SAVING_LATENT_CACHE_ITEM = re.compile(r"Saving cache for item\b.*latents shape:", re.IGNORECASE)
-_LOG_MSG_PREFIX = (
-    r"^(?:\s*(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?"
-    r"(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)(?::[^\s:]*:|\s+))?)?\s*"
-)
 _RE_USER_PROMPT_LINE = re.compile(
     _LOG_MSG_PREFIX
     + r"(?:(?:negative[_ ])?prompt:\s+|cache TE outputs for:\s*|cache Text Encoder outputs for prompt:\s+|Item\s+\d+:[^\n]*,\s*prompt:\s+)",
@@ -583,7 +584,8 @@ _RE_NON_SAMPLE_BAR_LABEL = re.compile(
 )
 _RE_SAMPLE_EXIT = re.compile(
     r"(?:no prompt file|training finished|saving checkpoint:|saving model:|model saved|epoch is incremented|"
-    r"^\s*epoch\s+\d+\s*/\s*\d+\s*$)",
+    + _EPOCH_LINE_PATTERN
+    + r")",
     re.IGNORECASE,
 )
 

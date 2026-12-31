@@ -279,7 +279,7 @@ class Krea2TextEncoderOutputsCachingStrategy(_TextEncoderOutputsCachingStrategyB
                 tokens = tokenize_strategy.tokenize("")
                 embeds, mask = text_encoding_strategy.encode_tokens(tokenize_strategy, models, tokens)
             self._uncond_embeds = embeds[0][mask[0].bool()].to(torch.bfloat16).cpu()
-            logger.info(
+            logger.debug(
                 "Encoded Krea 2 unconditional prompt (''): %d tokens / 已编码空提示词无条件嵌入（%d tokens）",
                 self._uncond_embeds.shape[0],
                 self._uncond_embeds.shape[0],

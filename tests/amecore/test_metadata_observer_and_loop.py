@@ -1752,6 +1752,27 @@ class TestEndToEndRunTraining(unittest.TestCase):
                 )
             self.assertEqual(single_reasons, [])
 
+    def test_setup_training_logging_preserves_cli_level_and_shows_source_path(self) -> None:
+        from rich.logging import RichHandler
+        from amecore.observer import setup_training_logging
+
+        root = logging.getLogger()
+        orig_handlers = list(root.handlers)
+        orig_level = root.level
+        try:
+            root.handlers = []
+            setup_training_logging(level=logging.DEBUG, install_state_tracker=False)
+            self.assertEqual(root.level, logging.DEBUG)
+            rich_handlers = [h for h in root.handlers if isinstance(h, RichHandler)]
+            self.assertEqual(len(rich_handlers), 1)
+            self.assertTrue(rich_handlers[0]._log_render.show_path)
+            # 无参重入（如 run_training 开头）不应覆盖 CLI 设定的日志级别
+            setup_training_logging(install_state_tracker=False)
+            self.assertEqual(root.level, logging.DEBUG)
+        finally:
+            root.handlers = orig_handlers
+            root.setLevel(orig_level)
+
 
 if __name__ == "__main__":
     unittest.main()

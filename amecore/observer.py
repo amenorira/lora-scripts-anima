@@ -33,7 +33,7 @@ _STATE_TRACKING_INSTALLED = False
 
 
 def setup_training_logging(
-    level: int = logging.INFO,
+    level: Optional[int] = None,
     *,
     lock_path: Optional[str] = None,
     install_state_tracker: bool = True,
@@ -55,11 +55,15 @@ def setup_training_logging(
             pass
 
     root = logging.getLogger()
-    if not any(isinstance(h, RichHandler) for h in root.handlers):
-        handler = RichHandler(rich_tracebacks=False, show_time=True, show_level=True, show_path=False)
+    installed = any(isinstance(h, RichHandler) for h in root.handlers)
+    if not installed:
+        handler = RichHandler(rich_tracebacks=False, show_time=True, show_level=True, show_path=True)
         handler.setFormatter(logging.Formatter("%(message)s"))
         root.handlers = [handler]
-    root.setLevel(level)
+    if level is not None:
+        root.setLevel(level)
+    elif not installed:
+        root.setLevel(logging.INFO)
 
     if install_state_tracker and not _STATE_TRACKING_INSTALLED:
         try:
@@ -285,7 +289,7 @@ class TrainingObserver:
 
     def _info(self, message: str) -> None:
         if self.is_local_main_process:
-            self.logger.info(message)
+            self.logger.info(message, stacklevel=3)
 
     def log_loading_vae(self, model_name: str) -> None:
         self._info(f"[ameCORE] Loading VAE ({model_name}) / 正在加载 VAE ({model_name})")
@@ -361,6 +365,7 @@ class TrainingObserver:
             range(total_steps),
             initial=initial_step,
             smoothing=0,
+            mininterval=0,
             disable=not self.is_local_main_process,
             desc="steps",
         )
@@ -520,8 +525,8 @@ class TrainingObserver:
             scalars.update(extra_scalars)
 
         if self.progress_bar is not None:
+            self.progress_bar.set_postfix({"avr_loss": f"{scalars['loss/average']:.4f}"}, refresh=False)
             self.progress_bar.update(1)
-            self.progress_bar.set_postfix({"avr_loss": f"{scalars['loss/average']:.4f}"})
 
         if self.is_main_process:
             self._write_scalars(scalars, global_step)
