@@ -390,6 +390,248 @@ class UpdaterCoreTests(unittest.TestCase):
         )
         self.assertEqual(updater.get_update_check_interval(), "6h")
 
+    def test_check_failure_preserves_valid_cache_and_does_not_freeze_or_fake_up_to_date(self) -> None:
+        self._init_repos()
+        self._publish_remote(
+            {
+                "VERSION": "26.1231.00010",
+                "CHANGELOG.md": (
+                    "# Changelog\n\n"
+                    "## v26.1231.00010 - 2026-12-31\n\n新版修复说明。\n\n"
+                    "## v26.1220.00001 - 2026-12-20\n\n初始版本说明。\n"
+                ),
+            },
+            "chore: 发布 v26.1231.00010 版本",
+        )
+
+        # 1. 无有效缓存时首次断网：_is_cache_fresh 必须返回 False（不冻结 6h 周期）
+        with mock.patch.object(updater, "_check_git_remote", side_effect=RuntimeError("network unreachable")):
+            first_fail = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertFalse(first_fail["checked"])
+        self.assertEqual(first_fail["check_error"], "network unreachable")
+        raw_after_first = updater._read_json_file(updater._state_file())
+        self.assertFalse(updater._is_cache_fresh(raw_after_first, "6h"))
+
+        # 2. 联网成功拿到更新后再次断网：保留已有有效缓存（has_update/target_version/changelog），
+        #    且 apply_update 必须返回 check_failed 而非伪装成 up_to_date，且 status.applying=False
+        ok_status = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertTrue(ok_status["has_update"])
+        self.assertEqual(ok_status["target_version"], "v26.1231.00010")
+        self.assertEqual(len(ok_status["changelog"]["entries"]), 1)
+
+        with mock.patch.object(updater, "_check_git_remote", side_effect=RuntimeError("dns timeout")):
+            ok, data, _ = asyncio.run(updater.apply_update(locale="zh-CN"))
+        self.assertFalse(ok)
+        self.assertEqual(data["reason"], "check_failed")
+        st = data["status"]
+        self.assertFalse(st["applying"])
+        self.assertEqual(st["check_error"], "dns timeout")
+        self.assertTrue(st["has_update"])
+        self.assertEqual(st["target_version"], "v26.1231.00010")
+        self.assertEqual(len(st["changelog"]["entries"]), 1)
+
+    def test_is_cache_fresh_invalidates_after_commit_or_branch_change(self) -> None:
+        self._init_repos()
+        st = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertTrue(st["checked"])
+        cached = updater._read_json_file(updater._state_file())
+        self.assertTrue(updater._is_cache_fresh(cached, "6h"))
+
+        # 模拟更新重启后本地 HEAD 推进，缓存必须失效而非跳过首次检查
+        _write(self.local, "app.py", "print('updated')\n")
+        _git(self.local, "add", "app.py")
+        _git(self.local, "commit", "-m", "feat: 本地推进提交")
+        self.assertFalse(updater._is_cache_fresh(cached, "6h"))
+
+    def test_apply_update_rechecks_blocking_tasks_after_preflight_toctou(self) -> None:
+        self._init_repos()
+        self._publish_remote({"VERSION": "26.1231.00011", "app.py": "print('v11')\n"}, "chore: 新版本")
+
+        call_count = 0
+
+        async def _flaky_blockers():
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return []
+            return [{"kind": "training", "id": "job-1", "title": "LoRA run"}]
+
+        with mock.patch.object(updater, "collect_blocking_tasks", side_effect=_flaky_blockers):
+            ok, data, _ = asyncio.run(updater.apply_update(locale="zh-CN"))
+
+        self.assertFalse(ok)
+        self.assertEqual(call_count, 2)
+        self.assertEqual(data["reason"], "active_tasks")
+        self.assertFalse(data["status"]["applying"])
+        self.assertEqual(data["status"]["apply_block_reason"], "active_tasks")
+        self.assertIsNone(updater.consume_requested_exit_code())
+        self.assertFalse((self.cache_dir / "updater" / "pending-restart.json").exists())
+
+    def test_shallow_clone_and_git_worktree_check_updates(self) -> None:
+        self._init_repos()
+        # 给 remote 先多造一个提交，再浅克隆 depth=1
+        self._publish_remote({"VERSION": "26.1221.00002", "app.py": "print('v2')\n"}, "chore: v2")
+
+        shallow_local = self.base / "shallow-local"
+        _git(self.base, "clone", "--depth", "1", f"file://{self.remote.as_posix()}", str(shallow_local))
+        self.assertTrue((shallow_local / ".git" / "shallow").is_file())
+
+        latest_sha = self._publish_remote(
+            {
+                "VERSION": "26.1231.00012",
+                "app.py": "print('v12')\n",
+                "CHANGELOG.md": (
+                    "# Changelog\n\n"
+                    "## v26.1231.00012 - 2026-12-31\n\n浅克隆与工作树修复。\n\n"
+                    "## v26.1220.00001 - 2026-12-20\n\n初始版本说明。\n"
+                ),
+            },
+            "chore: 发布 v26.1231.00012 版本",
+        )
+
+        # 1. 浅克隆检测
+        constants.REPO_ROOT = shallow_local
+        shallow_status = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertIsNone(shallow_status["check_error"])
+        self.assertTrue(shallow_status["has_update"])
+        self.assertEqual(shallow_status["behind"], 1)
+        self.assertEqual(shallow_status["remote_short_sha"], latest_sha[:7])
+        self.assertEqual(shallow_status["target_version"], "v26.1231.00012")
+
+        # 2. git worktree 检测（HEAD 在 worktree gitdir，config/refs/objects 在 commondir）
+        _git(self.local, "branch", "wt-branch")
+        wt_dir = self.base / "wt-checkout"
+        _git(self.local, "worktree", "add", str(wt_dir), "wt-branch")
+        _git(wt_dir, "branch", "--set-upstream-to=origin/main", "wt-branch")
+        # 构造远端同名分支供 worktree 追踪 origin/wt-branch
+        _git(self.remote, "branch", "wt-branch", latest_sha)
+        _git(self.local, "fetch", "origin", "wt-branch")
+        _git(wt_dir, "branch", "--set-upstream-to=origin/wt-branch", "wt-branch")
+
+        fast_meta = updater._read_git_fast_metadata(wt_dir)
+        self.assertEqual(fast_meta["branch"], "wt-branch")
+        self.assertEqual(fast_meta["upstream"], "origin/wt-branch")
+        self.assertEqual(fast_meta["local_sha"], _git(wt_dir, "rev-parse", "HEAD"))
+        self.assertTrue(updater._is_official_origin(fast_meta["origin_url"]))
+
+        constants.REPO_ROOT = wt_dir
+        wt_status = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertIsNone(wt_status["check_error"])
+        self.assertTrue(wt_status["has_update"])
+        self.assertEqual(wt_status["behind"], 2)
+        self.assertEqual(wt_status["remote_short_sha"], latest_sha[:7])
+
+    def test_origin_normalization_variants_consistent(self) -> None:
+        canonical = "github.com/amenorira/lora-scripts-anima"
+        variants = [
+            "https://github.com/amenorira/lora-scripts-anima.git",
+            "https://github.com/amenorira/lora-scripts-anima",
+            "https://github.com/amenorira/lora-scripts-anima/",
+            "https://github.com/amenorira/lora-scripts-anima.git/",
+            "http://github.com/amenorira/lora-scripts-anima.git",
+            "https://token@github.com/amenorira/lora-scripts-anima.git",
+            "git@github.com:amenorira/lora-scripts-anima.git",
+            "git@github.com:/amenorira/lora-scripts-anima.git",
+            "ssh://git@github.com/amenorira/lora-scripts-anima.git",
+            "ssh://user@github.com/amenorira/lora-scripts-anima/",
+            "HTTPS://GitHub.com/Amenorira/LoRA-Scripts-Anima.GIT",
+        ]
+        for url in variants:
+            self.assertEqual(updater._normalize_repo_location(url), canonical, url)
+        self.assertNotEqual(
+            updater._normalize_repo_location("https://github.com/other/lora-scripts-anima.git"),
+            canonical,
+        )
+
+    def test_git_unavailable_cache_is_fresh_without_polling_loop(self) -> None:
+        self._init_repos()
+        with mock.patch("backend.core.updater.shutil.which", return_value=None):
+            local_info, record = updater._run_check_sync(force=False, locale="zh-CN")
+        self.assertEqual(record["error"], "git_unavailable")
+        self.assertIsNotNone(record["checked_at"])
+        self.assertTrue(updater._is_cache_fresh(record, "startup", local_info=local_info))
+        self.assertTrue(updater._is_cache_fresh(record, "6h", local_info=local_info))
+
+    def test_background_retry_exponential_backoff_and_startup_cap(self) -> None:
+        self._init_repos()
+        updater.set_update_check_interval("6h")
+        sched = updater.BackgroundUpdateScheduler()
+
+        # 1. 验证退避序列：15m -> 30m -> 60m -> ... -> 6h 上限
+        self.assertEqual(updater._error_retry_cooldown_seconds(1), 15 * 60.0)
+        self.assertEqual(updater._error_retry_cooldown_seconds(2), 30 * 60.0)
+        self.assertEqual(updater._error_retry_cooldown_seconds(3), 60 * 60.0)
+        self.assertEqual(updater._error_retry_cooldown_seconds(10), 6 * 3600.0)
+
+        now = 1_700_000_000.0
+        with mock.patch.object(updater, "_check_git_remote", side_effect=RuntimeError("offline")) as check_mock, \
+             mock.patch("backend.core.updater.time.time", side_effect=lambda: now):
+            # 首次后台检查失败：consecutive_errors=1，冷却 15 分钟
+            self.assertTrue(asyncio.run(sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 1)
+            raw = updater._read_json_file(updater._state_file())
+            self.assertEqual(raw["consecutive_errors"], 1)
+            self.assertFalse(updater._is_cache_fresh(raw, "6h"))
+
+            # 10 分钟后仍在 15m 冷却期内：后台跳过，不发起网络调用
+            now += 10 * 60.0
+            self.assertFalse(asyncio.run(sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 1)
+
+            # 满 15 分钟后允许重试 -> 第 2 次失败，consecutive_errors=2，冷却升至 30m
+            now += 5 * 60.0 + 1.0
+            self.assertTrue(asyncio.run(sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 2)
+            raw = updater._read_json_file(updater._state_file())
+            self.assertEqual(raw["consecutive_errors"], 2)
+
+            # 20 分钟后仍在 30m 冷却期内 -> 跳过；但手动强制检查始终立即穿透冷却
+            now += 20 * 60.0
+            self.assertFalse(asyncio.run(sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 2)
+            asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+            self.assertEqual(check_mock.call_count, 3)
+
+            # 本地 HEAD 推进后旧失败记录立即失效，后台不等待冷却直接重检
+            _write(self.local, "app.py", "print('advance')\n")
+            _git(self.local, "add", "app.py")
+            _git(self.local, "commit", "-m", "chore: 本地推进")
+            self.assertTrue(asyncio.run(sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 4)
+            self.assertEqual(updater._read_json_file(updater._state_file())["consecutive_errors"], 1)
+
+        # 2. 联网恢复后连续失败计数清零
+        ok_status = asyncio.run(updater.check_updates(force=True, locale="zh-CN"))
+        self.assertIsNone(ok_status["check_error"])
+        raw_ok = updater._read_json_file(updater._state_file())
+        self.assertNotIn("consecutive_errors", raw_ok)
+        self.assertNotIn("last_error_at", raw_ok)
+
+        # 3. startup 模式本轮进程内首检失败后，15m 后最多自动重试 1 次，仍失败则不再自动轮询
+        updater.set_update_check_interval("startup")
+        updater._startup_checked_once = False
+        startup_sched = updater.BackgroundUpdateScheduler()
+        _write(self.local, "app.py", "print('startup-cap')\n")
+        _git(self.local, "add", "app.py")
+        _git(self.local, "commit", "-m", "chore: startup 退避测试")
+        with mock.patch.object(updater, "_check_git_remote", side_effect=RuntimeError("offline")) as check_mock, \
+             mock.patch("backend.core.updater.time.time", side_effect=lambda: now):
+            # 第 1 次启动自动检查失败
+            self.assertTrue(asyncio.run(startup_sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 1)
+            # 10 分钟后跳过
+            now += 10 * 60.0
+            self.assertFalse(asyncio.run(startup_sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 1)
+            # 满 15 分钟后执行唯一 1 次自动重试并再次失败
+            now += 5 * 60.0 + 1.0
+            self.assertTrue(asyncio.run(startup_sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 2)
+            # 即使再过 24 小时，本轮 startup 模式也不再无限自动轮询
+            now += 24 * 3600.0
+            self.assertFalse(asyncio.run(startup_sched._run_cycle()))
+            self.assertEqual(check_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

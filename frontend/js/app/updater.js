@@ -18,11 +18,15 @@
   window.updaterMixin = {
     updaterStatus: null,
     updaterChecking: false,
+    updaterPreflighting: false,
+    updaterPreflightError: '',
     updaterModalOpen: false,
     updaterPhase: 'confirm', // 'confirm' | 'applying' | 'restarting' | 'timeout' | 'error'
     updaterApplyError: '',
     updaterManualReveal: false,
     updaterJustUpdatedVersion: '',
+    _updaterStatusSeq: 0,
+    _updaterPreflightSeq: 0,
     _updaterBootIdBefore: '',
     _updaterRestartStartedAt: 0,
     _updaterPollTimer: null,
@@ -39,6 +43,7 @@
         this._updaterInitialSyncTimer = setTimeout(() => {
           this._updaterInitialSyncTimer = null;
           if (this.updateCheckInterval === 'off') return;
+          if (this.updaterChecking || this.updaterPreflighting) return;
           if (this.updaterPhase === 'applying' || this.updaterPhase === 'restarting') return;
           void this.refreshUpdaterStatus({ handleNotices: false });
         }, 8000);
@@ -47,6 +52,7 @@
       if (!this._updaterPeriodicTimer) {
         this._updaterPeriodicTimer = setInterval(() => {
           if (this.updateCheckInterval === 'off') return;
+          if (this.updaterChecking || this.updaterPreflighting) return;
           if (this.updaterPhase === 'applying' || this.updaterPhase === 'restarting') return;
           void this.refreshUpdaterStatus({ handleNotices: false });
         }, 300000);
@@ -251,6 +257,8 @@
     },
 
     async refreshUpdaterStatus({ handleNotices = false, preflight = false } = {}) {
+      if (!preflight && this.updaterPreflighting) return 'stale';
+      const seq = ++this._updaterStatusSeq;
       try {
         const params = new URLSearchParams({ locale: this.locale || 'zh-CN' });
         if (this.updaterManualReveal) params.set('reveal', '1');
@@ -258,9 +266,12 @@
         const res = await fetch(window.animaUrl(`/api/updater/status?${params.toString()}`), {
           cache: 'no-store',
         });
-        if (!res.ok) return;
+        if (!res.ok) return seq === this._updaterStatusSeq ? 'error' : 'stale';
         const body = await res.json();
-        if (body.status !== 'success' || !body.data) return;
+        if (body.status !== 'success' || !body.data) {
+          return seq === this._updaterStatusSeq ? 'error' : 'stale';
+        }
+        if (seq !== this._updaterStatusSeq) return 'stale';
         const prevVisible = this.updaterHasVisibleUpdate;
         this.updaterStatus = body.data;
         if (handleNotices && !this._updaterNoticeHandled) {
@@ -269,7 +280,10 @@
         if (typeof this.syncHomeSelectedRelease === 'function') {
           this.syncHomeSelectedRelease({ preferIncoming: !prevVisible && this.updaterHasVisibleUpdate });
         }
-      } catch (_) {}
+        return 'ok';
+      } catch (_) {
+        return seq === this._updaterStatusSeq ? 'error' : 'stale';
+      }
     },
 
     _handlePostRestartNotices(data) {
@@ -313,6 +327,7 @@
         if (body.status !== 'success' || !body.data) {
           throw new Error(body.message || this.t('updater.checkFailed'));
         }
+        ++this._updaterStatusSeq;
         this.updaterStatus = body.data;
         if (force) this.updaterManualReveal = true;
         if (body.data.has_update) this.updaterJustUpdatedVersion = '';
@@ -339,22 +354,51 @@
     },
 
     openUpdaterModal() {
+      if (this.updaterPhase === 'applying' || this.updaterPhase === 'restarting') {
+        this.updaterModalOpen = true;
+        return Promise.resolve();
+      }
       this.updaterPhase = 'confirm';
       this.updaterApplyError = '';
+      this.updaterPreflightError = '';
       this.updaterModalOpen = true;
-      void this.refreshUpdaterStatus({ handleNotices: false, preflight: true });
+      const preflightSeq = ++this._updaterPreflightSeq;
+      this.updaterPreflighting = true;
+      return this._runUpdaterModalPreflight(preflightSeq);
+    },
+
+    async _runUpdaterModalPreflight(preflightSeq) {
+      try {
+        const outcome = await this.refreshUpdaterStatus({ handleNotices: false, preflight: true });
+        if (preflightSeq !== this._updaterPreflightSeq) return;
+        if (outcome === 'error') {
+          this.updaterPreflightError = this.t('updater.preflightFailed');
+        }
+      } finally {
+        if (preflightSeq === this._updaterPreflightSeq) {
+          this.updaterPreflighting = false;
+        }
+      }
     },
 
     closeUpdaterModal() {
       if (this.updaterPhase === 'applying' || this.updaterPhase === 'restarting') return;
       this._stopUpdaterPolling();
+      ++this._updaterPreflightSeq;
+      this.updaterPreflighting = false;
+      this.updaterPreflightError = '';
       this.updaterModalOpen = false;
       this.updaterPhase = 'confirm';
       this.updaterApplyError = '';
     },
 
     async confirmApplyUpdate() {
-      if (this.updaterPhase === 'applying' || this.updaterPhase === 'restarting') return;
+      if (
+        this.updaterPreflighting
+        || this.updaterPreflightError
+        || this.updaterPhase === 'applying'
+        || this.updaterPhase === 'restarting'
+      ) return;
       this.updaterPhase = 'applying';
       this.updaterApplyError = '';
       if (typeof this.startProgress === 'function') {
@@ -371,7 +415,10 @@
         if (!res.ok || body.status !== 'success') {
           this.updaterPhase = 'error';
           this.updaterApplyError = body.message || this.t('updater.applyFailed');
-          if (body.data?.status) this.updaterStatus = body.data.status;
+          if (body.data?.status) {
+            ++this._updaterStatusSeq;
+            this.updaterStatus = body.data.status;
+          }
           this._finishUpdaterProgress();
           return;
         }

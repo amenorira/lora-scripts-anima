@@ -39,11 +39,15 @@ class GuiAuthTests(unittest.TestCase):
                   patch.object(gui, "app_version", return_value="test"),
                   patch.multiple(gui, show_step=DEFAULT, finish_step=DEFAULT, check_environment=DEFAULT,
                                  check_port_available=DEFAULT, _report_optional_accelerators=DEFAULT),
+                  patch("uvicorn.Config") as config_cls,
+                  patch("uvicorn.Server") as server_cls,
                   patch("uvicorn.run") as serve):
+                server_cls.return_value.started = True
                 gui.launch(args)
-                self.assertEqual(serve.call_args.kwargs["host"], host)
+                target = serve if "--dev" in flags else config_cls
+                self.assertEqual(target.call_args.kwargs["host"], host)
                 self.assertEqual(os.environ["ANIMA_HOST"], host)
-                self.assertEqual(serve.call_args.kwargs["reload"], "--dev" in flags)
+                self.assertEqual(target.call_args.kwargs.get("reload", False), "--dev" in flags)
                 self.assertEqual(os.environ.get("ANIMA_AUTH_DIGEST"), args.auth_digest)
                 self.assertEqual("ANIMA_AUTH_DIGEST" in os.environ, authenticated)
 

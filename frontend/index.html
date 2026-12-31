@@ -3772,7 +3772,10 @@
 
       <template x-if="updaterPhase === 'confirm' || updaterPhase === 'error'">
         <div class="updater-modal-body" style="padding:0">
-          <div class="updater-check-list">
+          <div class="updater-note" x-show="updaterPreflighting" x-text="t('updater.preflighting')"></div>
+          <div class="updater-note is-err" x-show="!updaterPreflighting && updaterPreflightError" x-text="updaterPreflightError"></div>
+
+          <div class="updater-check-list" x-show="!updaterPreflighting && !updaterPreflightError">
             <template x-for="(item, idx) in updaterPreflightItems()" :key="idx">
               <div class="updater-check-item">
                 <svg class="updater-check-icon ok" x-show="item.tone === 'ok'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
@@ -3783,10 +3786,10 @@
             </template>
           </div>
 
-          <div class="updater-note is-err" x-show="updaterApplyError" x-text="updaterApplyError"></div>
+          <div class="updater-note is-err" x-show="!updaterPreflighting && !updaterPreflightError && updaterApplyError" x-text="updaterApplyError"></div>
           <div class="updater-note"
                :class="updaterStatus?.apply_block_reason === 'not_managed_launcher' || updaterStatus?.apply_block_reason === 'not_git_repo' ? 'is-warn' : 'is-err'"
-               x-show="!updaterApplyError && updaterBlockGuidance()"
+               x-show="!updaterPreflighting && !updaterPreflightError && !updaterApplyError && updaterBlockGuidance()"
                x-text="updaterBlockGuidance()"></div>
         </div>
       </template>
@@ -3817,7 +3820,7 @@
         <div style="display:flex;gap:8px;">
           <button type="button" class="btn btn-ghost" @click="closeUpdaterModal()" x-text="t('common.cancel')">Cancel</button>
           <a class="btn btn-secondary" x-show="updaterStatus?.mode === 'zip' && updaterStatus?.release_url" :href="updaterStatus?.release_url" target="_blank" rel="noopener noreferrer" x-text="t('home.releases')">GitHub Releases</a>
-          <button type="button" class="btn btn-primary" x-show="updaterStatus?.can_apply" @click="confirmApplyUpdate()" x-text="t('updater.confirmUpdateAndRestart')">Update and restart</button>
+          <button type="button" class="btn btn-primary" x-show="updaterStatus?.can_apply && !updaterPreflighting && !updaterPreflightError" @click="confirmApplyUpdate()" x-text="t('updater.confirmUpdateAndRestart')">Update and restart</button>
         </div>
       </template>
       <template x-if="updaterPhase === 'applying' || updaterPhase === 'restarting'">

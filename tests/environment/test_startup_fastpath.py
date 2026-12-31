@@ -180,14 +180,27 @@ class StartupFastpathTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_gui_fastpath_hit_miss_verify_and_two_stage_asgi_routing(self):
+        import uvicorn
+        from backend.core import updater
+
+        captured_servers: list[uvicorn.Server] = []
+        observed_registered: list[object] = []
+
+        def _fake_server_run(server_self):
+            captured_servers.append(server_self)
+            observed_registered.append(updater._uvicorn_server)
+            server_self.started = True
+
         with patch.dict(os.environ, {"ANIMA_FAST_LAUNCH": "1"}, clear=False), \
              patch.object(gui, "is_fast_env_valid", return_value=False), \
              patch.object(gui, "prepare_environment") as full_prep, \
+             patch.object(uvicorn.Server, "run", autospec=True, side_effect=_fake_server_run) as server_run, \
              patch("uvicorn.run") as serve:
             with self.assertRaises(SystemExit) as raised:
                 gui.launch(gui.build_parser().parse_args([]))
         self.assertEqual(raised.exception.code, sf.FAST_FALLBACK_EXIT_CODE)
         full_prep.assert_not_called()
+        server_run.assert_not_called()
         serve.assert_not_called()
 
         common = dict(finish_step=DEFAULT, check_environment=DEFAULT,
@@ -199,40 +212,65 @@ class StartupFastpathTests(unittest.TestCase):
              patch.object(gui, "show_step") as show_step_mock, \
              patch("backend.user_defaults.ensure_user_defaults"), \
              patch.object(gui, "app_version", return_value="test") as app_ver_mock, \
-             patch.multiple(gui, **common), patch("uvicorn.run") as serve:
+             patch.multiple(gui, **common), \
+             patch.object(uvicorn.Server, "run", autospec=True, side_effect=_fake_server_run):
             os.environ.pop("ANIMA_DISABLE_TWO_STAGE_ASGI", None)
             gui.launch(gui.build_parser().parse_args([]))
         fast_prep.assert_called_once()
         full_prep.assert_not_called()
         show_step_mock.assert_not_called()
         self.assertEqual(app_ver_mock.call_args.kwargs, {"allow_subprocess": False})
-        self.assertEqual(serve.call_args.args[0], "backend.server.bootstrap_asgi:app")
+        self.assertEqual(len(captured_servers), 1)
+        self.assertIsInstance(observed_registered[0], uvicorn.Server)
+        self.assertIs(observed_registered[0], captured_servers[0])
+        self.assertIsNone(updater._uvicorn_server)
+        self.assertEqual(captured_servers[0].config.app, "backend.server.bootstrap_asgi:app")
+        self.assertEqual(captured_servers[0].config.timeout_graceful_shutdown, 5)
 
+        captured_servers.clear()
         with patch.dict(os.environ, {"ANIMA_FAST_LAUNCH": "1"}, clear=False), \
              patch.object(gui, "is_fast_env_valid", return_value=False), \
              patch.object(gui, "prepare_environment") as full_prep, \
              patch.object(gui, "show_step") as show_step_mock, \
              patch("backend.user_defaults.ensure_user_defaults"), \
              patch.object(gui, "app_version", return_value="test"), \
-             patch.multiple(gui, **common), patch("uvicorn.run") as serve:
+             patch.multiple(gui, **common), \
+             patch.object(uvicorn.Server, "run", autospec=True, side_effect=_fake_server_run):
             os.environ.pop("ANIMA_DISABLE_TWO_STAGE_ASGI", None)
             gui.launch(gui.build_parser().parse_args(["--verify-env"]))
         full_prep.assert_called_once_with(prepare_onnxruntime=True)
         self.assertEqual(show_step_mock.call_count, 2)
-        self.assertEqual(serve.call_args.args[0], "backend.server.bootstrap_asgi:app")
+        self.assertEqual(captured_servers[0].config.app, "backend.server.bootstrap_asgi:app")
 
-        for flags, env_patch in (
-            (["--skip-prepare-environment", "--dev"], {}),
-            (["--skip-prepare-environment"], {"ANIMA_DISABLE_TWO_STAGE_ASGI": "1"}),
-        ):
-            with self.subTest(flags=flags, env_patch=env_patch), \
-                 patch.dict(os.environ, env_patch, clear=False), \
-                 patch.object(gui, "show_step"), \
-                 patch("backend.user_defaults.ensure_user_defaults"), \
-                 patch.object(gui, "app_version", return_value="test"), \
-                 patch.multiple(gui, **common), patch("uvicorn.run") as serve:
-                gui.launch(gui.build_parser().parse_args(flags))
-            self.assertEqual(serve.call_args.args[0], "backend.server:app")
+        # --dev uses uvicorn.run(..., reload=True)
+        with patch.object(gui, "show_step"), \
+             patch("backend.user_defaults.ensure_user_defaults"), \
+             patch.object(gui, "app_version", return_value="test"), \
+             patch.multiple(gui, **common), patch("uvicorn.run") as serve:
+            gui.launch(gui.build_parser().parse_args(["--skip-prepare-environment", "--dev"]))
+        self.assertEqual(serve.call_args.args[0], "backend.server:app")
+        self.assertTrue(serve.call_args.kwargs.get("reload"))
+
+        # ANIMA_DISABLE_TWO_STAGE_ASGI=1 without --dev uses uvicorn.Server with backend.server:app
+        captured_servers.clear()
+        with patch.dict(os.environ, {"ANIMA_DISABLE_TWO_STAGE_ASGI": "1"}, clear=False), \
+             patch.object(gui, "show_step"), \
+             patch("backend.user_defaults.ensure_user_defaults"), \
+             patch.object(gui, "app_version", return_value="test"), \
+             patch.multiple(gui, **common), \
+             patch.object(uvicorn.Server, "run", autospec=True, side_effect=_fake_server_run):
+            gui.launch(gui.build_parser().parse_args(["--skip-prepare-environment"]))
+        self.assertEqual(captured_servers[0].config.app, "backend.server:app")
+
+        # Startup failure (server.started stays False) exits with code 3 like uvicorn.run
+        with patch.object(gui, "show_step"), \
+             patch("backend.user_defaults.ensure_user_defaults"), \
+             patch.object(gui, "app_version", return_value="test"), \
+             patch.multiple(gui, **common), \
+             patch.object(uvicorn.Server, "run", autospec=True, return_value=None):
+            with self.assertRaises(SystemExit) as raised:
+                gui.launch(gui.build_parser().parse_args(["--skip-prepare-environment"]))
+        self.assertEqual(raised.exception.code, 3)
 
     def test_run_pip_and_prepare_environment_cache_lifecycle(self):
         with patch.object(launch_utils, "run", return_value=""), \

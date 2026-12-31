@@ -85,10 +85,11 @@ async def health_check():
         (task for task in tasks if task.get("status") in {"CREATED", "RUNNING"}),
         None,
     )
+    version = await asyncio.to_thread(_git_version)
     return {
         "status": "ok",
         "boot_id": SERVER_INSTANCE_ID,
-        "version": _git_version(),
+        "version": version,
         "training_active": active_task is not None,
         "regularization_active": tm.regularization_active(),
         "task_id": active_task["id"] if active_task else None,

@@ -603,14 +603,34 @@ function Test-RepositoryValid {
 function Normalize-RepositoryLocation {
     param([string]$Location)
     if ([string]::IsNullOrWhiteSpace($Location)) { return "" }
-    $normalized = $Location.Trim().Replace('\', '/').TrimEnd('/')
-    if ($normalized -match '^git@github\.com:(.+)$') {
-        $normalized = "https://github.com/$($Matches[1])"
-    } elseif ($normalized -match '^ssh://git@github\.com/(.+)$') {
-        $normalized = "https://github.com/$($Matches[1])"
+    $value = $Location.Trim()
+    if ($value -match '(?i)^git@([^:/\s]+):(.+)$') {
+        $hostPart = $Matches[1].ToLowerInvariant()
+        $pathPart = $Matches[2].Replace('\', '/').Trim('/')
+        if ($pathPart.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
+            $pathPart = $pathPart.Substring(0, $pathPart.Length - 4).TrimEnd('/')
+        }
+        return "$hostPart/$($pathPart.ToLowerInvariant())"
     }
+    if ($value -match '(?i)^(?:https?|ssh)://(?:[^@/\s]+@)?([^/\s]+)/(.+)$') {
+        $hostPart = $Matches[1].ToLowerInvariant()
+        $pathPart = $Matches[2].Replace('\', '/').Trim('/')
+        if ($pathPart.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
+            $pathPart = $pathPart.Substring(0, $pathPart.Length - 4).TrimEnd('/')
+        }
+        return "$hostPart/$($pathPart.ToLowerInvariant())"
+    }
+    if ($value -match '(?i)^file://(.*)$') {
+        $filePath = $Matches[1]
+        if ($filePath -match '^/([A-Za-z]:/.*)$') { $filePath = $Matches[1] }
+        $value = $filePath
+    }
+    try {
+        $value = [IO.Path]::GetFullPath($value)
+    } catch {}
+    $normalized = $value.Replace('\', '/').TrimEnd('/')
     if ($normalized.EndsWith(".git", [StringComparison]::OrdinalIgnoreCase)) {
-        $normalized = $normalized.Substring(0, $normalized.Length - 4)
+        $normalized = $normalized.Substring(0, $normalized.Length - 4).TrimEnd('/')
     }
     return $normalized.ToLowerInvariant()
 }

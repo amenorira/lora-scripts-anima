@@ -239,30 +239,82 @@ _abort_update_reload() {
     exit 1
 }
 
+_normalize_repo_location() {
+    local val="$1"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    [ -z "$val" ] && return 0
+    val="$(printf '%s' "$val" | tr '\\' '/')"
+    local lower host path
+    lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower" =~ ^git@([^:/[:space:]]+):(.+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        path="${BASH_REMATCH[2]}"
+        while [[ "$path" == /* ]]; do path="${path#/}"; done
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        path="${path%.git}"
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        printf '%s/%s' "$host" "$path"
+        return 0
+    fi
+    if [[ "$lower" =~ ^(https?|ssh)://([^@/[:space:]]+@)?([^/[:space:]]+)/(.+)$ ]]; then
+        host="${BASH_REMATCH[3]}"
+        path="${BASH_REMATCH[4]}"
+        while [[ "$path" == /* ]]; do path="${path#/}"; done
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        path="${path%.git}"
+        while [[ "$path" == */ ]]; do path="${path%/}"; done
+        printf '%s/%s' "$host" "$path"
+        return 0
+    fi
+    if [[ "$lower" == file://* ]]; then
+        val="${val:7}"
+    fi
+    if [ -e "$val" ] && command -v realpath >/dev/null 2>&1; then
+        val="$(realpath "$val" 2>/dev/null || printf '%s' "$val")"
+    fi
+    val="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+    while [[ "$val" == */ ]]; do val="${val%/}"; done
+    val="${val%.git}"
+    while [[ "$val" == */ ]]; do val="${val%/}"; done
+    printf '%s' "$val"
+}
+
 _apply_git_update_and_reload() {
     if ! command -v git >/dev/null 2>&1; then
         _abort_update_reload "git executable not found" "[ERROR] git is required to apply updates. / 应用更新需要 git。"
     fi
+    local marker
+    for marker in "$SCRIPT_DIR"/.anima_tmp/git-*-incomplete.json; do
+        [ -e "$marker" ] || continue
+        _abort_update_reload "incomplete recovery marker present: ${marker#$SCRIPT_DIR/}" "[ERROR] Unfinished Git recovery marker found (${marker#$SCRIPT_DIR/}); update aborted. / 检测到未完成的 Git 恢复标记（${marker#$SCRIPT_DIR/}），已中止更新。"
+    done
     if [ ! -e "$SCRIPT_DIR/.git" ]; then
         _abort_update_reload "not a git repository" "[ERROR] Current directory is not a Git repository. / 当前目录不是 Git 仓库。"
     fi
+    local origin_url expected_origin
+    origin_url="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)"
+    expected_origin="${ANIMA_UPDATE_ALLOWED_ORIGIN:-https://github.com/amenorira/lora-scripts-anima.git}"
+    if [ -z "$origin_url" ] || [ "$(_normalize_repo_location "$origin_url")" != "$(_normalize_repo_location "$expected_origin")" ]; then
+        _abort_update_reload "origin remote does not match official repository" "[ERROR] Origin remote does not match the official repository; update aborted. / origin 远端地址与官方仓库不一致，已中止更新。"
+    fi
     local branch upstream
-    branch="$(git -C "$SCRIPT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
-    upstream="$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)"
+    branch="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    upstream="$(GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)"
     if [ -z "$branch" ] || [ "$upstream" != "origin/$branch" ]; then
         _abort_update_reload "branch '$branch' does not track origin/$branch" "[ERROR] Branch does not track origin/$branch. / 当前分支未追踪 origin/$branch。"
     fi
     local staged changed
-    staged="$(git -c core.quotepath=false -C "$SCRIPT_DIR" diff --cached --name-only 2>/dev/null || true)"
-    changed="$(git -c core.quotepath=false -C "$SCRIPT_DIR" diff --name-only HEAD -- 2>/dev/null | grep -Ev '^(\.venv|bootstrap-backups|cache|config|git|huggingface|logs|models|output|py310|python|venv|wd14_tagger_model)(/|$)' || true)"
+    staged="$(GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C "$SCRIPT_DIR" diff --cached --name-only 2>/dev/null || true)"
+    changed="$(GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C "$SCRIPT_DIR" diff --name-only HEAD -- 2>/dev/null | grep -Ev '^(\.venv|bootstrap-backups|cache|config|git|huggingface|logs|models|output|py310|python|venv|wd14_tagger_model)(/|$)' || true)"
     if [ -n "$staged" ] || [ -n "$changed" ]; then
         _abort_update_reload "working tree has local modifications" "[ERROR] Working tree has local modifications; update aborted. / 检测到本地未提交修改，已中止更新。"
     fi
     _console_message "[Update] Updating branch $branch. Keep this terminal open; the trainer will restart here automatically. / 正在更新 $branch 分支，请保持此终端开启，完成后将在此自动重启。"
-    if ! git -C "$SCRIPT_DIR" fetch --progress --no-tags origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" fetch --progress --no-tags origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
         _abort_update_reload "git fetch failed" "[ERROR] Failed to fetch remote branch. / 拉取远端分支失败。"
     fi
-    if ! git -C "$SCRIPT_DIR" merge --ff-only --no-edit "refs/remotes/origin/${branch}"; then
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" merge --ff-only --no-edit "refs/remotes/origin/${branch}"; then
         _abort_update_reload "git merge --ff-only failed" "[ERROR] Fast-forward merge failed. / 快速合并失败。"
     fi
     _console_message "[Done] Update complete; restarting the trainer... / 更新完成，正在重新启动训练器……"

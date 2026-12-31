@@ -59,6 +59,9 @@ _DEPENDENCY_WATCH_PATHS = (
 _GIT_TIMEOUT_SECONDS = 25.0
 _LS_REMOTE_TIMEOUT_SECONDS = 12.0
 _HTTP_TIMEOUT_SECONDS = 10.0
+_ERROR_RETRY_BASE_SECONDS = 15 * 60.0
+_ERROR_RETRY_MAX_SECONDS = 6 * 3600.0
+_STARTUP_MAX_AUTO_RETRIES = 1
 _MAX_FALLBACK_ENTRIES = 5
 _MAX_COMMIT_LOG_ITEMS = 20
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
@@ -237,21 +240,33 @@ def _normalize_repo_location(raw: str | None) -> str:
     if not raw or not raw.strip():
         return ""
     value = raw.strip()
-    scp_match = re.match(r"^git@([^:]+):(.+?)(?:\.git)?/?$", value, re.IGNORECASE)
+    scp_match = re.match(r"^git@([^:/\s]+):(.+)$", value, re.IGNORECASE)
     if scp_match:
         host = scp_match.group(1).lower()
-        path = scp_match.group(2).strip("/").lower()
-        return f"{host}/{path}"
-    http_match = re.match(r"^(?:https?|ssh)://(?:[^@/]+@)?([^/]+)/(.+?)(?:\.git)?/?$", value, re.IGNORECASE)
+        path = scp_match.group(2).replace("\\", "/").strip("/")
+        if path.lower().endswith(".git"):
+            path = path[:-4].rstrip("/")
+        return f"{host}/{path.lower()}"
+    http_match = re.match(r"^(?:https?|ssh)://(?:[^@/\s]+@)?([^/\s]+)/(.+)$", value, re.IGNORECASE)
     if http_match:
         host = http_match.group(1).lower()
-        path = http_match.group(2).strip("/").lower()
-        return f"{host}/{path}"
+        path = http_match.group(2).replace("\\", "/").strip("/")
+        if path.lower().endswith(".git"):
+            path = path[:-4].rstrip("/")
+        return f"{host}/{path.lower()}"
+    if value.lower().startswith("file://"):
+        file_path = value[7:]
+        if re.match(r"^/[A-Za-z]:/", file_path):
+            file_path = file_path[1:]
+        value = file_path
     try:
-        resolved = Path(value).expanduser().resolve()
-        return str(resolved).replace("\\", "/").rstrip("/").lower()
+        resolved = str(Path(value).expanduser().resolve())
     except OSError:
-        return value.replace("\\", "/").rstrip("/").lower()
+        resolved = value
+    normalized = resolved.replace("\\", "/").rstrip("/")
+    if normalized.lower().endswith(".git"):
+        normalized = normalized[:-4].rstrip("/")
+    return normalized.lower()
 
 
 def _expected_origin_location() -> str:
@@ -289,30 +304,45 @@ def _current_local_version(repo_root: Path) -> str:
     return launch_utils.app_version(repo_root, allow_subprocess=False) or "dev"
 
 
-def _resolve_git_dir(repo_root: Path) -> Path | None:
+def _resolve_git_dirs(repo_root: Path) -> tuple[Path, Path] | None:
+    """解析仓库的 (git_dir, common_dir)，兼容普通仓库、submodule 与 git worktree。"""
     dot_git = repo_root / ".git"
+    git_dir: Path | None = None
     if dot_git.is_dir():
-        return dot_git
-    if dot_git.is_file():
+        git_dir = dot_git
+    elif dot_git.is_file():
         try:
             text = dot_git.read_text(encoding="utf-8").strip()
-            if text.startswith("gitdir:"):
-                raw = text.split(":", 1)[1].strip()
-                candidate = Path(raw)
-                return candidate if candidate.is_absolute() else (repo_root / candidate).resolve()
+            if text.lower().startswith("gitdir:"):
+                raw = Path(text.split(":", 1)[1].strip())
+                git_dir = raw if raw.is_absolute() else (repo_root / raw).resolve()
         except OSError:
             return None
-    return None
+    if git_dir is None or not git_dir.is_dir():
+        return None
+
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8").strip()
+            if raw_common:
+                candidate = Path(raw_common)
+                common_dir = candidate if candidate.is_absolute() else (git_dir / candidate).resolve()
+        except OSError:
+            pass
+    return git_dir, common_dir
 
 
 def _read_git_fast_metadata(repo_root: Path) -> dict[str, str]:
-    """零子进程读取 .git/HEAD 与 .git/config 中的分支、SHA、origin 和 upstream。"""
+    """零子进程读取 HEAD 与 config 中的分支、SHA、origin 和 upstream（兼容 worktree）。"""
     meta = {"local_sha": "", "branch": "", "upstream": "", "origin_url": ""}
-    git_dir = _resolve_git_dir(repo_root)
-    if git_dir is None:
+    dirs = _resolve_git_dirs(repo_root)
+    if dirs is None:
         return meta
+    git_dir, common_dir = dirs
 
-    # 1. 解析 HEAD -> branch 与 local_sha
+    # 1. 解析 HEAD -> branch 与 local_sha（HEAD 在 git_dir，refs/packed-refs 在 common_dir）
     try:
         head_text = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
     except OSError:
@@ -322,14 +352,17 @@ def _read_git_fast_metadata(repo_root: Path) -> dict[str, str]:
         ref_name = head_text.split(":", 1)[1].strip()
         if ref_name.startswith("refs/heads/"):
             meta["branch"] = ref_name[len("refs/heads/"):]
-        ref_file = git_dir / Path(*ref_name.split("/"))
-        if ref_file.is_file():
-            try:
-                meta["local_sha"] = ref_file.read_text(encoding="utf-8").strip()
-            except OSError:
-                pass
+        ref_rel = Path(*ref_name.split("/"))
+        for base in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+            ref_file = base / ref_rel
+            if ref_file.is_file():
+                try:
+                    meta["local_sha"] = ref_file.read_text(encoding="utf-8").strip()
+                    break
+                except OSError:
+                    pass
         if not meta["local_sha"]:
-            packed = git_dir / "packed-refs"
+            packed = common_dir / "packed-refs"
             if packed.is_file():
                 try:
                     for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -344,8 +377,8 @@ def _read_git_fast_metadata(repo_root: Path) -> dict[str, str]:
     elif re.fullmatch(r"[0-9a-fA-F]{40,64}", head_text):
         meta["local_sha"] = head_text
 
-    # 2. 解析 .git/config 拿 origin url 与 branch upstream
-    config_file = git_dir / "config"
+    # 2. 解析 common_dir/config 拿 origin url 与 branch upstream
+    config_file = common_dir / "config"
     if config_file.is_file():
         try:
             section = ""
@@ -519,25 +552,39 @@ def _write_alternates(alt_file: Path, main_objects: Path) -> None:
         alt_file.write_bytes(expected)
 
 
+def _sync_shallow_file(common_dir: Path, bare: Path) -> None:
+    """将主仓库浅克隆边界同步到隔离裸仓，防止遍历缺失父提交时报错。"""
+    src = common_dir / "shallow"
+    dst = bare / "shallow"
+    if src.is_file():
+        try:
+            data = src.read_bytes()
+            if not dst.is_file() or dst.read_bytes() != data:
+                dst.write_bytes(data)
+        except OSError:
+            pass
+    else:
+        _remove_file_quiet(dst)
+
+
 def _ensure_bare_cache_repo(repo_root: Path) -> Path:
-    """确保 CACHE_DIR/updater/repo.git 存在并只读引用主仓库对象库。"""
+    """确保 CACHE_DIR/updater/repo.git 存在并只读引用主仓库对象库（兼容 worktree 与浅克隆）。"""
     bare = _bare_repo_dir()
-    git_dir = _resolve_git_dir(repo_root)
-    main_objects = (git_dir / "objects").resolve() if git_dir is not None else (repo_root / ".git" / "objects").resolve()
+    dirs = _resolve_git_dirs(repo_root)
+    common_dir = dirs[1] if dirs is not None else (repo_root / ".git")
+    main_objects = (common_dir / "objects").resolve()
 
-    if (bare / "HEAD").is_file() and (bare / "objects").is_dir():
-        if main_objects.is_dir():
-            _write_alternates(bare / "objects" / "info" / "alternates", main_objects)
-        return bare
+    if not ((bare / "HEAD").is_file() and (bare / "objects").is_dir()):
+        if bare.exists():
+            shutil.rmtree(bare, ignore_errors=True)
+        bare.parent.mkdir(parents=True, exist_ok=True)
+        res = _run_git(["init", "--bare", str(bare)])
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed to initialize updater cache repo: {res.stderr.strip()}")
 
-    if bare.exists():
-        shutil.rmtree(bare, ignore_errors=True)
-    bare.parent.mkdir(parents=True, exist_ok=True)
-    res = _run_git(["init", "--bare", str(bare)])
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed to initialize updater cache repo: {res.stderr.strip()}")
     if main_objects.is_dir():
         _write_alternates(bare / "objects" / "info" / "alternates", main_objects)
+    _sync_shallow_file(common_dir, bare)
     return bare
 
 
@@ -823,11 +870,12 @@ def _check_git_remote(local_info: dict[str, Any], repo_root: Path, locale: str) 
         "--git-dir", str(bare), "rev-list", "--left-right", "--count",
         f"{local_ref}...{remote_ref}",
     ])
+    if lr_res.returncode != 0:
+        raise RuntimeError((lr_res.stderr or lr_res.stdout or "git rev-list failed").strip())
     ahead, behind = 0, 0
-    if lr_res.returncode == 0:
-        parts = lr_res.stdout.strip().split()
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            ahead, behind = int(parts[0]), int(parts[1])
+    parts = lr_res.stdout.strip().split()
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        ahead, behind = int(parts[0]), int(parts[1])
 
     has_update = behind > 0
     diverged = ahead > 0 and behind > 0
@@ -1033,8 +1081,36 @@ def dismiss_notices() -> None:
     _remove_file_quiet(_pending_restart_file())
 
 
-def _is_cache_fresh(cached: dict[str, Any] | None, interval: str) -> bool:
-    if not cached or not cached.get("checked_at"):
+def _cache_matches_local(cached: dict[str, Any] | None, local_info: dict[str, Any]) -> bool:
+    if not isinstance(cached, dict):
+        return False
+    local_ver = local_info.get("version_file") or local_info.get("current_version") or ""
+    if local_info.get("is_git"):
+        local_sha = local_info.get("local_sha") or ""
+        if not local_sha or cached.get("local_sha") != local_sha:
+            return False
+        local_branch = local_info.get("branch") or ""
+        if (cached.get("branch") or "") != local_branch:
+            return False
+        if local_ver and cached.get("local_version") and cached.get("local_version") != local_ver:
+            return False
+        return True
+    return bool(local_ver) and cached.get("local_version") == local_ver
+
+
+def _is_cache_fresh(
+    cached: dict[str, Any] | None,
+    interval: str,
+    *,
+    local_info: dict[str, Any] | None = None,
+) -> bool:
+    if not isinstance(cached, dict) or not cached.get("checked_at"):
+        return False
+    err = cached.get("error")
+    if err and err != "git_unavailable":
+        return False
+    info = local_info if local_info is not None else _probe_local_repo(constants.REPO_ROOT, include_worktree=False)
+    if not _cache_matches_local(cached, info):
         return False
     seconds = _INTERVAL_SECONDS.get(interval)
     if seconds is None:
@@ -1043,6 +1119,47 @@ def _is_cache_fresh(cached: dict[str, Any] | None, interval: str) -> bool:
         return _startup_checked_once
     age = time.time() - float(cached.get("checked_at") or 0)
     return 0 <= age < seconds
+
+
+def _error_retry_cooldown_seconds(consecutive_errors: int) -> float:
+    count = max(1, int(consecutive_errors))
+    return min(_ERROR_RETRY_MAX_SECONDS, _ERROR_RETRY_BASE_SECONDS * (2 ** (count - 1)))
+
+
+def _should_defer_background_retry(
+    cached: dict[str, Any] | None,
+    interval: str,
+    *,
+    local_info: dict[str, Any] | None = None,
+    now: float | None = None,
+    startup_auto_failures: int = 0,
+) -> bool:
+    """后台自动轮询的失败退避判定（不影响手动检查与点击更新，也不改变 _is_cache_fresh 语义）。"""
+    if not isinstance(cached, dict):
+        return False
+    err = cached.get("error")
+    if not err or err == "git_unavailable":
+        return False
+    info = local_info if local_info is not None else _probe_local_repo(constants.REPO_ROOT, include_worktree=False)
+    if not _cache_matches_local(cached, info):
+        return False
+    if interval == "startup":
+        if startup_auto_failures <= 0:
+            return False
+        if startup_auto_failures > _STARTUP_MAX_AUTO_RETRIES:
+            return True
+        backoff_count = startup_auto_failures
+    else:
+        try:
+            backoff_count = max(1, int(cached.get("consecutive_errors") or 1))
+        except (TypeError, ValueError):
+            backoff_count = 1
+    raw_err_at = cached.get("last_error_at")
+    if not isinstance(raw_err_at, (int, float)) or isinstance(raw_err_at, bool):
+        return False
+    current_time = time.time() if now is None else float(now)
+    elapsed = current_time - float(raw_err_at)
+    return 0.0 <= elapsed < _error_retry_cooldown_seconds(backoff_count)
 
 
 def _build_status_payload(
@@ -1054,26 +1171,16 @@ def _build_status_payload(
     request_allowed: bool,
     request_block_reason: str | None,
     manual_override: bool = False,
+    applying: bool | None = None,
 ) -> dict[str, Any]:
     interval = get_update_check_interval()
     suppressed = (interval == "off") and not manual_override
     last_error, just_updated = _read_post_restart_state(local_info)
     local_ver = local_info["version_file"] or local_info["current_version"]
+    is_applying = _apply_in_progress if applying is None else applying
 
     # 若缓存对应的本地 commit / 分支 / ZIP 版本已变化，自动作废旧缓存
-    effective_cache = cached
-    if effective_cache:
-        if local_info.get("is_git"):
-            cached_local = effective_cache.get("local_sha")
-            cached_branch = effective_cache.get("branch")
-            if (cached_local and local_info.get("local_sha") and cached_local != local_info["local_sha"]) or (
-                cached_branch and local_info.get("branch") and cached_branch != local_info["branch"]
-            ):
-                effective_cache = None
-        else:
-            cached_ver = effective_cache.get("local_version")
-            if cached_ver and local_ver and cached_ver != local_ver:
-                effective_cache = None
+    effective_cache = cached if _cache_matches_local(cached, local_info) else None
 
     has_update = bool((effective_cache or {}).get("has_update")) and not suppressed
     behind = int((effective_cache or {}).get("behind") or 0) if not suppressed else 0
@@ -1099,7 +1206,7 @@ def _build_status_payload(
         apply_block_reason = "not_managed_launcher"
     elif blocking_tasks:
         apply_block_reason = "active_tasks"
-    elif _apply_in_progress:
+    elif is_applying:
         apply_block_reason = "update_in_progress"
 
     can_apply = apply_block_reason is None
@@ -1165,7 +1272,7 @@ def _build_status_payload(
         "check_error": (effective_cache or {}).get("error") if not suppressed else None,
         "last_update_error": last_error,
         "just_updated": just_updated,
-        "applying": _apply_in_progress,
+        "applying": is_applying,
     }
 
 
@@ -1189,14 +1296,11 @@ def _run_check_sync(
         if interval == "off" and not force:
             return local_info, cached
 
-        if not force and _is_cache_fresh(cached, interval):
-            if cached and (
-                (local_info["is_git"] and cached.get("local_sha") == local_info.get("local_sha"))
-                or (not local_info["is_git"] and cached.get("local_version") == local_ver)
-            ):
-                return local_info, cached
+        if not force and _is_cache_fresh(cached, interval, local_info=local_info):
+            return local_info, cached
 
-        result: dict[str, Any]
+        result: dict[str, Any] = {}
+        err_msg: str | None = None
         try:
             if local_info["is_git"]:
                 if not local_info["git_available"]:
@@ -1213,25 +1317,50 @@ def _run_check_sync(
                 result = _check_zip_release(local_info, cached, locale)
         except Exception as exc:
             log.info("Update check failed / 检查更新失败: %s", exc)
-            result = {
-                "checked": False,
-                "mode": "git" if local_info["is_git"] else "zip",
-                "has_update": False,
-                "error": str(exc),
-            }
+            err_msg = str(exc)
 
-        record = {
-            **result,
-            "checked_at": time.time(),
-            "local_sha": local_info["local_sha"],
-            "local_version": local_ver,
-            "branch": local_info["branch"],
-        }
+        if err_msg is not None:
+            prev_errors = 0
+            if cached and _cache_matches_local(cached, local_info):
+                try:
+                    prev_errors = max(0, int(cached.get("consecutive_errors") or 0))
+                except (TypeError, ValueError):
+                    prev_errors = 0
+            next_errors = prev_errors + 1
+            if cached and cached.get("checked") is True and _cache_matches_local(cached, local_info):
+                record = {
+                    **cached,
+                    "error": err_msg,
+                    "last_error_at": time.time(),
+                    "consecutive_errors": next_errors,
+                }
+            else:
+                record = {
+                    "checked": False,
+                    "mode": "git" if local_info["is_git"] else "zip",
+                    "has_update": False,
+                    "error": err_msg,
+                    "checked_at": None,
+                    "last_error_at": time.time(),
+                    "consecutive_errors": next_errors,
+                    "local_sha": local_info["local_sha"],
+                    "local_version": local_ver,
+                    "branch": local_info["branch"],
+                }
+        else:
+            record = {
+                **result,
+                "checked_at": time.time(),
+                "local_sha": local_info["local_sha"],
+                "local_version": local_ver,
+                "branch": local_info["branch"],
+            }
+            _startup_checked_once = True
+
         try:
             _write_json_file(_state_file(), record)
         except OSError as exc:
             log.warning("Failed to write updater cache / 写入更新缓存失败: %s", exc)
-        _startup_checked_once = True
         return local_info, record
 
 
@@ -1317,16 +1446,34 @@ async def apply_update(*, locale: str = "zh-CN", request: Any = None) -> tuple[b
                 request_allowed=allowed,
                 request_block_reason=auth_reason,
                 manual_override=True,
+                applying=False,
             )
             return li, rec, pl
 
         local_info, record, payload = await asyncio.to_thread(_preflight)
+        if payload.get("check_error"):
+            return False, {"reason": "check_failed", "status": payload}, f"Update check failed / 检查更新失败: {payload['check_error']}"
         if not payload["has_update"]:
             return False, {"reason": "up_to_date", "status": payload}, "Already up to date / 当前已是最新版本"
         if payload["repo_block_reason"]:
             return False, {"reason": payload["repo_block_reason"], "status": payload}, f"Repository is not ready for update / 当前仓库状态不允许自动更新: {payload['repo_block_reason']}"
         if payload["diverged"]:
             return False, {"reason": "branch_diverged", "status": payload}, "Local branch has diverged from remote / 本地分支已与远端分叉，请手动处理"
+
+        blocking_after = await collect_blocking_tasks()
+        if blocking_after:
+            blocked_status = await asyncio.to_thread(
+                _build_status_payload,
+                local_info,
+                record,
+                locale=locale,
+                blocking_tasks=blocking_after,
+                request_allowed=allowed,
+                request_block_reason=auth_reason,
+                manual_override=True,
+                applying=False,
+            )
+            return False, {"reason": "active_tasks", "blocking_tasks": blocking_after, "status": blocked_status}, "Active tasks are running / 当前存在运行中的任务，请等待结束后再更新"
 
         with _server_lock:
             server = _uvicorn_server
@@ -1387,10 +1534,12 @@ class BackgroundUpdateScheduler:
 
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
+        self._startup_auto_failures: int = 0
 
     def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
+        self._startup_auto_failures = 0
         self._task = asyncio.create_task(self._loop(), name="anima-update-checker")
 
     async def stop(self) -> None:
@@ -1403,21 +1552,48 @@ class BackgroundUpdateScheduler:
         except asyncio.CancelledError:
             pass
 
+    async def _run_cycle(self) -> bool:
+        interval = get_update_check_interval()
+        if interval == "off":
+            return False
+
+        def _needs_check() -> bool:
+            cached = _read_json_file(_state_file())
+            local_info = _probe_local_repo(constants.REPO_ROOT, include_worktree=False)
+            if _is_cache_fresh(cached, interval, local_info=local_info):
+                return False
+            if _should_defer_background_retry(
+                cached,
+                interval,
+                local_info=local_info,
+                startup_auto_failures=self._startup_auto_failures,
+            ):
+                return False
+            return True
+
+        if not await asyncio.to_thread(_needs_check):
+            return False
+
+        _, record = await asyncio.to_thread(_run_check_sync, force=False, locale="zh-CN")
+        err = (record or {}).get("error")
+        if err and err != "git_unavailable":
+            if interval == "startup":
+                self._startup_auto_failures += 1
+        else:
+            self._startup_auto_failures = 0
+        return True
+
     async def _loop(self) -> None:
         from backend.log import log
 
         await asyncio.sleep(5.0)
         while True:
-            interval = get_update_check_interval()
-            if interval != "off":
-                try:
-                    cached = await asyncio.to_thread(_read_json_file, _state_file())
-                    if not _is_cache_fresh(cached, interval):
-                        await asyncio.to_thread(_run_check_sync, force=False, locale="zh-CN")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log.debug("Background update check skipped: %s", exc)
+            try:
+                await self._run_cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("Background update check skipped: %s", exc)
             await asyncio.sleep(300.0)
 
 

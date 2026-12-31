@@ -3825,6 +3825,8 @@
 		"alreadyUpToDate": "当前已是最新版本 {version}",
 		"checkFailed": "检查更新失败",
 		"checkFailedDetail": "检查更新失败：{error}",
+		"preflighting": "正在检测本地仓库与任务状态…",
+		"preflightFailed": "预检失败，无法确认当前仓库与任务状态，请关闭后重试。",
 		"applyFailed": "启动更新失败，请查看当前提示信息。",
 		"updatedSuccess": "已成功更新至 {version}",
 		"lastUpdateFailed": "上次更新未能完成：{error}"

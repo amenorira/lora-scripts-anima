@@ -336,35 +336,38 @@ def launch(args) -> None:
     asgi_app = "backend.server.bootstrap_asgi:app" if use_two_stage else "backend.server:app"
     from backend.core.updater import consume_requested_exit_code, register_uvicorn_server
 
-    orig_server_cls = uvicorn.Server
+    uvicorn_kwargs = dict(
+        host=args.host,
+        port=args.port,
+        root_path=root_path,
+        proxy_headers=True,
+        forwarded_allow_ips=forwarded_allow_ips,
+        ws_ping_interval=_env_float("ANIMA_WS_PING_INTERVAL", 25.0),
+        ws_ping_timeout=_env_float("ANIMA_WS_PING_TIMEOUT", 60.0),
+        timeout_keep_alive=_env_int("ANIMA_TIMEOUT_KEEP_ALIVE", 65),
+        timeout_graceful_shutdown=5,
+        log_level="error",
+    )
 
-    class _ManagedUvicornServer(orig_server_cls):
-        def __init__(self, config):
-            super().__init__(config)
-            register_uvicorn_server(self)
+    if args.dev:
+        uvicorn.run(asgi_app, reload=True, **uvicorn_kwargs)
+        return
 
-    uvicorn.Server = _ManagedUvicornServer
+    config = uvicorn.Config(asgi_app, **uvicorn_kwargs)
+    server = uvicorn.Server(config)
+    register_uvicorn_server(server)
     try:
-        uvicorn.run(
-            asgi_app,
-            host=args.host,
-            port=args.port,
-            root_path=root_path,
-            proxy_headers=True,
-            forwarded_allow_ips=forwarded_allow_ips,
-            ws_ping_interval=_env_float("ANIMA_WS_PING_INTERVAL", 25.0),
-            ws_ping_timeout=_env_float("ANIMA_WS_PING_TIMEOUT", 60.0),
-            timeout_keep_alive=_env_int("ANIMA_TIMEOUT_KEEP_ALIVE", 65),
-            log_level="error",
-            reload=args.dev,
-        )
+        server.run()
+    except KeyboardInterrupt:
+        pass
     finally:
-        uvicorn.Server = orig_server_cls
         register_uvicorn_server(None)
 
     requested_exit = consume_requested_exit_code()
     if requested_exit is not None:
         sys.exit(requested_exit)
+    if not server.started:
+        sys.exit(3)
 
 
 def main() -> None:

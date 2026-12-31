@@ -3825,6 +3825,8 @@
 		"alreadyUpToDate": "Already up to date ({version})",
 		"checkFailed": "Update check failed",
 		"checkFailedDetail": "Update check failed: {error}",
+		"preflighting": "Checking repository and active tasks…",
+		"preflightFailed": "Preflight failed; unable to verify repository and active tasks. Close and retry.",
 		"applyFailed": "Unable to start update.",
 		"updatedSuccess": "Updated to {version}",
 		"lastUpdateFailed": "Previous update failed: {error}"

@@ -608,10 +608,12 @@ class GuiStartupHardeningTests(unittest.TestCase):
                 ),
                 patch.object(gui, "check_port_available", return_value=port_available),
                 patch.object(gui, "find_available_ports", return_value=fallback_port) as finder,
-                patch("uvicorn.run") as serve,
+                patch("uvicorn.Config") as config_cls,
+                patch("uvicorn.Server") as server_cls,
             ):
+                server_cls.return_value.started = True
                 gui.launch(args)
-                return serve, finder, dict(os.environ)
+                return config_cls, finder, dict(os.environ)
         finally:
             constants.refresh_storage_paths()
 
