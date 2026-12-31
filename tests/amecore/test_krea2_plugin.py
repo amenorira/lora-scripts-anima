@@ -186,32 +186,78 @@ class TestKrea2MMDiTAndCheckpointing(unittest.TestCase):
         cfg = _tiny_mmdit_config(layers=3)
         torch.manual_seed(33)
         base_sd = SingleStreamDiT(cfg, seq_align=16).state_dict()
-        torch.manual_seed(44)
-        img = torch.randn(1, 4, 4, requires_grad=True)
-        ctx = torch.randn(1, 3, 2, 32, requires_grad=True)
-        t = torch.tensor([0.5])
-        pos = torch.zeros(1, 7, 3)
-        mask = torch.ones(1, 7, dtype=torch.bool)
 
-        def run_mode(setup_fn):
-            dit = SingleStreamDiT(cfg, seq_align=16).train()
-            dit.load_state_dict(base_sd)
-            setup_fn(dit)
-            out = dit(img.detach().clone().requires_grad_(True), ctx.detach().clone().requires_grad_(True), t, pos, mask)
-            out.square().mean().backward()
-            return [p.grad.detach().clone() for p in dit.parameters() if p.grad is not None]
+        devices = [torch.device("cpu")]
+        if torch.cuda.is_available():
+            devices.append(torch.device("cuda"))
 
-        ref_grads = run_mode(lambda m: None)
-        for label, setup in (
-            ("standard", lambda m: m.enable_gradient_checkpointing()),
-            ("cpu_offload", lambda m: m.enable_gradient_checkpointing(cpu_offload=True)),
-            ("skip_blocks_1", lambda m: m.enable_gradient_checkpointing(skip_blocks=1)),
-        ):
-            with self.subTest(mode=label):
-                grads = run_mode(setup)
-                self.assertEqual(len(grads), len(ref_grads))
-                for g, r in zip(grads, ref_grads):
-                    torch.testing.assert_close(g, r, atol=1e-5, rtol=1e-5)
+        for device in devices:
+            torch.manual_seed(44)
+            img = torch.randn(1, 4, 4, device=device)
+            ctx = torch.randn(1, 3, 2, 32, device=device)
+            t = torch.tensor([0.5], device=device)
+            pos = torch.zeros(1, 7, 3, device=device)
+            mask = torch.ones(1, 7, device=device, dtype=torch.bool)
+
+            def run_mode(setup_fn):
+                dit = SingleStreamDiT(cfg, seq_align=16).to(device).train()
+                dit.load_state_dict(base_sd)
+                setup_fn(dit)
+                out = dit(
+                    img.detach().clone().requires_grad_(True),
+                    ctx.detach().clone().requires_grad_(True),
+                    t,
+                    pos,
+                    mask,
+                )
+                self.assertEqual(out.device.type, device.type)
+                out.square().mean().backward()
+                return [p.grad.detach().clone() for p in dit.parameters() if p.grad is not None]
+
+            ref_grads = run_mode(lambda m: None)
+            for label, setup in (
+                ("standard", lambda m: m.enable_gradient_checkpointing()),
+                ("cpu_offload_skip_0", lambda m: m.enable_gradient_checkpointing(cpu_offload=True, skip_blocks=0)),
+                ("cpu_offload_skip_1", lambda m: m.enable_gradient_checkpointing(cpu_offload=True, skip_blocks=1)),
+                ("skip_blocks_1", lambda m: m.enable_gradient_checkpointing(skip_blocks=1)),
+            ):
+                with self.subTest(device=device.type, mode=label):
+                    grads = run_mode(setup)
+                    self.assertEqual(len(grads), len(ref_grads))
+                    for g, r in zip(grads, ref_grads):
+                        torch.testing.assert_close(g, r, atol=1e-5, rtol=1e-5)
+
+    def test_split_attn_keeps_layerwise_text_fusion_unsplit(self) -> None:
+        from unittest.mock import patch
+
+        cfg = _tiny_mmdit_config(layers=1)
+        torch.manual_seed(51)
+        dit_nosplit = SingleStreamDiT(cfg, attn_mode="torch", split_attn=False, seq_align=0).eval()
+        dit_split = SingleStreamDiT(cfg, attn_mode="torch", split_attn=True, seq_align=0).eval()
+        dit_split.load_state_dict(dit_nosplit.state_dict())
+
+        img = torch.randn(2, 4, 4)
+        ctx = torch.randn(2, 5, 2, 32)
+        t = torch.tensor([0.3, 0.7])
+        pos = torch.zeros(2, 9, 3)
+        mask = torch.tensor(
+            [[True] * 4 + [True, True, True, False, False], [True] * 4 + [True, True, False, False, False]]
+        )
+
+        seen_nomask_split: list[bool] = []
+        orig_txtfusion_fwd = dit_split.txtfusion.forward
+
+        def spy_txtfusion(x, attn_params_nomask=None, attn_params=None, **kwargs):
+            seen_nomask_split.append(bool(attn_params_nomask.split_attn))
+            self.assertTrue(bool(attn_params.split_attn))
+            return orig_txtfusion_fwd(x, attn_params_nomask, attn_params, **kwargs)
+
+        with patch.object(dit_split.txtfusion, "forward", side_effect=spy_txtfusion), torch.no_grad():
+            y_split = dit_split(img, ctx, t, pos, mask)
+            y_nosplit = dit_nosplit(img, ctx, t, pos, mask)
+
+        self.assertEqual(seen_nomask_split, [False])
+        torch.testing.assert_close(y_split, y_nosplit, atol=1e-5, rtol=1e-5)
 
 
 class TestQwen3VLEncoderAndStrategy(unittest.TestCase):

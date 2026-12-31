@@ -66,6 +66,18 @@ def validate_offload_config(cfg: Any, *, num_blocks: Optional[int] = None) -> No
             )
 
 
+def _infer_compute_device(forward_fn: Callable, args: tuple[Any, ...]) -> torch.device:
+    module = forward_fn if isinstance(forward_fn, nn.Module) else getattr(forward_fn, "__self__", None)
+    if isinstance(module, nn.Module):
+        for p in module.parameters():
+            if p.device.type != "meta":
+                return p.device
+    for t in args:
+        if isinstance(t, torch.Tensor) and t.device.type != "cpu":
+            return t.device
+    return next((t.device for t in args if isinstance(t, torch.Tensor)), torch.device("cpu"))
+
+
 def checkpointed_forward(
     forward_fn: Callable,
     *args: Any,
@@ -73,6 +85,7 @@ def checkpointed_forward(
     training: bool = True,
     cpu_offload: bool = False,
     unsloth_offload: bool = False,
+    compute_device: Optional[torch.device] = None,
 ) -> Any:
     """Execute ``forward_fn(*args)`` with standard, CPU-offload, or Unsloth checkpointing."""
     if not (enabled and training):
@@ -82,7 +95,11 @@ def checkpointed_forward(
         return sd_runtime.unsloth_checkpoint(forward_fn, *args)
 
     if cpu_offload:
-        device = next((t.device for t in args if isinstance(t, torch.Tensor)), torch.device("cpu"))
+        device = (
+            torch.device(compute_device)
+            if compute_device is not None
+            else _infer_compute_device(forward_fn, args)
+        )
         wrapped = sd_runtime.create_cpu_offloading_wrapper(forward_fn, device)
         return torch_checkpoint(wrapped, *args, use_reentrant=False)
 
@@ -170,20 +187,6 @@ def build_block_swap_config(cfg: Any, device: torch.device, *, supports_backward
         use_pinned_memory=bool(getattr(cfg, "use_pinned_memory_for_block_swap", False)),
         gradient_checkpointing=bool(getattr(cfg, "gradient_checkpointing", False)),
     )
-
-
-def create_block_offloader(
-    block_type: str,
-    blocks: Sequence[nn.Module],
-    blocks_to_swap: int,
-    cfg: Any,
-    device: torch.device,
-    *,
-    supports_backward: bool = True,
-) -> Any:
-    """Instantiate the BlockSwap offloader (classic or H2D-only ring stream)."""
-    swap_cfg = build_block_swap_config(cfg, device, supports_backward=supports_backward)
-    return sd_runtime.create_offloader(block_type, list(blocks), len(blocks), int(blocks_to_swap), swap_cfg)
 
 
 def apply_offload_and_checkpointing(

@@ -26,7 +26,7 @@ from amecore.objectives.timesteps import (
 )
 from amecore.runtime.attention import AttentionParams, attention
 from amecore.runtime.compile import align_sequence_batch, aligned_seq_len
-from amecore.runtime.offload import validate_offload_config
+from amecore.runtime.offload import checkpointed_forward, validate_offload_config
 
 
 class TestTimesteps(unittest.TestCase):
@@ -333,6 +333,58 @@ class TestOffloadValidation(unittest.TestCase):
         for case in bad_cases:
             with self.assertRaises(ValueError, msg=f"应拦截非法组合: {case}"):
                 validate_offload_config(SimpleNamespace(**case), num_blocks=28)
+
+    def test_checkpointed_forward_infers_non_cpu_compute_device(self) -> None:
+        from unittest.mock import patch
+
+        seen_devices: list[torch.device] = []
+        target_dev = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+
+        def spy_wrapper(func, device):
+            seen_devices.append(torch.device(device))
+            return func
+
+        # 显式传入 compute_device 时优先采用
+        layer_cpu = torch.nn.Linear(4, 4)
+        x_cpu = torch.randn(1, 4, requires_grad=True)
+        with patch("amecore.runtime.offload.sd_runtime.create_cpu_offloading_wrapper", side_effect=spy_wrapper):
+            _ = checkpointed_forward(
+                layer_cpu,
+                x_cpu,
+                enabled=True,
+                training=True,
+                cpu_offload=True,
+                compute_device=target_dev,
+            )
+        self.assertEqual(seen_devices[-1], target_dev)
+
+        # 未传 compute_device 且首输入在 CPU（上一块已卸载）时，从模块参数或非 CPU 附带张量推导设备
+        if torch.cuda.is_available():
+            layer_gpu = torch.nn.Linear(4, 4, device="cuda")
+            x_offloaded = torch.randn(1, 4, device="cpu", requires_grad=True)
+            out = checkpointed_forward(
+                layer_gpu,
+                x_offloaded,
+                enabled=True,
+                training=True,
+                cpu_offload=True,
+            )
+            self.assertEqual(out.device.type, "cpu")
+            out.square().mean().backward()
+            self.assertIsNotNone(x_offloaded.grad)
+            self.assertIsNotNone(layer_gpu.weight.grad)
+
+            # 无参数可调用对象：从后续非 CPU 张量推导计算设备
+            bias_gpu = torch.ones(1, 4, device="cuda")
+            out2 = checkpointed_forward(
+                lambda a, b: a + b,
+                x_offloaded.detach().clone().requires_grad_(True),
+                bias_gpu,
+                enabled=True,
+                training=True,
+                cpu_offload=True,
+            )
+            self.assertEqual(out2.device.type, "cpu")
 
 
 if __name__ == "__main__":

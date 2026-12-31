@@ -218,6 +218,44 @@ class TestFusedOpsEquivalence(unittest.TestCase):
                     if g_grad:
                         self.assertGreaterEqual(_cos_sim(g1.grad, g2.grad), min_cos)
 
+    def test_gate_res_add_mixed_dtype_preserves_x_dtype(self) -> None:
+        mixed_modes: list[tuple[str, torch.device, bool]] = [
+            ("cpu_fallback", torch.device("cpu"), False),
+        ]
+        if torch.cuda.is_available():
+            mixed_modes.append(("cuda_fallback", torch.device("cuda"), False))
+            if HAS_TRITON:
+                mixed_modes.append(("cuda_triton", torch.device("cuda"), True))
+
+        for label, device, use_triton in mixed_modes:
+            with self.subTest(mode=label), patch.object(kernels_common, "HAS_TRITON", use_triton):
+                torch.manual_seed(29)
+                x = torch.randn(2, 17, 128, device=device, dtype=torch.bfloat16)
+                y = torch.randn(2, 17, 128, device=device, dtype=torch.bfloat16)
+                gate = torch.randn(2, 1, 128, device=device, dtype=torch.float32) * 0.25
+                go = torch.randn_like(x)
+
+                x1 = x.clone().requires_grad_(True)
+                y1 = y.clone().requires_grad_(True)
+                g1 = gate.clone().requires_grad_(True)
+                ref = (x1.float() + g1.float() * y1.float()).to(x1.dtype)
+                ref.backward(go)
+
+                x2 = x.clone().requires_grad_(True)
+                y2 = y.clone().requires_grad_(True)
+                g2 = gate.clone().requires_grad_(True)
+                out = fused_gate_residual_add(x2, y2, g2)
+                self.assertEqual(out.dtype, torch.bfloat16)
+                out.backward(go)
+
+                self.assertEqual(x2.grad.dtype, torch.bfloat16)
+                self.assertEqual(y2.grad.dtype, torch.bfloat16)
+                self.assertEqual(g2.grad.dtype, torch.float32)
+                self.assertGreaterEqual(_cos_sim(ref, out), 0.99999)
+                self.assertGreaterEqual(_cos_sim(x1.grad, x2.grad), 0.99999)
+                self.assertGreaterEqual(_cos_sim(y1.grad, y2.grad), 0.99999)
+                self.assertGreaterEqual(_cos_sim(g1.grad, g2.grad), 0.99999)
+
     def test_rope_matches_legacy_2x2_matrix_exact(self) -> None:
         for label, device, dtype, use_triton in self._modes():
             with self.subTest(mode=label), patch.object(kernels_common, "HAS_TRITON", use_triton):

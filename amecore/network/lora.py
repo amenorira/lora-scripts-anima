@@ -99,6 +99,26 @@ class LoRAModule(nn.Module):
             self._org_module_ref[0].forward = self.org_forward
             self.org_forward = None
 
+    def _load_from_state_dict(
+        self,
+        state_dict: Dict[str, Any],
+        prefix: str,
+        local_metadata: Dict[str, Any],
+        strict: bool,
+        missing_keys: List[str],
+        unexpected_keys: List[str],
+        error_msgs: List[str],
+    ) -> None:
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        if self.alpha.device.type != "meta":
+            alpha_val = float(self.alpha.item())
+            if alpha_val == 0.0:
+                alpha_val = float(self.lora_dim)
+                self.alpha.fill_(alpha_val)
+            self.scale = alpha_val / float(self.lora_dim)
+
     @staticmethod
     def _autocast_enabled_for(x: torch.Tensor) -> bool:
         if not x.is_floating_point():

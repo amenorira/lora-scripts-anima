@@ -162,6 +162,56 @@ class TestNativeLoRAAndLivePreview(unittest.TestCase):
                 actual = dit2(*inputs)
             torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
 
+    def test_load_weights_syncs_scale_when_alpha_differs_from_config(self) -> None:
+        torch.manual_seed(303)
+        base_ref = nn.Sequential(nn.Linear(16, 24))
+        base_ref.requires_grad_(False)
+        ref_net = LoRANetwork(base_ref, lora_dim=4, alpha=8.0)
+        ref_net.apply_to(None, base_ref, apply_text_encoder=False, apply_unet=True)
+        with torch.no_grad():
+            ref_net.unet_loras[0].lora_up.weight.normal_(0.0, 0.1)
+        ref_net.eval()
+
+        x = torch.randn(2, 16)
+        with torch.no_grad():
+            expected = base_ref(x)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "alpha8.safetensors"
+            resaved = Path(tmp) / "resaved.safetensors"
+            ref_net.save_weights(ckpt, dtype=torch.float32)
+
+            # 配置使用不同 network_alpha=1.0 (scale=0.25)，通过 load_weights 加载 alpha=8.0 权重
+            base_loaded = nn.Sequential(nn.Linear(16, 24))
+            base_loaded.load_state_dict(base_ref.state_dict())
+            base_loaded.requires_grad_(False)
+            loaded_net = LoRANetwork(base_loaded, lora_dim=4, alpha=1.0)
+            loaded_net.apply_to(None, base_loaded, apply_text_encoder=False, apply_unet=True)
+            self.assertAlmostEqual(loaded_net.unet_loras[0].scale, 0.25)
+
+            loaded_net.load_weights(ckpt)
+            self.assertAlmostEqual(float(loaded_net.unet_loras[0].alpha.item()), 8.0)
+            self.assertAlmostEqual(loaded_net.unet_loras[0].scale, 2.0)
+            loaded_net.eval()
+            with torch.no_grad():
+                torch.testing.assert_close(base_loaded(x), expected, atol=1e-5, rtol=1e-5)
+
+            loaded_net.save_weights(resaved, dtype=torch.float32)
+            resaved_sd = safetensors.torch.load_file(str(resaved))
+            self.assertAlmostEqual(float(resaved_sd[f"{loaded_net.unet_loras[0].lora_name}.alpha"].item()), 8.0)
+
+            # 直接 load_state_dict（如断点恢复）同样自动同步 lora.scale
+            base_sd = nn.Sequential(nn.Linear(16, 24))
+            base_sd.load_state_dict(base_ref.state_dict())
+            base_sd.requires_grad_(False)
+            sd_net = LoRANetwork(base_sd, lora_dim=4, alpha=1.0)
+            sd_net.apply_to(None, base_sd, apply_text_encoder=False, apply_unet=True)
+            sd_net.load_state_dict(resaved_sd, strict=True)
+            self.assertAlmostEqual(sd_net.unet_loras[0].scale, 2.0)
+            sd_net.eval()
+            with torch.no_grad():
+                torch.testing.assert_close(base_sd(x), expected, atol=1e-5, rtol=1e-5)
+
 
 class TestLycorisAndAssistant(unittest.TestCase):
     """验证 lycoris.kohya（LoCon/LoHa/LoKr + bypass_mode + dim_from_weights）与 AssistantAdapter。"""
@@ -364,6 +414,117 @@ class TestOptimizersAndSchedulers(unittest.TestCase):
         sf_bundle.eval_fn()
         sf_bundle.train_fn()
 
+    def test_rex_lr_warmup_first_step_and_multigroup_loraplus(self) -> None:
+        from amecore.network.optimizers import RexLR
+
+        p_down = nn.Parameter(torch.zeros(2, 2))
+        p_up = nn.Parameter(torch.zeros(2, 2))
+        opt = torch.optim.SGD([{"params": [p_down], "lr": 1e-4}, {"params": [p_up], "lr": 4e-4}])
+        sched = RexLR(opt, max_lr=4e-4, min_lr=4e-5, num_steps=12, num_warmup_steps=4)
+
+        # last_epoch=0 首步必须从各自 min_lr 比例起跳，不触发负取模跳高
+        history = [list(sched.get_last_lr())]
+        for _ in range(12):
+            opt.step()
+            sched.step()
+            history.append(list(sched.get_last_lr()))
+
+        # Warmup 阶段（epoch 0..4）：按各组自身 base_lr 线性单调递增到 [1e-4, 4e-4]，down 组绝不超调
+        expected_warmup = [
+            (1e-5, 4e-5),
+            (3.25e-5, 1.3e-4),
+            (5.5e-5, 2.2e-4),
+            (7.75e-5, 3.1e-4),
+            (1e-4, 4e-4),
+        ]
+        for step, (exp_d, exp_u) in enumerate(expected_warmup):
+            self.assertAlmostEqual(history[step][0], exp_d, places=10)
+            self.assertAlmostEqual(history[step][1], exp_u, places=10)
+
+        # 全程保持 1:4 参数组比例，warmup 单调上升、decay 单调下降并收敛到各自 min_lr
+        for d_lr, u_lr in history:
+            self.assertLessEqual(d_lr, 1e-4 + 1e-12)
+            self.assertAlmostEqual(u_lr / d_lr, 4.0, places=7)
+        for i in range(4):
+            self.assertLess(history[i][0], history[i + 1][0])
+        for i in range(4, 12):
+            self.assertGreater(history[i][0], history[i + 1][0])
+        self.assertAlmostEqual(history[12][0], 1e-5, places=10)
+        self.assertAlmostEqual(history[12][1], 4e-5, places=10)
+
+        # 边界：num_warmup_steps=1
+        opt1 = torch.optim.SGD([{"params": [p_down], "lr": 1e-4}, {"params": [p_up], "lr": 4e-4}])
+        sched1 = RexLR(opt1, max_lr=4e-4, min_lr=4e-5, num_steps=6, num_warmup_steps=1)
+        self.assertAlmostEqual(sched1.get_last_lr()[0], 1e-5, places=10)
+        self.assertAlmostEqual(sched1.get_last_lr()[1], 4e-5, places=10)
+        opt1.step()
+        sched1.step()
+        self.assertAlmostEqual(sched1.get_last_lr()[0], 1e-4, places=10)
+        self.assertAlmostEqual(sched1.get_last_lr()[1], 4e-4, places=10)
+
+    def test_ddp_scheduler_scales_int_steps_and_preserves_ratio_steps(self) -> None:
+        from amecore.network.optimizers import RexLR, _resolve_step_count
+
+        # 单元测试 _resolve_step_count：整数步乘以 num_processes，(0, 1) 比例仅基于已缩放 total_steps
+        self.assertEqual(_resolve_step_count(10, 200, num_processes=2), 20)
+        self.assertEqual(_resolve_step_count(0.1, 200, num_processes=2), 20)
+        self.assertEqual(_resolve_step_count(20, 200, num_processes=2), 40)
+        self.assertEqual(_resolve_step_count(0.2, 200, num_processes=2), 40)
+
+        p = nn.Parameter(torch.zeros(2, 2))
+
+        # RexLR 直观暴露 num_steps / num_warmup_steps
+        opt_int = torch.optim.SGD([p], lr=1e-3)
+        sched_int = build_lr_scheduler(
+            TrainConfig(lr_scheduler="rex", lr_warmup_steps=10),
+            opt_int,
+            total_steps=100,
+            num_processes=2,
+        )
+        self.assertIsInstance(sched_int, RexLR)
+        self.assertEqual(sched_int.num_steps, 200)
+        self.assertEqual(sched_int.num_warmup_steps, 20)
+
+        opt_ratio = torch.optim.SGD([p], lr=1e-3)
+        sched_ratio = build_lr_scheduler(
+            TrainConfig(lr_scheduler="rex", lr_warmup_steps=0.1),
+            opt_ratio,
+            total_steps=100,
+            num_processes=2,
+        )
+        self.assertEqual(sched_ratio.num_steps, 200)
+        self.assertEqual(sched_ratio.num_warmup_steps, 20)
+
+        # warmup_stable_decay：整数与比例在 num_processes=2 下应产生完全相同的全周期曲线
+        def collect_wsd(warmup, decay):
+            opt_w = torch.optim.SGD([p], lr=1e-3)
+            sched_w = build_lr_scheduler(
+                TrainConfig(
+                    lr_scheduler="warmup_stable_decay",
+                    lr_warmup_steps=warmup,
+                    lr_decay_steps=decay,
+                    lr_scheduler_min_lr_ratio=0.1,
+                ),
+                opt_w,
+                total_steps=20,
+                num_processes=2,
+            )
+            vals = [sched_w.get_last_lr()[0]]
+            for _ in range(40):
+                opt_w.step()
+                sched_w.step()
+                vals.append(sched_w.get_last_lr()[0])
+            return vals
+
+        int_curve = collect_wsd(4, 6)  # scaled: warmup=8, decay=12, total=40
+        ratio_curve = collect_wsd(0.2, 0.3)  # 0.2*40=8, 0.3*40=12
+        for a, b in zip(int_curve, ratio_curve):
+            self.assertAlmostEqual(a, b, places=10)
+        # 确认第 8 步到达峰值，第 28 步（warmup 8 + stable 20）后才开始下降
+        self.assertAlmostEqual(int_curve[8], 1e-3, places=10)
+        self.assertAlmostEqual(int_curve[28], 1e-3, places=10)
+        self.assertLess(int_curve[29], 1e-3)
+
     def test_merge_base_weights_aliases_multipliers_and_quant_guard(self) -> None:
         from amecore.network.loader import merge_base_weights
 
@@ -456,7 +617,16 @@ class TestOptimizersAndSchedulers(unittest.TestCase):
 
     def test_adafactor_relative_step_default_and_scheduler_state_roundtrip(self) -> None:
         from accelerate import Accelerator
+        from accelerate.state import AcceleratorState, GradientState, PartialState
         import transformers
+
+        def _reset_accel_state() -> None:
+            AcceleratorState._reset_state(reset_partial_state=True)
+            GradientState._reset_state()
+            PartialState._reset_state()
+
+        _reset_accel_state()
+        self.addCleanup(_reset_accel_state)
 
         dit = _make_tiny_dit(layers=1)
         cfg_net = TrainConfig(

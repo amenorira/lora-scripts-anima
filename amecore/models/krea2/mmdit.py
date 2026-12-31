@@ -264,6 +264,7 @@ def _run_checkpointed(
     training: bool,
     cpu_offload: bool,
     unsloth_offload: bool,
+    compute_device: Optional[torch.device] = None,
 ) -> Tensor:
     """委托 `amecore.runtime.offload.checkpointed_forward` 按块执行梯度检查点。"""
     return checkpointed_forward(
@@ -273,6 +274,7 @@ def _run_checkpointed(
         training=training,
         cpu_offload=cpu_offload,
         unsloth_offload=unsloth_offload,
+        compute_device=compute_device,
     )
 
 
@@ -327,8 +329,9 @@ class TextFusionTransformer(nn.Module):
         gradient_checkpointing: bool = False,
         cpu_offload: bool = False,
         unsloth_offload: bool = False,
+        compute_device: Optional[torch.device] = None,
     ) -> Tensor:
-        device = x.device
+        device = compute_device if compute_device is not None else x.device
         b, l, n, d = x.shape
         x = x.reshape(b * l, n, d)
         for block in self.layerwise_blocks:
@@ -340,9 +343,10 @@ class TextFusionTransformer(nn.Module):
                 training=self.training,
                 cpu_offload=cpu_offload,
                 unsloth_offload=unsloth_offload,
+                compute_device=device,
             )
-            if x.device != device:
-                x = x.to(device)
+        if x.device != device:
+            x = x.to(device)
         x = rearrange(x, "(b l) n d -> b l d n", b=b, l=l)
         x = self.projector(x).squeeze(-1)
 
@@ -355,9 +359,10 @@ class TextFusionTransformer(nn.Module):
                 training=self.training,
                 cpu_offload=cpu_offload,
                 unsloth_offload=unsloth_offload,
+                compute_device=device,
             )
-            if x.device != device:
-                x = x.to(device)
+        if x.device != device:
+            x = x.to(device)
 
         return x
 
@@ -585,13 +590,14 @@ class SingleStreamDiT(nn.Module):
         else:
             txtmask = mask[:, imglen:].to(dtype=torch.bool)
 
-        # 文本特征融合：layerwise_blocks 跨 12 层无 mask；refiner_blocks 沿文本序列带 txtmask
+        # 文本特征融合：layerwise_blocks 跨 12 层无 mask（固定关闭 split_attn 避免拆成 B*L 次小核）
         txt_attn_params_nomask = AttentionParams.create_attention_params_from_mask(
-            self.attn_mode, self.split_attn, 0, None
+            self.attn_mode, False, 0, None
         )
         txt_attn_params = AttentionParams.create_attention_params_from_mask(
             self.attn_mode, self.split_attn, 0, txtmask
         )
+        compute_device = img.device
         context = self.txtfusion(
             context,
             txt_attn_params_nomask,
@@ -599,6 +605,7 @@ class SingleStreamDiT(nn.Module):
             gradient_checkpointing=self.gradient_checkpointing,
             cpu_offload=self.activation_cpu_offloading,
             unsloth_offload=self.unsloth_offload_checkpointing,
+            compute_device=compute_device,
         )
         context = self.txtmlp(context)
 
@@ -623,11 +630,14 @@ class SingleStreamDiT(nn.Module):
         freqs = self.posemb(pos)
 
         num_ckpt_blocks = len(self.blocks) - self.gradient_checkpointing_skip_blocks
-        compute_device = img.device
 
         for index, block in enumerate(self.blocks):
             if self.blocks_to_swap and self.offloader is not None:
                 self.offloader.wait_for_block(index)
+
+            use_ckpt = self.gradient_checkpointing and index < num_ckpt_blocks
+            if not (use_ckpt and self.training and self.activation_cpu_offloading) and combined.device != compute_device:
+                combined = combined.to(compute_device)
 
             combined = _run_checkpointed(
                 block,
@@ -635,10 +645,11 @@ class SingleStreamDiT(nn.Module):
                 tvec,
                 freqs,
                 attn_params,
-                enabled=(self.gradient_checkpointing and index < num_ckpt_blocks),
+                enabled=use_ckpt,
                 training=self.training,
                 cpu_offload=self.activation_cpu_offloading,
                 unsloth_offload=self.unsloth_offload_checkpointing,
+                compute_device=compute_device,
             )
 
             if self.blocks_to_swap and self.offloader is not None:

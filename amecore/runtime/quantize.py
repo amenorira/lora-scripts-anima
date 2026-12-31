@@ -278,57 +278,6 @@ def cast_unquantized_tensors(
     return state_dict
 
 
-def load_and_apply_quantization(
-    model: nn.Module,
-    model_files: Union[str, Path, Sequence[Union[str, Path]]],
-    scope: Optional[QuantScope],
-    cfg: Any,
-    *,
-    calc_device: Union[str, torch.device, None] = None,
-    target_device: Union[str, torch.device] = "cpu",
-    dtype: Optional[torch.dtype] = None,
-    key_filter: Optional[Callable[[str], bool]] = None,
-    strict: bool = True,
-) -> tuple[nn.Module, QuantMode]:
-    """One-stop checkpoint loader with auto-detected ConvRot INT8 or Scaled FP8 quantization."""
-    disable_mmap = bool(getattr(cfg, "disable_mmap_load_safetensors", False))
-    mode = detect_quant_mode(cfg, model_files, disable_mmap=disable_mmap)
-    move_to_dev = str(target_device) != "cpu" and calc_device is not None and str(target_device) == str(calc_device)
-
-    result = load_quantized_state_dict(
-        model_files,
-        scope,
-        mode=mode,
-        calc_device=calc_device,
-        move_to_device=move_to_dev,
-        disable_mmap=disable_mmap,
-        key_filter=key_filter,
-    )
-
-    cast_unquantized_tensors(result.state_dict, dtype, mode)
-
-    if mode != "none":
-        bwd_mode = str(getattr(cfg, "convrot_int8_bwd", "bf16") or "bf16").strip().lower()
-        apply_quantization_patch(
-            model,
-            result,
-            convrot_bwd_mode=bwd_mode,
-            embedding_dtype=dtype if dtype is not None else torch.bfloat16,
-        )
-
-    info = model.load_state_dict(result.state_dict, strict=strict, assign=True)
-    if not strict and (info.missing_keys or info.unexpected_keys):
-        logger.warning(
-            f"State dict load info (mode={mode}): missing={len(info.missing_keys)}, "
-            f"unexpected={len(info.unexpected_keys)}"
-        )
-
-    if str(target_device) != "cpu" and not move_to_dev:
-        model.to(device=target_device)
-
-    return model, mode
-
-
 def is_convrot_int8(model: nn.Module) -> bool:
     return sd_runtime.is_convrot_int8_model(model)
 

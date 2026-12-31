@@ -377,4 +377,5 @@ def fused_gate_residual_add(x: Tensor, y: Tensor, gate: Tensor) -> Tensor:
         and can_use_triton(x, y, gate)
     ):
         return _fused_gate_res_add_fwd_op(x, y, gate)
-    return x + gate * y
+    compute_dtype = torch.float64 if torch.float64 in (x.dtype, y.dtype, gate.dtype) else torch.float32
+    return (x.to(compute_dtype) + gate.to(compute_dtype) * y.to(compute_dtype)).to(x.dtype)

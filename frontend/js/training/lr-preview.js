@@ -21,17 +21,16 @@ window.trainingLrPreviewMixin = {
     const p = Math.max(0, Math.min(1, progress));
     if (scheduler === 'constant') return 1;
     if (scheduler === 'rex') {
-      // RexLR uses one-based warmup and a special completion step.
+      // Matches amecore RexLR: zero-based linear warmup per group, then hyperbolic decay.
       const step = Math.round(p * totalSteps);
-      const warmupSteps = Math.round(warmupFraction * totalSteps);
-      if (warmupSteps === 1 && step === 1) return minRatio;
-      if (warmupSteps > 1 && step >= 1 && step <= warmupSteps - 1) {
-        return minRatio + (1 - minRatio) * (step - 1) / (warmupSteps - 1);
+      const warmupSteps = Math.max(0, Math.round(warmupFraction * totalSteps));
+      if (totalSteps <= 0) return minRatio;
+      if (warmupSteps > 0 && step < warmupSteps) {
+        return minRatio + (1 - minRatio) * (step / warmupSteps);
       }
       const remaining = totalSteps - warmupSteps;
-      const after = step - warmupSteps;
-      if (after >= remaining || after === -1 || remaining <= 0) return minRatio;
-      const z = (remaining - ((after % remaining + remaining) % remaining)) / remaining;
+      if (remaining <= 0 || step >= totalSteps) return minRatio;
+      const z = (remaining - (step - warmupSteps)) / remaining;
       return minRatio + (1 - minRatio) * z / (0.1 + 0.9 * z);
     }
     if (scheduler === 'piecewise_constant') {

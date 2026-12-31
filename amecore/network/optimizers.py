@@ -107,19 +107,18 @@ class RexLR(torch.optim.lr_scheduler.LRScheduler):
         super().__init__(optimizer, last_epoch)
 
     def get_lr(self) -> list[float]:
-        if self.num_warmup_steps == 1 and self.last_epoch == 1:
-            return [self.min_lr for _ in self.base_lrs]
-        if self.num_warmup_steps > 1 and 1 <= self.last_epoch <= (self.num_warmup_steps - 1):
-            ratio = (self.last_epoch - 1) / (self.num_warmup_steps - 1)
-            return [self.min_lr + (self.max_lr - self.min_lr) * ratio for _ in self.base_lrs]
+        base_ratio = self.min_lr / self.max_lr if self.max_lr > 0 else 0.0
+        if self.num_warmup_steps > 0 and self.last_epoch < self.num_warmup_steps:
+            ratio = max(0, self.last_epoch) / self.num_warmup_steps
+            factor = base_ratio + (1.0 - base_ratio) * ratio
+            return [base_lr * factor for base_lr in self.base_lrs]
 
         step_after = self.last_epoch - self.num_warmup_steps
         remaining = self.num_steps - self.num_warmup_steps
-        if step_after >= remaining or step_after == -1 or remaining <= 0:
-            return [self.min_lr for _ in self.base_lrs]
+        if step_after >= remaining or step_after < 0 or remaining <= 0:
+            return [base_lr * base_ratio for base_lr in self.base_lrs]
 
-        rex_z = (remaining - (step_after % remaining)) / remaining
-        base_ratio = self.min_lr / self.max_lr if self.max_lr > 0 else 0.0
+        rex_z = (remaining - step_after) / remaining
         rex_factor = base_ratio + (1.0 - base_ratio) * (rex_z / (self.rex_alpha + self.rex_beta * rex_z))
         return [base_lr * rex_factor for base_lr in self.base_lrs]
 
@@ -367,12 +366,12 @@ def _validate_and_normalize_kwargs(
     return kwargs
 
 
-def _resolve_step_count(value: Union[int, float, None], total_steps: int) -> int:
+def _resolve_step_count(value: Union[int, float, None], total_steps: int, num_processes: int = 1) -> int:
     if value is None:
         return 0
     if isinstance(value, float) and 0.0 < value < 1.0:
         return int(round(value * total_steps))
-    return int(value)
+    return int(value) * max(1, int(num_processes))
 
 
 def build_lr_scheduler(
@@ -390,15 +389,14 @@ def build_lr_scheduler(
         cfg.parsed_optimizer_args() if hasattr(cfg, "parsed_optimizer_args") else {}
     )
 
-    if is_schedulefree_optimizer(opt_type) or is_schedulefree_optimizer(optimizer) or opt_type in (
-        AUTOMAGIC_OPTIMIZERS | {EMOSENS_OPTIMIZER_TYPE}
-    ):
+    if optimizer_uses_internal_scheduler(opt_type) or is_schedulefree_optimizer(optimizer):
         return DummyScheduler(optimizer)
 
+    procs = max(1, int(num_processes))
     raw_steps = total_steps if total_steps is not None else (getattr(cfg, "max_train_steps", None) or 1)
-    num_training_steps = max(1, int(raw_steps) * max(1, int(num_processes)))
-    num_warmup_steps = _resolve_step_count(getattr(cfg, "lr_warmup_steps", 0), num_training_steps)
-    num_decay_steps = _resolve_step_count(getattr(cfg, "lr_decay_steps", 0), num_training_steps)
+    num_training_steps = max(1, int(raw_steps) * procs)
+    num_warmup_steps = _resolve_step_count(getattr(cfg, "lr_warmup_steps", 0), num_training_steps, procs)
+    num_decay_steps = _resolve_step_count(getattr(cfg, "lr_decay_steps", 0), num_training_steps, procs)
     num_stable_steps = max(0, num_training_steps - num_warmup_steps - num_decay_steps)
 
     lr_scheduler_kwargs = cfg.parsed_lr_scheduler_args() if hasattr(cfg, "parsed_lr_scheduler_args") else {}
@@ -427,7 +425,7 @@ def build_lr_scheduler(
         return sched_cls(optimizer, **auto_kwargs, **lr_scheduler_kwargs)
 
     # AdaFactor relative_step mode uses AdafactorSchedule automatically
-    if opt_type.lower() == ADAFACTOR_OPTIMIZER_TYPE.lower() and opt_kwargs.get("relative_step", False):
+    if opt_type.lower() == ADAFACTOR_OPTIMIZER_TYPE.lower() and optimizer_uses_internal_scheduler(opt_type, opt_kwargs):
         import transformers
 
         init_lr = float(getattr(cfg, "learning_rate", 1e-3) or 1e-3)
