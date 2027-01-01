@@ -140,13 +140,38 @@ def read_git_head_sha(root: Path | str | None = None) -> str | None:
     return None
 
 
+def _version_matches_file(version: str, ver_file: str) -> bool:
+    """检查 git describe / 缓存版本号的前缀是否与仓库根目录 VERSION 一致。"""
+    clean_file = ver_file.strip().lstrip("v")
+    if not clean_file:
+        return True
+    expected = f"v{clean_file}"
+    return version == expected or version.startswith(f"{expected}-")
+
+
+def reconcile_git_version(root: Path | str | None, git_ver: str) -> str:
+    """以仓库 VERSION 文件为权威底线校准 git describe 结果（兼容 --no-tags 与浅克隆）。"""
+    resolved = _resolve_root(root)
+    clean = (git_ver or "").strip()
+    ver_file = _read_text(resolved / "VERSION")
+    if clean and clean != "<none>" and _version_matches_file(clean, ver_file):
+        return clean
+    head_sha = read_git_head_sha(resolved)
+    if ver_file:
+        expected = f"v{ver_file.lstrip('v')}"
+        return f"{expected}-g{head_sha[:8]}" if head_sha else expected
+    return f"commit {head_sha[:8]}" if head_sha else "dev"
+
+
 def read_cached_git_version(root: Path | str | None = None) -> str | None:
-    """Return cached exact git describe version if HEAD SHA still matches."""
-    head_sha = read_git_head_sha(root)
-    data = _read_json(_cache_path(_GIT_CACHE, root)) if head_sha else None
+    """Return cached exact git describe version if HEAD SHA and VERSION still match."""
+    resolved = _resolve_root(root)
+    head_sha = read_git_head_sha(resolved)
+    data = _read_json(_cache_path(_GIT_CACHE, resolved)) if head_sha else None
     if data and data.get("git_head_sha") == head_sha:
         ver = str(data.get("app_version") or "").strip()
-        if ver and ver != "<none>":
+        ver_file = _read_text(resolved / "VERSION")
+        if ver and ver != "<none>" and _version_matches_file(ver, ver_file):
             return ver
     return None
 

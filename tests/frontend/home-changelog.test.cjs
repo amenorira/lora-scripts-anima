@@ -234,3 +234,96 @@ test('preserves selected older release across locale switch and loads localized 
     '/api/changelog/entry/rel-1:en-US',
   ]);
 });
+
+test('just-updated badge only matches target version and syncs stale page version after restart', async () => {
+  const windowObj = {
+    animaUrl: (url) => url,
+    matchMedia: () => ({ matches: true }),
+  };
+  const fetchImpl = async (url) => {
+    if (url.startsWith('/api/changelog/index')) {
+      return {
+        ok: true,
+        json: async () => ({
+          status: 'success',
+          data: {
+            locale: 'zh-CN',
+            effective_locale: 'zh-CN',
+            entries: [
+              { id: 'rel-new', version: 'v27.101.7a521', date: '2027-01-01', summary: '新版本', html: '<p>New</p>' },
+              { id: 'rel-old', version: 'v27.101.00001', date: '2027-01-01', summary: '旧版本', html: '<p>Old</p>' },
+            ],
+          },
+        }),
+      };
+    }
+    if (url.startsWith('/api/updater/status')) {
+      return {
+        ok: true,
+        json: async () => ({
+          status: 'success',
+          data: {
+            has_update: false,
+            current_version: 'v27.101.7a521',
+            request_allowed: false,
+            just_updated: { from_version: 'v27.101.00001', to_version: 'v27.101.7a521' },
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+  };
+  const context = vm.createContext({
+    window: windowObj,
+    fetch: fetchImpl,
+    URLSearchParams,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+  vm.runInContext(readFrontend('app/home-changelog'), context, { filename: 'home-changelog.js' });
+  vm.runInContext(readFrontend('app/updater'), context, { filename: 'updater.js' });
+
+  const app = Object.create(null);
+  for (const mixin of [windowObj.homeChangelogMixin, windowObj.updaterMixin]) {
+    for (const key of Object.keys(mixin)) {
+      Object.defineProperty(app, key, Object.getOwnPropertyDescriptor(mixin, key));
+    }
+  }
+  app.locale = 'zh-CN';
+  app.version = 'v27.101.00001';
+  app.displayVersion = () => app.version;
+  app.t = (k) => k;
+  app.toast = () => {};
+
+  await app.loadHomeChangelog();
+  // 模拟尚未收到更新前停留在旧版本
+  assert.equal(app.homeSelectedReleaseId, 'history:rel-old');
+
+  // 如果仅设置 updaterJustUpdatedVersion 指向新版，绝不会把「刚更新」错贴到旧版本上
+  app.updaterJustUpdatedVersion = 'v27.101.7a521';
+  assert.equal(app.isJustUpdatedChangelogEntry(app.homeChangelogEntries[1]), false);
+  assert.equal(app.isJustUpdatedChangelogEntry(app.homeChangelogEntries[0]), true);
+
+  // 收到更新器状态后，自动把陈旧的 app.version 同步至新版本，并切到新版本条目
+  app.updaterJustUpdatedVersion = '';
+  await app.refreshUpdaterStatus({ handleNotices: true });
+  assert.equal(app.version, 'v27.101.7a521');
+  assert.equal(app.updaterJustUpdatedVersion, 'v27.101.7a521');
+  assert.equal(app.homeSelectedReleaseId, 'history:rel-new');
+
+  // 同主版本下：/api/version 权威构建号变更应直接更新，updater 纯主版本号（preserveBuild）不覆盖构建后缀
+  app.syncAppVersion('v27.101.7a521-4-g11111111');
+  assert.equal(app.version, 'v27.101.7a521-4-g11111111');
+  app.syncAppVersion('v27.101.7a521', { preserveBuild: true });
+  assert.equal(app.version, 'v27.101.7a521-4-g11111111');
+  app.syncAppVersion('v27.101.7a521-g22222222');
+  assert.equal(app.version, 'v27.101.7a521-g22222222');
+  assert.equal(app.updaterJustUpdatedVersion, 'v27.101.7a521');
+
+  app.syncAppVersion('v27.102.00001');
+  assert.equal(app.version, 'v27.102.00001');
+  assert.equal(app.updaterJustUpdatedVersion, '');
+});

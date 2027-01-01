@@ -42,17 +42,11 @@ def _terminate_process(proc: subprocess.Popen[bytes] | None) -> None:
 def _calibrate_git_version() -> str | None:
     from backend import launch_utils
     from backend.constants import REPO_ROOT
-    from tools.startup_fastpath import read_cached_git_version, record_git_version_cache
 
     if not (REPO_ROOT / ".git").exists():
         return None
-    cached = read_cached_git_version(REPO_ROOT)
-    if cached:
-        os.environ["ANIMA_VERSION"] = cached
-        return cached
-    version = launch_utils.git_tag(str(REPO_ROOT))
-    if version and version != "<none>":
-        record_git_version_cache(REPO_ROOT, version)
+    version = launch_utils.app_version(REPO_ROOT)
+    if version and version not in {"<none>", "dev"}:
         os.environ["ANIMA_VERSION"] = version
         return version
     return None

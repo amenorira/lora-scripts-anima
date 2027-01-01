@@ -23,6 +23,7 @@ from tools.startup_fastpath import (
     read_cached_git_version,
     read_fast_app_version,
     read_package_version,
+    reconcile_git_version,
     record_fast_env_valid,
     record_git_version_cache,
 )
@@ -102,15 +103,16 @@ def app_version(path: str | Path, *, allow_subprocess: bool = True) -> str:
     if (root / ".git").exists():
         cached = _GIT_TAG_CACHE.get(str(root))
         if cached and cached != "<none>":
-            return cached
+            return reconcile_git_version(root, cached)
         fast_cached = read_cached_git_version(root)
         if fast_cached:
             _GIT_TAG_CACHE[str(root)] = fast_cached
             return fast_cached
         if not allow_subprocess:
             return read_fast_app_version(root)
-        version = git_tag(str(root))
-        if version != "<none>":
+        version = reconcile_git_version(root, git_tag(str(root)))
+        if version and version != "dev":
+            _GIT_TAG_CACHE[str(root)] = version
             record_git_version_cache(root, version)
             return version
     try:

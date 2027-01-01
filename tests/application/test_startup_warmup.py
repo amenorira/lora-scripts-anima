@@ -381,19 +381,34 @@ class StartupWarmupManagerTests(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_calibrate_git_version_uses_and_updates_fastpath_cache(self) -> None:
+        from backend import launch_utils
         from backend.server.startup_warmup import _calibrate_git_version
+        from tools import startup_fastpath as sf
 
-        with patch("tools.startup_fastpath.read_cached_git_version", return_value="v26.1.0"), \
-             patch("backend.launch_utils.git_tag", side_effect=AssertionError("must hit cache")), \
-             patch("tools.startup_fastpath.record_git_version_cache") as record_mock:
-            self.assertEqual(_calibrate_git_version(), "v26.1.0")
-            record_mock.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "08b16647" + "0" * 32
+            (root / ".git" / "refs" / "heads").mkdir(parents=True)
+            (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (root / ".git" / "refs" / "heads" / "main").write_text(sha + "\n", encoding="utf-8")
+            (root / "VERSION").write_text("27.101.7a521\n", encoding="utf-8")
 
-        with patch("tools.startup_fastpath.read_cached_git_version", return_value=None), \
-             patch("backend.launch_utils.git_tag", return_value="v26.2.0"), \
-             patch("tools.startup_fastpath.record_git_version_cache") as record_mock:
-            self.assertEqual(_calibrate_git_version(), "v26.2.0")
-            record_mock.assert_called_once_with(constants.REPO_ROOT, "v26.2.0")
+            with patch.object(constants, "REPO_ROOT", root), \
+                 patch.dict(os.environ, {}, clear=False):
+                # 1) 命中与 VERSION 一致的快启动缓存时，不启动 git 子进程
+                launch_utils._GIT_TAG_CACHE.pop(str(root), None)
+                sf.record_git_version_cache(root, "v27.101.7a521-1-g08b16647")
+                with patch.object(launch_utils, "git_tag", side_effect=AssertionError("must hit cache")):
+                    self.assertEqual(_calibrate_git_version(), "v27.101.7a521-1-g08b16647")
+                    self.assertEqual(os.environ.get("ANIMA_VERSION"), "v27.101.7a521-1-g08b16647")
+
+                # 2) 冷缓存且 git describe 因 --no-tags 返回旧 tag 时，必须按 VERSION 校准后再写缓存和 ANIMA_VERSION
+                launch_utils._GIT_TAG_CACHE.pop(str(root), None)
+                sf.record_git_version_cache(root, "v27.101.00001-7-g08b16647")
+                with patch.object(launch_utils, "git_tag", return_value="v27.101.00001-7-g08b16647"):
+                    self.assertEqual(_calibrate_git_version(), "v27.101.7a521-g08b16647")
+                self.assertEqual(sf.read_cached_git_version(root), "v27.101.7a521-g08b16647")
+                self.assertEqual(os.environ.get("ANIMA_VERSION"), "v27.101.7a521-g08b16647")
 
     def test_terminate_process_absorbs_second_timeout_after_kill(self) -> None:
         from backend.server.startup_warmup import _terminate_process

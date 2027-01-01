@@ -274,16 +274,63 @@
         if (seq !== this._updaterStatusSeq) return 'stale';
         const prevVisible = this.updaterHasVisibleUpdate;
         this.updaterStatus = body.data;
+        const targetVer = body.data.just_updated?.to_version || body.data.current_version || '';
+        const syncResult = this.syncAppVersion(targetVer, { syncSelection: false, preserveBuild: true });
+        const prevJustUpdated = this.updaterJustUpdatedVersion;
         if (handleNotices && !this._updaterNoticeHandled) {
           this._handlePostRestartNotices(body.data);
         }
-        if (typeof this.syncHomeSelectedRelease === 'function') {
-          this.syncHomeSelectedRelease({ preferIncoming: !prevVisible && this.updaterHasVisibleUpdate });
+        const justUpdatedNow = !!this.updaterJustUpdatedVersion && this.updaterJustUpdatedVersion !== prevJustUpdated;
+        if (!syncResult.reloadedChangelog && typeof this.syncHomeSelectedRelease === 'function') {
+          this.syncHomeSelectedRelease({
+            preferIncoming: !prevVisible && this.updaterHasVisibleUpdate,
+            preferCurrent: !this.updaterHasVisibleUpdate && (justUpdatedNow || syncResult.versionChanged),
+          });
         }
         return 'ok';
       } catch (_) {
         return seq === this._updaterStatusSeq ? 'error' : 'stale';
       }
+    },
+
+    syncAppVersion(rawVersion, { syncSelection = true, preserveBuild = false } = {}) {
+      const clean = String(rawVersion || '').trim();
+      if (!clean || clean === '...' || clean === 'dev') {
+        return { versionChanged: false, reloadedChangelog: false };
+      }
+      const extractBase = (v) => {
+        const s = String(v || '').trim();
+        if (!s || s === '...' || s === 'dev') return '';
+        const m = s.match(/^v?\d+\.\d+\.(?:[0-9a-f]{5}|\d+)(?=-|$)/i);
+        return (m ? m[0] : s).replace(/^v/i, '');
+      };
+      const normalized = /^\d/.test(clean) ? ('v' + clean) : clean;
+      const prevNorm = extractBase(typeof this.displayVersion === 'function' ? this.displayVersion() : this.version);
+      const nextNorm = extractBase(normalized);
+
+      if (prevNorm === nextNorm) {
+        if (!preserveBuild) this.version = normalized;
+        return { versionChanged: false, reloadedChangelog: false };
+      }
+
+      this.version = normalized;
+      if (
+        this.updaterJustUpdatedVersion
+        && String(this.updaterJustUpdatedVersion).trim().replace(/^v/i, '') !== nextNorm
+      ) {
+        this.updaterJustUpdatedVersion = '';
+      }
+
+      const entries = Array.isArray(this.homeChangelogEntries) ? this.homeChangelogEntries : [];
+      const hasEntry = entries.some((e) => e && String(e.version || '').trim().replace(/^v/i, '') === nextNorm);
+      if (entries.length > 0 && !hasEntry && typeof this.loadHomeChangelog === 'function') {
+        void this.loadHomeChangelog(true, { preferCurrent: true });
+        return { versionChanged: true, reloadedChangelog: true };
+      }
+      if (syncSelection && typeof this.syncHomeSelectedRelease === 'function' && !this.updaterHasVisibleUpdate) {
+        this.syncHomeSelectedRelease({ preferCurrent: true });
+      }
+      return { versionChanged: true, reloadedChangelog: false };
     },
 
     _handlePostRestartNotices(data) {
