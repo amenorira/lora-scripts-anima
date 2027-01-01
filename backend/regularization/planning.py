@@ -10,7 +10,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.constants import DEFAULT_ANIMA_DIT, resolve_project_path
+from backend.constants import (
+    DEFAULT_ANIMA_DIT,
+    DEFAULT_ANIMA_TEXT_ENCODER,
+    DEFAULT_ANIMA_VAE,
+    resolve_project_path,
+)
 from backend.training.config.anima_blocks import validate_anima_block_limits
 from backend.utils.devices import default_gpu_index
 from backend.utils.image_formats import BASE_IMAGE_EXTENSIONS
@@ -24,8 +29,8 @@ class Settings(BaseModel):
     checkpoint: str = ""
     sdxl_vae: str = ""
     dit: str = DEFAULT_ANIMA_DIT
-    text_encoder: str = "./models/qwen_3_06b_base.safetensors"
-    vae: str = "./models/qwen_image_vae.safetensors"
+    text_encoder: str = DEFAULT_ANIMA_TEXT_ENCODER
+    vae: str = DEFAULT_ANIMA_VAE
     ignore_first: int = Field(0, ge=0, le=10000)
     exclude_tags: str = ""
     caption_candidate: Literal["", "first_line", "original", "long", "medium", "short"] = ""

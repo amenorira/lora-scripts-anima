@@ -703,9 +703,9 @@
                   <h2 class="home-doc-ver" x-text="homeSelectedReleaseEntry?.version || ''"></h2>
                   <span class="home-doc-date" x-show="homeSelectedReleaseEntry?.date" x-text="homeSelectedReleaseEntry?.date || ''"></span>
                   <span class="home-doc-state"
-                        :class="{ 'is-ok': !!updaterJustUpdatedVersion }"
-                        x-show="isCurrentChangelogEntry(homeSelectedReleaseEntry, homeSelectedReleaseIndex)"
-                        x-text="updaterJustUpdatedVersion ? t('home.justUpdatedLabel') : t('home.currentVersion')"></span>
+                        :class="{ 'is-ok': isJustUpdatedChangelogEntry(homeSelectedReleaseEntry) }"
+                        x-show="isJustUpdatedChangelogEntry(homeSelectedReleaseEntry) || isCurrentChangelogEntry(homeSelectedReleaseEntry, homeSelectedReleaseIndex)"
+                        x-text="isJustUpdatedChangelogEntry(homeSelectedReleaseEntry) ? t('home.justUpdatedLabel') : t('home.currentVersion')"></span>
                   <span class="home-changelog-lang-note"
                         x-show="homeChangelogEffectiveLocale === 'en-US' && locale !== 'en-US'"
                         x-text="t('home.englishFallback')">EN</span>
@@ -809,8 +809,8 @@
                       <span class="home-rail-item-head">
                         <span class="home-rail-ver" x-text="entry.version"></span>
                         <span class="home-rail-meta"
-                              :class="{ 'is-ok': isCurrentChangelogEntry(entry, idx) && !!updaterJustUpdatedVersion, 'is-accent': isCurrentChangelogEntry(entry, idx) && !updaterJustUpdatedVersion }"
-                              x-text="isCurrentChangelogEntry(entry, idx) ? (updaterJustUpdatedVersion ? t('home.justUpdatedShort') : t('home.currentShort')) : formatHomeShortDate(entry.date)"></span>
+                              :class="{ 'is-ok': isJustUpdatedChangelogEntry(entry), 'is-accent': isCurrentChangelogEntry(entry, idx) && !isJustUpdatedChangelogEntry(entry) }"
+                              x-text="isJustUpdatedChangelogEntry(entry) ? t('home.justUpdatedShort') : (isCurrentChangelogEntry(entry, idx) ? t('home.currentShort') : formatHomeShortDate(entry.date))"></span>
                       </span>
                       <span class="home-rail-summary" x-show="entry.summary" x-text="entry.summary"></span>
                     </button>

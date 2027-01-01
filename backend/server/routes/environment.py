@@ -189,7 +189,7 @@ def _start_download_job(only_file: str | None = None, group: str | None = None) 
 
 @router.get("/anima-model/status")
 async def anima_model_status() -> dict:
-    """扫描 models/ 目录，返回全部训练模型的下载状态。"""
+    """扫描 models/ 组件子目录，返回全部训练模型的下载状态。"""
     from tools.download_models import list_local_model_files
 
     files = await asyncio.to_thread(list_local_model_files, SD_MODELS_DIR)
@@ -198,7 +198,8 @@ async def anima_model_status() -> dict:
     except ValueError:
         dest_dir_rel = str(SD_MODELS_DIR).replace("\\", "/").rstrip("/") + "/"
     for file in files:
-        file["dest_path"] = dest_dir_rel + file.get("filename", "")
+        rel_path = file.get("rel_path") or file.get("filename", "")
+        file["dest_path"] = dest_dir_rel + rel_path
     return {"files": files, "dest_dir": dest_dir_rel}
 
 

@@ -675,6 +675,11 @@ window.realtimeMixin = {
     this.resetRealtimeBackendStatusState?.();
     hadLiveTask = Boolean(this.resetRealtimeLoraResizeState?.()) || hadLiveTask;
     this.realtimeTaskStateUnknown = hadLiveTask;
+    if (typeof this.refreshAppVersion === 'function') void this.refreshAppVersion();
+    if (typeof this.refreshUpdaterStatus === 'function' && this.updaterPhase !== 'applying' && this.updaterPhase !== 'restarting') {
+      this._updaterNoticeHandled = false;
+      void this.refreshUpdaterStatus({ handleNotices: true });
+    }
     this.toast(
       hadLiveTask
         ? this.t('monitor.taskStateUnknown')

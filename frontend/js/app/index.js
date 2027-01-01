@@ -139,10 +139,7 @@ document.addEventListener('alpine:init', () => {
       this.pageTitle = cfg.titleKey ? (this.t(cfg.titleKey) || cfg.title || route) : (cfg.title || route);
       document.title = this.pageTitle + ' | lora-scripts-anima';
 
-      void fetch(window.animaUrl('/api/version')).then(async response => {
-        const body = await response.json();
-        this.version = response.ok && body.status === 'success' && body.data?.version || 'dev';
-      }).catch(() => { this.version = 'dev'; });
+      void this.refreshAppVersion();
       if (typeof window.isRemoteOrigin === 'function' && window.isRemoteOrigin()) {
         this.localPickerAvailable = false;
       } else {
@@ -1023,6 +1020,21 @@ document.addEventListener('alpine:init', () => {
       void this.locale;
       void this.localeRevision;
       return window.t ? window.t(key, fallback, params) : (fallback||key);
+    },
+
+    refreshAppVersion() {
+      return fetch(window.animaUrl('/api/version'), { cache: 'no-store' }).then(async response => {
+        const body = await response.json();
+        const next = response.ok && body.status === 'success' && body.data?.version || 'dev';
+        if (next === 'dev') {
+          if (!this.version || this.version === '...') this.version = 'dev';
+          return;
+        }
+        if (typeof this.syncAppVersion === 'function') this.syncAppVersion(next);
+        else this.version = next;
+      }).catch(() => {
+        if (!this.version || this.version === '...') this.version = 'dev';
+      });
     },
 
     // Home hero "Release" badge: use the real version from /api/version

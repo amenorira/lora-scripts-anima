@@ -14,7 +14,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VENDOR_ROOT = REPO_ROOT / "vendor"
 SD_SCRIPTS_DIR = VENDOR_ROOT / "sd-scripts"
 DOCS_DIR = REPO_ROOT / "docs"
-DEFAULT_ANIMA_DIT = "./models/anima-base-v1.0.safetensors"
+DEFAULT_ANIMA_DIT = "./models/diffusion_models/anima-base-v1.0.safetensors"
+DEFAULT_ANIMA_TEXT_ENCODER = "./models/text_encoders/qwen_3_06b_base.safetensors"
+DEFAULT_ANIMA_VAE = "./models/vae/qwen_image_vae.safetensors"
+DEFAULT_KREA2_DIT = "./models/diffusion_models/krea2_raw_bf16.safetensors"
+DEFAULT_KREA2_TEXT_ENCODER = "./models/text_encoders/qwen3vl_4b_bf16.safetensors"
 DEFAULT_TAGGER_MODEL_ID = "pixai-tagger-v1.0"
 
 # 以下存储根目录由 refresh_storage_paths() 根据环境变量初始化。

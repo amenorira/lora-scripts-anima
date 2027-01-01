@@ -482,6 +482,13 @@ def _iter_process_segments(stream) -> Any:
         yield buf.decode("utf-8", errors="replace")
 
 
+def _is_interactive_tty() -> bool:
+    try:
+        return bool(sys.stdout and sys.stderr and sys.stdout.isatty() and sys.stderr.isatty())
+    except Exception:
+        return False
+
+
 def _exec_command(
     command: list[str],
     *,
@@ -490,10 +497,22 @@ def _exec_command(
     on_progress: ProgressFn | None = None,
     source_host: str = "",
     compact: bool = False,
+    passthrough_tty: bool = False,
     timeout: float | None = None,
 ) -> tuple[int, str]:
-    """Execute a pip/uv command with parsed progress (emit/compact) or raw passthrough."""
+    """Execute a pip/uv command with parsed progress (emit/compact), live TTY passthrough, or pipe passthrough."""
     run_env = {**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+    if passthrough_tty and emit is None and not compact and _is_interactive_tty():
+        if sys.platform == "win32":
+            _enable_windows_vt()
+        try:
+            proc_res = subprocess.run(command, env=run_env, check=False, timeout=timeout)
+            return proc_res.returncode, ""
+        except OSError as exc:
+            msg = f"[ERROR] {exc}"
+            _emit_mirror_line("err", msg, emit=emit, is_error=True)
+            return -1, msg
+
     started = time.monotonic()
     has_inline = False
 
@@ -677,7 +696,14 @@ def _run_install_attempt(
         )
     ):
         code, tail = _exec_command(
-            uv_cmd, env=env, emit=emit, on_progress=on_progress, source_host=source_host, compact=False, timeout=timeout
+            uv_cmd,
+            env=env,
+            emit=emit,
+            on_progress=on_progress,
+            source_host=source_host,
+            compact=False,
+            passthrough_tty=(emit is None),
+            timeout=timeout,
         )
         if code == 0 or is_non_retryable_local_error(tail):
             return code, (code != 0)

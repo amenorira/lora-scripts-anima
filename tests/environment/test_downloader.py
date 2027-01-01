@@ -740,6 +740,76 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(paths, [Path(".")])
         self.assertEqual(progress["phase"], "error")
 
+    def test_model_catalog_uses_component_subfolders(self):
+        import asyncio
+        from backend.server.routes import environment as env_routes
+        from tools import download_models
+
+        expected_subdirs = {
+            "model": "diffusion_models",
+            "encoder": "text_encoders",
+            "vae": "vae",
+            "lora": "loras",
+        }
+        for spec in download_models.MODEL_FILES:
+            self.assertEqual(spec.subdir, expected_subdirs[spec.component_type])
+            self.assertEqual(spec.rel_path, f"{expected_subdirs[spec.component_type]}/{spec.local_name}")
+
+        models_dir = Path(self.temp.name) / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        anima_dit = download_models.select_model_files(group="Anima", file=r"diffusion_models\anima-base-v1.0.safetensors")[0]
+        krea_lora = download_models.select_model_files(group="Krea 2", file=download_models.KREA2_TURBO_LORA_FILENAME)[0]
+
+        # Download writes into component subfolders under dest_dir.
+        recorded_dests: list[Path] = []
+
+        def fake_hub(_repo_id, _hf_path, dest: Path, **_kw):
+            recorded_dests.append(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"ok")
+            return dest
+
+        with patch.object(download_models, "download_hub_file", side_effect=fake_hub):
+            paths = download_models.download_model_files(models_dir, progress={}, files=[anima_dit, krea_lora])
+        self.assertEqual(
+            recorded_dests,
+            [
+                models_dir / "diffusion_models" / anima_dit.local_name,
+                models_dir / "loras" / krea_lora.local_name,
+            ],
+        )
+        self.assertEqual(paths, recorded_dests)
+
+        # Subfolder creation OSError is captured as a file error instead of raising out.
+        blocked_dir = Path(self.temp.name) / "blocked_models"
+        blocked_dir.mkdir(parents=True, exist_ok=True)
+        (blocked_dir / "diffusion_models").write_bytes(b"not-a-dir")
+        mkdir_err_progress: dict = {}
+        err_paths = download_models.download_model_files(blocked_dir, progress=mkdir_err_progress, files=[anima_dit])
+        self.assertEqual(err_paths, [Path(".")])
+        self.assertEqual(mkdir_err_progress["phase"], "error")
+
+        # Only files under the component subfolder are marked downloaded.
+        vae_spec = download_models.select_model_files(group="Anima", file="qwen_image_vae.safetensors")[0]
+        (models_dir / vae_spec.local_name).write_bytes(b"flat-ignored")
+
+        items = {(item["group"], item["filename"]): item for item in download_models.list_local_model_files(models_dir)}
+        self.assertTrue(items[("Anima", anima_dit.local_name)]["exists"])
+        self.assertEqual(items[("Anima", anima_dit.local_name)]["rel_path"], "diffusion_models/anima-base-v1.0.safetensors")
+        self.assertFalse(items[("Anima", vae_spec.local_name)]["exists"])
+        self.assertEqual(items[("Anima", vae_spec.local_name)]["rel_path"], "vae/qwen_image_vae.safetensors")
+
+        te_spec = download_models.select_model_files(group="Anima", file="qwen_3_06b_base.safetensors")[0]
+        self.assertFalse(items[("Anima", te_spec.local_name)]["exists"])
+        self.assertEqual(items[("Anima", te_spec.local_name)]["rel_path"], "text_encoders/qwen_3_06b_base.safetensors")
+
+        with patch.object(env_routes, "SD_MODELS_DIR", models_dir), patch.object(env_routes, "REPO_ROOT", models_dir.parent):
+            payload = asyncio.run(env_routes.anima_model_status())
+        by_key = {(item["group"], item["filename"]): item for item in payload["files"]}
+        self.assertEqual(by_key[("Anima", anima_dit.local_name)]["dest_path"], "models/diffusion_models/anima-base-v1.0.safetensors")
+        self.assertEqual(by_key[("Anima", vae_spec.local_name)]["dest_path"], "models/vae/qwen_image_vae.safetensors")
+        self.assertEqual(by_key[("Anima", te_spec.local_name)]["dest_path"], "models/text_encoders/qwen_3_06b_base.safetensors")
+
     def test_local_storage_error_aborts_without_cross_source_retry_or_cache_invalidation(self):
         # 1) Multipart assembly ENOSPC fails immediately on source 1: no re-copy, no source 2, no cache invalidation.
         sources = [

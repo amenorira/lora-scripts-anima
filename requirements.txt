@@ -37,7 +37,7 @@ accelerate==1.15.0
 av==17.1.0
 diffusers==0.42.1
 easydict==1.13
-einops==0.7.0
+einops==0.8.2
 ftfy==6.3.1
 huggingface-hub==2.3.0
 numpy>=2.0,<2.8

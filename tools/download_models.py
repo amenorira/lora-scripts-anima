@@ -42,6 +42,15 @@ _MODELSCOPE_REPOS = frozenset({
 })
 
 
+# 按组件类型划分子目录（对齐 ComfyUI 的 models/ 结构）
+COMPONENT_SUBDIRS: dict[str, str] = {
+    "model": "diffusion_models",
+    "encoder": "text_encoders",
+    "vae": "vae",
+    "lora": "loras",
+}
+
+
 @dataclass(frozen=True)
 class ModelFileSpec:
     """单个可下载训练模型的元数据与来源定义。"""
@@ -64,6 +73,17 @@ class ModelFileSpec:
             object.__setattr__(self, "local_name", self.hf_path.rsplit("/", 1)[-1])
         if self.desc_key and "." not in self.desc_key:
             object.__setattr__(self, "desc_key", f"environment.animaModel.{self.desc_key}")
+
+    @property
+    def subdir(self) -> str:
+        return COMPONENT_SUBDIRS.get(self.component_type, "")
+
+    @property
+    def rel_path(self) -> str:
+        return f"{self.subdir}/{self.local_name}" if self.subdir else self.local_name
+
+    def target_path(self, dest_dir: Path) -> Path:
+        return dest_dir / self.subdir / self.local_name if self.subdir else dest_dir / self.local_name
 
     @property
     def resolved_ms_repo(self) -> str | None:
@@ -164,11 +184,12 @@ def select_model_files(
     file: str | None = None,
 ) -> list[ModelFileSpec]:
     """按分组或文件名筛选模型清单；未指定条件时返回全部。"""
+    normalized_file = file.replace("\\", "/") if file else None
     return [
         spec
         for spec in MODEL_FILES
         if (not group or spec.group == group)
-        and (not file or spec.local_name == file or spec.hf_path == file)
+        and (not normalized_file or normalized_file in (spec.local_name, spec.rel_path, spec.hf_path))
     ]
 
 
@@ -235,8 +256,9 @@ def download_model_files(
                 "provider": "",
                 "phase": "downloading",
             })
-        dest = dest_dir / spec.local_name
+        dest = spec.target_path(dest_dir)
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             path = download_hub_file(
                 spec.repo_id,
                 spec.hf_path,
@@ -279,15 +301,16 @@ def download_model_files(
 
 
 def list_local_model_files(dest_dir: Path) -> list[dict]:
-    """扫描全部可下载训练模型，并返回 UI 所需的仓库与用途信息。"""
+    """扫描全部可下载训练模型（按组件子目录），并返回 UI 所需的仓库与用途信息。"""
     out = []
     for spec in MODEL_FILES:
-        path = dest_dir / spec.local_name
-        exists = path.exists() and path.is_file()
+        path = spec.target_path(dest_dir)
+        exists = path.is_file()
         size_bytes = path.stat().st_size if exists else 0
         out.append(
             {
                 "filename": spec.local_name,
+                "rel_path": spec.rel_path,
                 "desc": spec.desc,
                 "desc_key": spec.desc_key,
                 "group": spec.group,
@@ -328,7 +351,7 @@ def main():
 
     active_source = sync_download_source()
     print(f"Target dir / 目标目录: {dest}")
-    print(f"Files / 文件: {[s.local_name for s in specs]}")
+    print(f"Files / 文件: {[s.rel_path for s in specs]}")
     print(f"Download source / 下载源: {active_source}")
 
     is_tty = sys.stdout.isatty()

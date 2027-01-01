@@ -1,4 +1,5 @@
 """Tests for unified isolated pip/uv runner with speed-probed mirror failover."""
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -214,6 +215,55 @@ class PipRunnerTests(unittest.TestCase):
         self.assertEqual(rc_single, 0)
         self.assertEqual(seen_cmds[0][0], "uv")
         self.assertEqual(seen_cmds[1][1:3], ["-m", "pip"])
+
+    def test_uv_uses_live_tty_passthrough_only_in_interactive_terminal(self):
+        cands = [_cand(nm.PYPI_OFFICIAL, 20.0, official=True)]
+        seen_calls: list[tuple[str, bool]] = []
+
+        def fake_exec(command, *, env, emit=None, passthrough_tty=False, **_kw):
+            seen_calls.append((command[0], passthrough_tty))
+            return (1, "") if command[0] == "uv" else (0, "")
+
+        with patch.object(pr, "uv_executable", return_value="uv"), \
+             patch.object(pr, "get_cached_pypi_sources", return_value=cands), \
+             patch.object(pr, "_exec_command", side_effect=fake_exec):
+            self.assertEqual(pr.run_pip_install(["install", "demo-pkg"]), 0)
+        self.assertEqual(seen_calls, [("uv", True), (pr.sys.executable, False)])
+
+        # With emit callback (e.g. Web UI), uv must not bypass output capture.
+        seen_calls.clear()
+        with patch.object(pr, "uv_executable", return_value="uv"), \
+             patch.object(pr, "get_cached_pypi_sources", return_value=cands), \
+             patch.object(pr, "_exec_command", side_effect=fake_exec):
+            self.assertEqual(pr.run_pip_install(["install", "demo-pkg"], emit=lambda _m: None), 0)
+        self.assertEqual(seen_calls, [("uv", False), (pr.sys.executable, False)])
+
+        # _exec_command inherits TTY via subprocess.run when passthrough_tty=True in a real TTY.
+        fake_res = pr.subprocess.CompletedProcess(["uv"], 0)
+        with patch.object(pr, "_is_interactive_tty", return_value=True), \
+             patch.object(pr, "_enable_windows_vt", return_value=True), \
+             patch.object(pr.subprocess, "run", return_value=fake_res) as run_mock, \
+             patch.object(pr.subprocess, "Popen") as popen_mock:
+            code, tail = pr._exec_command(["uv", "pip", "install", "demo"], env={}, passthrough_tty=True)
+        self.assertEqual((code, tail), (0, ""))
+        run_mock.assert_called_once()
+        popen_mock.assert_not_called()
+
+        # Non-TTY falls back to Popen pipe capture even when passthrough_tty=True.
+        class _FakeProc:
+            stdout = io.BytesIO(b"Downloading demo\n")
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def wait(self, timeout=None): return 0
+
+        with patch.object(pr, "_is_interactive_tty", return_value=False), \
+             patch.object(pr.subprocess, "run") as run_mock, \
+             patch.object(pr.subprocess, "Popen", return_value=_FakeProc()) as popen_mock:
+            code, tail = pr._exec_command(["uv", "pip", "install", "demo"], env={}, passthrough_tty=True)
+        self.assertEqual(code, 0)
+        self.assertIn("Downloading demo", tail)
+        run_mock.assert_not_called()
+        popen_mock.assert_called_once()
 
     def test_no_index_runs_offline_in_isolated_env_without_probing(self):
         seen_envs: list[dict[str, str]] = []

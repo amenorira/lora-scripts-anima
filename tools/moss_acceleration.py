@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "cache" / "moss_acceleration"
 CATALOG = Path(__file__).with_name("moss_acceleration_wheels.json")
 VERSIONS = {"flash-linear-attention": "0.5.2", "fla-core": "0.5.2", "causal-conv1d": "1.7.0"}
-BASELINE = {"torch": CUDA130_PROFILE.torch, "transformers": "5.21.0", "einops": "0.7.0"}
+BASELINE = {"torch": CUDA130_PROFILE.torch, "transformers": "5.21.0", "einops": "0.8.2"}
 
 
 _IGNORED_SIGNATURE_KEYS = frozenset({"host", "backend", "hip", "backend_label", "cuda"})

@@ -177,7 +177,7 @@ window.environmentModelsRenderMixin = {
 
       const sizeBytes = f.exists ? (f.size_bytes ?? (f.size_gb || 0) * 1073741824) : f.download_size_bytes;
       const sizeHtml = `<span class="env-file-size">${Number.isFinite(sizeBytes) && sizeBytes >= 0 ? this._humanBytes(sizeBytes) : '—'}</span>`;
-      const destPath = f.dest_path || (destDir + f.filename);
+      const destPath = f.dest_path || (destDir + (f.rel_path || f.filename));
       const description = f.desc_key ? this.t(f.desc_key, f.desc) : f.desc || '';
       const originHtml = f.source_page
         ? ` <a href="${this.escapeAttr(f.source_page)}" target="_blank" rel="noopener" class="env-link" title="${T('animaModel.openOriginalPage')}">${T('animaModel.originalPage')} &#8599;</a>`

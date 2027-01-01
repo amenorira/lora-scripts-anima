@@ -106,9 +106,11 @@ window.homeChangelogMixin = {
     }
     this.homeChangelogEntries.forEach((entry, idx) => {
       if (!entry || !entry.id) return;
-      const suffix = this.isCurrentChangelogEntry(entry, idx)
-        ? ` — ${this.updaterJustUpdatedVersion ? this.t('home.justUpdatedShort') : this.t('home.currentShort')}`
-        : (entry.date ? ` (${entry.date})` : '');
+      const isJustUpdated = this.isJustUpdatedChangelogEntry(entry);
+      const isCurrent = this.isCurrentChangelogEntry(entry, idx);
+      const suffix = isJustUpdated
+        ? ` — ${this.t('home.justUpdatedShort')}`
+        : (isCurrent ? ` — ${this.t('home.currentShort')}` : (entry.date ? ` (${entry.date})` : ''));
       options.push({
         id: 'history:' + entry.id,
         label: `${entry.version}${suffix}`,
@@ -234,14 +236,14 @@ window.homeChangelogMixin = {
     void this.ensureHomeHistoryEntryLoaded(rawId, { force: true });
   },
 
-  syncHomeSelectedRelease({ preferIncoming = false } = {}) {
+  syncHomeSelectedRelease({ preferIncoming = false, preferCurrent = false } = {}) {
     const ids = this.homeSelectableReleaseIds;
     if (!ids.length) {
       this.homeSelectedReleaseId = '';
       this._abortHomeEntryFetch();
       return;
     }
-    if (!preferIncoming && this.homeSelectedReleaseId && ids.includes(this.homeSelectedReleaseId)) {
+    if (!preferIncoming && !preferCurrent && this.homeSelectedReleaseId && ids.includes(this.homeSelectedReleaseId)) {
       if (this.homeSelectedReleaseId.startsWith('history:')) {
         void this.ensureHomeHistoryEntryLoaded(this.homeSelectedReleaseId.slice('history:'.length));
       }
@@ -333,10 +335,10 @@ window.homeChangelogMixin = {
     return match[2];
   },
 
-  async loadHomeChangelog(force = false) {
+  async loadHomeChangelog(force = false, { preferCurrent = false } = {}) {
     const locale = this.locale || 'zh-CN';
     if (!force && this.homeChangelogLocale === locale && this.homeChangelogEntries.length > 0) {
-      this.syncHomeSelectedRelease();
+      this.syncHomeSelectedRelease({ preferCurrent });
       return;
     }
 
@@ -372,7 +374,7 @@ window.homeChangelogMixin = {
       this.homeChangelogEntries = Array.isArray(body.data.entries) ? body.data.entries : [];
       this.homeChangelogLocale = locale;
       this.homeChangelogEffectiveLocale = body.data.effective_locale || locale;
-      this.syncHomeSelectedRelease();
+      this.syncHomeSelectedRelease({ preferCurrent });
     } catch (error) {
       if (error && error.name === 'AbortError') return;
       if (requestId !== this._homeChangelogRequestId) return;
@@ -385,11 +387,18 @@ window.homeChangelogMixin = {
     }
   },
 
+  isJustUpdatedChangelogEntry(entry) {
+    if (!entry || !this.updaterJustUpdatedVersion) return false;
+    const target = String(this.updaterJustUpdatedVersion).trim().replace(/^v/i, '');
+    const ver = String(entry.version || '').trim().replace(/^v/i, '');
+    return !!target && ver === target;
+  },
+
   isCurrentChangelogEntry(entry, index) {
     if (!entry) return false;
     const current = typeof this.displayVersion === 'function' ? this.displayVersion() : '';
     if (current && current !== '...' && current !== 'dev') {
-      return entry.version === current;
+      return String(entry.version || '').trim().replace(/^v/i, '') === String(current).trim().replace(/^v/i, '');
     }
     return index === 0;
   },

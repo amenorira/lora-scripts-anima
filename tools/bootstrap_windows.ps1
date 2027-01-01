@@ -1247,6 +1247,9 @@ function Install-ProjectEnvironment {
         & $venvPython -B -m tools.pip_runner cleanup --include-rocm
         $installWatch.Stop()
         Write-Text "install_done_timed" @((Format-Duration $installWatch.Elapsed)) -Color Green
+        # Reset app startup timer after initial installation so Startup reflects service launch time.
+        $env:ANIMA_STARTUP_CMD_TIME = $null
+        $env:ANIMA_STARTUP_STARTED_AT = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0).ToString([Globalization.CultureInfo]::InvariantCulture)
     } finally {
         $env:ANIMA_PIP_KEEP_SESSION_TMP = $null
     }

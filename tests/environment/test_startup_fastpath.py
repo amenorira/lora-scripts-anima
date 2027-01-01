@@ -170,6 +170,28 @@ class StartupFastpathTests(unittest.TestCase):
                 self.assertEqual(launch_utils.app_version(root), "v26.1225.00001-3-gaaaaaaaa")
             git_mock.assert_not_called()
 
+    def test_app_version_reconciles_stale_git_tag_with_version_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "08b16647" + "0" * 32
+            (root / ".git" / "refs" / "heads").mkdir(parents=True)
+            (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (root / ".git" / "refs" / "heads" / "main").write_text(sha + "\n", encoding="utf-8")
+            (root / "VERSION").write_text("27.101.7a521\n", encoding="utf-8")
+
+            # 旧版 --no-tags 更新后缓存或 git describe 可能停留在旧 tag，必须以 VERSION 为权威底线校准
+            sf.record_git_version_cache(root, "v27.101.00001-7-g08b16647")
+            self.assertIsNone(sf.read_cached_git_version(root))
+
+            launch_utils._GIT_TAG_CACHE.pop(str(root), None)
+            with patch.object(launch_utils, "git_tag", return_value="v27.101.00001-7-g08b16647"):
+                self.assertEqual(launch_utils.app_version(root), "v27.101.7a521-g08b16647")
+            self.assertEqual(sf.read_cached_git_version(root), "v27.101.7a521-g08b16647")
+
+            # 若 _GIT_TAG_CACHE 被直接调用 git_tag() 写入旧 tag，app_version 仍会校准
+            launch_utils._GIT_TAG_CACHE[str(root)] = "v27.101.00001-7-g08b16647"
+            self.assertEqual(launch_utils.app_version(root), "v27.101.7a521-g08b16647")
+
     def test_sitecustomize_skips_importlib_metadata_at_startup(self):
         repo_root = Path(__file__).resolve().parents[2]
         env = {**os.environ, "PYTHONPATH": str(repo_root / "tools" / "python_startup")}
