@@ -4,6 +4,37 @@
 
 All notable changes to this project are documented in this file.
 
+## v27.101.7dfff - 2027-01-01
+
+> **Model Directory Change**
+>
+> Model download and detection directories now match the ComfyUI layout. Existing models do not need to be re-downloaded—create the corresponding subdirectories under `models/`, move your files into them, and update paths in your configs. Unmoved legacy paths in existing configs remain readable, but the Environment page only detects files in the new subdirectories.
+>
+> | Component | Target Directory |
+> | :--- | :--- |
+> | Diffusion models | `models/diffusion_models/` |
+> | Text encoders | `models/text_encoders/` |
+> | VAE | `models/vae/` |
+> | Preview LoRA | `models/loras/` |
+
+This update aligns model directories with ComfyUI, fixes version display after in-app updates, and improves terminal output for dependency installation and the launcher.
+
+### Model Directories
+
+- **Organized by component type:** Downloads, default paths, and local scans now use component subdirectories across Anima, Krea 2, regularization, and the Environment page.
+
+### Application Updates
+
+- **Fixed version mismatch after updates:** After an in-app update and restart, both the displayed version and the Home **Just updated** badge now accurately reflect the updated release.
+
+### Installation & Launcher
+
+- **Restored live `uv` download progress:** Interactive terminals now show native real-time progress bars and colored output when installing dependencies.
+- **Upgraded `einops` to `0.8.2`:** Eliminates `SyntaxWarning` messages under Python 3.12.
+- **Fixed startup timing and launcher messages:** First-time dependency installation is no longer counted toward server startup time, and duplicate bilingual text in the Windows launcher has been cleaned up.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v27.101.7a521...v27.101.7dfff)
+
 ## v27.101.7a521 - 2027-01-01
 
 This update focuses on two everyday workflows: a ground-up rewrite of the built-in file browser alongside a fix for Windows native file dialogs, plus automatic download mirror benchmarking with isolated caches for dependency installs, along with a cleaner live-run shortcut on the training page.
