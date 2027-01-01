@@ -490,6 +490,7 @@ do_install() {
     local ss=$(( elapsed % 60 ))
     _console_message ""
     _console_message "[Done] Installation complete ($(printf '%02d:%02d' "$mm" "$ss")) / 全部依赖安装完成（总用时 $(printf '%02d:%02d' "$mm" "$ss")）"
+    export ANIMA_STARTUP_STARTED_AT="$(date +%s.%N)"
 }
 
 # -- Venv check --

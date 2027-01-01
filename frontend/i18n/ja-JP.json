@@ -3432,7 +3432,7 @@
 		"mossAccelWorking": "準備・検証中",
 		"mossAccelReason_python": "64 ビットの Python 3.12 が必要です。",
 		"mossAccelReason_platform": "このプラットフォームに対応するパッケージはありません。",
-		"mossAccelReason_baseline": "PyTorch {torch}、Transformers 5.21.0、einops 0.7.0 が必要です。",
+		"mossAccelReason_baseline": "PyTorch {torch}、Transformers 5.21.0、einops 0.8.2 が必要です。",
 		"mossAccelReason_triton": "対応する Triton が必要です。Windows: >=3.7.1,<3.8、Linux: 3.7.1。",
 		"mossAccelReason_changed": "環境が変更されたため高速化を停止しました。再インストールして検証してください。",
 		"mossAccelReason_rocm_unsupported": "この高速化パッケージ（FLA + Conv1D）は NVIDIA CUDA 専用 wheel のみ提供されています。ROCm 環境では PyTorch ネイティブ実装に自動でフォールバックし、MOSS 学習は通常どおり動作します。",
