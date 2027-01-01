@@ -3549,7 +3549,7 @@
 			"download": "Download",
 			"redownload": "Redownload",
 			"progressLog": "Progress Log",
-			"destShort": "Downloads to models/",
+			"destShort": "Downloads into models/ subfolders",
 			"fileOf": "File {i}/{n}",
 			"openRepository": "Open model repository",
 			"localSize": "Local files ({size})",

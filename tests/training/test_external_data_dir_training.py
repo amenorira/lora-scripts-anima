@@ -371,9 +371,9 @@ class SdScriptsExternalDataDirTests(unittest.TestCase):
 class Krea2ExternalDataDirTests(unittest.TestCase):
     def _populate_external_krea2(self, ext: Path) -> None:
         bf16_header = {"blocks.0.attn.wq.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}}
-        _write_minimal_safetensors(ext / "models" / "krea2_raw_bf16.safetensors", bf16_header)
-        _write_minimal_safetensors(ext / "models" / "qwen_image_vae.safetensors", bf16_header)
-        _write_minimal_safetensors(ext / "models" / "qwen3vl_4b_bf16.safetensors", bf16_header)
+        _write_minimal_safetensors(ext / "models" / "diffusion_models" / "krea2_raw_bf16.safetensors", bf16_header)
+        _write_minimal_safetensors(ext / "models" / "vae" / "qwen_image_vae.safetensors", bf16_header)
+        _write_minimal_safetensors(ext / "models" / "text_encoders" / "qwen3vl_4b_bf16.safetensors", bf16_header)
         subset = ext / "train" / "2_krea_subj"
         _write_png(subset / "portrait.png")
         (subset / "portrait.txt").write_text("a krea portrait", encoding="utf-8")
@@ -404,10 +404,10 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                 adapted, _ = adapt_config(dict(form))
                 self.assertEqual(
                     Path(adapted["pretrained_model_name_or_path"]),
-                    (ext / "models" / "krea2_raw_bf16.safetensors").resolve(),
+                    (ext / "models" / "diffusion_models" / "krea2_raw_bf16.safetensors").resolve(),
                 )
-                self.assertEqual(Path(adapted["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
-                self.assertEqual(Path(adapted["text_encoder"]), (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve())
+                self.assertEqual(Path(adapted["vae"]), (ext / "models" / "vae" / "qwen_image_vae.safetensors").resolve())
+                self.assertEqual(Path(adapted["text_encoder"]), (ext / "models" / "text_encoders" / "qwen3vl_4b_bf16.safetensors").resolve())
                 self.assertEqual(Path(adapted["train_data_dir"]), (ext / "train").resolve())
                 self.assertEqual(Path(adapted["network_weights"]), outside_weights)
                 self.assertEqual(krea2_config_mod.validate_model_files(dict(form)), [])
@@ -451,10 +451,10 @@ class Krea2ExternalDataDirTests(unittest.TestCase):
                 parsed_krea_toml = tomllib.loads((run_dir / "config.toml").read_text(encoding="utf-8"))
                 self.assertEqual(
                     Path(parsed_krea_toml["pretrained_model_name_or_path"]),
-                    (ext / "models" / "krea2_raw_bf16.safetensors").resolve(),
+                    (ext / "models" / "diffusion_models" / "krea2_raw_bf16.safetensors").resolve(),
                 )
-                self.assertEqual(Path(parsed_krea_toml["vae"]), (ext / "models" / "qwen_image_vae.safetensors").resolve())
-                self.assertEqual(Path(parsed_krea_toml["text_encoder"]), (ext / "models" / "qwen3vl_4b_bf16.safetensors").resolve())
+                self.assertEqual(Path(parsed_krea_toml["vae"]), (ext / "models" / "vae" / "qwen_image_vae.safetensors").resolve())
+                self.assertEqual(Path(parsed_krea_toml["text_encoder"]), (ext / "models" / "text_encoders" / "qwen3vl_4b_bf16.safetensors").resolve())
                 self.assertEqual(Path(parsed_krea_toml["network_weights"]), outside_weights)
                 self.assertEqual(parsed_krea_toml["network_module"], "amecore.lora_krea2")
                 parsed_krea_ds = tomllib.loads((run_dir / "dataset.toml").read_text(encoding="utf-8"))
@@ -493,9 +493,9 @@ class DefaultLocalInstallPreservationTests(unittest.TestCase):
             self.assertEqual(adapted["logging_dir"], "./logs")
 
             krea_adapted, _ = adapt_config(_krea2_default_form())
-            self.assertEqual(krea_adapted["pretrained_model_name_or_path"], "./models/krea2_raw_bf16.safetensors")
-            self.assertEqual(krea_adapted["vae"], "./models/qwen_image_vae.safetensors")
-            self.assertEqual(krea_adapted["text_encoder"], "./models/qwen3vl_4b_bf16.safetensors")
+            self.assertEqual(krea_adapted["pretrained_model_name_or_path"], "./models/diffusion_models/krea2_raw_bf16.safetensors")
+            self.assertEqual(krea_adapted["vae"], "./models/vae/qwen_image_vae.safetensors")
+            self.assertEqual(krea_adapted["text_encoder"], "./models/text_encoders/qwen3vl_4b_bf16.safetensors")
             self.assertEqual(krea_adapted["train_data_dir"], "./train")
 
 

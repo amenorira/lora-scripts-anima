@@ -3549,7 +3549,7 @@
 			"download": "下载",
 			"redownload": "重新下载",
 			"progressLog": "下载日志",
-			"destShort": "下载到 models/",
+			"destShort": "按类型下载到 models/",
 			"fileOf": "第 {i}/{n} 个文件",
 			"openRepository": "打开模型仓库",
 			"localSize": "本地文件 {size}",

@@ -3549,7 +3549,7 @@
 			"download": "ダウンロード",
 			"redownload": "再ダウンロード",
 			"progressLog": "進捗ログ",
-			"destShort": "保存先：models/",
+			"destShort": "保存先：models/ 配下の種別フォルダ",
 			"fileOf": "ファイル {i}/{n}",
 			"openRepository": "モデルのリポジトリを開く",
 			"localSize": "ローカルファイル（{size}）",

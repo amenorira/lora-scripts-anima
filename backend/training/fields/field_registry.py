@@ -13,7 +13,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from backend.constants import DEFAULT_ANIMA_DIT
+from backend.constants import DEFAULT_ANIMA_DIT, DEFAULT_ANIMA_TEXT_ENCODER, DEFAULT_ANIMA_VAE
 from backend.training.core_registry import PROFILES
 from backend.training.fields.lycoris_layout import apply_lycoris_panel_layout
 from backend.training.fields.shared_fields import quality_prompt_fields, shared_training_field, show_if_one_of
@@ -314,8 +314,8 @@ FIELDS: list[dict[str, Any]] = [
 # 三个底模路径默认指向环境管理页可下载的 Anima 核心文件（见 tools/download_models.py）。
 # Anima 用户下载后即可直接开训；SDXL 底模由用户选择，VAE 留空使用底模内置权重。
 {"key": "pretrained_model_name_or_path", "type": "text", "default": DEFAULT_ANIMA_DIT, "default_by_group": {"sdxl": ""}, "section": "model", "desc_key": "field.pretrained_model_name_or_path", "target": "toml", "role": "file-model", "required": True},
-{"key": "vae", "type": "text", "default": "./models/qwen_image_vae.safetensors", "default_by_group": {"sdxl": ""}, "section": "model", "desc_key": "field.vae", "target": "toml", "role": "file-model", "requiredGroups": ["anima"]},
-{"key": "qwen3", "type": "text", "default": "./models/qwen_3_06b_base.safetensors", "section": "model", "desc_key": "field.qwen3", "hint_key": "field.qwen3Hint", "target": "toml", "role": "file-model", "group": "anima", "required": True},
+{"key": "vae", "type": "text", "default": DEFAULT_ANIMA_VAE, "default_by_group": {"sdxl": ""}, "section": "model", "desc_key": "field.vae", "target": "toml", "role": "file-model", "requiredGroups": ["anima"]},
+{"key": "qwen3", "type": "text", "default": DEFAULT_ANIMA_TEXT_ENCODER, "section": "model", "desc_key": "field.qwen3", "hint_key": "field.qwen3Hint", "target": "toml", "role": "file-model", "group": "anima", "required": True},
 {"key": "train_data_dir", "type": "text", "default": "./train", "section": "model", "desc_key": "field.train_data_dir", "target": "toml", "role": "file-folder", "required": True},
 # ── 正则化数据（DreamBooth 正则）──
 # sd-scripts 侧：train_network.py:942 经 generate_dreambooth_subsets_config_by_subdirs 把 reg_data_dir 子目录

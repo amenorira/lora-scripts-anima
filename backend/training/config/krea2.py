@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from backend.constants import DEFAULT_ANIMA_VAE, DEFAULT_KREA2_DIT, DEFAULT_KREA2_TEXT_ENCODER
 from backend.training.config.checkpoint_files import has_comfy_quant, numbered_shards, tensor_names
 from backend.training.config.optimizer_contracts import BASE_LEARNING_RATE, LORA_MUON_OPTIMIZER_TYPE
 
@@ -86,9 +87,9 @@ SHARED_FIELDS = {
 }
 
 DEFAULTS = {
-    "pretrained_model_name_or_path": "./models/krea2_raw_bf16.safetensors",
-    "vae": "./models/qwen_image_vae.safetensors",
-    "text_encoder": "./models/qwen3vl_4b_bf16.safetensors",
+    "pretrained_model_name_or_path": DEFAULT_KREA2_DIT,
+    "vae": DEFAULT_ANIMA_VAE,
+    "text_encoder": DEFAULT_KREA2_TEXT_ENCODER,
     "network_module": NATIVE_NETWORK_MODULE,
     "network_dim": 32,
     "network_alpha": 32,

@@ -179,3 +179,29 @@ test('pip component installs render active mirror source, progress bar, and warn
   assert.match(retryHtml, /stageRetrying \(2\/3\)/);
   assert.match(retryHtml, /class="env-progress-source">download\.pytorch\.org</);
 });
+
+test('model rows render component subfolder dest_path and fallback to rel_path', () => {
+  const { app } = createEnvApp();
+  app.animaModelDestDir = 'models/';
+  app.animaModelStatus = [
+    {
+      filename: 'anima-base-v1.0.safetensors',
+      rel_path: 'diffusion_models/anima-base-v1.0.safetensors',
+      dest_path: 'models/diffusion_models/anima-base-v1.0.safetensors',
+      group: 'Anima',
+      component_type: 'model',
+      exists: false,
+    },
+    {
+      filename: 'qwen_image_vae.safetensors',
+      rel_path: 'vae/qwen_image_vae.safetensors',
+      group: 'Anima',
+      component_type: 'vae',
+      exists: true,
+      size_bytes: 1024,
+    },
+  ];
+  const html = app._renderModelGroup(k => k, 'Anima');
+  assert.match(html, /class="env-file-dest">models\/diffusion_models\/anima-base-v1\.0\.safetensors</);
+  assert.match(html, /class="env-file-dest">models\/vae\/qwen_image_vae\.safetensors</);
+});
