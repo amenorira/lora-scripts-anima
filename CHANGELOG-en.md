@@ -4,6 +4,28 @@
 
 All notable changes to this project are documented in this file.
 
+## v27.101.7a521 - 2027-01-01
+
+This update focuses on two everyday workflows: a ground-up rewrite of the built-in file browser alongside a fix for Windows native file dialogs, plus automatic download mirror benchmarking with isolated caches for dependency installs, along with a cleaner live-run shortcut on the training page.
+
+### File & Folder Selection
+
+- **Refreshed built-in file browser:** Browse nested folders like a desktop file explorer, type or paste paths directly in the address bar, navigate across local drives, create folders inline, and search across subfolders.
+- **Tailored for training workflows:** Dataset directories display image counts and captioning progress; output directory selection collapses past training runs by default with a nesting warning, and fixes an issue where choosing an output folder mistakenly opened the training dataset directory.
+- **Fixed Windows native file picker:** Switched to modern Windows system dialogs without depending on `tkinter`, fixing broken native pickers and repeated terminal warnings after the launcher installs standalone Python. Local picker buttons are also hidden automatically on remote connections.
+
+### Dependency Installation & Launcher
+
+- **Automatic speed-based mirror selection:** Removed throttled default mirrors in favor of concurrent download speed tests across PyPI and PyTorch candidates, picking the fastest working mirror while keeping official sources as fallback.
+- **Isolated cache without filling the system drive:** Dependency installs now isolate host pip / uv settings and store temporary downloads and extractions under `cache/pip_tmp` inside the project directory, cleaning up automatically when finished.
+- **Clearer install progress and error reporting:** Both the launcher and the Environment page now show live install phases, download speeds, and active mirrors, with clear reasons when an install fails. Windows Python downloads also gain multi-source fallback and Microsoft signature verification.
+
+### UI Polish
+
+- **One-click jump to Monitor while running:** During training or regularization generation, the bottom-right **Start Training** button turns directly into **Go to Monitor** or **View Generation Task**, replacing the old status banner and highlighting paused runs in amber.
+
+[Full changes](https://github.com/amenorira/lora-scripts-anima/compare/v27.101.00001...v27.101.7a521)
+
 ## v27.101.00001 - 2027-01-01
 
 As our New Year release entering 2027, this update introduces our built-in **ameCORE** training runtime (taking over Krea 2 training), an **in-app updater with a two-column Home view**, a rebuilt **Subset configuration** modal, and **full-text search in the Parameter Guide**, alongside extensive fixes for training stability, multi-GPU sync, and UI polish. Happy New Year!
