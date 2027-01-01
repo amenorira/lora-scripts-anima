@@ -30,37 +30,38 @@ from backend.tasks import tm
 from backend.utils.devices import printable_devices
 from backend.utils.file_io import existing_ancestor, is_link_or_junction
 from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS
-from backend.utils.tk_window import (
-    is_available as tk_is_available,
+from backend.utils.native_picker import (
+    end_session as end_native_picker_session,
+    is_available as native_picker_is_available,
     open_directory_selector,
     open_file_selector,
+    try_begin_session as try_begin_native_picker_session,
 )
 
 router = APIRouter()
 
-# tkinter 非线程安全：Tk root 与对话框必须在同一线程，否则偶发"对话框不弹出 /
-# main thread is not in main loop"。这里用单工作线程执行器把所有原生选择器调用
-# 串行化到固定线程，根治本地选择器"有时不生效"。单 worker 也保证同一时刻只有一个对话框。
-_tk_executor: concurrent.futures.ThreadPoolExecutor | None = None
-_tk_executor_lock = threading.Lock()
+# Windows COM IFileOpenDialog 需要运行在 STA 单线程中；固定单工作线程执行器
+# 确保弹窗调用与 COM 初始化隔离在独立线程，不阻塞主事件循环。
+_picker_executor: concurrent.futures.ThreadPoolExecutor | None = None
+_picker_executor_lock = threading.Lock()
 _git_version_cache: str | None = None
 _sd_scripts_version_lock = threading.Lock()
 
 
-def _get_tk_executor() -> concurrent.futures.ThreadPoolExecutor:
-    global _tk_executor
-    with _tk_executor_lock:
-        if _tk_executor is None:
-            _tk_executor = concurrent.futures.ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="tk-picker"
+def _get_picker_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _picker_executor
+    with _picker_executor_lock:
+        if _picker_executor is None:
+            _picker_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="native-picker"
             )
-        return _tk_executor
+        return _picker_executor
 
 
-def shutdown_tk_executor() -> None:
-    global _tk_executor
-    with _tk_executor_lock:
-        executor, _tk_executor = _tk_executor, None
+def shutdown_picker_executor() -> None:
+    global _picker_executor
+    with _picker_executor_lock:
+        executor, _picker_executor = _picker_executor, None
     if executor is not None:
         executor.shutdown(wait=False, cancel_futures=True)
 
@@ -145,21 +146,18 @@ def _to_picker_path(path) -> str:
 
 @router.get("/file_picker_available")
 async def file_picker_available():
-    """本地系统文件选择器是否可用。无图形环境的 Linux 服务器（AutoDL 等云平台）
-    上不可用，前端据此隐藏本地选择按钮，只保留内置浏览器。"""
-    return APIResponseSuccess(data={"available": tk_is_available()})
+    """本地系统文件选择器是否可用（仅 Windows 启用，其余平台使用内置文件浏览器）。"""
+    return APIResponseSuccess(data={"available": native_picker_is_available()})
 
 
 @router.get("/pick_file")
 async def pick_file(
     picker_type: str, title: str = "", file_type_label: str = "", all_files_label: str = ""
 ):
-    if not tk_is_available():
+    if not native_picker_is_available():
         return APIResponseFail(message="unavailable / 不可用")
-    executor = _get_tk_executor()
-    if picker_type == "folder":
-        coro = asyncio.get_running_loop().run_in_executor(executor, open_directory_selector, "", title)
-    else:
+    file_types = None
+    if picker_type != "folder":
         pattern = {
             "model-file": "*.safetensors;*.ckpt;*.pt;*.pth",
             "text-file": "*.txt;*.md",
@@ -172,10 +170,23 @@ async def pick_file(
             (all_files_label or "*.*", "*.*"),
         ]
 
-        def _pick():
-            return open_file_selector("", title, file_types)
+    if not try_begin_native_picker_session():
+        return APIResponse(status="busy")
 
-        coro = asyncio.get_running_loop().run_in_executor(executor, _pick)
+    def _run_picker() -> str:
+        try:
+            if picker_type == "folder":
+                return open_directory_selector("", title)
+            return open_file_selector("", title, file_types)
+        finally:
+            # 必须在工作线程弹窗真正退出后释放会话锁，防止浏览器刷新/断连取消协程时提前释锁。
+            end_native_picker_session()
+
+    try:
+        coro = asyncio.get_running_loop().run_in_executor(_get_picker_executor(), _run_picker)
+    except Exception:
+        end_native_picker_session()
+        raise
 
     result = await coro
     if result == "":

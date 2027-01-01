@@ -669,6 +669,7 @@ window.tagEditorSession = {
   },
 
   async tagEditorPickLocalFolder(mode = 'empty') {
+    if (this._nativePickerBusy) return;
     var route = this.currentRoute;
     var isSwitch = mode === 'switch';
     var request = this._tePickerRequest = Number(this._tePickerRequest || 0) + 1;

@@ -61,7 +61,7 @@ test('backendConnectionMode handles local, remote origin, env flag, headless, WS
   });
   assert.equal(linuxApp.backendConnectionMode, 'remote');
 
-  // Local Linux desktop without tkinter (localPickerAvailable: false) is still local when not headless
+  // Local Linux desktop without native picker (localPickerAvailable: false) is still local when not headless
   linuxApp.realtimeServerHeadless = false;
   assert.equal(linuxApp.backendConnectionMode, 'local');
 

@@ -143,10 +143,14 @@ document.addEventListener('alpine:init', () => {
         const body = await response.json();
         this.version = response.ok && body.status === 'success' && body.data?.version || 'dev';
       }).catch(() => { this.version = 'dev'; });
-      void fetch(window.animaUrl('/api/file_picker_available')).then(async response => {
-        const body = await response.json();
-        if (body.status === 'success') this.localPickerAvailable = !!body.data.available;
-      }).catch(() => {});
+      if (typeof window.isRemoteOrigin === 'function' && window.isRemoteOrigin()) {
+        this.localPickerAvailable = false;
+      } else {
+        void fetch(window.animaUrl('/api/file_picker_available')).then(async response => {
+          const body = await response.json();
+          if (body.status === 'success') this.localPickerAvailable = !!body.data.available;
+        }).catch(() => {});
+      }
       if (typeof this.loadSystemCapabilities === 'function') void this.loadSystemCapabilities();
 
       this.theme = localStorage.getItem('anima-theme') || this.theme;

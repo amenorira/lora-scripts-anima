@@ -28,13 +28,14 @@ window.trainingFilePicker = {
   },
   // ── File Pickers ───────────────────────────────────────
   async localFilePicker(key, role, target = null) {
+    if (this._nativePickerBusy) return;
+    const type = ['file-model', 'file-model-saved', 'file-lora'].includes(role) ? 'model-file' : 'folder';
     const requestSeq = ++this._nativePickerRequestSeq;
     const form = this.form, route = this.currentRoute, profile = form.model_train_type, value = form[key];
     const isCurrent = () => requestSeq === this._nativePickerRequestSeq
       && this.form === form && this.currentRoute === route
       && this.form.model_train_type === profile
       && (target ? target.isCurrent() : this.form[key] === value);
-    const type = ['file-model', 'file-model-saved', 'file-lora'].includes(role) ? 'model-file' : 'folder';
     return this.pickNativePath(type, isCurrent, path => target ? target.setValue(path) : this.setField(key, path));
   },
 

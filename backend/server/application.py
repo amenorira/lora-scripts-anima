@@ -115,9 +115,9 @@ async def _application_lifespan(app: FastAPI):
                 try:
                     await warmup_manager.stop()
                 finally:
-                    from backend.server.routes.system import shutdown_tk_executor
+                    from backend.server.routes.system import shutdown_picker_executor
 
-                    shutdown_tk_executor()
+                    shutdown_picker_executor()
 
 
 app = FastAPI(lifespan=lifespan)
