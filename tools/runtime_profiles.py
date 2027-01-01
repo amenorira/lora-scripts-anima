@@ -1354,78 +1354,137 @@ def torch_version_matches_profile(
     return cur_torch == prof.torch and cur_tv == prof.torchvision
 
 
+def _format_vram_human(vram_mb: int | None) -> str:
+    if not vram_mb or vram_mb <= 0:
+        return ""
+    if vram_mb >= 1024:
+        gb = vram_mb / 1024.0
+        return f"{int(round(gb))} GB" if abs(gb - round(gb)) < 0.15 else f"{gb:.1f} GB"
+    return f"{vram_mb} MB"
+
+
+def _disk_free_info(workspace_path: Path | None = None) -> tuple[float | None, str]:
+    target = workspace_path or Path(__file__).resolve().parents[1]
+    probe = target
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        free_gb = shutil.disk_usage(probe).free / (1024 ** 3)
+    except OSError:
+        return None, ""
+    drive = probe.drive or str(probe)
+    return free_gb, drive
+
+
+def _count_requirements_packages(workspace_path: Path | None = None) -> int:
+    req_file = (workspace_path or Path(__file__).resolve().parents[1]) / "requirements.txt"
+    try:
+        return sum(1 for raw in req_file.read_text(encoding="utf-8").splitlines() if raw.split("#", 1)[0].strip())
+    except OSError:
+        return 0
+
+
+def _plan_display_width(text: str) -> int:
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
 def format_install_plan(
     host_info: dict[str, Any],
     profile: RuntimeProfile,
     *,
     requested_backend: str = "auto",
     platform_name: str | None = None,
+    workspace_path: Path | None = None,
+    use_color: bool | None = None,
 ) -> str:
-    """Format a clear bilingual first-time install plan summarizing hardware and packages."""
+    """Format a clear bilingual first-time install plan summarizing hardware, disk, and packages."""
+    from tools.pip_runner import _supports_color, style_console
+
     plat = _normalize_platform(platform_name)
     gpus = host_info.get("gpus") or []
     has_nvidia = bool(host_info.get("has_nvidia"))
     has_amd = bool(host_info.get("has_amd"))
+    color = _supports_color() if use_color is None else bool(use_color)
 
-    lines: list[str] = []
-    lines.append("=" * 68)
-    lines.append("Runtime Environment Plan / 运行环境安装计划")
-    lines.append("=" * 68)
+    def _s(text: str, name: str) -> str:
+        return style_console(text, name, enabled=color)
 
-    # 1. Detected GPU hardware
-    lines.append("[1/3] Detected GPU Hardware / 检测到的显卡环境:")
+    def _row(label: str, value: str, width: int) -> str:
+        pad = " " * max(0, width - _plan_display_width(label))
+        return f"{_s(label, 'muted')}{pad}  {value}"
+
+    hw_rows: list[tuple[str, str]] = []
+    notes: list[str] = []
     if gpus:
         for idx, gpu in enumerate(gpus):
             vendor = str(gpu.get("vendor") or "other").upper()
             name = str(gpu.get("name") or "Unknown GPU")
-            kind_en = "iGPU" if gpu.get("is_integrated") else "dGPU"
-            kind_zh = "核显" if gpu.get("is_integrated") else "独显"
-            vram = gpu.get("vram_mb")
-            vram_str = f", {vram} MB" if vram else ""
-            lines.append(f"  - GPU {idx}: {name} [{vendor}, {kind_en}/{kind_zh}{vram_str}]")
+            kind = "iGPU" if gpu.get("is_integrated") else "dGPU"
+            vram_txt = _format_vram_human(gpu.get("vram_mb"))
+            vram_part = f"  {_s(vram_txt, 'cyan')}" if vram_txt else ""
+            lbl = "GPU / 显卡" if idx == 0 else f"GPU {idx}"
+            hw_rows.append((lbl, f"{name}{vram_part}  {_s(f'{vendor} {kind}', 'dim')}"))
         if has_nvidia and has_amd and requested_backend == "auto":
-            lines.append(
-                "  * Note: Both NVIDIA and AMD GPUs detected; prioritizing NVIDIA discrete GPU (CUDA). / "
+            notes.append(
+                "Note: Both NVIDIA and AMD GPUs detected; prioritizing NVIDIA discrete GPU (CUDA). / "
                 "提示：同时检测到 NVIDIA 与 AMD 显卡，自动优先选用 NVIDIA 独显（CUDA）。"
             )
         elif has_amd and not has_nvidia and any(g.get("is_integrated") for g in gpus) and host_info.get("has_amd_discrete"):
-            lines.append(
-                "  * Note: AMD discrete GPU and integrated GPU detected; prioritizing discrete GPU. / "
+            notes.append(
+                "Note: AMD discrete GPU and integrated GPU detected; prioritizing discrete GPU. / "
                 "提示：同时检测到 AMD 独显与核显，将优先选用独立显卡。"
             )
     else:
-        lines.append(
-            "  - No dedicated NVIDIA/AMD GPU detected; falling back to default CUDA profile. / "
-            "未检测到独立显卡，回退到默认 CUDA 方案。"
-        )
+        hw_rows.append((
+            "GPU / 显卡",
+            _s("No dedicated GPU detected; using default CUDA profile / 未检测到独显，使用默认 CUDA 方案", "yellow"),
+        ))
 
-    # 2. Target runtime profile
-    lines.append("")
-    lines.append("[2/3] Selected Accelerator Profile / 将使用的加速后端:")
-    lines.append(f"  - Profile: {profile.display_name} ({profile.profile_id}, backend={profile.backend}, mode={requested_backend})")
-    if profile.prerequisites_zh or profile.prerequisites_en:
-        if profile.prerequisites_zh:
-            lines.append(f"  - 前提要求: {profile.prerequisites_zh}")
-        if profile.prerequisites_en:
-            lines.append(f"  - Prerequisites: {profile.prerequisites_en}")
+    hw_rows.append((
+        "Backend / 后端",
+        f"{_s(profile.display_name, 'cyan')}  {_s(f'{profile.profile_id} ({requested_backend})', 'dim')}",
+    ))
 
-    # 3. Core components to install
-    lines.append("")
-    lines.append("[3/3] Core Components to Install / 将安装的核心组件清单:")
+    free_gb, drive = _disk_free_info(workspace_path)
+    if free_gb is not None:
+        drive_part = f"{drive}, " if drive else ""
+        if free_gb < 15.0:
+            disk_val = _s(
+                f"{free_gb:.1f} GB free ({drive_part}recommended 15+ GB, install needs ~6-8 GB) / 空间偏低，建议预留 15 GB 以上",
+                "yellow",
+            )
+        else:
+            disk_val = f"{_s(f'{free_gb:.1f} GB free', 'green')}  {_s(f'({drive_part}install needs ~6-8 GB)', 'dim')}"
+        hw_rows.append(("Disk / 磁盘空间", disk_val))
+
+    comp_rows: list[tuple[str, str]] = []
     if profile.rocm_sdk_urls:
-        sdk_names = ", ".join(url.rsplit("/", 1)[-1] for url in profile.rocm_sdk_urls)
-        lines.append(f"  - AMD ROCm 7.2.1 SDK: {sdk_names}")
-    lines.append(f"  - PyTorch Core: torch=={profile.torch}, torchvision=={profile.torchvision}")
-    triton = profile.triton_spec(plat)
-    if triton:
-        lines.append(f"  - Triton (optional / 可选): {triton}")
-    elif profile.profile_id == "rocm_linux":
-        lines.append("  - Triton: pytorch-triton-rocm (bundled via PyTorch ROCm index / 随 PyTorch ROCm 源附带)")
+        comp_rows.append(("ROCm SDK", ", ".join(url.rsplit("/", 1)[-1] for url in profile.rocm_sdk_urls)))
+    size_hint = f"  {_s('(~2.6 GB)', 'dim')}" if profile.backend == "cuda" else ""
+    comp_rows.append(("PyTorch", f"torch=={profile.torch}, torchvision=={profile.torchvision}{size_hint}"))
     effective_backend_pkgs = resolve_profile_backend_packages(profile, plat)
     if effective_backend_pkgs:
-        lines.append(f"  - Backend Packages / 后端专属包: {', '.join(effective_backend_pkgs)}")
-    lines.append("  - Common Dependencies / 公共项目依赖: requirements.txt")
-    lines.append("=" * 68)
+        comp_rows.append(("Acceleration", ", ".join(effective_backend_pkgs)))
+    triton = profile.triton_spec(plat)
+    if triton:
+        comp_rows.append(("Triton (optional)", triton))
+    elif profile.profile_id == "rocm_linux":
+        comp_rows.append(("Triton", "pytorch-triton-rocm (bundled / 随 PyTorch ROCm 源附带)"))
+    req_count = _count_requirements_packages(workspace_path)
+    req_hint = f"  {_s(f'({req_count} packages)', 'dim')}" if req_count else ""
+    comp_rows.append(("Dependencies", f"requirements.txt{req_hint}"))
+
+    width = max((_plan_display_width(lbl) for lbl, _ in (*hw_rows, *comp_rows)), default=16)
+    lines = [_row(lbl, val, width) for lbl, val in hw_rows]
+    lines.extend(f"  {_s(note, 'muted')}" for note in notes)
+    if profile.prerequisites_zh:
+        lines.append(_row("Prerequisites", profile.prerequisites_zh, width))
+    if profile.prerequisites_en:
+        lines.append(_row("", _s(profile.prerequisites_en, "dim"), width))
+    lines.extend(["", _s("Install Plan / 安装清单", "cyan")])
+    lines.extend(_row(lbl, val, width) for lbl, val in comp_rows)
     return "\n".join(lines)
 
 
@@ -1463,7 +1522,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "probe":
         host_info = detect_host_gpus(platform_name=plat)
         profile = select_profile(requested_backend=requested, platform_name=plat, host_gpus=host_info)
-        plan_text = format_install_plan(host_info, profile, requested_backend=requested, platform_name=plat)
+        plan_text = format_install_plan(
+            host_info, profile, requested_backend=requested, platform_name=plat,
+            use_color=False if args.format == "json" else None,
+        )
         if args.format == "json":
             payload = {
                 "requested_backend": requested,

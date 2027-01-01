@@ -97,6 +97,7 @@ window.taggerSourcesMixin = {
 
   async pickTaggerSource() {
     if (this.taggerRunning || this.taggerStarting || this.taggerScanning || this.captionPreviewBusy) return;
+    if (this._nativePickerBusy) return;
     const mode = this.taggerSourceMode, route = this.currentRoute, path = this.taggerSourcePath;
     const formVersion = this._taggerFormVersion, scanVersion = this._taggerSourceScanVersion;
     const request = this._taggerPickerRequest = Number(this._taggerPickerRequest || 0) + 1;

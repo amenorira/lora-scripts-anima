@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { loadFrontend, composeMixins, deferred, response } = require('./helpers.cjs');
 
 function application(fetch = async () => response({ files: [] })) {
-  const { window } = loadFrontend(['shared/utils', 'training/preview-loras', 'training/file-picker'], {
+  const { window } = loadFrontend(['shared/utils', 'training/preview-loras', 'file-picker/index'], {
     window: {}, fetch, document: { getElementById: () => null, querySelector: () => null },
   });
   return composeMixins(window.utilsMixin, window.trainingPreviewLoras, window.trainingFilePicker, {

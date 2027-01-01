@@ -158,7 +158,7 @@ class SystemCloudRoutesTests(unittest.TestCase):
 
         captured_types = []
         with ExitStack() as stack:
-            stack.enter_context(patch.object(system_routes, "tk_is_available", return_value=True))
+            stack.enter_context(patch.object(system_routes, "native_picker_is_available", return_value=True))
             stack.enter_context(patch.object(
                 system_routes,
                 "open_file_selector",

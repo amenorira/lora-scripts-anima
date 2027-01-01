@@ -8,17 +8,19 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import json
 import os
 from pathlib import Path
+import platform
 import re
-import subprocess
+import shutil
 import sys
 import threading
 import time
 from typing import Any, NamedTuple
 import urllib.request
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 MODELSCOPE_OFFICIAL = "https://modelscope.cn"
 HF_OFFICIAL = "https://huggingface.co"
@@ -48,17 +50,60 @@ SPEED_PROBE_MIN_TIMED_SECONDS = 0.005          # require >= 5 ms steady-state wi
 HF_LATENCY_TIE_MARGIN = 0.03                   # prefer official HF within 30 ms tie margin
 
 PYPI_OFFICIAL = "https://pypi.org/simple"
-PYPI_MIRRORS = ("https://pypi.tuna.tsinghua.edu.cn/simple", "https://mirrors.aliyun.com/pypi/simple")
+PYPI_MIRRORS: tuple[str, ...] = (
+    "https://mirrors.cloud.tencent.com/pypi/simple",
+    "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://pypi.mirrors.ustc.edu.cn/simple",
+    "https://repo.huaweicloud.com/repository/pypi/simple",
+    "https://mirrors.bfsu.edu.cn/pypi/web/simple",
+)
+
+PYTORCH_OFFICIAL_BASE = "https://download.pytorch.org/whl"
+PYTORCH_MIRROR_BASES: tuple[str, ...] = (
+    "https://mirrors.nju.edu.cn/pytorch/whl",
+    "https://mirror.sjtu.edu.cn/pytorch-wheels",
+)
+
+PIP_INDEX_FETCH_TIMEOUT = 2.5
+PIP_PROBE_TIMEOUT = 2.0
+PYTORCH_PROBE_TIMEOUT = 2.5
+PIP_SPEED_PROBE_BYTES = 2 * 1024 * 1024
+PYTORCH_SPEED_PROBE_BYTES = 4 * 1024 * 1024
+MIRROR_FAST_MIN_BPS = 5 * 1024 * 1024
+MIRROR_FAST_OFFICIAL_RATIO = 0.5
+OFFICIAL_FAST_FALLBACK_MIN_BPS = 512 * 1024
+PIP_MAX_SOURCE_ATTEMPTS = 3
+PIP_DEFAULT_TIMEOUT = "20"
+PIP_DEFAULT_RETRIES = "1"
+ENV_PIP_CACHE_FILE = "ANIMA_PIP_CACHE_FILE"
+ENV_PIP_TMP_ROOT = "ANIMA_PIP_TMP_ROOT"
+ENV_PIP_KEEP_SESSION_TMP = "ANIMA_PIP_KEEP_SESSION_TMP"
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CACHE_TTL = 900.0
 _PROBE_USER_AGENT = "lora-scripts-anima/network-probe"
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+\d+-\d+/(\d+)", re.IGNORECASE)
+_HREF_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 
 _hf_lock = threading.Lock()
 _download_source = "auto"
 _hf_cache: tuple[float, list[str]] | None = None
 _hf_generation = 0
 _provider_order_cache: tuple[float, list[str]] | None = None
+
+_pip_lock = threading.Lock()
+_index_sources_cache: dict[tuple[str, str], tuple[float, list["IndexCandidate"]]] = {}
+
+
+@dataclass(frozen=True)
+class IndexCandidate:
+    """Probed PyPI or PyTorch package index candidate."""
+
+    url: str
+    speed_bps: float = 0.0
+    is_official: bool = False
+    reachable: bool = False
+    probe_skipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -471,169 +516,460 @@ def wheel_download_sources(entry: Mapping[str, object], *, probe_speed: bool | N
     )
 
 
-_PIP_CONFIG_ENV_KEYS = frozenset({
-    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
-    "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "HOME", "USERPROFILE", "VIRTUAL_ENV",
+_PIP_ISOLATED_STRIP_KEYS = frozenset({
+    "PIP_INDEX_URL", "PIP_PYPI_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST",
+    "PIP_FIND_LINKS", "PIP_NO_INDEX", "PIP_CONFIG_FILE", "PIP_CACHE_DIR",
+    "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INDEX",
+    "UV_NO_INDEX", "UV_CONFIG_FILE", "UV_NO_CONFIG", "UV_FIND_LINKS",
+    "UV_CACHE_DIR", "UV_LINK_MODE", "UV_OFFLINE", "UV_INDEX_STRATEGY", "UV_INSECURE_HOST",
+    "ANIMA_AUTO_PIP_INDEX_URL",
 })
-_PIP_INDEX_ENV_KEYS = ("PIP_INDEX_URL", "PIP_PYPI_URL")
-_PIP_URL_ENV_KEYS = (*_PIP_INDEX_ENV_KEYS, "PIP_EXTRA_INDEX_URL")
-_PIP_OUT_ENV_KEYS = (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST", "ANIMA_AUTO_PIP_INDEX_URL")
-_pip_config_checked = False
-_pip_mirror_probed = False
 
 
-def _pip_config_helpers():
-    if __package__:
-        from .pip_index_config import pip_flag_enabled, read_indexes
-    else:  # python tools/network_mirror.py pip-index / pip-env
-        from pip_index_config import pip_flag_enabled, read_indexes
-    return pip_flag_enabled, read_indexes
+def get_install_tmp_root(*, repo_root: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
+    """Return the project-local temporary workspace for pip/uv downloads and unpacks."""
+    source = os.environ if env is None else env
+    if custom := (source.get(ENV_PIP_TMP_ROOT) or "").strip():
+        return Path(custom)
+    if cache_dir := (source.get("ANIMA_CACHE_DIR") or "").strip():
+        return Path(cache_dir) / "pip_tmp"
+    return (repo_root or _REPO_ROOT) / "cache" / "pip_tmp"
 
 
-def _pip_config_signature(source: Mapping[str, str]) -> dict[str, str]:
-    return {u: v for k, v in source.items() if (u := k.upper()).startswith("PIP_") or u in _PIP_CONFIG_ENV_KEYS}
+def ensure_install_tmp_dirs(
+    tmp_root: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Path, Path, Path]:
+    """Create short project-local (pip_cache, uv_cache, tmp) directories to avoid C: drive writes."""
+    root = tmp_root if tmp_root is not None else get_install_tmp_root(env=env)
+    pip_cache, uv_cache, tmp_dir = root / "pip", root / "uv", root / "tmp"
+    for directory in (pip_cache, uv_cache, tmp_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+    return pip_cache, uv_cache, tmp_dir
 
 
-def _read_pip_indexes(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
-    """Read effective pip index config, spawning a subprocess only when pip config env differs."""
-    _, read_indexes = _pip_config_helpers()
-    try:
-        # pip loads paths such as PIP_CONFIG_FILE from its process environment.
-        if env is not None and _pip_config_signature(env) != _pip_config_signature(os.environ):
-            output = subprocess.check_output(
-                [sys.executable, "-B", str(Path(__file__).with_name("pip_index_config.py"))],
-                env=dict(env), text=True,
-            )
-            return dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
-        return read_indexes()
-    except Exception:
-        return None  # A bootstrap interpreter may have venv but no pip to read its config.
+def cleanup_install_tmp_dir(
+    tmp_root: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Remove project-local pip/uv download cache and temp unpack files to reclaim disk space."""
+    root = tmp_root if tmp_root is not None else get_install_tmp_root(env=env)
+    if root.exists():
+        shutil.rmtree(root, ignore_errors=True)
 
 
-def _has_pip_index_env(source: Mapping[str, str]) -> bool:
-    return any(source.get(key, "").strip() for key in _PIP_INDEX_ENV_KEYS)
-
-
-def _upgrade_http_url_list(raw: str) -> tuple[str, list[str]]:
-    """Upgrade http:// URLs in a whitespace-separated list to https://, keeping other tokens."""
-    upgraded: list[str] = []
-    hosts: list[str] = []
-    for token in raw.split():
-        if token[:7].lower() == "http://":
-            secure = "https://" + token[7:]
-            if host := (urlsplit(secure).hostname or "").strip():
-                upgraded.append(secure)
-                hosts.append(host)
-                continue
-        upgraded.append(token)
-    return (" ".join(upgraded) if hosts else raw), hosts
-
-
-def _merge_trusted_hosts(target: dict[str, str], hosts: Sequence[str]) -> list[str]:
-    unique = _dedupe(hosts, str.lower)
-    if unique:
-        target["PIP_TRUSTED_HOST"] = " ".join(_dedupe((*target.get("PIP_TRUSTED_HOST", "").split(), *unique), str.lower))
-    return unique
-
-
-def upgrade_http_pip_mirror_env(
+def build_isolated_pip_env(
     env: Mapping[str, str] | None = None,
     *,
-    include_index_url: bool = True,
-) -> tuple[dict[str, str], list[str]]:
-    """Upgrade http:// pip mirrors (config or env) to https:// and update PIP_TRUSTED_HOST."""
-    pip_flag_enabled, _ = _pip_config_helpers()
-    target = dict(os.environ if env is None else env)
-    if pip_flag_enabled(target.get("PIP_NO_INDEX", "")):
-        return target, []
-    indexes = _read_pip_indexes(env)
-    if indexes and "global.no-index" in indexes:
-        return target, []
-
-    upgraded_hosts: list[str] = []
-
-    def _upgrade_key(env_key: str, raw: str) -> None:
-        if raw:
-            secure, hosts = _upgrade_http_url_list(raw)
-            if hosts:
-                target[env_key] = secure
-                upgraded_hosts.extend(hosts)
-
-    if indexes:
-        if include_index_url and not _has_pip_index_env(target):
-            _upgrade_key("PIP_INDEX_URL", indexes.get("global.index-url", ""))
-        if not target.get("PIP_EXTRA_INDEX_URL", "").strip():
-            _upgrade_key("PIP_EXTRA_INDEX_URL", indexes.get("global.extra-index-url", ""))
-    for key in (_PIP_URL_ENV_KEYS if include_index_url else ("PIP_EXTRA_INDEX_URL",)):
-        _upgrade_key(key, target.get(key, ""))
-    return target, _merge_trusted_hosts(target, upgraded_hosts)
-
-
-def select_pip_index(*, env: Mapping[str, str] | None = None, timeout: float = 1.5) -> str | None:
-    """Return a fast PyPI mirror URL only when unset and pypi.org is slow/unreachable."""
-    pip_flag_enabled, _ = _pip_config_helpers()
+    index_url: str | None = None,
+    extra_index_url: str | None = None,
+    default_timeout: str | None = PIP_DEFAULT_TIMEOUT,
+    default_retries: str | None = PIP_DEFAULT_RETRIES,
+    tmp_root: Path | None = None,
+    isolate_temp: bool = True,
+) -> dict[str, str]:
+    """Return a clean pip/uv env isolated from host pip.ini, system indexes, and system temp/cache."""
     source = os.environ if env is None else env
-    if _has_pip_index_env(source) or pip_flag_enabled(source.get("PIP_NO_INDEX", "")):
+    target = {k: v for k, v in source.items() if k.upper() not in _PIP_ISOLATED_STRIP_KEYS}
+    target["PIP_CONFIG_FILE"] = os.devnull
+    target["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    target["UV_NO_CONFIG"] = "1"
+    if default_timeout:
+        target["PIP_DEFAULT_TIMEOUT"] = str(default_timeout)
+    if default_retries is not None:
+        target["PIP_RETRIES"] = str(default_retries)
+    if index_url:
+        target["PIP_INDEX_URL"] = index_url
+    if extra_index_url:
+        target["PIP_EXTRA_INDEX_URL"] = extra_index_url
+    if isolate_temp:
+        with suppress(OSError):
+            pip_cache, uv_cache, tmp_dir = ensure_install_tmp_dirs(tmp_root, env=source)
+            target["PIP_CACHE_DIR"] = str(pip_cache)
+            target["UV_CACHE_DIR"] = str(uv_cache)
+            target["UV_LINK_MODE"] = "copy"
+            tmp_str = str(tmp_dir)
+            for k in list(target):
+                if k.upper() in ("TMP", "TEMP", "TMPDIR"):
+                    target.pop(k, None)
+            target["TMP"] = target["TEMP"] = target["TMPDIR"] = tmp_str
+    return target
+
+
+def format_source_host(url: str) -> str:
+    return (urlsplit(url).hostname or url).strip()
+
+
+def format_speed_human(speed_bps: float) -> str:
+    if speed_bps >= 1024 * 1024:
+        return f"{speed_bps / (1024 * 1024):.1f} MB/s"
+    if speed_bps >= 1024:
+        return f"{speed_bps / 1024:.0f} KB/s"
+    return f"{max(speed_bps, 0.0):.0f} B/s"
+
+
+def format_selected_source_message(kind: str, candidate: IndexCandidate) -> str:
+    """Format a compact bilingual source selection line without duplicating host or speed."""
+    host = format_source_host(candidate.url)
+    label = "PyPI source / 依赖源" if kind == "PyPI" else f"{kind} / 源"
+    if candidate.probe_skipped:
+        return f"{label}  {host}  official (direct)"
+    speed_text = format_speed_human(candidate.speed_bps)
+    if candidate.is_official:
+        return f"{label}  {host}  official  {speed_text}"
+    return f"{label}  {host}  {speed_text}"
+
+
+def format_switch_source_message(prev_host: str, next_host: str, attempt: int, total: int) -> str:
+    """Format a compact bilingual mirror failover notice without duplicating hostnames."""
+    return f"Retry / 切换源  {prev_host} -> {next_host}  ({attempt}/{total})"
+
+
+def pytorch_channel_from_url(url: str | None) -> str | None:
+    """Extract PyTorch wheel channel (e.g. 'cu130', 'rocm7.2') from an index URL."""
+    if not url:
         return None
-    indexes = _read_pip_indexes(env)
-    if indexes is None or "global.index-url" in indexes or "global.no-index" in indexes:
+    parts = [seg for seg in urlsplit(url.strip()).path.split("/") if seg]
+    if not parts:
         return None
-    probe_urls = [base.rstrip("/") + "/pip/" for base in (PYPI_OFFICIAL, *PYPI_MIRRORS)]
-    results = _probe_many(probe_urls, timeout=timeout, byte_range=False)
-    off_ok, off_t = results.get(probe_urls[0], (False, timeout))
-    if off_ok and off_t <= 1.0:
+    candidate = parts[-1].lower()
+    if re.fullmatch(r"(?:cu\d+|rocm\d+(?:\.\d+)*|cpu)", candidate):
+        return candidate
+    return None
+
+
+def pytorch_index_urls(channel: str) -> tuple[str, ...]:
+    """Return (official_url, *mirror_urls) for a PyTorch wheel channel."""
+    clean = channel.strip().strip("/")
+    return (
+        f"{PYTORCH_OFFICIAL_BASE}/{clean}",
+        *(f"{base.rstrip('/')}/{clean}" for base in PYTORCH_MIRROR_BASES),
+    )
+
+
+def _fetch_simple_html(url: str, *, timeout: float) -> tuple[str, str] | None:
+    """Fetch a PEP 503 simple HTML index page, returning (html, final_url) or None."""
+    headers = {"User-Agent": _PROBE_USER_AGENT, "Accept-Encoding": "identity"}
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=max(timeout, 0.2)) as response:
+            status = getattr(response, "status", None)
+            status = response.getcode() if status is None else status
+            if status != 200:
+                return None
+            raw = response.read(2 * 1024 * 1024)
+            return raw.decode("utf-8", errors="ignore"), response.geturl()
+    except Exception:
         return None
-    working = [(m, results[u][1]) for m, u in zip(PYPI_MIRRORS, probe_urls[1:]) if results.get(u, (False, timeout))[0]]
-    return min(working, key=lambda item: item[1])[0] if working else None
 
 
-def _resolve_pip_env(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
-    target, upgraded_hosts = upgrade_http_pip_mirror_env(env)
-    if not _has_pip_index_env(target) and (selected := select_pip_index(env=env)):
-        target["PIP_INDEX_URL"] = selected
-        target["ANIMA_AUTO_PIP_INDEX_URL"] = selected
-    return target, upgraded_hosts
+def _extract_wheel_links(html: str, base_url: str) -> list[tuple[str, str]]:
+    """Return list of (decoded_filename_lower, absolute_url_without_fragment) for .whl links."""
+    links: list[tuple[str, str]] = []
+    for raw_href in _HREF_RE.findall(html):
+        clean_href = raw_href.split("#", 1)[0].strip()
+        if not clean_href.lower().endswith(".whl"):
+            continue
+        abs_url = urljoin(base_url, clean_href)
+        filename = unquote(urlsplit(abs_url).path.rsplit("/", 1)[-1]).lower()
+        if filename:
+            links.append((filename, abs_url))
+    return links
 
 
-def apply_pip_index_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return an env dict with HTTP pip upgrades and auto-selected PIP_INDEX_URL applied."""
-    return _resolve_pip_env(env)[0]
+def _match_wheel_for_version(
+    links: Sequence[tuple[str, str]],
+    package_name: str,
+    version: str,
+    *,
+    platform_name: str | None = None,
+    machine: str | None = None,
+) -> str | None:
+    """Return a platform- and Python-compatible wheel URL for (package_name, version)."""
+    norm_pkg = package_name.strip().lower().replace("-", "_")
+    ver_lower = version.strip().lower()
+    prefixes = (f"{norm_pkg}-{ver_lower}-",) if "+" in ver_lower else (f"{norm_pkg}-{ver_lower}-", f"{norm_pkg}-{ver_lower}+")
+    matched = [(fname, url) for fname, url in links if fname.startswith(prefixes)]
+    if not matched:
+        return None
+
+    plat = (platform_name or sys.platform).lower()
+    arch_raw = (machine or platform.machine()).lower()
+    arch = "x86_64" if arch_raw in ("amd64", "x86_64", "x64") else ("aarch64" if arch_raw in ("arm64", "aarch64") else arch_raw)
+    py_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+
+    compatible: list[tuple[tuple[int, int], str]] = []
+    for fname, url in matched:
+        if "none-any" in fname:
+            compatible.append(((1, 1), url))
+            continue
+        if plat.startswith("win"):
+            plat_ok = ("win_arm64" if arch == "aarch64" else "win_amd64") in fname
+        else:
+            plat_ok = ("manylinux" in fname or "linux" in fname) and (not arch or arch in fname)
+        py_ok = py_tag in fname or "abi3" in fname or "-py3-" in fname
+        if plat_ok and py_ok:
+            compatible.append(((2 if py_tag in fname else 1, 1), url))
+    return max(compatible, key=lambda item: item[0])[1] if compatible else None
 
 
-def ensure_pip_mirror_env(*, probe_mirror: bool = True) -> None:
-    """Upgrade HTTP pip mirrors and lazily populate PIP_INDEX_URL on first actual pip install."""
-    global _pip_config_checked, _pip_mirror_probed
-    if not _pip_config_checked or any("http://" in os.environ.get(k, "").lower() for k in _PIP_URL_ENV_KEYS):
-        _pip_config_checked = True
-        with suppress(Exception):
-            upgraded_env, _ = upgrade_http_pip_mirror_env()
-            for key in (*_PIP_URL_ENV_KEYS, "PIP_TRUSTED_HOST"):
-                if (val := upgraded_env.get(key)) and val != os.environ.get(key):
-                    os.environ[key] = val
-    if not probe_mirror or _pip_mirror_probed or _has_pip_index_env(os.environ):
+def _speed_probe_index_wheel(
+    index_url: str, wheel_url: str, provider: str, *, is_official: bool, timeout: float, probe_bytes: int
+) -> IndexCandidate:
+    res = _probe_source_speed(DownloadSource(wheel_url, provider), timeout=max(timeout, 0.5), probe_bytes=probe_bytes)
+    if not res.ok or res.speed_bps <= 0:
+        return IndexCandidate(index_url, 0.0, is_official=is_official, reachable=False)
+    return IndexCandidate(index_url, res.speed_bps, is_official=is_official, reachable=True)
+
+
+def _probe_pypi_index(index_url: str, *, is_official: bool, timeout: float = PIP_PROBE_TIMEOUT) -> IndexCandidate:
+    """Measure real wheel download throughput against a PyPI simple index."""
+    fetched = _fetch_simple_html(index_url.rstrip("/") + "/pip/", timeout=max(timeout, PIP_INDEX_FETCH_TIMEOUT))
+    links = [(f, u) for f, u in _extract_wheel_links(*fetched) if f.startswith("pip-")] if fetched else []
+    if not links:
+        return IndexCandidate(index_url, 0.0, is_official=is_official, reachable=False)
+    return _speed_probe_index_wheel(
+        index_url, links[-1][1], "pypi-official" if is_official else "pypi-mirror",
+        is_official=is_official, timeout=timeout, probe_bytes=PIP_SPEED_PROBE_BYTES,
+    )
+
+
+def _probe_pytorch_index(
+    index_url: str,
+    *,
+    is_official: bool,
+    required_packages: Sequence[tuple[str, str]] = (),
+    timeout: float = PYTORCH_PROBE_TIMEOUT,
+) -> IndexCandidate:
+    """Verify required package versions concurrently on a PyTorch wheel index and measure throughput."""
+    base = index_url.rstrip("/")
+    targets = tuple((pkg.strip(), ver.strip()) for pkg, ver in required_packages if pkg.strip() and ver.strip())
+    fetch_timeout = max(timeout, PIP_INDEX_FETCH_TIMEOUT)
+    sample_whl: str | None = None
+
+    if targets:
+        fetched_map = _map_concurrent(
+            targets,
+            lambda item: _fetch_simple_html(f"{base}/{item[0].lower()}/", timeout=fetch_timeout),
+            lambda item: item[0],
+            None,
+        )
+        for pkg, ver in targets:
+            fetched = fetched_map.get(pkg)
+            matched_url = _match_wheel_for_version(_extract_wheel_links(*fetched), pkg, ver) if fetched else None
+            if not matched_url:
+                return IndexCandidate(index_url, 0.0, is_official=is_official, reachable=False)
+            sample_whl = sample_whl or matched_url
+    else:
+        fetched = _fetch_simple_html(f"{base}/torch/", timeout=fetch_timeout)
+        links = _extract_wheel_links(*fetched) if fetched else []
+        sample_whl = links[-1][1] if links else None
+
+    if not sample_whl:
+        return IndexCandidate(index_url, 0.0, is_official=is_official, reachable=False)
+    return _speed_probe_index_wheel(
+        index_url, sample_whl, "pytorch-official" if is_official else "pytorch-mirror",
+        is_official=is_official, timeout=timeout, probe_bytes=PYTORCH_SPEED_PROBE_BYTES,
+    )
+
+
+def rank_index_candidates(candidates: Sequence[IndexCandidate]) -> list[IndexCandidate]:
+    """Rank reachable indexes by measured throughput, preferring fast mirrors while keeping official fallback."""
+    reachable = [c for c in candidates if c.reachable and (c.speed_bps > 0 or c.probe_skipped)]
+    if not reachable:
+        return []
+    official = next((c for c in reachable if c.is_official), None)
+    mirrors = sorted((c for c in reachable if not c.is_official), key=lambda c: -c.speed_bps)
+
+    prefer_fast_mirror = bool(
+        mirrors
+        and mirrors[0].speed_bps >= MIRROR_FAST_MIN_BPS
+        and (official is None or mirrors[0].speed_bps >= official.speed_bps * MIRROR_FAST_OFFICIAL_RATIO)
+    )
+    if prefer_fast_mirror:
+        ordered = [mirrors[0], *mirrors[1:]]
+        if official is not None:
+            ordered.append(official)
+    else:
+        ordered = sorted(reachable, key=lambda c: (-c.speed_bps, 0 if c.is_official else 1))
+
+    # Whenever a mirror leads and official is reachable, keep official in the top 3 fallback slots
+    # (2nd when official is reasonably fast >= 0.5 MB/s, otherwise 3rd after the runner-up mirror).
+    if ordered and not ordered[0].is_official and official is not None:
+        rest = [c for c in ordered[1:] if c.url != official.url]
+        if official.speed_bps >= OFFICIAL_FAST_FALLBACK_MIN_BPS or not rest:
+            return [ordered[0], official, *rest]
+        return [ordered[0], rest[0], official, *rest[1:]]
+    return ordered
+
+
+def _pytorch_cache_key(channel: str, required_packages: Sequence[tuple[str, str]]) -> str:
+    norm_ch = channel.strip().strip("/").lower()
+    norm_req = sorted((p.strip().lower(), v.strip().lower()) for p, v in required_packages if p.strip() and v.strip())
+    return f"{norm_ch}|" + ",".join(f"{p}=={v}" for p, v in norm_req)
+
+
+def _read_session_pip_cache(bucket: str, key: str, *, env: Mapping[str, str] | None = None) -> list[IndexCandidate] | None:
+    cache_path = ((os.environ if env is None else env).get(ENV_PIP_CACHE_FILE) or "").strip()
+    if not cache_path:
+        return None
+    try:
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            section = json.load(fh).get(bucket)
+        entry = section.get(key) if isinstance(section, dict) else None
+        raw_items = entry.get("items") if isinstance(entry, dict) else None
+        if not isinstance(raw_items, list) or time.time() - float(entry.get("ts") or 0.0) >= CACHE_TTL:
+            return None
+        return [
+            IndexCandidate(
+                url=e["url"],
+                speed_bps=float(e.get("speed_bps") or 0.0),
+                is_official=bool(e.get("is_official")),
+                reachable=bool(e.get("reachable", True)),
+                probe_skipped=bool(e.get("probe_skipped", False)),
+            )
+            for e in raw_items
+            if isinstance(e, dict) and isinstance(e.get("url"), str)
+        ] or None
+    except Exception:
+        return None
+
+
+def _write_session_pip_cache(
+    bucket: str, key: str, items: Sequence[IndexCandidate], *, env: Mapping[str, str] | None = None
+) -> None:
+    cache_path = ((os.environ if env is None else env).get(ENV_PIP_CACHE_FILE) or "").strip()
+    if not cache_path:
         return
-    _pip_mirror_probed = True
-    with suppress(Exception):
-        if selected := select_pip_index():
-            os.environ["PIP_INDEX_URL"] = selected
-            os.environ["ANIMA_AUTO_PIP_INDEX_URL"] = selected
+    try:
+        payload: dict[str, Any] = {}
+        if os.path.isfile(cache_path):
+            with suppress(Exception):
+                with open(cache_path, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    payload = loaded
+        section = payload.get(bucket) if isinstance(payload.get(bucket), dict) else {}
+        section[key] = {"ts": time.time(), "items": [asdict(c) for c in items]}
+        payload[bucket] = section
+        if parent := os.path.dirname(cache_path):
+            os.makedirs(parent, exist_ok=True)
+        tmp = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, cache_path)
+    except Exception:
+        pass
+
+
+def invalidate_pip_mirror_cache(*, env: Mapping[str, str] | None = None) -> None:
+    """Clear in-memory and session-file PyPI/PyTorch speed probe caches."""
+    cache_path = ((os.environ if env is None else env).get(ENV_PIP_CACHE_FILE) or "").strip()
+    with _pip_lock:
+        _index_sources_cache.clear()
+        if cache_path:
+            with suppress(OSError):
+                os.remove(cache_path)
+
+
+def _get_cached_index(bucket: str, key: str, *, env: Mapping[str, str] | None = None) -> list[IndexCandidate] | None:
+    with _pip_lock:
+        entry = _index_sources_cache.get((bucket, key))
+        if entry is not None and time.monotonic() - entry[0] < CACHE_TTL:
+            return list(entry[1])
+        if (session_cached := _read_session_pip_cache(bucket, key, env=env)) is not None:
+            _index_sources_cache[(bucket, key)] = (time.monotonic(), list(session_cached))
+            return list(session_cached)
+    return None
+
+
+def _store_cached_index(
+    bucket: str, key: str, items: Sequence[IndexCandidate], *, env: Mapping[str, str] | None = None
+) -> list[IndexCandidate]:
+    result = list(items)
+    with _pip_lock:
+        _index_sources_cache[(bucket, key)] = (time.monotonic(), list(result))
+        _write_session_pip_cache(bucket, key, result, env=env)
+    return result
+
+
+def _resolve_index_pool(
+    bucket: str,
+    key: str,
+    all_urls: Sequence[tuple[str, bool]],
+    probe_one: Callable[[str, bool], IndexCandidate],
+    *,
+    force_refresh: bool,
+    env: Mapping[str, str] | None,
+) -> list[IndexCandidate]:
+    if not force_refresh and (cached := _get_cached_index(bucket, key, env=env)) is not None:
+        return cached
+    if _has_socks_proxy(env):
+        direct = [IndexCandidate(all_urls[0][0], 0.0, is_official=True, reachable=True, probe_skipped=True)]
+        return _store_cached_index(bucket, key, direct, env=env)
+    probed = _map_concurrent(
+        all_urls,
+        lambda item: probe_one(item[0], item[1]),
+        lambda item: item[0],
+        IndexCandidate("", 0.0, False, False),
+    )
+    ranked = rank_index_candidates([probed[u] for u, _ in all_urls if u in probed])
+    return _store_cached_index(bucket, key, ranked, env=env) if ranked else []
+
+
+def get_cached_pypi_sources(*, env: Mapping[str, str] | None = None) -> list[IndexCandidate] | None:
+    """Return cached PyPI candidates without triggering any network probe."""
+    return _get_cached_index("pypi", "default", env=env)
+
+
+def get_cached_pytorch_sources(
+    channel: str,
+    *,
+    required_packages: Sequence[tuple[str, str]] = (),
+    env: Mapping[str, str] | None = None,
+) -> list[IndexCandidate] | None:
+    """Return cached PyTorch candidates without triggering any network probe."""
+    return _get_cached_index("pytorch", _pytorch_cache_key(channel, required_packages), env=env)
+
+
+def resolve_pypi_sources(
+    *,
+    force_refresh: bool = False,
+    timeout: float = PIP_PROBE_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> list[IndexCandidate]:
+    """Return ranked reachable PyPI index candidates (empty list if all unreachable)."""
+    all_urls = [(PYPI_OFFICIAL, True), *((u, False) for u in PYPI_MIRRORS)]
+    return _resolve_index_pool(
+        "pypi", "default", all_urls,
+        lambda u, off: _probe_pypi_index(u, is_official=off, timeout=timeout),
+        force_refresh=force_refresh, env=env,
+    )
+
+
+def resolve_pytorch_sources(
+    channel: str,
+    *,
+    required_packages: Sequence[tuple[str, str]] = (),
+    force_refresh: bool = False,
+    timeout: float = PYTORCH_PROBE_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> list[IndexCandidate]:
+    """Return ranked reachable PyTorch wheel index candidates containing required_packages."""
+    urls = pytorch_index_urls(channel.strip().strip("/").lower())
+    all_urls = [(urls[0], True), *((u, False) for u in urls[1:])]
+    return _resolve_index_pool(
+        "pytorch", _pytorch_cache_key(channel, required_packages), all_urls,
+        lambda u, off: _probe_pytorch_index(u, is_official=off, required_packages=required_packages, timeout=timeout),
+        force_refresh=force_refresh, env=env,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else "hf-endpoint"
-    if cmd == "pip-env":
-        target, upgraded_hosts = _resolve_pip_env()
-        for key in _PIP_OUT_ENV_KEYS:
-            if (value := target.get(key, "")) and value != os.environ.get(key, ""):
-                print(f"ENV\t{key}\t{value}")
-        if upgraded_hosts:
-            print("UPGRADED_HOSTS\t" + " ".join(upgraded_hosts))
-        return 0
-    if cmd == "pip-index":
-        if selected := select_pip_index():
-            print(selected)
-        return 0
     if cmd == "hf-endpoint":
         print(warm_up_hf_endpoint())
         return 0

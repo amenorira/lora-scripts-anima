@@ -76,7 +76,7 @@ window.environmentRenderMixin = {
     }
     const template = document.createElement('template');
     template.innerHTML = html;
-    const selector = '.env-progress-bar > div, .env-progress-meta > span, .env-progress-spinner-wrap .env-progress-stage, .env-log';
+    const selector = '.env-progress-bar > div, .env-progress-meta > span, .env-progress-spinner-wrap .env-progress-stage, .env-progress-spinner-wrap .env-progress-source, .env-log';
     const fields = Array.from(template.content.querySelectorAll(selector), node => {
       const slot = node.cloneNode(false);
       slot.removeAttribute('style');
@@ -472,39 +472,41 @@ window.environmentRenderMixin = {
       + this._refreshIconHtml() + (withLabel ? `<span>${label}</span>` : '') + '</button>';
   },
 
-  // 统一进度面板。opts: {stage, pct, speedMB, downloadedBytes, totalBytes, elapsed, fileIndex, fileTotal}
-  //   stage: 'downloading' → 进度条+百分比+速度+大小
-  //          'connecting'  → 不定式条 + 连接中文案
-  //          'installing'/'working' → spinner + 阶段文案 + 计时
+  // 统一进度面板。opts: {stage, pct, speedMB, downloadedBytes, totalBytes, elapsed, fileIndex, fileTotal, source, stageLabel}
+  //   stage: 'downloading' → 进度条+百分比+源域名+速度+大小
+  //          'connecting' / 'probing' / 'retrying' → 不定式条 + 阶段文案 + 源域名 + 计时
+  //          'installing'/'working' → spinner + 阶段文案 + 源域名 + 计时
   _renderProgressPanel(opts) {
     const T = k => this.t('environment.' + k);
     const stage = opts.stage || 'working';
     const elapsed = this._formatElapsed(opts.elapsed || 0);
+    const sourceHtml = opts.source ? `<span class="env-progress-source">${this.esc(opts.source)}</span>` : '';
     let bar = '', meta = '';
 
     if (stage === 'downloading' && opts.totalBytes != null && opts.totalBytes > 0) {
       const pct = opts.pct != null ? opts.pct : 0;
       bar = `<div class="env-progress-bar"><div style="width:${pct}%"></div></div>`;
-      meta = `<span class="env-progress-pct">${pct}%</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}/${this._humanBytes(opts.totalBytes||0)}</span>`;
+      meta = `<span class="env-progress-pct">${pct}%</span>${sourceHtml}<span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}/${this._humanBytes(opts.totalBytes||0)}</span>`;
     } else if (stage === 'downloading') {
       // 有速度但 total 未知（单连接兜底阶段）
       bar = `<div class="env-progress-bar env-progress-indeterminate"><div></div></div>`;
-      meta = `<span class="env-progress-stage">${T('downloading')}</span><span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}</span>`;
-    } else if (stage === 'connecting') {
+      meta = `<span class="env-progress-stage">${this.esc(opts.stageLabel || T('downloading'))}</span>${sourceHtml}<span class="env-progress-meta-r">${(opts.speedMB||0).toFixed(1)} MB/s, ${this._humanBytes(opts.downloadedBytes||0)}</span>`;
+    } else if (stage === 'connecting' || stage === 'probing' || stage === 'retrying') {
       const fileCount = opts.fileTotal > 1 ? ` ${opts.fileIndex || 1}/${opts.fileTotal}` : '';
+      const defaultLabel = stage === 'probing' ? T('stageProbing') : stage === 'retrying' ? T('stageRetrying') : `${T('connecting')}${fileCount}`;
       bar = `<div class="env-progress-bar env-progress-indeterminate"><div></div></div>`;
-      meta = `<span class="env-progress-stage">${T('connecting')}${fileCount}</span>`;
+      meta = `<span class="env-progress-stage">${this.esc(opts.stageLabel || defaultLabel)}</span>${sourceHtml}<span class="env-progress-time">${elapsed}</span>`;
     } else {
       // installing / working
       const stageLabel = opts.stageLabel || (stage === 'installing' ? T('stageInstalling') : T('installingHint'));
-      bar = `<div class="env-progress-spinner-wrap"><div class="env-install-spinner"></div><span class="env-progress-stage">${stageLabel}</span></div>`;
+      bar = `<div class="env-progress-spinner-wrap"><div class="env-install-spinner"></div><span class="env-progress-stage">${this.esc(stageLabel)}</span>${sourceHtml}</div>`;
       meta = `<span class="env-progress-time">${elapsed}</span>`;
     }
     return `<div class="env-progress-panel">${bar}<div class="env-progress-meta">${meta}</div></div>`;
   },
 
 
-  // 日志渲染：按行套色（ERROR/RETRY/WARN 红/橙，完成/Successfully 绿），输出到 <pre class="env-log">。
+  // 日志渲染：按行套色（切源/RETRY/WARN 橙，ERROR/✗ 红，完成/Successfully/› source 绿），输出到 <pre class="env-log">。
   _renderLog(text) {
     if (!text) return '';
     const lines = String(text).split('\n');
@@ -512,10 +514,11 @@ window.environmentRenderMixin = {
     for (const raw of lines) {
       if (!raw) { html += '\n'; continue; }
       let cls = '';
-      if (/^\[?ERROR\]?|\[ERROR\]|失败|failed|exit code|Traceback|Error:/i.test(raw)) cls = 'env-log-err';
-      else if (/^\[?RETRY\]?|\[RETRY\]|重试|retry/i.test(raw)) cls = 'env-log-warn';
-      else if (/^\[?WARN\]?|\[WARN\]|WARN|警告/i.test(raw)) cls = 'env-log-warn';
-      else if (/完成|Done|Successfully installed|安装成功|已下载|Downloaded|100%/i.test(raw)) cls = 'env-log-ok';
+      if (/^(?:!\s|\[?RETRY\]?|\[?WARN\]?)/i.test(raw)) cls = 'env-log-warn';
+      else if (/^(?:✗\s|X\s|\[?ERROR\]?)/i.test(raw)) cls = 'env-log-err';
+      else if (/\[ERROR\]|ERROR:|Traceback|exit code|失败|\bfailed\b/i.test(raw)) cls = 'env-log-err';
+      else if (/\b(?:WARN|WARNING|retry)\b|switching to|切换源|重试|警告/i.test(raw)) cls = 'env-log-warn';
+      else if (/^(?:✓\s|›\s.*(?:MB\/s|KB\/s|official \(direct\)))|完成|Done|Successfully installed|安装成功|已下载|Downloaded|100%/i.test(raw)) cls = 'env-log-ok';
       html += `<span class="env-log-line${cls?' '+cls:''}">${this.esc(raw)}</span>\n`;
     }
     return `<pre class="env-log">${html}</pre>`;

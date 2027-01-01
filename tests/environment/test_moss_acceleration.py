@@ -94,14 +94,14 @@ class IsolatedBundleTests(unittest.TestCase):
         pkg, pinned, spec = resolve_onnxruntime_spec("cpu", platform_name="linux", env_version="")
         self.assertEqual((pkg, pinned, spec), ("onnxruntime", None, "onnxruntime"))
 
-        # uv pip command appends unsafe-best-match when index/extra come from PIP_* env vars.
-        with patch.dict("os.environ", {
-            "PIP_INDEX_URL": "https://primary.example/simple",
-            "PIP_EXTRA_INDEX_URL": "https://extra.example/simple",
-            "UV_INDEX_URL": "",
-            "UV_EXTRA_INDEX_URL": "",
-        }):
-            cmd = ensure_runtime._build_uv_pip_command("uv", ("install", "demo"))
+        # uv pip command uses --no-config and appends unsafe-best-match when both indexes are given.
+        cmd = ensure_runtime._build_uv_pip_command(
+            "uv",
+            ("install", "demo"),
+            index_url="https://primary.example/simple",
+            extra_index_url="https://extra.example/simple",
+        )
+        self.assertIn("--no-config", cmd)
         self.assertIn("--index-strategy", cmd)
         self.assertIn("unsafe-best-match", cmd)
 

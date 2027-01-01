@@ -58,6 +58,7 @@ const FRONTEND_DEPENDENCIES = {
     'lora-resize/model', 'lora-resize/tasks', 'lora-resize/simulation', 'lora-resize/interactions',
   ],
   'tag-editor/index': ['tag-editor/session', 'tag-editor/edits', 'tag-editor/persistence', 'tag-editor/view', 'tag-editor/actions', 'tag-editor/filters'],
+  'file-picker/index': ['file-picker/model', 'file-picker/api'],
   'environment/render': ['environment/dictionary-render', 'environment/components-render', 'environment/models-render', ],
 };
 const frontendScripts = files => ['shared/net', 'shared/mixin-compose', 'shared/utils', 'shared/image-viewport', ...[].concat(files).flatMap(file => [
@@ -94,7 +95,7 @@ function loadFrontend(files, context = { window: {} }) {
 }
 
 const TRAINING_CORE_SCRIPTS = [
-  'training/field-relations', 'training/network-panel', 'training/field-renderer', 'training/preview-loras', 'training/timestep-preview', 'training/conditions', 'training/sections', 'training/validation', 'training/profiles', 'training/preflight', 'training/file-picker', 'training/core',
+  'training/field-relations', 'training/network-panel', 'training/field-renderer', 'training/preview-loras', 'training/timestep-preview', 'training/conditions', 'training/sections', 'training/validation', 'training/profiles', 'training/preflight', 'file-picker/index', 'training/core',
 ];
 
 function loadTagEditor(context = { window: {} }) {

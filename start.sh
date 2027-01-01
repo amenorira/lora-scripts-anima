@@ -13,7 +13,13 @@ USE_SYSTEM_PYTHON=0
 SKIP_RUNTIME_SYNC=0
 SKIP_FAST_STARTUP=0
 VERIFY_ENV=0
-PIP_MIRROR_FIXED=0
+PIP_MIRROR_PREPARED=0
+ANIMA_PIP_CACHE_FILE="${ANIMA_CACHE_DIR:-$SCRIPT_DIR/cache}/pip_session-$$.json"
+export ANIMA_PIP_CACHE_FILE
+_cleanup_pip_cache() {
+    rm -f "$ANIMA_PIP_CACHE_FILE" 2>/dev/null || true
+}
+trap '_cleanup_pip_cache' EXIT
 case "${ANIMA_USE_SYSTEM_PYTHON:-0}" in
     1|true|TRUE|yes|YES|on|ON) USE_SYSTEM_PYTHON=1 ;;
 esac
@@ -72,8 +78,8 @@ _start_startup_spinner() {
         STARTUP_SPINNER_STARTED=$(date +%s%N)
         _startup_spinner &
         STARTUP_SPINNER_PID=$!
-        trap '_stop_startup_spinner' EXIT
-        trap '_stop_startup_spinner; exit 130' INT TERM
+        trap '_stop_startup_spinner; _cleanup_pip_cache' EXIT
+        trap '_stop_startup_spinner; _cleanup_pip_cache; exit 130' INT TERM
     else
         printf 'lora-scripts-anima\n%s  > Preparing startup environment / 正在准备启动环境\n' "$STARTUP_SPINNER_TIMESTAMP"
     fi
@@ -87,7 +93,8 @@ _stop_startup_spinner() {
         _startup_row '>'
         printf '\n'
     fi
-    trap - EXIT INT TERM
+    trap '_cleanup_pip_cache' EXIT
+    trap - INT TERM
 }
 
 _print_usage() {
@@ -318,6 +325,7 @@ _apply_git_update_and_reload() {
         _abort_update_reload "git merge --ff-only failed" "[ERROR] Fast-forward merge failed. / 快速合并失败。"
     fi
     _console_message "[Done] Update complete; restarting the trainer... / 更新完成，正在重新启动训练器……"
+    _cleanup_pip_cache
     exec bash "$SCRIPT_DIR/start.sh" "${ORIG_ARGS[@]}"
 }
 
@@ -403,110 +411,85 @@ elif [ ! -e "$SCRIPT_DIR/.git" ]; then
     _console_message "[Notice] This appears to be a ZIP download. Automatic ZIP-to-Git repair is currently Windows-only; Linux users should use git clone for updateable installs. / 当前目录看起来是 ZIP 下载版；自动转换为 Git 仓库目前仅支持 Windows，Linux 如需更新请使用 git clone。"
 fi
 
-# -- pip mirror HTTPS upgrade (non-invasive, self-contained) --
-# 不修改宿主的 pip.conf / 环境变量原值，只在进程内用环境变量接管。原理：pip 配置
-# 优先级为 命令行 -i > PIP_* 环境变量 > pip.conf/pip.ini，故 export 的环境变量能
-# 压过宿主 pip.conf，且被 PEP 517 构建子进程（vendor/sd-scripts sdist）与 backend.gui
-# 运行时 pip 继承，一次接管全程。脚本结束即失效，不留痕。
-#
-# 逻辑：用 pip 自身的配置加载器一次读取 index-url / extra-index-url——
-#   http://  → export https:// 等价物 + 登记 PIP_TRUSTED_HOST（升级，避免被忽略）
-#   https:// → 不动（已安全）
-#   未配置   → 并发探测 PyPI 官方与国内镜像，仅在官方慢/不可达时临时选用镜像
-# torch 的 +cu130 轮子仍由命令行 --extra-index-url 取得，与镜像源互不干扰。
-_fix_pip_mirror() {
-    local py="${1:-$RUNTIME_PYTHON}"
-    [ -f "$py" ] || py="$PYTHON_BIN"
-    local upgraded_hosts=""
-    local kind key val
-    while IFS=$'\t' read -r kind key val; do
-        key="${key%$'\r'}"
-        val="${val%$'\r'}"
-        if [ "$kind" = "ENV" ] && [ -n "$val" ]; then
-            case "$key" in
-                PIP_INDEX_URL|PIP_PYPI_URL|PIP_EXTRA_INDEX_URL|PIP_TRUSTED_HOST|ANIMA_AUTO_PIP_INDEX_URL)
-                    export "$key=$val"
-                    ;;
-            esac
-        elif [ "$kind" = "UPGRADED_HOSTS" ] && [ -n "$key" ]; then
-            upgraded_hosts="$key"
-        fi
-    done < <("$py" -B -m tools.network_mirror pip-env 2>/dev/null)
-    if [ -n "$upgraded_hosts" ]; then
-        _console_message "[Setup] Upgraded HTTP pip mirror to HTTPS; trusted-host: $upgraded_hosts / 已将 HTTP pip 镜像临时升级为 HTTPS。"
-    fi
+# -- Isolated pip/PyTorch mirror selection & failover --
+# Host pip.ini/pip.conf and system PIP_*/UV_* mirror variables are ignored inside
+# managed installs; tools.pip_runner probes real wheel throughput once per launch,
+# caches results in ANIMA_PIP_CACHE_FILE, and handles bounded failover retries.
+_is_interactive_install() {
+    [ "$QUIET" != "1" ] && [ -t 0 ]
 }
 
 _ensure_pip_mirror() {
-    if [ "$PIP_MIRROR_FIXED" = "1" ]; then
-        return
+    if [ "$PIP_MIRROR_PREPARED" = "1" ]; then
+        return 0
     fi
-    PIP_MIRROR_FIXED=1
-    _fix_pip_mirror "${1:-}"
+    PIP_MIRROR_PREPARED=1
+    local py="${1:-$RUNTIME_PYTHON}"
+    [ -f "$py" ] || py="$PYTHON_BIN"
+    local args=(-B -m tools.pip_runner prepare)
+    if _is_interactive_install; then
+        args+=(--interactive)
+    fi
+    "$py" "${args[@]}"
 }
 
 _pip_install() {
     local py="$1"
     shift
-    local orig_args=("$@")
-    if [ "${ANIMA_NO_UV:-0}" != "1" ] && command -v uv >/dev/null 2>&1; then
-        local uv_args=(--python "$py")
-        if [ -n "${PIP_INDEX_URL:-}" ] && [ -z "${UV_INDEX_URL:-}" ]; then
-            uv_args+=(--index-url "$PIP_INDEX_URL")
-        fi
-        if [ -n "${PIP_EXTRA_INDEX_URL:-}" ] && [ -z "${UV_EXTRA_INDEX_URL:-}" ]; then
-            uv_args+=(--extra-index-url "$PIP_EXTRA_INDEX_URL")
-        fi
-        local filtered=()
-        local skip_next=0
-        local item
-        for item in "${orig_args[@]}"; do
-            if [ "$skip_next" = "1" ]; then
-                skip_next=0
-                continue
-            fi
-            if [ "$item" = "--upgrade-strategy" ]; then
-                skip_next=1
-                continue
-            fi
-            filtered+=("$item")
-        done
-        if uv pip install "${uv_args[@]}" "${filtered[@]}"; then
-            return 0
-        fi
-        _console_message "[Notice] uv pip install failed; falling back to pip. / uv 安装失败，已回退到 pip。"
+    local no_uv=0
+    if [ "${1:-}" = "--no-uv" ]; then
+        no_uv=1
+        shift
     fi
-    "$py" -m pip install "${orig_args[@]}"
+    local args=(-B -m tools.pip_runner install)
+    if _is_interactive_install; then
+        args+=(--interactive)
+    fi
+    if [ "$no_uv" = "1" ]; then
+        args+=(--no-uv)
+    fi
+    args+=(-- "$@")
+    "$py" "${args[@]}"
 }
 
 # -- Install function --
 do_install() {
-    _console_message ""
-    _console_message "[Install] Starting installation... / 开始安装……"
-    _console_message ""
+    local install_started
+    install_started="$(date +%s)"
 
     export PIP_DISABLE_PIP_VERSION_CHECK=1
     export PIP_PREFER_BINARY=1
+    export ANIMA_PIP_KEEP_SESSION_TMP=1
 
+    _console_message ""
+    _console_message "[1/4] Virtual Environment / 创建虚拟环境与升级 pip"
     if [ ! -f "$VENV_PYTHON" ]; then
-        _console_message "Creating venv at $VENV_DIR... / 正在创建 venv（$VENV_DIR）……"
         "$PYTHON_BIN" -m venv "$VENV_DIR" || { _console_message "[ERROR] Failed to create venv. / 创建 venv 失败。"; exit 1; }
-        _ensure_pip_mirror "$VENV_PYTHON"
-        _console_message "Upgrading pip... / 正在升级 pip……"
-        "$VENV_PYTHON" -m pip install --upgrade pip -q 2>/dev/null || true
+        _ensure_pip_mirror "$VENV_PYTHON" || { _console_message "[ERROR] PyPI mirror probe failed. / PyPI 下载源检测失败。"; exit 1; }
+        _pip_install "$VENV_PYTHON" --no-uv --upgrade pip || true
     fi
-    _ensure_pip_mirror "$VENV_PYTHON"
+    _ensure_pip_mirror "$VENV_PYTHON" || { _console_message "[ERROR] PyPI mirror probe failed. / PyPI 下载源检测失败。"; exit 1; }
 
-    _console_message "[1/2] Installing PyTorch and GPU acceleration runtime... / [1/2] 正在安装 PyTorch 与显卡加速运行时……"
-    "$VENV_PYTHON" -X utf8 -m tools.ensure_runtime --bootstrap --backend "$GPU_BACKEND"
+    local bootstrap_args=(-X utf8 -m tools.ensure_runtime --bootstrap --backend "$GPU_BACKEND")
+    if _is_interactive_install; then
+        bootstrap_args+=(--interactive)
+    fi
+    "$VENV_PYTHON" "${bootstrap_args[@]}"
     if [ $? -ne 0 ]; then _console_message "[ERROR] PyTorch runtime installation failed. / PyTorch 运行时安装失败。"; exit 1; fi
 
-    _console_message "[2/2] Installing project dependencies... / 正在安装项目依赖……"
+    _console_message ""
+    _console_message "[4/4] Project Dependencies / 安装公共项目依赖  requirements.txt"
     _pip_install "$VENV_PYTHON" -r requirements.txt
     if [ $? -ne 0 ]; then _console_message "[ERROR] Project dependencies install failed. / 项目依赖安装失败。"; exit 1; fi
 
+    unset ANIMA_PIP_KEEP_SESSION_TMP
+    "$VENV_PYTHON" -B -m tools.pip_runner cleanup --include-rocm >/dev/null 2>&1 || true
+
+    local elapsed=$(( $(date +%s) - install_started ))
+    local mm=$(( elapsed / 60 ))
+    local ss=$(( elapsed % 60 ))
     _console_message ""
-    _console_message "[Done] Installation complete! / 安装完成！"
+    _console_message "[Done] Installation complete ($(printf '%02d:%02d' "$mm" "$ss")) / 全部依赖安装完成（总用时 $(printf '%02d:%02d' "$mm" "$ss")）"
 }
 
 # -- Venv check --
@@ -534,6 +517,9 @@ RUNTIME_SYNC_ARGS=(--backend "$GPU_BACKEND")
 if [ "$SKIP_RUNTIME_SYNC" = "1" ]; then
     export ANIMA_SKIP_RUNTIME_SYNC=1
     RUNTIME_SYNC_ARGS+=(--skip-runtime-sync)
+fi
+if _is_interactive_install; then
+    RUNTIME_SYNC_ARGS+=(--interactive)
 fi
 "$RUNTIME_PYTHON" -X utf8 -m tools.ensure_runtime "${RUNTIME_SYNC_ARGS[@]}"
 RUNTIME_RC=$?

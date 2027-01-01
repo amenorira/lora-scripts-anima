@@ -94,6 +94,43 @@ window.environmentComponentsRenderMixin = {
     return this._renderRow('fa', state, open, head, body);
   },
 
+  _renderPipInstallPanel(T, progress, elapsed, defaultLabel) {
+    const p = progress || {};
+    const stage = p.stage || 'working';
+    const source = p.source || '';
+    if (stage === 'downloading' && p.total > 0) {
+      const pct = p.pct != null ? p.pct : Math.min(100, Math.floor((p.downloaded || 0) * 100 / p.total));
+      return this._renderProgressPanel({
+        stage: 'downloading',
+        source,
+        pct,
+        downloadedBytes: p.downloaded || 0,
+        totalBytes: p.total,
+        speedMB: (p.speed || 0) / 1048576,
+        elapsed,
+      });
+    }
+    if (stage === 'probing') {
+      return this._renderProgressPanel({ stage: 'probing', stageLabel: T('stageProbing'), elapsed });
+    }
+    if (stage === 'retrying') {
+      const suffix = p.attempt && p.total_attempts ? ` (${p.attempt}/${p.total_attempts})` : '';
+      return this._renderProgressPanel({
+        stage: 'retrying',
+        source,
+        stageLabel: `${T('stageRetrying')}${suffix}`,
+        elapsed,
+      });
+    }
+    if (stage === 'connecting') {
+      return this._renderProgressPanel({ stage: 'connecting', source, stageLabel: T('connecting'), elapsed });
+    }
+    if (stage === 'installing') {
+      return this._renderProgressPanel({ stage: 'installing', source, stageLabel: T('stageExtracting'), elapsed });
+    }
+    return this._renderProgressPanel({ stage: 'working', source, elapsed, stageLabel: defaultLabel });
+  },
+
   //  xformers 行
   // ═══════════════════════════════════════════════════════
   _renderXfRow(T) {
@@ -110,7 +147,7 @@ window.environmentComponentsRenderMixin = {
         version: '', badge: `<span class="env-badge env-badge-loading">${T('installing')}</span>`,
         detailKey: 'xf', detailLabel: T('details'),
       });
-      const body = this._renderProgressPanel({ stage: 'working', elapsed: this.xfInstallElapsed, stageLabel: T('xfInstallingHint') })
+      const body = this._renderPipInstallPanel(T, this.xfProgress, this.xfInstallElapsed, T('xfInstallingHint'))
         + this._renderLog(this.xfInstallLog);
       return this._renderRow('xf', 'loading', open, head, body);
     }
@@ -160,6 +197,7 @@ window.environmentComponentsRenderMixin = {
     body += `<div class="env-actions">`
       + (xfInstalled && canInstall ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="xf">${this.esc(T('reinstall'))}</button>` : '')
       + this._renderRefreshBtn('xf', this.xfBusy, true) + '</div>';
+    if (this.xfError && this.xfInstallLog) body += this._renderLog(this.xfInstallLog);
 
     return this._renderRow('xf', state, open, head, body);
   },
@@ -354,7 +392,7 @@ window.environmentComponentsRenderMixin = {
         version: '', badge: `<span class="env-badge env-badge-loading">${T('installing')}</span>`,
         detailKey: 'triton', detailLabel: T('details'),
       });
-      const body = this._renderProgressPanel({ stage: 'working', elapsed: this.tritonInstallElapsed, stageLabel: T('tritonInstallingHint') })
+      const body = this._renderPipInstallPanel(T, this.tritonProgress, this.tritonInstallElapsed, T('tritonInstallingHint'))
         + this._renderLog(this.tritonInstallLog);
       return this._renderRow('triton', 'loading', open, head, body);
     }
@@ -408,6 +446,7 @@ window.environmentComponentsRenderMixin = {
     body += `<div class="env-actions">`
       + (tr?.installed && canInstall ? `<button type="button" class="btn btn-sm btn-ghost" data-env-action="triton">${this.esc(T('reinstall'))}</button>` : '')
       + this._renderRefreshBtn('triton', this.tritonBusy, true) + '</div>';
+    if (this.tritonError && this.tritonInstallLog) body += this._renderLog(this.tritonInstallLog);
     return this._renderRow('triton', state, open, head, body);
   },
 

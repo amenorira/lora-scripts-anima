@@ -323,15 +323,20 @@ window.utilsMixin = {
   },
 
   async pickNativePath(type, isCurrent, apply) {
+    if (this._nativePickerBusy) return;
+    this._nativePickerBusy = true;
     let body;
     try {
       body = await (await fetch(this.nativePickerUrl(type))).json();
     } catch {
       if (isCurrent()) this.toast(this.t('common.localPickerNA'), 'error');
       return;
+    } finally {
+      this._nativePickerBusy = false;
     }
     if (!isCurrent()) return;
     if (body?.status === 'success' && body.data?.path) return apply(body.data.path);
+    if (body?.status === 'busy') return;
     const msg = String(body?.message || '');
     if (msg.indexOf('unavailable') !== -1) {
       this.toast(this.t('common.localPickerNA'), 'error');

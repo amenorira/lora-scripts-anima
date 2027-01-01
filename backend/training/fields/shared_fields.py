@@ -118,7 +118,7 @@ _FIELDS = {
         "hint_key": "field.save_last_n_epochs_stateHint",
     },
     "save_state_on_train_end": {"type": "toggle", "section": "save", "hint_key": "field.save_state_on_train_endHint"},
-    "output_dir": {"type": "text", "section": "save", "role": "file-folder", "required": True},
+    "output_dir": {"type": "text", "section": "save", "role": "file-output-dir", "required": True},
     "output_name": {"type": "text", "section": "save", "required": True},
     "resume": {"type": "text", "section": "model", "hint_key": "field.resumeHint", "role": "file-folder"},
     "bucket_no_upscale": {

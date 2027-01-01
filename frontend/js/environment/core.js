@@ -8,7 +8,7 @@ window.environmentCoreMixin = {
   faInstallJobId: null, faInstallLog: '', faInstallElapsed: 0, faProgress: null,
   // ── xformers State ───────────────────────────────────
   xfStatus: null, xfBusy: false, xfError: null,
-  xfInstallJobId: null, xfInstallLog: '', xfInstallElapsed: 0,
+  xfInstallJobId: null, xfInstallLog: '', xfInstallElapsed: 0, xfProgress: null,
 
   // ── sd-scripts State ────────────────────────────────
   sdStatus: null, sdError: null,
@@ -19,7 +19,7 @@ window.environmentCoreMixin = {
 
   // ── Triton State ─────────────────────────────────────
   tritonStatus: null, tritonBusy: false, tritonError: null,
-  tritonInstallJobId: null, tritonInstallLog: '', tritonInstallElapsed: 0,
+  tritonInstallJobId: null, tritonInstallLog: '', tritonInstallElapsed: 0, tritonProgress: null,
   mossAccelStatus: null, mossAccelBusy: false, mossAccelError: null,
   mossAccelInstallJobId: null, mossAccelInstallLog: '', mossAccelInstallElapsed: 0,
 

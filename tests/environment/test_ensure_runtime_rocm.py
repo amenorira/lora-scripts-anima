@@ -140,14 +140,14 @@ class EnsureRuntimeProfileSyncTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         triton_mock.assert_not_called()
         calls = [call.args for call in pip_mock.call_args_list]
-        # 1. Core torch/torchvision uses --index-url rocm7.2 + --extra-index-url mirror
+        # 1. Core torch/torchvision uses --index-url rocm7.2 + --extra-index-url official PyPI placeholder (isolated from host PIP_INDEX_URL)
         self.assertEqual(calls[0][0:4], ("install", "--upgrade", "torch==2.12.1+rocm7.2", "torchvision==0.27.1+rocm7.2"))
         self.assertIn("--index-url", calls[0])
         self.assertEqual(calls[0][calls[0].index("--index-url") + 1], "https://download.pytorch.org/whl/rocm7.2")
         self.assertIn("--extra-index-url", calls[0])
         self.assertEqual(
             calls[0][calls[0].index("--extra-index-url") + 1],
-            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "https://pypi.org/simple",
         )
         # 2. bitsandbytes installed with --no-deps; onnxruntime NOT installed because migraphx is present
         self.assertIn(("install", "--no-deps", "bitsandbytes==0.50.2"), calls)

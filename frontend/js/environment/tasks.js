@@ -93,7 +93,9 @@
       } else {
         this[slot + 'InstallLog'] = data.lines || this[slot + 'InstallLog'];
         this[slot + 'InstallElapsed'] = data.elapsed || 0;
-        if (slot === 'fa') this.faProgress = data.progress || this.faProgress;
+        if ((slot === 'fa' || slot === 'xf' || slot === 'triton') && data.progress) {
+          this[slot + 'Progress'] = data.progress;
+        }
       }
       if (!terminal) {
         this.scheduleEnvironmentRender();
@@ -131,10 +133,12 @@
           this.toast(toastMsg, 'error');
         }
       } else if (failed) {
-        const raw = slot === 'triton'
+        const prog = data.progress || {};
+        const errSource = data.error_code ? data : (prog.error_code ? prog : data);
+        const raw = data.error || prog.error_summary || (slot === 'triton'
           ? ((Array.isArray(data.lines) && data.lines[data.lines.length - 1]) || data.lines || this.tritonInstallLog)
-          : (data.error || data.lines);
-        errMsg = resolveError(data, raw);
+          : data.lines);
+        errMsg = resolveError(errSource, raw);
       }
       await Promise.resolve(this[slot + 'Refresh'](true)).catch(() => {});
       if (failed) this[slot + 'Error'] = errMsg;
