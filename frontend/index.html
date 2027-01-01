@@ -2517,21 +2517,30 @@
               <button class="btn btn-ghost btn-sm" @click="copyToml()" x-text="t('common.copy')">Copy</button>
             </div>
             <div class="btn-row">
-              <button class="btn btn-start" style="flex:1" @click="startTraining()"
-                      :disabled="isTraining || trainingStarting || showConfirmModal || trainingBlocked || regularizationActive"
-                      x-text="trainingStarting ? t('common.starting') : (isTraining ? t(controlState?.state === 'paused' ? 'control.paused' : 'common.training') : (regularizationActive ? t('common.regularizationInProgress') : (trainingBlocked ? t(controlState?.state === 'paused' ? 'control.paused' : 'training.trainingInProgress') : t('common.startTraining'))))">
+              <button type="button" class="btn btn-start" style="flex:1"
+                      x-show="trainingStarting || !(isTraining || trainingBlocked || regularizationActive)"
+                      @click="startTraining()"
+                      :disabled="trainingStarting || showConfirmModal || isTraining || trainingBlocked || regularizationActive"
+                      x-text="trainingStarting ? t('common.starting') : t('common.startTraining')">
                 Start Training
               </button>
-              <button class="btn btn-stop" style="flex:1" x-show="isTraining || trainingBlocked || trainingStopping === (liveTaskId || taskId)" @click="stopTraining()"
-                      :disabled="!isTraining || trainingStopping === (liveTaskId || taskId)" :title="t('training.stopHint')" x-text="trainingStopping === (liveTaskId || taskId) ? t('control.stopping') : t('common.stopTraining')">
+              <button type="button" class="btn btn-live-nav" style="flex:1"
+                      x-show="!trainingStarting && (isTraining || trainingBlocked || regularizationActive)"
+                      :class="{ 'is-paused': (isTraining || trainingBlocked) && controlState?.state === 'paused' }"
+                      @click="navigate((isTraining || trainingBlocked) ? 'monitor-dashboard' : 'regularization')"
+                      :title="(isTraining || trainingBlocked) ? t(controlState?.state === 'paused' ? 'control.paused' : 'training.taskRunning') : t('common.regularizationInProgress')"
+                      x-text="(isTraining || trainingBlocked) ? t('training.goToMonitor') : t('common.viewGeneration')">
+                Go to Monitor
+              </button>
+              <button type="button" class="btn btn-stop" style="flex:1"
+                      x-show="!trainingStarting && (isTraining || trainingBlocked || trainingStopping === (liveTaskId || taskId))"
+                      @click="stopTraining()"
+                      :disabled="!isTraining || trainingStopping === (liveTaskId || taskId)"
+                      :title="t('training.stopHint')"
+                      x-text="trainingStopping === (liveTaskId || taskId) ? t('control.stopping') : t('common.stopTraining')">
                 Stop Training
               </button>
             </div>
-            <button type="button" x-show="trainingBlocked || regularizationActive" class="start-blocked-inline" @click="navigate(regularizationActive ? 'regularization' : 'monitor-dashboard')">
-              <span class="start-blocked-dot"></span>
-              <span x-text="regularizationActive ? t('common.regularizationInProgress') : t(controlState?.state === 'paused' ? 'control.paused' : 'training.taskRunning')"></span>
-              <span class="start-blocked-link" x-text="regularizationActive ? t('common.viewGeneration') : t('training.goToMonitor')"></span>
-            </button>
           </div>
         </div>
       </template>

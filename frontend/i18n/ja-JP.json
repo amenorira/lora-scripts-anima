@@ -3674,7 +3674,6 @@
 	},
 	"training": {
 		"preflightChanged": "確認中に学習設定が変更されました。もう一度開始して確認してください。",
-		"trainingInProgress": "学習実行中…",
 		"taskRunning": "学習タスクが実行中です",
 		"goToMonitor": "モニターへ",
 		"outputPathInvalid": "出力パスが無効です。フォルダを選び直してください。",

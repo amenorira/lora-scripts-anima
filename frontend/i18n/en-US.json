@@ -3674,7 +3674,6 @@
 	},
 	"training": {
 		"preflightChanged": "Training settings changed during checks. Start again to check the updated settings.",
-		"trainingInProgress": "Training in Progress…",
 		"taskRunning": "A training task is currently running",
 		"goToMonitor": "Go to Monitor",
 		"outputPathInvalid": "The output path is invalid. Select a folder again.",

@@ -1979,6 +1979,22 @@ input:disabled, select:disabled, textarea:disabled { opacity: var(--disabled-opa
 }
 .btn-start:hover { background: var(--btn-accent-hover-bg, var(--accent-solid)); color: var(--btn-accent-hover-color, #fff); border-color: var(--btn-accent-hover-bg, var(--accent-solid)); }
 
+.btn-live-nav {
+  background: var(--bg-surface-raised); color: var(--text-primary); border-color: var(--border-default);
+}
+.btn-live-nav:hover {
+  background: var(--accent-soft); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-default));
+}
+.btn-live-nav.is-paused {
+  color: color-mix(in srgb, var(--warning) 70%, var(--text-primary));
+  border-color: color-mix(in srgb, var(--warning) 40%, var(--border-default));
+}
+.btn-live-nav.is-paused:hover {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: var(--warning);
+}
+
 .btn-stop {
   background: transparent; color: var(--danger); border-color: var(--danger);
 }

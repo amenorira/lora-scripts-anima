@@ -3674,7 +3674,6 @@
 	},
 	"training": {
 		"preflightChanged": "检查期间训练参数已更改，请重新开始检查。",
-		"trainingInProgress": "训练进行中…",
 		"taskRunning": "当前有训练任务正在运行",
 		"goToMonitor": "前往监控",
 		"outputPathInvalid": "输出路径格式无效，请重新选择文件夹。",
