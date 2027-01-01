@@ -87,7 +87,7 @@ test('late picker responses cannot replace a newer selection or reopen a closed 
 
 test('opening centers the latest target and creating a folder highlights it without stealing focus', async () => {
   const scrolls = [], first = deferred();
-  const files = ['one', 'two', 'new'].map(name => ({ name, path: './train/' + name }));
+  const files = ['alpha', 'beta', 'zeta'].map(name => ({ name, path: './train/' + name }));
   const requests = [first.promise, response(files[2]), response({ files })];
   let focused = 0, value = files[0].path;
   const app = application(async () => requests.shift(), {
@@ -102,9 +102,11 @@ test('opening centers the latest target and creating a folder highlights it with
   first.resolve(response({ files: files.slice(0, 2) }));
   await opening;
   assert.equal(app._pickerIndex, 1);
-  app._pickerMkdirName = 'new';
+  assert.equal(app._pickerSelectedPath, files[1].path);
+  app._pickerMkdirName = 'zeta';
   await app.pickerSubmitMkdir();
   assert.equal(app._pickerIndex, 2);
+  assert.equal(app._pickerSelectedPath, files[2].path);
   assert.equal(focused, 1);
   assert.deepEqual(scrolls, ['center', 'nearest']);
 });
@@ -200,6 +202,203 @@ test('refreshFilePicker rescans current picker, preserves filter, guards concurr
   app.closeFilePickerModal();
   assert.equal(app.pickerRefreshFeedback, false);
   assert.equal(app._pickerRefreshFeedbackTimer, null);
+});
+
+test('built-in browser drills into folders on double-click, folds history runs in output_dir, and fills async stats', async () => {
+  const calls = [];
+  let statsCalls = 0;
+  const statsDeferred = deferred();
+  const app = application(async (url, opts) => {
+    calls.push({ url, method: (opts && opts.method) || 'GET' });
+    if (url.startsWith('/api/fs/list') && url.includes('nonexistent_dir')) {
+      return response({ exists: false, current_path: './nonexistent_dir', entries: [] });
+    }
+    if (url.startsWith('/api/fs/list') && url.includes('path=.%2Foutput')) {
+      return response({
+        exists: true,
+        current_path: './output',
+        parent_path: '.',
+        breadcrumbs: [{ label: 'output', path: './output' }],
+        can_mkdir: true,
+        entries: [
+          { name: 'commissions', path: './output/commissions', type: 'dir', mtime: 200, is_run_dir: false },
+          { name: 'run_20261231_120000_abcdef01', path: './output/run_20261231_120000_abcdef01', type: 'dir', mtime: 300, is_run_dir: true },
+        ],
+        roots: {
+          project_roots: [
+            { key: 'models', path: './models', real_path: '/repo/models', exists: true },
+            { key: 'train', path: './train', real_path: '/repo/train', exists: true },
+            { key: 'output', path: './output', real_path: '/repo/output', exists: true },
+            { key: 'config', path: './config', real_path: '/repo/config', exists: true },
+          ],
+          external_roots: [{ id: 'D:/', label: 'D:/', path: 'D:/' }],
+        },
+      });
+    }
+    if (url.startsWith('/api/fs/list') && url.includes('path=.%2Ftrain%2Fchars')) {
+      return response({
+        exists: true,
+        current_path: './train/chars',
+        parent_path: './train',
+        breadcrumbs: [{ label: 'train', path: './train' }, { label: 'chars', path: './train/chars' }],
+        can_mkdir: true,
+        entries: [{ name: '10_asuka', path: './train/chars/10_asuka', type: 'dir', mtime: 100, is_subset: true }],
+      });
+    }
+    if (url.startsWith('/api/fs/list') && url.includes('path=.%2Ftrain')) {
+      return response({
+        exists: true,
+        current_path: './train',
+        parent_path: '.',
+        breadcrumbs: [{ label: 'train', path: './train' }],
+        can_mkdir: true,
+        entries: [{ name: 'chars', path: './train/chars', type: 'dir', mtime: 100 }],
+      });
+    }
+    if (url === '/api/fs/dir_stats') {
+      statsCalls++;
+      if (statsCalls === 2) return statsDeferred.promise;
+      return response({ stats: { './train/chars': { images: 42, captioned: 40, subsets: 1 } } });
+    }
+    return response({ exists: true, entries: [] });
+  });
+
+  app.form = { output_dir: './output' };
+  app.setField = (k, v) => { app.form[k] = v; };
+
+  // 1) output_dir 即使传入 file-folder 也正确识别为 output-dir，左侧不展示 config，历史 run 默认折叠
+  await app.builtinFilePicker('output_dir', 'file-folder');
+  assert.equal(app._pickerKind, 'output-dir');
+  assert.deepEqual(Array.from(app.pickerSidebarRoots(), r => r.label), ['output']);
+  assert.deepEqual(Array.from(app.pickerPrimaryEntries(), e => e.name), ['commissions']);
+  assert.equal(app.pickerHistoryEntries().length, 1);
+  assert.equal(app.pickerEffectiveSelection().path, './output');
+
+  // 选中历史 run 时给出防套娃警告；收起折叠区后底部不再沿用隐藏历史目录
+  app._pickerShowHistoryRuns = true;
+  app.pickerSelectRow(app.pickerHistoryEntries()[0]);
+  assert.equal(app.pickerEffectiveSelection().isHistoryRun, true);
+  app._pickerShowHistoryRuns = false;
+  assert.equal(app.pickerEffectiveSelection().path, './output');
+  assert.equal(app.pickerEffectiveSelection().isHistoryRun, false);
+
+  // 嵌套外部根仅高亮最长前缀（如用户目录与 C:/ 不双高亮）
+  app._pickerExternalRoots = [
+    { id: 'C:/Users/lou', label: 'lou', path: 'C:/Users/lou' },
+    { id: 'C:/', label: 'C:/', path: 'C:/' },
+  ];
+  app._pickerBrowsePath = 'C:/Users/lou/Desktop';
+  assert.equal(app.pickerIsExternalActive('C:/Users/lou'), true);
+  assert.equal(app.pickerIsExternalActive('C:/'), false);
+
+  // 加载期间 Ctrl+Enter 不得提交
+  app._pickerLoading = true;
+  app.pickerConfirmSelection();
+  assert.equal(app.showFilePickerModalFlag, true);
+  app._pickerLoading = false;
+
+  // 行内新建展开时 Escape 只关闭新建输入而非整个弹窗
+  app._pickerSubMode = 'mkdir';
+  let escStopped = false;
+  app.pickerHandleKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() { escStopped = true; } });
+  assert.equal(escStopped, true);
+  assert.equal(app._pickerSubMode, 'idle');
+  assert.equal(app.showFilePickerModalFlag, true);
+
+  // 手输不存在的路径时弹出错误 toast，留在当前目录且不清空列表、不破坏历史栈，且强制 recursive=false
+  const toasts = [];
+  app.toast = (msg, level) => toasts.push({ msg, level });
+  app._pickerBrowsePath = './output';
+  app._pickerRecursive = true;
+  const prevFilesCount = app._pickerFiles.length;
+  const prevBackLen = app._pickerBackStack.length;
+  app._pickerPathDraft = './nonexistent_dir';
+  await app.pickerCommitEditPath();
+  assert.equal(calls[calls.length - 1].url.includes('recursive=false'), true);
+  assert.equal(app._pickerBrowsePath, './output');
+  assert.equal(app._pickerFiles.length, prevFilesCount);
+  assert.equal(app._pickerBackStack.length, prevBackLen);
+  assert.equal(app._pickerError, '');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].level, 'error');
+  app._pickerRecursive = false;
+
+  // loading / mkdirBusy 期间禁止进入路径编辑与并发导航
+  app._pickerLoading = true;
+  app.pickerStartEditPath();
+  assert.equal(app._pickerSubMode, 'idle');
+  app._pickerLoading = false;
+  app._pickerMkdirBusy = true;
+  app.pickerStartEditPath();
+  assert.equal(app._pickerSubMode, 'idle');
+  assert.equal(app.pickerNavigate('./train'), undefined);
+  app._pickerMkdirBusy = false;
+
+  // state-dir 切到普通目录时不出现空「进度与体积」列
+  app._pickerKind = 'state-dir';
+  app._pickerBrowsePath = '__SMART_STATES__';
+  assert.equal(app.pickerMetaColMode(), 'wide');
+  assert.ok(app.pickerMetaColumnTitle());
+  app._pickerBrowsePath = './output';
+  assert.equal(app.pickerMetaColMode(), 'none');
+  assert.equal(app.pickerMetaColumnTitle(), '');
+
+  // 2) 数据集目录双击进入而不关闭弹窗，同时异步补齐统计数据
+  await app.builtinFilePicker('train_data_dir', 'file-folder');
+  assert.equal(app._pickerKind, 'train-dir');
+  assert.deepEqual(Array.from(app.pickerSidebarRoots(), r => r.label), ['train']);
+  const dirEntry = app.pickerPrimaryEntries()[0];
+  // 单击选中（再次单击保持选中避免双击闪烁），点空白回到当前目录
+  app.pickerSelectRow(dirEntry);
+  assert.equal(app._pickerSelectedPath, './train/chars');
+  app.pickerSelectRow(dirEntry);
+  assert.equal(app._pickerSelectedPath, './train/chars');
+  app.pickerClearSelectionOnBlank({ target: 'list', currentTarget: 'list' });
+  assert.equal(app._pickerSelectedPath, '');
+  // 双击目录进入子目录，弹窗保持打开
+  await app.pickerActivateRow(dirEntry);
+  assert.equal(app.showFilePickerModalFlag, true);
+  assert.equal(app._pickerBrowsePath, './train/chars');
+
+  statsDeferred.resolve(response({ stats: { './train/chars/10_asuka': { images: 42, captioned: 40, subsets: 0 } } }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app._pickerFiles[0].images, 42);
+  assert.equal(app._pickerFiles[0].captioned, 40);
+
+  // 数据集按图片数（meta）排序在目录 size_bytes === 0 时正常工作
+  app._pickerFiles = [
+    { name: 'a_small', path: './train/chars/a_small', type: 'dir', size_bytes: 0, images: 10 },
+    { name: 'b_large', path: './train/chars/b_large', type: 'dir', size_bytes: 0, images: 120 },
+  ];
+  app.pickerToggleSort('meta');
+  assert.deepEqual(Array.from(app.filteredPickerFiles, f => f.name), ['b_large', 'a_small']);
+
+  // Backspace 在空搜索框中也可返回上一级；切换目录会清空旧筛选词
+  app._pickerFilter = 'asuka';
+  app._pickerSelectedPath = '';
+  // 筛选无匹配时按 Enter 不误提交父目录
+  app._pickerFilter = 'nonexistent';
+  app.pickerHandleKeydown({ key: 'Enter', target: { tagName: 'INPUT', id: 'pickerFilterInput' }, preventDefault() {} });
+  assert.equal(app.showFilePickerModalFlag, true);
+  app._pickerFilter = '';
+
+  let prevented = false;
+  await app.pickerHandleKeydown({ key: 'Backspace', target: { tagName: 'INPUT', id: 'pickerFilterInput' }, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(app._pickerBrowsePath, './train');
+
+  // IME 组合输入按 Enter 不触发导航或确认
+  let enterPrevented = false;
+  app.pickerHandleKeydown({ key: 'Enter', isComposing: true, target: { tagName: 'INPUT' }, preventDefault() { enterPrevented = true; } });
+  assert.equal(enterPrevented, false);
+
+  // 纯函数层：Windows 盘符根与 POSIX 根边界路径解析
+  const { window: modelWin } = loadFrontend(['file-picker/model'], { window: {} });
+  assert.equal(modelWin.filePickerModel.parentDirOf('C:/a.safetensors'), 'C:/');
+  assert.equal(modelWin.filePickerModel.parentDirOf('/a.safetensors'), '/');
+  assert.equal(modelWin.filePickerModel.initialBrowsePath('train-dir', 'D:/'), 'D:/');
+  assert.equal(modelWin.filePickerModel.formatTitle('选择{field}', 'Anima 训练底模'), '选择 Anima 训练底模');
+  assert.equal(modelWin.filePickerModel.formatTitle('选择{field}', '输出目录'), '选择输出目录');
 });
 
 test('x-path-label shares one ResizeObserver and batches DOM reads and writes across fields', () => {

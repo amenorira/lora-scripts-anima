@@ -6,7 +6,7 @@ test('duplicate native picker clicks are ignored without invalidating pending pi
   const first = deferred();
   const requests = [];
   const toasts = [];
-  const { window } = loadFrontend(['shared/utils', 'training/file-picker'], {
+  const { window } = loadFrontend(['shared/utils', 'file-picker/index'], {
     window: { animaUrl: url => url },
     URLSearchParams,
     fetch: async url => {

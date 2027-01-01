@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import threading
-import time
 from pathlib import Path
 
 from fastapi import APIRouter, Request, Response
@@ -28,6 +27,7 @@ from backend.server import ui_state
 from backend.server.models import APIResponse, APIResponseFail, APIResponseSuccess
 from backend.tasks import tm
 from backend.utils.devices import printable_devices
+from backend.utils import fs_browser
 from backend.utils.file_io import existing_ancestor, is_link_or_junction
 from backend.utils.image_formats import SOURCE_IMAGE_EXTENSIONS
 from backend.utils.native_picker import (
@@ -381,20 +381,6 @@ def _resolve_writable_dir(
     return display_path, resolved
 
 
-def _validate_entry_name(raw_name: object) -> str:
-    """Validate a single folder or file basename (no separators, traversal, or control chars)."""
-    if not isinstance(raw_name, str):
-        raise ValueError("Name is required / 名称不能为空")
-    name = raw_name.strip()
-    if not name or name in {".", ".."} or ".." in name:
-        raise ValueError("Invalid name / 名称无效")
-    if any(ch in name for ch in ("/", "\\", ":", "\x00")):
-        raise ValueError("Invalid characters in name / 名称包含非法字符")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        raise ValueError("Control characters are not allowed / 名称不能包含控制字符")
-    return name
-
-
 def _collect_storage_volumes() -> list[dict]:
     """Probe disk space for output, models, and train, deduplicating identical mounts."""
     volumes: list[dict] = []
@@ -420,70 +406,6 @@ def _collect_storage_volumes() -> list[dict]:
         by_device[dev] = entry
         volumes.append(entry)
     return volumes
-
-
-_DATASET_STATS_MAX_ENTRIES = 5000
-_DATASET_STATS_TIMEOUT_SEC = 1.5
-
-
-def _dataset_folder_stats(
-    folder: Path,
-    *,
-    max_entries: int = _DATASET_STATS_MAX_ENTRIES,
-    timeout_sec: float = _DATASET_STATS_TIMEOUT_SEC,
-) -> dict:
-    """统计数据集文件夹：递归数图片及同名 .txt 打标数（带条目数与时间上限，避免大 FUSE 目录卡死）。"""
-    images = 0
-    captioned = 0
-    visited = 0
-    truncated = False
-    deadline = time.monotonic() + timeout_sec
-    pending: list[Path] = [folder]
-
-    while pending:
-        if visited >= max_entries or time.monotonic() >= deadline:
-            truncated = True
-            break
-        current = pending.pop()
-        file_names: list[str] = []
-        txt_stems: set[str] = set()
-        subdirs: list[Path] = []
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    if entry.name.startswith((".", "__")):
-                        continue
-                    visited += 1
-                    if visited > max_entries:
-                        truncated = True
-                        break
-                    try:
-                        if entry.is_file():
-                            name = entry.name
-                            stem, ext = os.path.splitext(name)
-                            ext_low = ext.lower()
-                            if ext_low == ".txt":
-                                txt_stems.add(os.path.normcase(stem))
-                            elif ext_low in SOURCE_IMAGE_EXTENSIONS:
-                                file_names.append(os.path.normcase(stem))
-                        elif not entry.is_symlink() and entry.is_dir():
-                            subdirs.append(Path(entry.path))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-        for stem in file_names:
-            images += 1
-            if stem in txt_stems:
-                captioned += 1
-        if truncated:
-            break
-        pending.extend(reversed(subdirs))
-
-    result = {"images": images, "captioned": captioned}
-    if truncated:
-        result["truncated"] = True
-    return result
 
 
 def _list_output_dirs(output_root: Path) -> list[dict]:
@@ -625,7 +547,7 @@ async def get_files(pick_type) -> APIResponse:
                     "size_bytes": 0,
                     "mtime": mtime,
                 }
-                result.update(_dataset_folder_stats(folder))
+                result.update(fs_browser.dataset_folder_stats(folder, include_subsets=False, follow_dir_symlinks=False))
                 return result
 
             if len(folder_entries) <= 1:
@@ -675,7 +597,7 @@ async def create_directory(request: Request):
         return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid parent path / 父目录无效"})
 
     try:
-        name = _validate_entry_name(name_raw)
+        name = fs_browser.validate_folder_name(name_raw)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
 
@@ -722,6 +644,96 @@ async def create_directory(request: Request):
         status_code, payload = await asyncio.to_thread(_create_dir)
     except OSError as exc:
         return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to create folder: {exc}"})
+    if status_code != 200:
+        return JSONResponse(status_code=status_code, content=payload)
+    return payload
+
+
+def _fs_browser_roots() -> dict[str, Path]:
+    return {
+        "models": SD_MODELS_DIR,
+        "train": TRAIN_DIR,
+        "output": OUTPUT_DIR,
+        "config": CONFIG_DIR,
+        "repo": REPO_ROOT,
+    }
+
+
+@router.get("/fs/roots")
+async def fs_roots():
+    """返回内置文件浏览器的项目存储根与本机其他位置。"""
+    data = await asyncio.to_thread(fs_browser.list_fs_roots, _fs_browser_roots())
+    return APIResponseSuccess(data=data)
+
+
+@router.get("/fs/list")
+async def fs_list(
+    path: str = "",
+    mode: str = "file",
+    exts: str = "",
+    show_all: bool = False,
+    recursive: bool = False,
+    include_roots: bool = False,
+):
+    """列出单个目录（或受限递归）的文件与子目录，仅做轻量 stat 保证秒开。"""
+    if mode not in {"file", "dir", "dest-dir", "state"}:
+        return JSONResponse(status_code=400, content={"status": "error", "message": f"Invalid mode: {mode}"})
+    roots = _fs_browser_roots()
+    ext_list = [e.strip() for e in exts.split(",") if e.strip()] if exts else None
+    try:
+        data = await asyncio.to_thread(
+            fs_browser.list_directory,
+            path,
+            mode=mode,
+            exts=ext_list,
+            show_all=show_all,
+            recursive=recursive,
+            roots=roots,
+        )
+        if include_roots:
+            data["roots"] = await asyncio.to_thread(fs_browser.list_fs_roots, roots)
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"status": "error", "message": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    except OSError as exc:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"无法读取目录：{exc}"})
+    return APIResponseSuccess(data=data)
+
+
+@router.post("/fs/dir_stats")
+async def fs_dir_stats(request: Request):
+    """批量异步统计数据集文件夹的图片、打标与子集数。"""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body"})
+    paths = body.get("paths") if isinstance(body, dict) else None
+    if not isinstance(paths, list):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "paths must be a list"})
+    stats = await asyncio.to_thread(fs_browser.collect_dir_stats, paths, roots=_fs_browser_roots())
+    return APIResponseSuccess(data={"stats": stats})
+
+
+@router.post("/fs/mkdir")
+async def fs_mkdir(request: Request):
+    """内置文件浏览器建目录接口：支持项目内外任意合法已存在目录，与原生选择器对等。"""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid JSON body"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid request body"})
+    parent_raw = body.get("parent", "")
+    name_raw = body.get("name", "")
+    if parent_raw is not None and not isinstance(parent_raw, str):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "父目录参数无效"})
+    status_code, payload = await asyncio.to_thread(
+        fs_browser.create_directory_anywhere,
+        parent_raw,
+        name_raw,
+        roots=_fs_browser_roots(),
+    )
     if status_code != 200:
         return JSONResponse(status_code=status_code, content=payload)
     return payload

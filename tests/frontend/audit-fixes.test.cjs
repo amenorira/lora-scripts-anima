@@ -739,7 +739,7 @@ test('non-Krea TOML preview skips non-finite numbers and escapes newlines', () =
 });
 
 test('file picker filter matches subdirectory path and docs dialog clears HTML only after close', () => {
-  const fp = loadFrontend(['training/file-picker']).window.trainingFilePicker;
+  const fp = loadFrontend(['file-picker/index']).window.trainingFilePicker;
   const fpApp = composeMixins(fp, {
     _pickerFilter: 'sdxl/',
     _pickerFiles: [
@@ -797,7 +797,7 @@ test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers a
     'training/field-relations', 'training/network-panel', 'training/field-renderer',
     'training/preview-loras', 'training/timestep-preview', 'training/conditions',
     'training/sections', 'training/validation', 'training/profiles',
-    'training/preflight', 'training/file-picker', 'training/shape-preview', 'training/core',
+    'training/preflight', 'file-picker/index', 'training/shape-preview', 'training/core',
   ], {
     window: { cancelIdleCallback: id => cancelledIdle.push(id) },
     document: { getElementById: id => id === 'trainFormContent' ? { childElementCount: 1 } : null },
@@ -851,7 +851,7 @@ test('training _cancelPendingPreviewTimers and tagEditorCleanup release timers a
     'training/field-relations', 'training/network-panel', 'training/field-renderer',
     'training/preview-loras', 'training/timestep-preview', 'training/conditions',
     'training/sections', 'training/validation', 'training/profiles',
-    'training/preflight', 'training/file-picker', 'training/shape-preview', 'training/core',
+    'training/preflight', 'file-picker/index', 'training/shape-preview', 'training/core',
   ], {
     window: { animaUrl: p => p },
     document: { getElementById: () => null },
