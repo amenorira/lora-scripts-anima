@@ -315,6 +315,28 @@ class MonitorSamplingTests(unittest.IsolatedAsyncioTestCase):
             await instance._check_all_tasks()
         self.assertEqual(order, ["final-data", "task.status", "server.tasks", "task.result"])
 
+    async def test_collect_task_data_reads_tensorboard_before_publishing_progress_and_log(self):
+        instance = monitor.TaskMonitor()
+        order = []
+
+        async def collect_tb(*_args, **_kwargs):
+            order.append("tb-read-and-publish")
+
+        async def publish(_topic, event_type, _payload):
+            order.append(event_type)
+
+        delta = {"lines": ["steps:  10%|#| 10/100 [00:10<01:30, 1.00s/it, avr_loss=0.1]"],
+                 "offset": 0, "total": 1, "reset": False, "truncated": False}
+        with (patch.object(monitor, "find_run_record_by_task_id", return_value=None),
+              patch.object(monitor.tm, "get_task", return_value=None),
+              patch.object(instance, "_read_log_delta", return_value=delta),
+              patch.object(instance, "_collect_tb_incremental", side_effect=collect_tb),
+              patch.object(instance, "_collect_artifact_update", new_callable=AsyncMock),
+              patch.object(instance, "_update_console_progress"),
+              patch.object(monitor.realtime_hub, "publish", side_effect=publish)):
+            await instance._collect_task_data("task-sync")
+        self.assertEqual(order, ["tb-read-and-publish", "task.progress", "task.log"])
+
     async def test_effective_sample_interval_offloads_on_change_and_ttl(self):
         instance = monitor.TaskMonitor()
         instance._sample_interval = 1.0

@@ -155,3 +155,152 @@ test('speed samples use the latest log row per step and retain resumed tqdm step
 
   assert.equal(view._mergeMonitorPerfSamples(updated, initial), updated);
 });
+
+test('live Loss sparkline advances per batch sample, deduplicates float precision jitter and restores pulse on resume', () => {
+  const makeEl = () => {
+    const attrs = {};
+    return {
+      attrs,
+      dataset: {},
+      style: {},
+      children: [],
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      remove() {},
+      getAnimations() { return []; },
+      animate() { return { cancel() {} }; },
+    };
+  };
+  const line = makeEl();
+  const area = makeEl();
+  const mean = makeEl();
+  const tip = makeEl();
+  const pulse = makeEl();
+  const dot = makeEl();
+  const hits = {
+    children: [],
+    lastElementChild: null,
+    insertAdjacentHTML() {
+      const item = { dataset: {}, children: [makeEl(), makeEl(), makeEl()], remove() {
+        const i = hits.children.indexOf(item);
+        if (i >= 0) hits.children.splice(i, 1);
+      } };
+      hits.children.push(item);
+      hits.lastElementChild = item;
+    },
+  };
+  const svg = makeEl();
+  const nodes = {
+    '.m-loss-profile-svg': svg,
+    '.m-loss-tip': tip,
+    '.m-loss-pulse': pulse,
+    '.m-loss-dot': dot,
+    '.m-loss-line': line,
+    '.m-loss-area': area,
+    '.m-loss-mean-line': mean,
+    '[data-loss-hits]': hits,
+  };
+  let hasSvg = false;
+  const host = {
+    hidden: true,
+    isConnected: true,
+    set innerHTML(v) { hasSvg = v.includes('m-loss-profile-svg'); },
+    querySelector(sel) { return hasSvg ? (nodes[sel] || null) : null; },
+    closest() { return null; },
+  };
+  const root = {
+    dataset: { motionContext: 'task-1|false|zh-CN:0' },
+    querySelector(sel) { return sel === '[data-summary-viz="loss"]' ? host : null; },
+  };
+
+  let traceCalls = 0;
+  const traces = [];
+  const view = makeOverview({
+    _shellLocale: 'zh-CN:0',
+    _restoreSummaryVizHover() {},
+    _transitionLossTrace(_host, coords, meanY, _live, paint) {
+      traceCalls++;
+      traces.push(coords);
+      paint(coords, meanY);
+    },
+  });
+  const t = key => key;
+  const ctx = root.dataset.motionContext;
+
+  // Initial render at step 3 (3 samples -> ids 1, 2, 3).
+  const pts3a = [{ step: 1, value: 0.2 }, { step: 2, value: 0.1 }, { step: 3, value: 0.3, wall_time: 100 }];
+  let tape = view._syncLiveLossTape(root, ctx, pts3a, { step: 3, value: 0.3, wall_time: 100 });
+  view._patchSummaryLossProfile(root, { points: pts3a }, 0.2, true, t, false, tape);
+  assert.equal(traceCalls, 1);
+  assert.equal(traces.at(-1).at(-1).id, 3);
+  assert.ok(tip.attrs.transform.startsWith('translate(188 '));
+
+  // Another micro-batch within the same step 3 advances the tape by one slot instead of wobbling in place.
+  const pts3b = [{ step: 1, value: 0.2 }, { step: 2, value: 0.1 }, { step: 3, value: 0.18, wall_time: 101 }];
+  tape = view._syncLiveLossTape(root, ctx, pts3b, { step: 3, value: 0.18, wall_time: 101 });
+  view._patchSummaryLossProfile(root, { points: pts3b }, 0.21, true, t, true, tape);
+  assert.equal(traceCalls, 2);
+  assert.equal(traces.at(-1).at(-1).id, 4);
+  assert.deepEqual(traces.at(-1).map(p => [p.id, p.step]), [[1, 1], [2, 2], [3, 3], [4, 3]]);
+  // Distinct DOM hit targets exist for both micro-batches of step 3.
+  assert.equal(hits.children.length, 4);
+
+  // Float32/float64 precision jitter or older wall_time for the same sample must not double-advance.
+  tape = view._syncLiveLossTape(root, ctx, pts3b, { step: 3, value: 0.1800004, wall_time: 101.1 });
+  view._patchSummaryLossProfile(root, { points: pts3b }, 0.22, true, t, true, tape);
+  assert.equal(traceCalls, 2);
+  tape = view._syncLiveLossTape(root, ctx, pts3b, { step: 3, value: 0.3, wall_time: 100 });
+  view._patchSummaryLossProfile(root, { points: pts3b }, 0.22, true, t, true, tape);
+  assert.equal(traceCalls, 2);
+
+  // Ahead reported loss at step 4 advances synchronously before TensorBoard catches up.
+  tape = view._syncLiveLossTape(root, ctx, pts3b, { step: 4, value: 0.15, wall_time: 102 });
+  view._patchSummaryLossProfile(root, { points: pts3b }, 0.2, true, t, true, tape);
+  assert.equal(traceCalls, 3);
+  assert.equal(traces.at(-1).at(-1).id, 5);
+  assert.equal(traces.at(-1).at(-1).step, 4);
+
+  // Late TensorBoard arrival for the exact same step 4 sample does not replay a second redraw.
+  const pts4 = [...pts3b, { step: 4, value: 0.1500002, wall_time: 102.05 }];
+  tape = view._syncLiveLossTape(root, ctx, pts4, { step: 4, value: 0.1500002, wall_time: 102.05 });
+  view._patchSummaryLossProfile(root, { points: pts4 }, 0.19, true, t, true, tape);
+  assert.equal(traceCalls, 3);
+
+  // Pausing hides the pulse ring; resuming restores it even before a new sample arrives.
+  view._patchSummaryLossProfile(root, { points: pts4 }, 0.19, false, t, false, tape);
+  assert.equal(traceCalls, 4);
+  assert.equal(pulse.style.display, 'none');
+  view._patchSummaryLossProfile(root, { points: pts4 }, 0.19, true, t, true, tape);
+  assert.equal(traceCalls, 5);
+  assert.equal(pulse.style.display, '');
+
+  // Refresh backfill: control progress arrives before HTTP snapshot, then earlier steps prepend without moving tail id.
+  const ctx2 = 'task-2|false|zh-CN:0';
+  root.dataset.motionContext = ctx2;
+  tape = view._syncLiveLossTape(root, ctx2, [], { step: 50, value: 0.12, wall_time: 200 });
+  view._patchSummaryLossProfile(root, null, null, true, t, false, tape);
+  assert.equal(host.hidden, true);
+  const fullSnap = [{ step: 48, value: 0.2 }, { step: 49, value: 0.16 }, { step: 50, value: 0.12, wall_time: 200 }];
+  tape = view._syncLiveLossTape(root, ctx2, fullSnap, { step: 50, value: 0.12, wall_time: 200 });
+  view._patchSummaryLossProfile(root, { points: fullSnap }, 0.16, true, t, true, tape);
+  assert.equal(host.hidden, false);
+  assert.deepEqual(traces.at(-1).map(p => p.step), [48, 49, 50]);
+  assert.ok(traces.at(-1)[0].id < traces.at(-1)[1].id && traces.at(-1)[1].id < traces.at(-1)[2].id);
+
+  // Fallback to avgLossSeries when live loss/current is absent (liveTape is null),
+  // then transitioning to a live tape with colliding ids (1, 2) updates dataset.vizNum.
+  const ctx3 = 'task-3|false|zh-CN:0';
+  root.dataset.motionContext = ctx3;
+  const avgOnly = [{ step: 1, value: 0.25 }, { step: 2, value: 0.2 }];
+  view._patchSummaryLossProfile(root, { points: avgOnly }, 0.2, true, t, false, null);
+  assert.equal(host.hidden, false);
+  assert.deepEqual(traces.at(-1).map(p => p.step), [1, 2]);
+  const tapeLater = view._syncLiveLossTape(root, ctx3, [{ step: 50, value: 0.14 }, { step: 51, value: 0.11 }], { step: 51, value: 0.11 });
+  view._patchSummaryLossProfile(root, { points: [{ step: 50, value: 0.14 }, { step: 51, value: 0.11 }] }, 0.12, true, t, true, tapeLater);
+  assert.deepEqual(hits.children.map(node => node.dataset.vizNum), ['50', '51']);
+
+  // Shared easing matches CSS --ease-out endpoints and fast-out profile.
+  assert.equal(view._easeOutMonitor(0), 0);
+  assert.equal(view._easeOutMonitor(1), 1);
+  assert.ok(view._easeOutMonitor(0.5) > 0.9);
+});

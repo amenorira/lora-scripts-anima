@@ -99,6 +99,7 @@ window.monitorSummaryMixin = {
       epochStepsEl.hidden = !epochStepsText;
       if (epochStepsText && epochStepsEl.textContent !== epochStepsText) epochStepsEl.textContent = epochStepsText;
     }
+    const live = running && !paused;
     const lossPoints = this._cleanLossPoints(lossSeries?.diagnostic_points?.length ? lossSeries.diagnostic_points : lossSeries?.points);
     const seriesLoss = lossPoints.at(-1);
     const metricsStep = reported?.metrics_step ?? reported?.step;
@@ -106,15 +107,23 @@ window.monitorSummaryMixin = {
     const avgLossSeries = this.monitorLossSeries.find(item => item.tag === 'loss/average');
     const avgLossPoints = this._cleanLossPoints(avgLossSeries?.diagnostic_points?.length ? avgLossSeries.diagnostic_points : avgLossSeries?.points);
     const latestAvgLoss = avgLossPoints.at(-1) || (Number.isFinite(avgLossSeries?.latest) ? { value: Number(avgLossSeries.latest) } : null);
-    set('loss', latestLoss ? this._formatDiagnosticValue(latestLoss.value) : (d.loss != null ? d.loss : '—'));
-    // 每次实际显示新采样时记录比较基准；批量到达的中间 step 不冒充上次读数。
+    // 左卡在实时态按每次批次采样顺次推进（同一步的多次 micro-batch 也依次左推，不原地覆盖上下抽动）；
+    // 缺少 loss/current 与当前读数时保持 null，允许迷你图回退到 avgLossSeries。
+    const liveLossTape = !isHistory && (lossPoints.length || latestLoss)
+      ? this._syncLiveLossTape(root, motionContext, lossPoints, latestLoss)
+      : null;
+    const shownLoss = isHistory ? latestLoss : (liveLossTape?.at(-1) || latestLoss);
+    set('loss', shownLoss ? this._formatDiagnosticValue(shownLoss.value) : (d.loss != null ? d.loss : '—'));
+    // 每次实际显示新采样时记录比较基准；批量到达的中间采样不冒充上次读数。
     const displayedLoss = root._displayedLoss;
     const sameLossContext = displayedLoss?.context === motionContext;
-    if (isHistory || !sameLossContext || displayedLoss.point?.step !== latestLoss?.step || displayedLoss.point?.value !== latestLoss?.value) {
+    const sampleChanged = !sameLossContext || displayedLoss.point?.id !== shownLoss?.id
+      || (shownLoss?.id == null && (displayedLoss.point?.step !== shownLoss?.step || displayedLoss.point?.value !== shownLoss?.value));
+    if (isHistory || sampleChanged) {
       root._displayedLoss = {
         context: motionContext,
-        point: latestLoss,
-        trend: this._summaryLossChange(lossSeries, isHistory ? undefined : (sameLossContext ? (displayedLoss.point ?? null) : null), latestLoss),
+        point: shownLoss,
+        trend: this._summaryLossChange(lossSeries, isHistory ? undefined : (sameLossContext ? (displayedLoss.point ?? null) : null), shownLoss),
       };
     }
     const lossTrend = root._displayedLoss.trend;
@@ -123,7 +132,7 @@ window.monitorSummaryMixin = {
       lossChange.hidden = !lossTrend;
       if (lossTrend) this._patchLossChange(lossChange, lossTrend.percent, t(isHistory ? 'lossVsPreviousSample' : 'lossVsPreviousDisplay'), animate);
     }
-    const lossMetaText = latestLoss ? t('lossUpdatedAt').replace('{n}', latestLoss.step) : t('recentLoss');
+    const lossMetaText = shownLoss ? t('lossUpdatedAt').replace('{n}', shownLoss.step) : t('recentLoss');
     set('loss-meta', lossMetaText);
     const showReportedLr = Number.isFinite(reported?.lr) && metricsStep >= (lrPoints.at(-1)?.step ?? 0);
     set('lr', this._formatLearningRate(showReportedLr ? reported.lr : lrLatest ?? (isHistory ? null : d.lr), '—'));
@@ -149,8 +158,7 @@ window.monitorSummaryMixin = {
       progress.parentElement.classList.toggle('is-error', state === 'FAILED');
     }
     this._patchSummarySampling(root, d, liveControl, running, paused, isHistory, t);
-    const live = running && !paused;
-    this._patchSummaryLossProfile(root, lossSeries || avgLossSeries, latestAvgLoss?.value ?? null, live, t, animate);
+    this._patchSummaryLossProfile(root, lossSeries || avgLossSeries, latestAvgLoss?.value ?? null, live, t, animate, liveLossTape);
     this._patchSummaryLrProfile(root, lrSeries, total, live, t);
     const matrixVersion = [this.lossDataVersion, this.trainParamsVersion, total, step, percent, d.epoch, d.steps_per_epoch, live, completed, motionContext].join('|');
     if (root.dataset.matrixVersion !== matrixVersion) {
@@ -611,6 +619,21 @@ window.monitorSummaryMixin = {
     return d;
   },
 
+  // 与 CSS --ease-out: cubic-bezier(0.22, 1, 0.36, 1) 保持同频，避免 rAF 曲线与 CSS 动效脱节。
+  _easeOutMonitor(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    let u = t;
+    for (let i = 0; i < 4; i++) {
+      const inv = 1 - u;
+      const x = 3 * inv * inv * u * 0.22 + 3 * inv * u * u * 0.36 + u * u * u;
+      const dx = 3 * inv * inv * 0.22 + 6 * inv * u * (0.36 - 0.22) + 3 * u * u * (1 - 0.36);
+      if (dx < 1e-6) break;
+      u = Math.max(0, Math.min(1, u - (x - t) / dx));
+    }
+    return 1 - (1 - u) ** 3;
+  },
+
   // 用同一纵轴投影移动微图的曲线、填充、端点与悬停标记。连续采样从屏幕当前帧接续。
   _transitionSummaryProjection(host, scale, offset, live, buildPainter) {
     const previous = host._summaryProjection;
@@ -625,8 +648,8 @@ window.monitorSummaryMixin = {
       state.frame = null;
       if (!host.isConnected || host.hidden || host._summaryProjection !== state) return;
       const fraction = this._monitorMotionAllowed() && !host.closest('[hidden]')
-        ? Math.max(0, Math.min(1, (now - start) / 240)) : 1;
-      const remaining = (1 - fraction) ** 3;
+        ? Math.max(0, Math.min(1, (now - start) / 260)) : 1;
+      const remaining = 1 - this._easeOutMonitor(fraction);
       state.scale = scale + (previous.scale - scale) * remaining;
       state.offset = offset + (previous.offset - offset) * remaining;
       paint(value => state.offset + value * state.scale);
@@ -659,55 +682,62 @@ window.monitorSummaryMixin = {
     };
   },
 
-  // Match by step so samples keep their identity as the 30-point window moves.
+  // Match by sample id (monotonic batch seq in live mode, step in history) so each sample keeps its identity as the 30-point window moves.
   _transitionLossTrace(host, target, targetMean, live, paint) {
+    const keyOf = p => p.id ?? p.step;
     const previous = host._lossTrace;
     const motion = live && this._monitorMotionAllowed();
     if (motion && previous && previous.targetMean === targetMean
         && previous.target.length === target.length && target.every((p, i) =>
-          p.step === previous.target[i].step && p.y === previous.target[i].y)) return;
+          keyOf(p) === keyOf(previous.target[i]) && p.y === previous.target[i].y)) return;
     if (previous?.frame != null) cancelAnimationFrame(previous.frame);
     const state = {target, targetMean, points: target, mean: targetMean, frame: null};
     host._lossTrace = state;
-    if (!motion || !previous || previous.target.at(-1).step > target.at(-1).step
-        || previous.target.at(-1).step < target[0].step) {
+    if (!motion || !previous || keyOf(previous.target.at(-1)) > keyOf(target.at(-1))
+        || keyOf(previous.target.at(-1)) < keyOf(target[0])) {
       paint(target, targetMean);
       return;
     }
-    const newByStep = new Map(target.map(p => [p.step, p]));
+    const targetFirstKey = keyOf(target[0]);
+    const newById = new Map(target.map(p => [keyOf(p), p]));
     // Frequent retargets can outlast the whole window. Drop departing points
     // once they are indistinguishable at the path's 0.1-unit precision.
     const old = [];
     for (const point of previous.points) {
       const last = old.at(-1);
-      if (last && point.step < target[0].step && Math.abs(point.x - last.x) < .05
+      if (last && keyOf(point) < targetFirstKey && Math.abs(point.x - last.x) < .05
           && Math.abs(point.y - last.y) < .05) continue;
       old.push(point);
     }
-    const oldByStep = new Map(old.map(p => [p.step, p]));
+    const oldById = new Map(old.map(p => [keyOf(p), p]));
     // New samples emerge from the previous tip. Departing samples merge into
     // the left edge. For a snapshot that backfills a gap, start on the segment.
-    const position = (points, step) => {
-      const i = points.findIndex(p => p.step >= step);
+    const position = (points, id) => {
+      const i = points.findIndex(p => keyOf(p) >= id);
       if (i < 0) return points.at(-1);
       if (i === 0) return points[0];
       const a = points[i - 1], b = points[i];
-      const f = (step - a.step) / (b.step - a.step);
+      const f = (id - keyOf(a)) / (keyOf(b) - keyOf(a));
       return {x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f};
     };
-    const steps = [...new Set([...oldByStep.keys(), ...newByStep.keys()])].sort((a, b) => a - b);
-    const pairs = steps.map(step => ({
-      step, from: oldByStep.get(step) || position(old, step), to: newByStep.get(step) || position(target, step),
-    }));
+    const ids = [...new Set([...oldById.keys(), ...newById.keys()])].sort((a, b) => a - b);
+    const pairs = ids.map(id => {
+      const src = newById.get(id) || oldById.get(id);
+      return {
+        id, step: src.step,
+        from: oldById.get(id) || position(old, id),
+        to: newById.get(id) || position(target, id),
+      };
+    });
     const start = performance.now();
     const frame = now => {
       state.frame = null;
       if (!host.isConnected || host._lossTrace !== state) return;
       const progress = this._monitorMotionAllowed() && !host.closest('[hidden]')
-        ? Math.min(1, Math.max(0, (now - start) / 240)) : 1;
-      const remaining = (1 - progress) ** 3;
-      state.points = progress === 1 ? target : pairs.map(({step, from, to}) => ({
-        step, x: to.x + (from.x - to.x) * remaining, y: to.y + (from.y - to.y) * remaining,
+        ? Math.min(1, Math.max(0, (now - start) / 260)) : 1;
+      const remaining = 1 - this._easeOutMonitor(progress);
+      state.points = progress === 1 ? target : pairs.map(({id, step, from, to}) => ({
+        id, step, x: to.x + (from.x - to.x) * remaining, y: to.y + (from.y - to.y) * remaining,
       }));
       state.mean = targetMean + (previous.mean - targetMean) * remaining;
       paint(state.points, state.mean);
@@ -716,33 +746,119 @@ window.monitorSummaryMixin = {
     frame(start);
   },
 
+  _sameLossSampleValue(a, b) {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return a === b;
+    // TensorBoard 使用 float32，控制状态为 float64；过滤同一次采样的精度尾差。
+    if (Math.abs(a - b) <= Math.max(1e-6, Math.abs(a) * 1e-5)) return true;
+    return this._formatDiagnosticValue(a) === this._formatDiagnosticValue(b);
+  },
+
+  // 实时左卡按批次采样顺序推进（同一步的多次 micro-batch 依次左推，不原地覆盖上下抽动）。
+  _syncLiveLossTape(root, context, seriesPoints, latestLoss, maxKeep = 31) {
+    let tape = root._lossPulseTape;
+    if (tape?.context !== context) {
+      let seq = 0;
+      const items = (seriesPoints || []).slice(-maxKeep).map(pt => ({
+        id: ++seq,
+        step: pt.step,
+        value: pt.value,
+        wall_time: Number.isFinite(pt.wall_time) ? pt.wall_time : null,
+      }));
+      tape = { context, seq, items };
+      root._lossPulseTape = tape;
+    }
+    const pushPoint = (step, value, wallTime = null) => {
+      tape.items.push({ id: ++tape.seq, step, value, wall_time: Number.isFinite(wallTime) ? wallTime : null });
+      if (tape.items.length > maxKeep) tape.items.splice(0, tape.items.length - maxKeep);
+    };
+    let tail = tape.items.at(-1);
+    if (seriesPoints?.length) {
+      if (!tail) {
+        for (const pt of seriesPoints.slice(-maxKeep)) pushPoint(pt.step, pt.value, pt.wall_time);
+      } else {
+        // 刷新/回填时若控制进度先于 HTTP 快照到达，把早于首点的历史采样补到采样带头部。
+        const room = maxKeep - tape.items.length;
+        if (room > 0) {
+          const firstStep = tape.items[0].step;
+          const prefix = seriesPoints.filter(pt => pt.step < firstStep).slice(-room);
+          if (prefix.length) {
+            const baseId = tape.items[0].id - prefix.length;
+            tape.items.unshift(...prefix.map((pt, i) => ({
+              id: baseId + i,
+              step: pt.step,
+              value: pt.value,
+              wall_time: Number.isFinite(pt.wall_time) ? pt.wall_time : null,
+            })));
+          }
+        }
+        const lastStep = tail.step;
+        const limitStep = Number.isFinite(latestLoss?.step) ? latestLoss.step : Infinity;
+        for (const pt of seriesPoints) {
+          if (pt.step > lastStep && pt.step < limitStep) pushPoint(pt.step, pt.value, pt.wall_time);
+        }
+      }
+      tail = tape.items.at(-1);
+    }
+    if (latestLoss && Number.isFinite(latestLoss.step) && Number.isFinite(latestLoss.value)) {
+      const latestTime = Number.isFinite(latestLoss.wall_time) ? latestLoss.wall_time : null;
+      if (!tail || latestLoss.step > tail.step) {
+        pushPoint(latestLoss.step, latestLoss.value, latestTime);
+      } else if (latestLoss.step === tail.step) {
+        // 忽略时间戳更旧的迟到回包，以及同一次采样的 float32/float64 尾数误差。
+        const stale = latestTime !== null && tail.wall_time !== null && latestTime < tail.wall_time;
+        if (!stale && !this._sameLossSampleValue(latestLoss.value, tail.value)) {
+          pushPoint(latestLoss.step, latestLoss.value, latestTime);
+        } else if (!stale && latestTime !== null && (tail.wall_time === null || latestTime > tail.wall_time)) {
+          tail.wall_time = latestTime;
+        }
+      }
+    }
+    return tape.items;
+  },
+
   // 青色 · 右下底边漫入式 Loss 平滑波形（左侧渐隐融入，无悬空底线）
-  _patchSummaryLossProfile(root, series, avgValue, isLiveRunning, t, animate) {
+  _patchSummaryLossProfile(root, series, avgValue, isLiveRunning, t, animate, liveTape = null) {
     const host = root.querySelector('[data-summary-viz="loss"]');
     if (!host) return;
     const source = series?.diagnostic_points?.length ? series.diagnostic_points : series?.points;
     const locale = this._shellLocale || '';
+    const context = root.dataset.motionContext || '';
+    const useTape = Array.isArray(liveTape);
+    const tapeFirstId = useTape && liveTape.length ? liveTape[0].id : null;
+    const tapeTailId = useTape && liveTape.length ? liveTape[liveTape.length - 1].id : null;
+    const tapeLen = useTape ? liveTape.length : 0;
+    const hasSvg = !!host.querySelector('.m-loss-profile-svg');
     const last = host._profile;
-    if (last && last.source === source && last.avgValue === avgValue && last.live === isLiveRunning && last.locale === locale) return;
-    host._profile = { source, avgValue, live: isLiveRunning, locale };
+    if (last && last.context === context && last.locale === locale && last.live === isLiveRunning && last.useTape === useTape) {
+      const sameTape = useTape && last.tapeFirstId === tapeFirstId && last.tapeTailId === tapeTailId && last.tapeLen === tapeLen;
+      // 实时态无新采样进入时忽略 avgValue 单独微调，避免波形原地抖动；其他情况全字段比对。
+      if ((isLiveRunning && hasSvg && sameTape)
+          || (last.source === source && last.avgValue === avgValue && (!useTape || sameTape))) {
+        return;
+      }
+    }
+    host._profile = { source, avgValue, live: isLiveRunning, locale, context, useTape, tapeFirstId, tapeTailId, tapeLen };
     const maxPoints = 30;
-    const raw = this._cleanLossPoints(source).slice(-maxPoints);
+    const cleaned = useTape
+      ? liveTape
+      : this._cleanLossPoints(source).map(pt => ({ id: pt.step, step: pt.step, value: pt.value }));
+    const raw = cleaned.slice(-maxPoints);
     if (raw.length < 2) {
       if (host._lossTrace?.frame != null) cancelAnimationFrame(host._lossTrace.frame);
       host.hidden = true;
       host.innerHTML = '';
-      delete host._lossPulseStep;
+      delete host._lossPulseId;
       delete host._lossTrace;
       delete host._hoverIdx;
       host.closest?.('.m-live-metric')?.querySelector('[data-summary-hud]')?.classList.remove('is-visible');
       return;
     }
-    // 轻度三点加权平滑用于轮廓造型，悬停仍读取真实单步数值。
+    // 因果两点平滑用于轮廓造型：每点仅依赖自身与前一点，新点到来时历史波形不回缩变形；悬停仍显示真实单步值。
+    const prior = cleaned.length > maxPoints ? cleaned[cleaned.length - maxPoints - 1] : null;
     const display = raw.map((pt, i) => {
-      const prev = raw[Math.max(0, i - 1)].value;
-      const next = raw[Math.min(raw.length - 1, i + 1)].value;
-      const smooth = i === 0 || i === raw.length - 1 ? pt.value : prev * 0.22 + pt.value * 0.56 + next * 0.22;
-      return { step: pt.step, value: pt.value, yVal: smooth };
+      const prev = i > 0 ? raw[i - 1].value : (prior ? prior.value : pt.value);
+      const smooth = prev * 0.24 + pt.value * 0.76;
+      return { id: pt.id, step: pt.step, value: pt.value, yVal: smooth };
     });
     const yVals = display.map(p => p.yVal);
     const meanVal = Number.isFinite(avgValue) ? avgValue : yVals.reduce((s, v) => s + v, 0) / yVals.length;
@@ -757,7 +873,7 @@ window.monitorSummaryMixin = {
     const slotStep = (xEnd - xStart) / (maxPoints - 1);
     const toX = idx => xEnd - (display.length - 1 - idx) * slotStep;
     const toY = v => 72 - ((v - low) / span) * 42;
-    const coords = display.map((pt, i) => ({ x: toX(i), y: toY(pt.yVal), step: pt.step, value: pt.value }));
+    const coords = display.map((pt, i) => ({ id: pt.id, x: toX(i), y: toY(pt.yVal), step: pt.step, value: pt.value }));
     const lastPt = coords[coords.length - 1];
     const meanY = Math.max(24, Math.min(76, toY(meanVal)));
     const gradId = 'm-loss-grad-' + (this.selectedRunDir ? 'h' : 'l');
@@ -766,7 +882,7 @@ window.monitorSummaryMixin = {
     if (!host.querySelector('.m-loss-profile-svg')) {
       host.innerHTML = `<svg class="m-viz-svg m-loss-profile-svg" viewBox="0 0 ${vbW} ${vbH}" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
         <defs>
-          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="0" y1="22" x2="0" y2="${vbH}">
             <stop offset="0%" stop-color="var(--accent)" stop-opacity=".1"/>
             <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
           </linearGradient>
@@ -778,11 +894,14 @@ window.monitorSummaryMixin = {
         <line class="m-loss-mean-line" x1="${xStart}" x2="${xEnd}"/>
         <path class="m-loss-area" fill="url(#${gradId})"/>
         <path class="m-loss-line"/>
-        <circle class="m-loss-pulse" r="5.6"/>
-        <circle class="m-loss-dot" r="2.9"/>
+        <g class="m-loss-tip">
+          <circle class="m-loss-pulse" cx="0" cy="0" r="5.6"/>
+          <circle class="m-loss-dot" cx="0" cy="0" r="2.9"/>
+        </g>
         <g data-loss-hits></g>
       </svg>`;
     }
+    const tip = host.querySelector('.m-loss-tip');
     const pulse = host.querySelector('.m-loss-pulse');
     pulse.style.display = isLiveRunning ? '' : 'none';
     const dot = host.querySelector('.m-loss-dot');
@@ -795,18 +914,19 @@ window.monitorSummaryMixin = {
     host._hudIndexChars = String(Math.round(lastPt.step)).length;
     host._hudValueChars = 0;
     for (const pt of coords) {
-      let item = existing.get(pt.step);
+      let item = existing.get(pt.id);
       if (!item) {
         hits.insertAdjacentHTML('beforeend', `<g class="m-viz-item" data-viz-kind="step"><rect class="m-viz-hit" y="14" height="${vbH - 14}"/><line class="m-viz-guide" y2="${vbH}" stroke="url(#${guideId})"/><circle class="m-viz-hover-dot is-loss" r="3.4"/></g>`);
         item = hits.lastElementChild;
-        item.dataset.vizIdx = String(pt.step);
-        item.dataset.vizNum = String(Math.round(pt.step));
+        item.dataset.vizIdx = String(pt.id);
       }
-      existing.delete(pt.step);
+      existing.delete(pt.id);
+      const stepText = String(Math.round(pt.step));
+      if (item.dataset.vizNum !== stepText) item.dataset.vizNum = stepText;
       const value = this._formatDiagnosticValue(pt.value);
       if (item.dataset.vizVal !== value) item.dataset.vizVal = value;
       host._hudValueChars = Math.max(host._hudValueChars, value.length);
-      markers.set(pt.step, item.children);
+      markers.set(pt.id, item.children);
     }
     for (const item of existing.values()) item.remove();
     if (!markers.has(Number(host._hoverIdx))) delete host._hoverIdx;
@@ -823,13 +943,11 @@ window.monitorSummaryMixin = {
       mean.setAttribute('x1', firstX);
       mean.setAttribute('y1', guideY.toFixed(1));
       mean.setAttribute('y2', guideY.toFixed(1));
-      for (const el of [dot, pulse]) {
-        el.setAttribute('cx', xEnd);
-        el.setAttribute('cy', points.at(-1).y.toFixed(1));
-      }
-      points.forEach(({step, x, y}, i) => {
-        const marker = markers.get(step);
+      tip?.setAttribute('transform', `translate(${xEnd} ${points.at(-1).y.toFixed(1)})`);
+      points.forEach((pt, i) => {
+        const marker = markers.get(pt.id ?? pt.step);
         if (!marker) return;
+        const {x, y} = pt;
         const [hit, guide, hoverDot] = marker;
         const left = i ? (points[i - 1].x + x) / 2 : Math.max(xStart, x - slotStep / 2);
         const right = i + 1 < points.length ? (points[i + 1].x + x) / 2 : xEnd;
@@ -843,13 +961,14 @@ window.monitorSummaryMixin = {
       });
     });
     this._restoreSummaryVizHover(host);
-    if (animate && isLiveRunning && lastPt.step > host._lossPulseStep && this._monitorMotionAllowed()) {
-      host.querySelector('.m-loss-dot')?.animate?.(
+    if (animate && isLiveRunning && lastPt.id > host._lossPulseId && this._monitorMotionAllowed()) {
+      for (const anim of dot?.getAnimations?.() || []) anim.cancel();
+      dot?.animate?.(
         [{ transform: 'scale(1.45)', opacity: .72 }, { transform: 'scale(1)', opacity: 1 }],
-        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
       );
     }
-    host._lossPulseStep = lastPt.step;
+    host._lossPulseId = lastPt.id;
   },
 
   // 紫色 · 学习率全程调度曲线（确定性调度器预测虚线轨迹 + 实线已记录轨迹）
@@ -1604,12 +1723,23 @@ window.monitorSummaryMixin = {
   },
 
   _summaryCurrentLoss(reported, tensorboardPoint, tensorboardTime) {
-    if (!Number.isFinite(reported?.loss)) return tensorboardPoint;
+    const tbPoint = tensorboardPoint
+      ? {
+        ...tensorboardPoint,
+        ...(Number.isFinite(tensorboardPoint.wall_time)
+          ? {}
+          : Number.isFinite(tensorboardTime) ? { wall_time: tensorboardTime } : {}),
+      }
+      : tensorboardPoint;
+    if (!Number.isFinite(reported?.loss)) return tbPoint;
     const step = reported.metrics_step ?? reported.step;
-    if (tensorboardPoint && (step < tensorboardPoint.step || (step === tensorboardPoint.step
+    if (tbPoint && (step < tbPoint.step || (step === tbPoint.step
       && Number.isFinite(tensorboardTime) && Number.isFinite(reported.metrics_time)
-      && reported.metrics_time < tensorboardTime))) return tensorboardPoint;
-    return Number.isFinite(step) ? {step, value: reported.loss} : tensorboardPoint;
+      && reported.metrics_time < tensorboardTime))) return tbPoint;
+    if (!Number.isFinite(step)) return tbPoint;
+    return Number.isFinite(reported.metrics_time)
+      ? { step, value: reported.loss, wall_time: reported.metrics_time }
+      : { step, value: reported.loss };
   },
 
   _summaryLossChange(series, previousPoint, displayedPoint) {
@@ -1746,7 +1876,7 @@ window.monitorSummaryMixin = {
       tracks.push({ incoming, outgoing, direction });
     }
     element.replaceChildren(accessible, visual);
-    const options = { duration: 320, easing: 'cubic-bezier(.2,.75,.25,1)' };
+    const options = { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
     for (const { incoming, outgoing, direction: travel } of tracks) {
       incoming.animate([{ transform: `translateY(${-travel * 100}%)`, opacity: .25 }, { transform: 'translateY(0)', opacity: 1 }], options);
       const exit = outgoing.animate([{ transform: 'translateY(0)', opacity: 1 }, { transform: `translateY(${travel * 100}%)`, opacity: 0 }], options);
@@ -1768,7 +1898,7 @@ window.monitorSummaryMixin = {
       for (const animation of arrow.getAnimations?.() || []) animation.cancel();
       arrow.style.transform = `rotate(${angle[direction]}deg)`;
       if (animate && previous && previous !== direction && this._monitorMotionAllowed() && arrow.animate) {
-        arrow.animate([{ transform: `rotate(${angle[previous]}deg)` }, { transform: `rotate(${angle[direction]}deg)` }], { duration: 220, easing: 'cubic-bezier(.2,.75,.25,1)' });
+        arrow.animate([{ transform: `rotate(${angle[previous]}deg)` }, { transform: `rotate(${angle[direction]}deg)` }], { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
       }
     }
     const number = element.querySelector('[data-loss-delta]');

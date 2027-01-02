@@ -647,26 +647,18 @@ class TaskMonitor:
             if updates or warning_changed:
                 updates["non_fatal_warning"] = next_warning
 
+            progress_to_publish = None
             if updates:
                 previous = dict(self._last_progress.get(task_id, {}))
                 progress = self._merge_progress(task_id, updates)
                 if progress != previous:
-                    await realtime_hub.publish(task_topic(task_id), "task.progress", {
-                        "task_id": task_id,
-                        "kind": "training",
-                        "status": "RUNNING",
-                        "data": progress,
-                    })
+                    progress_to_publish = progress
 
-                    # 控制台始终更新同一个 Rich Live 任务，不保留历史进度行。
-                    self._update_console_progress(
-                        task_id, progress, output_name
-                    )
-
+            log_payload = None
             if log_delta is not None:
                 new_lines = log_delta["lines"]
                 log_lines, log_truncated = _bounded_realtime_log_lines(new_lines)
-                await realtime_hub.publish(task_topic(task_id), "task.log", {
+                log_payload = {
                     "task_id": task_id,
                     "kind": "training",
                     "status": "RUNNING",
@@ -678,14 +670,32 @@ class TaskMonitor:
                         "truncated": log_truncated or log_delta["truncated"],
                         **extract_log_meta(log_delta),
                     }
-                })
+                }
 
-            # TB 增量 loss 数据推送
+            # 先完成 TensorBoard 磁盘读取，再零间隔连续推送指标、进度与日志，
+            # 让前端在同一渲染帧内同步启动各卡片动效。
             await self._collect_tb_incremental(
                 task_id,
                 run_dir=run_dir,
                 output_name=output_name,
             )
+
+            if progress_to_publish is not None:
+                progress = dict(self._last_progress.get(task_id, progress_to_publish))
+                await realtime_hub.publish(task_topic(task_id), "task.progress", {
+                    "task_id": task_id,
+                    "kind": "training",
+                    "status": "RUNNING",
+                    "data": progress,
+                })
+
+                # 控制台始终更新同一个 Rich Live 任务，不保留历史进度行。
+                self._update_console_progress(
+                    task_id, progress, output_name
+                )
+
+            if log_payload is not None:
+                await realtime_hub.publish(task_topic(task_id), "task.log", log_payload)
             await self._collect_artifact_update(task_id, record)
         except Exception as e:
             logger.debug(f"收集任务数据失败 (task_id={task_id}): {e}")
