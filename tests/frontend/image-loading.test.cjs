@@ -118,3 +118,35 @@ test('an image larger than the cache budget can still be displayed', async () =>
   assert.equal(img.src, '/large');
   assert.equal(cache.get('large'), undefined);
 });
+
+test('AnimaImages.display clears request cache when element disconnects before completion', async () => {
+  let resolveDecode;
+  let createCalls = 0;
+  const { window } = loadFrontend(['shared/image-loading'], {
+    window: {},
+    document: { addEventListener() {} },
+    Image: class {
+      constructor() { createCalls++; }
+      set src(v) { this._src = v; }
+      get src() { return this._src; }
+      decode() { return new Promise(resolve => { resolveDecode = resolve; }); }
+    },
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+  });
+  const el = {
+    isConnected: true,
+    decoding: '',
+    removeAttribute() { delete this.src; },
+    dispatchEvent() {},
+  };
+  const first = window.AnimaImages.display(el, '/a.png');
+  el.isConnected = false;
+  resolveDecode();
+  assert.equal(await first, false);
+
+  el.isConnected = true;
+  const second = window.AnimaImages.display(el, '/a.png');
+  resolveDecode();
+  assert.equal(await second, true);
+  assert.equal(createCalls, 2);
+});

@@ -1,3 +1,6 @@
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 
@@ -5,15 +8,10 @@ from backend.training.config.adapter import adapt_config
 from backend.training.config.optimizer_contracts import (
     ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE,
     ADOPT_OPTIMIZER_TYPE,
-    AUTOMAGIC4_OPTIMIZER_TYPE,
-    AUTOMAGIC5_OPTIMIZER_TYPE,
     CAME_OPTIMIZER_TYPE,
-    INVERSE_SQRT_TIMESCALE_DEFAULT,
     LORA_MUON_OPTIMIZER_TYPE,
-    LORARITE_OPTIMIZER_TYPE,
     MARS_OPTIMIZER_TYPE,
     MUON_OPTIMIZER_TYPE,
-    OPTIMIZER_LEARNING_RATES,
     PRODIGY_OPTIMIZER_TYPE,
     PRODIGYPLUS_OPTIMIZER_TYPE,
     PROJECT_BETAS_OVERRIDES,
@@ -23,8 +21,6 @@ from backend.training.config.optimizer_contracts import (
     STABLE_ADAMW_OPTIMIZER_TYPE,
     parse_optimizer_args,
 )
-from backend.training.fields.field_registry import FIELDS, field_applies_to_profile
-from backend.training.fields.optimizer_metadata import SD_SCRIPTS_PROFILE, optimizer_selectors
 from backend.training.config.validation import validate_training_config
 from tests.helpers import valid_training_config
 
@@ -85,37 +81,6 @@ class OptimizerValidationTests(unittest.TestCase):
         errors = validate_training_config(config)
         self.assertTrue(any("unsupported argument" in error for error in errors), errors)
 
-    def test_retires_ademamix_and_exposes_new_optimizers(self):
-        selectors = optimizer_selectors(SD_SCRIPTS_PROFILE)
-        self.assertFalse(any("ademamix" in item.lower() for item in selectors), selectors)
-        for expected in (
-            AUTOMAGIC4_OPTIMIZER_TYPE,
-            AUTOMAGIC5_OPTIMIZER_TYPE,
-            ADOPT_OPTIMIZER_TYPE,
-            MARS_OPTIMIZER_TYPE,
-            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
-            MUON_OPTIMIZER_TYPE,
-            LORA_MUON_OPTIMIZER_TYPE,
-            LORARITE_OPTIMIZER_TYPE,
-        ):
-            self.assertIn(expected, selectors)
-
-        opt_field = next(field for field in FIELDS if field["key"] == "optimizer_type")
-        krea_options = {
-            opt["v"]
-            for group in opt_field["groups"]
-            for opt in group["options"]
-            if field_applies_to_profile(opt, "krea2-lora")
-        }
-        for expected in (
-            AUTOMAGIC5_OPTIMIZER_TYPE,
-            RADAM_SCHEDULEFREE_OPTIMIZER_TYPE,
-            MUON_OPTIMIZER_TYPE,
-            LORA_MUON_OPTIMIZER_TYPE,
-            LORARITE_OPTIMIZER_TYPE,
-        ):
-            self.assertIn(expected, krea_options)
-
     def test_normalizes_weight_decay_fallbacks_and_krea_prodigy_warmup(self):
         for opt, expected_wd in ((MUON_OPTIMIZER_TYPE, 0.0), (STABLE_ADAMW_OPTIMIZER_TYPE, 0.0),
                                  (SOAP_OPTIMIZER_TYPE, 0.0), ("pytorch_optimizer.Adan", 0.01)):
@@ -146,15 +111,7 @@ class OptimizerValidationTests(unittest.TestCase):
         krea_args, _ = parse_optimizer_args(krea_prodigy)
         self.assertIs(krea_args["safeguard_warmup"], True)
 
-        self.assertEqual(OPTIMIZER_LEARNING_RATES[("Lion", "Lion8bit", "PagedLion8bit")]["krea2-lora"], "2e-5")
-        self.assertEqual(
-            OPTIMIZER_LEARNING_RATES[(ADAMW_SCHEDULEFREE_OPTIMIZER_TYPE, RADAM_SCHEDULEFREE_OPTIMIZER_TYPE)]["krea2-lora"],
-            "3e-4",
-        )
-        self.assertEqual(OPTIMIZER_LEARNING_RATES[("pytorch_optimizer.Adan",)]["krea2-lora"], "5e-5")
-        self.assertEqual(OPTIMIZER_LEARNING_RATES[(CAME_OPTIMIZER_TYPE,)]["krea2-lora"], "1e-4")
-
-    def test_short_run_betas_soap_precondition_dim_and_inverse_sqrt_timescale_defaults(self):
+    def test_short_run_betas_and_soap_precondition_dim_defaults(self):
         for opt, expected_betas in PROJECT_BETAS_OVERRIDES.items():
             for train_type in ("anima-lora", "krea2-lora"):
                 with self.subTest(optimizer=opt, train_type=train_type):
@@ -179,9 +136,6 @@ class OptimizerValidationTests(unittest.TestCase):
         })
         self.assertEqual(parse_optimizer_args(soap_override)[0]["max_precondition_dim"], 512)
 
-        timescale_field = next(field for field in FIELDS if field["key"] == "lr_scheduler_timescale")
-        self.assertEqual(timescale_field["default"], INVERSE_SQRT_TIMESCALE_DEFAULT)
-
     def test_prodigy_safeguard_warmup_enforced_across_profiles(self):
         for train_type in ("anima-lora", "krea2-lora"):
             with self.subTest(train_type=train_type):
@@ -196,11 +150,25 @@ class OptimizerValidationTests(unittest.TestCase):
                 self.assertIs(parsed["safeguard_warmup"], True)
 
     def test_training_package_lazy_exports(self):
-        import backend.training as training
-
-        self.assertTrue(callable(training.get_automagic_fused_conflicts))
-        self.assertTrue(callable(training.get_emosens_conflicts))
-        self.assertTrue(callable(training.validate_training_config))
+        repo_root = Path(__file__).resolve().parents[2]
+        script = (
+            "import sys\n"
+            "import backend.training as training\n"
+            "assert callable(training.get_automagic_fused_conflicts)\n"
+            "assert callable(training.get_emosens_conflicts)\n"
+            "assert callable(training.validate_training_config)\n"
+            "assert 'backend.training.execution.supervisor' not in sys.modules\n"
+            "assert 'torch' not in sys.modules\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":

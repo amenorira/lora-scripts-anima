@@ -62,19 +62,12 @@ class NetworkConfigTests(unittest.TestCase):
         self.assertEqual(preview_ctx.exception.code, "shapePreviewInvalidKrea2Network")
         self.assertEqual(preview_ctx.exception.params, {"fields": "module_dropout"})
 
-    def test_train_mlp_field_order_adaptation_and_real_network_effect(self):
+    def test_train_mlp_adaptation_and_real_network_effect(self):
         from backend.training.fields.field_registry import (
             ANIMA_MLP_EXCLUDE_PATTERN,
             LYCORIS_ANIMA_MLP_EXCLUDE,
             MOSS_MLP_EXCLUDE_PATTERN,
-            get_fields_json,
         )
-
-        network_fields = next(s["fields"] for s in get_fields_json()["sections"] if s["key"] == "network")
-        keys = [field["key"] for field in network_fields]
-        self.assertLess(keys.index("train_mlp"), keys.index("train_adaln"))
-        mlp_field = next(field for field in network_fields if field["key"] == "train_mlp")
-        self.assertIs(mlp_field["default"], True)
 
         # Default (enabled or omitted): no exclude_patterns injected, train_mlp never leaks to TOML.
         adapted_default, _ = adapt_config({
@@ -166,12 +159,18 @@ class NetworkConfigTests(unittest.TestCase):
         self.assertLess(moss_no_mlp["estimatedBytes"], moss_base["estimatedBytes"])
 
     def test_validation_contract_parity_cases(self):
-        # SDXL & Krea 2 reject min_timestep >= max_timestep; empty or strictly smaller values are allowed.
+        # SDXL & Krea 2 reject min_timestep >= max_timestep (including single-side default bounds).
         for profile in ("sdxl-lora", "krea2-lora"):
-            for bad_ts in (
+            bad_cases = [
                 {"min_timestep": 600, "max_timestep": 500},
                 {"min_timestep": 500, "max_timestep": 500},
-            ):
+            ]
+            if profile == "krea2-lora":
+                bad_cases.extend([
+                    {"min_timestep": 1000, "max_timestep": ""},
+                    {"min_timestep": "", "max_timestep": 0},
+                ])
+            for bad_ts in bad_cases:
                 self.assertTrue(any(
                     "min_timestep" in e for e in validate_training_config({"model_train_type": profile, **bad_ts})
                 ), (profile, bad_ts))

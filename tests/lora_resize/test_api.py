@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from safetensors.torch import load_file, save_file
 
 from backend.lora_resize import checkpoint, core, service
-from backend.server.routes import system as system_routes
 from backend.server.routes.lora_resize import router as lora_resize_router
 
 from .helpers import _make_synthetic_lora
@@ -27,7 +26,6 @@ class TestLoraResizeAPI(unittest.TestCase):
         self.tmp = Path(self._tmpdir.name)
         app = FastAPI()
         app.include_router(lora_resize_router, prefix="/api")
-        app.include_router(system_routes.router, prefix="/api")
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
@@ -199,13 +197,7 @@ class TestLoraResizeAPI(unittest.TestCase):
         self.assertEqual(r_dl_new.status_code, 200)
         self.assertEqual(r_dl_new.content, dst.read_bytes())
 
-        # 7. output-dir browse endpoint works
-        r_dirs = self.client.get("/api/get_files?pick_type=output-dir")
-        self.assertEqual(r_dirs.status_code, 200)
-        self.assertEqual(r_dirs.json()["status"], "success")
-        self.assertIsInstance(r_dirs.json()["data"]["files"], list)
-
-        # 8. Latest task, cancel, clear
+        # 7. Latest task, cancel, clear
         r_latest = self.client.get("/api/lora-resize/task")
         self.assertEqual(r_latest.status_code, 200)
         self.assertEqual(r_latest.json()["data"]["task_id"], snap2["task_id"])

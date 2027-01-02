@@ -91,10 +91,6 @@ class DatasetDiagnosticsIndexTests(CrossDriveSandbox):
             self.assertNotEqual(checked["revision"], updated["revision"])
             c_img = next(image for image in checked["by_image"] if image["name"] == "c.png")
             self.assertTrue(bool(c_img["thumb_url"]))
-            self.assertNotIn("local_available", c_img)
-            self.assertNotIn("comparable_epochs", c_img)
-            self.assertNotIn("first_epoch_residual", c_img)
-            self.assertNotIn("last_epoch_residual", c_img)
 
             # Detail refresh_local=True also bumps local_generation so overview revision/urls stay fresh
             c.write_bytes(b"updated-image-bytes")

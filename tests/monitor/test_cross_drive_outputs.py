@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.monitor import history, run_registry
-from backend.monitor.monitor import TaskMonitor
 
 
 class CrossDriveSandbox(unittest.TestCase):
@@ -156,43 +155,6 @@ class RunRegistryTests(CrossDriveSandbox):
         user_file.write_text('["my prompts"]', encoding="utf-8")
         self.assertTrue(run_registry.mark_run_deleted(internal))
         self.assertTrue(user_file.exists())
-
-    def test_live_log_cursor_keeps_overwrites_and_resets(self):
-        log = self.output / "train_tail.log"
-        log.write_bytes(b"log\n" * 1100 + b"open frame")
-        monitor = TaskMonitor()
-        with patch("backend.monitor.monitor.find_train_log_path", return_value=log):
-            initial = monitor._read_log_delta("tail")
-            self.assertEqual((initial["total"], len(initial["lines"])), (1101, 1000))
-            self.assertTrue(initial["truncated"])
-            with log.open("ab") as stream:
-                stream.write(b" completed\nnext\n")
-            delta = monitor._read_log_delta("tail")
-            self.assertEqual((delta["offset"], delta["lines"]), (1100, ["open frame completed", "next"]))
-            log.write_bytes(b"replacement\n")
-            reset = monitor._read_log_delta("tail")
-            self.assertTrue(reset["reset"])
-            self.assertEqual((reset["offset"], reset["lines"]), (0, ["replacement"]))
-
-    def test_truncated_log_resets_stream_after_path_cache_expires(self):
-        from backend.monitor import log_files
-
-        task_id = "11223344-abcd"
-        log = self.output / "train_11223344.log"
-        log.write_text("training\n")
-        monitor = TaskMonitor()
-        with (patch.object(log_files, "OUTPUT_DIR", self.output),
-              patch.object(log_files, "_log_file_cache", {}),
-              patch.object(log_files.time, "time", return_value=100) as clock):
-            monitor._read_log_delta(task_id, self.output)
-            generation = log_files.read_log_slice(log)["generation"]
-            clock.return_value += log_files._LOG_FILE_CACHE_TTL + 1
-            log.write_bytes(b"")
-            delta = monitor._read_log_delta(task_id, self.output)
-            self.assertIsNotNone(delta)
-            self.assertEqual((delta["reset"], delta["total"], delta["lines"]), (True, 0, []))
-            self.assertGreater(log_files.read_log_slice(log)["generation"], generation)
-            self.assertIsNone(monitor._read_log_delta(task_id, self.output))
 
 
 if __name__ == "__main__":

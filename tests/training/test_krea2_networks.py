@@ -28,18 +28,6 @@ from tests.training.test_multi_core_krea2 import krea2_config
 
 
 class Krea2NetworkConfigTests(unittest.TestCase):
-    def test_target_modes_counts_and_regex_preservation(self):
-        self.assertEqual(len(krea2_linear_target_names()), 264)
-        self.assertEqual(len(selected_krea2_targets({"krea_target_mode": "all"})), 264)
-        self.assertEqual(len(selected_krea2_targets({"krea_target_mode": "blocks"})), 224)
-        self.assertEqual(len(selected_krea2_targets({"krea_target_mode": "attention"})), 140)
-        custom = selected_krea2_targets({
-            "krea_target_mode": "custom",
-            "krea_target_include": r"blocks\.0\..*" + "\nfirst",
-            "krea_target_exclude": r".*\.mlp\..*",
-        })
-        self.assertEqual(len(custom), 6)  # blocks.0.attn.{wq,wk,wv,wo,gate} + first
-
     def test_serialization_and_portable_yaml_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -56,6 +44,10 @@ class Krea2NetworkConfigTests(unittest.TestCase):
                 krea_target_include=r"blocks\.0\..*" + "\nfirst",
                 krea_target_exclude=r".*\.mlp\..*",
                 fp8_scaled=True,
+                timestep_sampling="krea2_shift",
+                min_timestep=100,
+                max_timestep=900,
+                preserve_distribution_shape=True,
             )
             self.assertEqual(validate_training_config(dict(config)), [])
             native, _ = adapt_config(dict(config))
@@ -75,6 +67,8 @@ class Krea2NetworkConfigTests(unittest.TestCase):
 
             document = build_training_config(config, profile_id="krea2-lora")
             restored = extract_training_form(parse_training_config_text(dump_training_config(document)))
+            self.assertEqual(restored["timestep_sampling"], "krea2_shift")
+            self.assertIs(restored["preserve_distribution_shape"], True)
             response = asyncio.run(routes.parse_training_toml(
                 routes.TrainingTomlParseRequest(content=dump_training_config(document))
             )).model_dump()
@@ -85,6 +79,15 @@ class Krea2NetworkConfigTests(unittest.TestCase):
             self.assertEqual(adapt_config(dict(merged_restored))[0], native)
 
     def test_shape_preview_matches_krea2_native_and_lycoris_target_modes(self):
+        self.assertEqual(len(krea2_linear_target_names()), 264)
+        self.assertEqual(
+            len(selected_krea2_targets({
+                "krea_target_mode": "custom",
+                "krea_target_include": r"blocks\.0\..*" + "\nfirst",
+                "krea_target_exclude": r".*\.mlp\..*",
+            })),
+            6,
+        )
         native_all = inspect_network({
             "model_train_type": "krea2-lora",
             "network_module": NATIVE_NETWORK_MODULE,

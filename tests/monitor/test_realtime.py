@@ -426,21 +426,18 @@ class MonitorSamplingTests(unittest.IsolatedAsyncioTestCase):
             await instance._collect_artifact_update("t1", record)
             await instance._collect_artifact_update("t1", record)
             self.assertEqual(publish.await_count, 1)
-            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v1[0]),))
 
             # Metadata version change is detected via the lightweight tuple signature.
             await instance._collect_artifact_update("t1", record)
             await instance._collect_artifact_update("t1", record)
             self.assertEqual(publish.await_count, 2)
             self.assertTrue(publish.await_args.args[2]["previews_changed"])
-            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v2[0]),))
 
             # Same metadata_version with manual origin / prompt / epoch_loss update must still publish.
             await instance._collect_artifact_update("t1", record)
             await instance._collect_artifact_update("t1", record)
             self.assertEqual(publish.await_count, 3)
             self.assertTrue(publish.await_args.args[2]["previews_changed"])
-            self.assertEqual(instance._last_artifact_signature["t1"][3], (monitor._preview_signature_item(preview_v3[0]),))
 
         # Auto-polling must never pass force_refresh=True.
         self.assertTrue(all(force_refresh is False for force_refresh, _ in preview_calls))

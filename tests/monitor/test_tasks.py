@@ -192,58 +192,17 @@ class RealtimeTaskTests(unittest.IsolatedAsyncioTestCase):
 
 class RealtimeTrackedSummaryTests(unittest.TestCase):
     def test_server_tracked_summary_preserves_assembled_and_all_backend_status_contract_keys(self):
-        # Model download assembling progress must survive summary projection and change dedup signature.
-        asm_a = _server_tracked_summary({
-            "task_id": "dl-1",
-            "kind": "model-download",
-            "status": "RUNNING",
-            "data": {
-                "elapsed": 1.0,
-                "log": ["assembling"],
-                "progress": {
-                    "filename": "krea.safetensors",
-                    "file_index": 0,
-                    "file_total": 2,
-                    "downloaded": 1000,
-                    "assembled": 250,
-                    "total": 1000,
-                    "speed": 150.0,
-                    "phase": "assembling",
-                    "batch": ["krea.safetensors", "vae.safetensors"],
-                    "source": "modelscope.cn",
-                },
-            },
-        })
-        asm_b = _server_tracked_summary({
-            "task_id": "dl-1",
-            "kind": "model-download",
-            "status": "RUNNING",
-            "data": {
-                "elapsed": 2.0,
-                "progress": {
-                    "filename": "krea.safetensors",
-                    "file_index": 0,
-                    "file_total": 2,
-                    "downloaded": 1000,
-                    "assembled": 640,
-                    "total": 1000,
-                    "speed": 150.0,
-                    "phase": "assembling",
-                },
-            },
-        })
-        self.assertEqual(asm_a["data"]["progress"]["assembled"], 250)
-        self.assertEqual(asm_b["data"]["progress"]["assembled"], 640)
-        self.assertNotIn("batch", asm_a["data"]["progress"])
-        self.assertNotIn("source", asm_a["data"]["progress"])
-        self.assertNotIn("elapsed", asm_a["data"])
-        self.assertNotEqual(
-            json.dumps(asm_a, sort_keys=True),
-            json.dumps(asm_b, sort_keys=True),
-        )
-
-        # Contract lock across all remaining tracked task families consumed by backend-status.js.
+        # Contract lock across tracked task families consumed by backend-status.js (including download assembling).
         contracts = (
+            (
+                {"task_id": "dl-1", "kind": "model-download", "status": "RUNNING",
+                 "data": {"elapsed": 1.0, "log": ["assembling"],
+                          "progress": {"filename": "krea.safetensors", "file_index": 0, "file_total": 2,
+                                       "downloaded": 1000, "assembled": 250, "total": 1000, "speed": 150.0,
+                                       "phase": "assembling", "batch": ["krea.safetensors"], "source": "modelscope.cn"}}},
+                {"progress": {"filename": "krea.safetensors", "file_index": 0, "file_total": 2,
+                              "downloaded": 1000, "assembled": 250, "total": 1000, "speed": 150.0, "phase": "assembling"}},
+            ),
             (
                 {"task_id": "reg-1", "kind": "regularization", "status": "RUNNING",
                  "data": {"completed": 2, "excluded": 1, "total": 10, "step": 5, "steps": 20, "updated_at": 9.0}},
@@ -274,6 +233,13 @@ class RealtimeTrackedSummaryTests(unittest.TestCase):
             with self.subTest(kind=raw["kind"]):
                 summary = _server_tracked_summary(raw)
                 self.assertEqual(summary["data"], expected_data)
+
+        # Updating assembled bytes changes the dedup signature.
+        asm_a = _server_tracked_summary(contracts[0][0])
+        raw_b = json.loads(json.dumps(contracts[0][0]))
+        raw_b["data"]["progress"]["assembled"] = 640
+        asm_b = _server_tracked_summary(raw_b)
+        self.assertNotEqual(json.dumps(asm_a, sort_keys=True), json.dumps(asm_b, sort_keys=True))
 
 
 class TaskStateMachineTests(unittest.TestCase):
@@ -466,58 +432,6 @@ class TaskStateMachineTests(unittest.TestCase):
             result = json.loads((Path(directory) / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "terminated")
             self.assertIs(reserved.status, TaskStatus.TERMINATED)
-
-    def test_regularization_resolves_hf_endpoint_outside_lock_before_launch(self):
-        from backend.regularization import service as reg_service
-
-        lock_depth = 0
-        lock_states: list[bool] = []
-
-        class _TrackedLock:
-            def __enter__(self):
-                nonlocal lock_depth
-                lock_depth += 1
-                return self
-
-            def __exit__(self, *args):
-                nonlocal lock_depth
-                lock_depth -= 1
-
-        def fake_prepare_env():
-            lock_states.append(lock_depth > 0)
-            return {"HF_ENDPOINT": "https://hf-mirror.com"}
-
-        # start(), resume(), and mutate(regenerate) resolve env outside _lock; mutate(exclude) skips it.
-        with patch.object(reg_service, "_lock", _TrackedLock()), \
-             patch.object(reg_service, "recover"), \
-             patch.object(reg_service, "_prepare_worker_env", side_effect=fake_prepare_env) as prep:
-            with self.assertRaises(ValueError):
-                reg_service.start("missing-token")
-            with self.assertRaises(ValueError):
-                reg_service.resume("bad/key")
-            with self.assertRaises(ValueError):
-                reg_service.mutate("bad/key", 1, "exclude")
-            with self.assertRaises(ValueError):
-                reg_service.mutate("bad/key", 1, "regenerate")
-        self.assertEqual(prep.call_count, 3)
-        self.assertEqual(lock_states, [False, False, False])
-
-        # _launch applies pre-resolved worker_env onto task.environ before execute.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manager = TaskManager()
-            task = manager.reserve_task()
-            proc = self._process(0)
-            manifest = {"task_id": "prev", "items": [], "settings": {}, "master_seed": 1}
-            with patch.object(reg_service.storage, "save_manifest"), \
-                 patch.object(reg_service.threading, "Thread"), \
-                 patch("psutil.Process", return_value=Mock(create_time=Mock(return_value=1.0))), \
-                 patch("backend.tasks.subprocess.Popen", return_value=proc):
-                reg_service._launch(task, root, manifest, {"HF_ENDPOINT": "https://hf-mirror.com", "KEEP": "1"})
-            self.assertEqual(task.environ.get("HF_ENDPOINT"), "https://hf-mirror.com")
-            self.assertEqual(task.environ.get("KEEP"), "1")
-            self.assertEqual(task.environ.get("PYTHONUNBUFFERED"), "1")
-            reg_service._tasks.pop(task.task_id, None)
 
 
 if __name__ == "__main__":

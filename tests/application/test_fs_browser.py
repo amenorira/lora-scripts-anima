@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +15,17 @@ from fastapi.testclient import TestClient
 
 from backend import constants
 from backend.server.routes import system as system_routes
+from backend.training import checkpoint_state
+
+
+def _create_valid_state_dir(state_dir: Path, *, step: int | None = None) -> None:
+    """Create a minimal valid Accelerate state directory accepted by resumable_state()."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("random_states_0.pkl", "optimizer.bin", "scheduler.bin", "pytorch_model.bin"):
+        with zipfile.ZipFile(state_dir / name, "w") as zf:
+            zf.writestr("data.pkl", b"ok" * 32)
+    if step is not None:
+        (state_dir / "train_state.json").write_text(json.dumps({"global_step": step}), encoding="utf-8")
 
 
 class FsBrowserApiTests(unittest.TestCase):
@@ -25,12 +38,13 @@ class FsBrowserApiTests(unittest.TestCase):
         self.output = self.repo / "output"
         self.config = self.repo / "config"
         self.outside = self.base / "external_drive"
-        for d in (self.models, self.train, self.output, self.config, self.outside):
+        for d in (self.repo / "backend", self.models, self.train, self.output, self.config, self.outside):
             d.mkdir(parents=True, exist_ok=True)
 
         app = FastAPI()
         app.include_router(system_routes.router, prefix="/api")
         self.client = TestClient(app)
+        self.addCleanup(self.client.close)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -172,6 +186,96 @@ class FsBrowserApiTests(unittest.TestCase):
              patch.object(Path, "exists", return_value=True):
             drives = fs_browser._list_windows_drives()
         self.assertEqual([d["label"] for d in drives], ["C:/", "D:/", "E:/"])
+
+    def test_get_files_state_dir_lists_only_resumable_states(self):
+        run_a = self.output / "anime_lora_20261128"
+        _create_valid_state_dir(run_a / "anime-000002-state", step=420)
+        _create_valid_state_dir(self.output / "style_run" / "style-step000750-state")
+        broken = run_a / "anime-000003-state"
+        broken.mkdir(parents=True)
+        (broken / checkpoint_state.SAVE_IN_PROGRESS).touch()
+        (broken / "train_state.json").write_text('{"global_step": 600}', encoding="utf-8")
+
+        with self._patch_roots():
+            resp = self.client.get("/api/get_files", params={"pick_type": "state-dir"})
+        self.assertEqual(resp.status_code, 200)
+        by_name = {item["name"]: item for item in resp.json()["data"]["files"]}
+        self.assertEqual(set(by_name), {"anime-000002-state", "style-step000750-state"})
+        ep, st = by_name["anime-000002-state"], by_name["style-step000750-state"]
+        self.assertEqual((ep["run_name"], ep["epoch"], ep["step"], ep["size"]), ("anime_lora_20261128", 2, 420, ep["size_bytes"]))
+        self.assertGreater(ep["size"], 0)
+        self.assertTrue(ep["path"].endswith("output/anime_lora_20261128/anime-000002-state"))
+        self.assertEqual((st["run_name"], st["step"], st["epoch"]), ("style_run", 750, None))
+
+    def test_get_files_model_and_saved_model_exact_extensions_and_skip_noise_dirs(self):
+        def _touch(base, rels):
+            for rel in rels:
+                t = base / rel
+                t.parent.mkdir(parents=True, exist_ok=True)
+                t.write_bytes(b"data")
+
+        _touch(self.models, (
+            "base.safetensors", "UPPER.SAFETENSORS", "legacy.ckpt", "weights.pt", "lora_legacy.pth",
+            "nested/sub/deep_model.pt", "prompts.txt", "optimizer.bin", "caption.txt",
+            "concept_0001.png", "backup.safetensors.bak", "backup.pth.bak",
+        ))
+        _touch(self.output, (
+            "run1/lora.safetensors", "run1/lora_v2.pth", "run1/UPPER.SAFETENSORS", "run1/prompts.txt",
+            "run1/optimizer.bin", "run1/caption.txt", "run1/concept_0001.png",
+            "run1/sample/preview_fake.safetensors", "run1/log/events_fake.pt",
+            "run1/logs/legacy_fake.ckpt", "custom/a/b/c/d/deep_lora.safetensors",
+        ))
+        state_dir = self.output / "run1" / "run1-000001-state"
+        _create_valid_state_dir(state_dir, step=100)
+        _touch(state_dir, ("model.safetensors", "scaler.pt"))
+
+        with self._patch_roots():
+            r_models = self.client.get("/api/get_files", params={"pick_type": "model-file"})
+            r_saved = self.client.get("/api/get_files", params={"pick_type": "model-saved-file"})
+        self.assertEqual(
+            {item["name"] for item in r_models.json()["data"]["files"]},
+            {"base.safetensors", "UPPER.SAFETENSORS", "legacy.ckpt", "weights.pt", "lora_legacy.pth", "deep_model.pt"},
+        )
+        self.assertEqual(
+            {item["name"] for item in r_saved.json()["data"]["files"]},
+            {"lora.safetensors", "lora_v2.pth", "UPPER.SAFETENSORS", "deep_lora.safetensors"},
+        )
+
+        captured_types = []
+        with patch.object(system_routes, "native_picker_is_available", return_value=True), \
+             patch.object(system_routes, "open_file_selector", side_effect=lambda _d, _t, ft: (captured_types.append(ft), "")[1]):
+            self.assertEqual(self.client.get("/api/pick_file", params={"picker_type": "model-file"}).status_code, 200)
+        self.assertIn("*.pth", captured_types[0][0][1])
+
+    def test_files_mkdir_defaults_to_train_dir_and_enforces_security(self):
+        with self._patch_roots():
+            r = self.client.post("/api/files/mkdir", json={"parent": "", "name": "10_alice"})
+            body = r.json()
+            self.assertEqual((r.status_code, body["status"], body["name"], body["path"]), (200, "success", "10_alice", "./train/10_alice"))
+            self.assertTrue((self.train / "10_alice").is_dir())
+            self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": "./train", "name": "10_alice"}).status_code, 409)
+            for bad_name in ("", "   ", ".", "..", "a..b", "a/b", "a\\b", "bad\x01name", "c:drive"):
+                self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": "", "name": bad_name}).status_code, 400, bad_name)
+            for bad_parent in (str(self.outside), str(self.repo), "./backend", "../outside"):
+                self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": bad_parent, "name": "pwn"}).status_code, 403, bad_parent)
+                self.assertFalse((self.outside / "pwn").exists())
+            self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": "./output", "name": "custom_out"}).status_code, 200)
+            self.assertTrue((self.output / "custom_out").is_dir())
+
+    def test_external_data_dir_does_not_bypass_writable_root_confinement(self):
+        ext = self.base / "ext_data"
+        dirs = {sub: ext / sub for sub in ("train", "models", "config", "output", "logs")}
+        for d in dirs.values():
+            d.mkdir(parents=True, exist_ok=True)
+        with patch.multiple(
+            system_routes, REPO_ROOT=self.repo, TRAIN_DIR=dirs["train"],
+            SD_MODELS_DIR=dirs["models"], CONFIG_DIR=dirs["config"], OUTPUT_DIR=dirs["output"],
+        ):
+            for bad_parent in ("train/..", str(ext), str(dirs["logs"])):
+                self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": bad_parent, "name": "escaped"}).status_code, 403, bad_parent)
+                self.assertFalse((ext / "escaped").exists())
+            self.assertEqual(self.client.post("/api/files/mkdir", json={"parent": "", "name": "cloud_ds"}).status_code, 200)
+            self.assertTrue((dirs["train"] / "cloud_ds").is_dir())
 
 
 if __name__ == "__main__":

@@ -306,16 +306,12 @@ class CheckpointLossLightweightPathTests(CrossDriveSandbox):
         self.addCleanup(lambda: training._tb_event_path_cache.pop(str(run / "log"), None))
         return run, art
 
-    def test_lightweight_checkpoint_loss_matches_legacy_series_across_edge_cases(self):
-        import copy
+    def test_lightweight_checkpoint_loss_handles_edge_cases_and_skips_tb_without_models(self):
         from unittest.mock import patch
         from backend.monitor.artifacts import list_output_files
-        from backend.monitor.checkpoints import enrich_model_files_with_loss, enrich_model_files_with_loss_events
+        from backend.monitor.checkpoints import enrich_model_files_with_loss_events
 
-        log_text = (
-            "steps: 100%|██| 50/50 avr_loss=0.456\n"
-            "saving checkpoint: /tmp/demo-000009.safetensors\n"
-        )
+        log_text = "steps: 100%|██| 50/50 avr_loss=0.456\nsaving checkpoint: /tmp/demo-000009.safetensors\n"
         run, art = self._make_run_with_events(
             "mixed_tags",
             [
@@ -329,68 +325,58 @@ class CheckpointLossLightweightPathTests(CrossDriveSandbox):
             ],
             log_text=log_text,
         )
-        for fname in (
-            "demo-000002.safetensors",
-            "demo-000009.safetensors",
-            "demo-step00000001.safetensors",
-            "demo-step00000010.safetensors",
-            "demo-step00000020.safetensors",
-            "demo-step00000028.safetensors",
-            "demo.safetensors",
-        ):
+        expected_cases = (
+            ("demo-000002.safetensors", 0.52, "loss/epoch_average", 2, None),
+            ("demo-000009.safetensors", 0.456, "log", None, True),
+            ("demo-step00000001.safetensors", None, None, None, None),
+            ("demo-step00000010.safetensors", 0.40, "loss/average", 10, False),
+            ("demo-step00000020.safetensors", 0.40, "loss/average", 10, True),
+            ("demo-step00000028.safetensors", 0.30, "loss/average", 25, True),
+            ("demo.safetensors", 0.30, "loss/average", None, None),
+        )
+        for fname, *_ in expected_cases:
             (art / fname).write_bytes(b"weights")
 
-        base_files = list_output_files(str(art), run)
-        legacy_files = copy.deepcopy(base_files)
-        light_files = copy.deepcopy(base_files)
-
-        tb_series = training.read_tensorboard_loss(downsample_to=0, run_dir=str(run))
-        enrich_model_files_with_loss(legacy_files, tb_series, str(run))
-
+        light_files = list_output_files(str(art), run)
         tb_events = training.read_tensorboard_checkpoint_events(str(run))
         self.assertNotIn("lr/unet", tb_events)
         enrich_model_files_with_loss_events(light_files, tb_events, str(run))
-        self.assertEqual(light_files, legacy_files)
 
-        # Case 2: loss/average is all non-finite -> must fall back to loss/current for step checkpoints.
+        by_name = {item["name"]: item for item in light_files}
+        for name, expected_loss, source, step, approx in expected_cases:
+            item = by_name[name]
+            if expected_loss is None:
+                self.assertIsNone(item["ckpt_loss"], name)
+            else:
+                self.assertAlmostEqual(item["ckpt_loss"], expected_loss, places=6, msg=name)
+            self.assertEqual((item.get("loss_source"), item.get("loss_step"), item.get("loss_approximate")),
+                             (source, step, approx), name)
+
+        # Case 2: non-finite loss/average falls back to loss/current for step checkpoints.
         run_cur, art_cur = self._make_run_with_events(
             "fallback_current",
-            [
-                (5, {"loss/average": math.nan, "loss/current": 0.61}),
-                (10, {"loss/average": math.inf, "loss/current": 0.55}),
-                (15, {"loss/current": math.nan}),
-            ],
+            [(5, {"loss/average": math.nan, "loss/current": 0.61}),
+             (10, {"loss/average": math.inf, "loss/current": 0.55}),
+             (15, {"loss/current": math.nan})],
         )
         for fname in ("cur-step00000010.safetensors", "cur-step00000015.safetensors", "cur.safetensors"):
             (art_cur / fname).write_bytes(b"weights")
-
-        cur_base = list_output_files(str(art_cur), run_cur)
-        cur_legacy = copy.deepcopy(cur_base)
-        cur_light = copy.deepcopy(cur_base)
-        enrich_model_files_with_loss(cur_legacy, training.read_tensorboard_loss(downsample_to=0, run_dir=str(run_cur)), str(run_cur))
+        cur_light = list_output_files(str(art_cur), run_cur)
         enrich_model_files_with_loss_events(cur_light, training.read_tensorboard_checkpoint_events(str(run_cur)), str(run_cur))
-        self.assertEqual(cur_light, cur_legacy)
-        by_name = {item["name"]: item for item in cur_light}
-        self.assertEqual(by_name["cur-step00000010.safetensors"]["loss_source"], "loss/current")
-        self.assertEqual(by_name["cur-step00000015.safetensors"]["loss_step"], 10)
-        self.assertTrue(by_name["cur-step00000015.safetensors"]["loss_approximate"])
-        self.assertIsNone(by_name["cur.safetensors"]["ckpt_loss"])
-        self.assertEqual(by_name["cur.safetensors"]["loss_source"], "loss/average")
+        cur = {item["name"]: item for item in cur_light}
+        self.assertEqual((cur["cur-step00000010.safetensors"]["loss_source"], cur["cur-step00000010.safetensors"]["loss_approximate"]), ("loss/current", False))
+        self.assertAlmostEqual(cur["cur-step00000015.safetensors"]["ckpt_loss"], 0.55, places=6)
+        self.assertEqual((cur["cur-step00000015.safetensors"]["loss_step"], cur["cur-step00000015.safetensors"]["loss_approximate"]), (10, True))
+        self.assertEqual((cur["cur.safetensors"]["ckpt_loss"], cur["cur.safetensors"]["loss_source"]), (None, "loss/average"))
 
-        # Case 3: monitor_outputs skips TensorBoard completely when there are no model files.
-        run_nomodel = self.output / "no_models"
-        art_nomodel = self.external / "no_models"
-        art_nomodel.mkdir(parents=True, exist_ok=True)
-        self._write_config(run_nomodel / "config.toml", art_nomodel, "no_models")
-        run_registry.write_run_record(run_nomodel, artifact_dir=art_nomodel, task_id="no-models-task")
-        (art_nomodel / "notes.txt").write_text("only text", encoding="utf-8")
-
+        # Case 3 & 4: monitor_outputs skips TB without models and enriches when models exist.
+        run_nm, art_nm = self.output / "no_models", self.external / "no_models"
+        art_nm.mkdir(parents=True, exist_ok=True)
+        self._write_config(run_nm / "config.toml", art_nm, "no_models")
+        run_registry.write_run_record(run_nm, artifact_dir=art_nm, task_id="no-models-task")
+        (art_nm / "notes.txt").write_text("only text", encoding="utf-8")
         with patch.object(routes, "read_tensorboard_checkpoint_events", side_effect=AssertionError("TB must not be read")):
             resp = asyncio.run(routes.monitor_outputs("output/no_models", ""))
-        self.assertEqual(resp["status"], "success")
-        self.assertEqual(len(resp["data"]), 1)
-
-        # Case 4: monitor_outputs with models produces identical results to legacy path.
+        self.assertEqual((resp["status"], len(resp["data"])), ("success", 1))
         resp_models = asyncio.run(routes.monitor_outputs("output/mixed_tags", ""))
-        self.assertEqual(resp_models["status"], "success")
-        self.assertEqual(resp_models["data"], legacy_files)
+        self.assertEqual((resp_models["status"], resp_models["data"]), ("success", light_files))

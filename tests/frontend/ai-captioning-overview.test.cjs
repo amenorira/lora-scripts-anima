@@ -161,3 +161,84 @@ test('preview uses synchronous API and cancellation keeps UI locked until server
   assert.equal(app.captionSingleResult,null);assert.equal(app.captionPreviewBusy,true);
   app.captionPreviewStatus='idle';settled.resolve();await run;
 });
+
+test('caption-workspace bounds polling, provides UUID fallback, and supports O(1) item image lookup', async () => {
+  let stateCalls = 0;
+  let cancelCalls = 0;
+  const { window } = loadFrontend(['tagger/caption-workspace'], {
+    window: { location: { protocol: 'http:', host: '192.168.1.10:12333', hostname: '192.168.1.10', pathname: '/' } },
+    document: { baseURI: 'http://192.168.1.10:12333/' },
+    URL,
+    URLSearchParams,
+    crypto: {},
+    setTimeout: cb => { cb(); return 1; },
+    fetch: async url => {
+      if (String(url).includes('preview-state')) {
+        stateCalls++;
+        return { ok: false, status: 502, json: async () => { throw new Error('HTML error page'); } };
+      }
+      cancelCalls++;
+      return { ok: false, status: 503, json: async () => { throw new Error('HTML error page'); } };
+    },
+  });
+  const app = composeMixins(window.captionWorkspaceMixin, {
+    captionPreviewRequestId: 'req-1',
+    captionPreviewStatus: 'preparing',
+    captionPreviewError: '',
+    get captionPreviewBusy() { return this.captionPreviewStatus !== 'idle'; },
+    get captionPreviewCancelling() { return this.captionPreviewStatus === 'cancelling'; },
+    t: k => k,
+    captionBatchState: () => ({ source: { source_token: 'tok' } }),
+    captionOverviewItems: [{ index: 7, path: '/img.png', image_version: 'v2' }],
+    captionOverviewDetail: null,
+  });
+
+  // Fallback ID works without crypto.randomUUID
+  assert.match(app._captionPreviewId(), /^caption-[a-z0-9]+-[a-z0-9]+$/);
+
+  // waitCaptionPreviewSettled exits after 8 consecutive errors and resets state
+  await app.waitCaptionPreviewSettled();
+  assert.equal(stateCalls, 8);
+  assert.equal(app.captionPreviewStatus, 'idle');
+  assert.equal(app.captionPreviewError, 'common.requestFailed');
+
+  // cancelCaptionPreview exits after 8 consecutive errors instead of spinning forever
+  app.captionPreviewStatus = 'preparing';
+  await app.cancelCaptionPreview();
+  assert.equal(cancelCalls, 8);
+
+  // captionOverviewImage accepts item object directly AND numeric index
+  const byItem = app.captionOverviewImage({ index: 9, path: '/direct.png', image_version: 'v9' });
+  assert.match(byItem, /index=9/);
+  assert.match(byItem, /identity=%2Fdirect\.png/);
+  assert.match(byItem, /version=v9/);
+  const byIndex = app.captionOverviewImage(7);
+  assert.match(byIndex, /identity=%2Fimg\.png/);
+
+  // Long-running preview stays active past 120s when API timeout is 600s, exiting after 630s
+  let fakeNow = 0;
+  let longPolls = 0;
+  const { window: longWin } = loadFrontend(['tagger/caption-workspace'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: { baseURI: 'http://127.0.0.1:12333/' },
+    Date: { now: () => fakeNow },
+    setTimeout: (cb, ms) => { fakeNow += ms; cb(); return 1; },
+    fetch: async () => {
+      longPolls++;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: { active: true, request_id: 'req-1' } }) };
+    },
+  });
+  const longApp = composeMixins(longWin.captionWorkspaceMixin, {
+    captionPreviewRequestId: 'req-1',
+    captionPreviewStatus: 'preparing',
+    captionPreviewError: '',
+    taggerApiSettings: { timeout: 600 },
+    get captionPreviewBusy() { return this.captionPreviewStatus !== 'idle'; },
+    get captionPreviewCancelling() { return this.captionPreviewStatus === 'cancelling'; },
+    t: k => k,
+  });
+  await longApp.waitCaptionPreviewSettled();
+  assert.ok(longPolls > 150 && fakeNow >= 630000);
+  assert.equal(longApp.captionPreviewStatus, 'idle');
+  assert.equal(longApp.captionPreviewError, 'common.requestFailed');
+});

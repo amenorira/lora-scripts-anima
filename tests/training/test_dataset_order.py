@@ -63,6 +63,11 @@ class DreamBoothOrderTests(unittest.TestCase):
                 _, error = asyncio.run(check_input_files({**config, flag: True}, "sdxl-lora"))
                 self.assertEqual(error["data"]["errorCode"], "imageCacheConflict")
 
+            _, krea_error = asyncio.run(check_input_files(
+                dict(train_data_dir=directory, cache_latents_to_disk=True), "krea2-lora",
+            ))
+            self.assertEqual(krea_error["data"]["errorCode"], "imageCacheConflict")
+
     def test_preflight_requires_registered_regularization_images(self):
         from PIL import Image
         from backend.training import adapt_config

@@ -63,10 +63,10 @@ test('partial snapshots preserve false and zero and never fill in current form d
     cache_latents_to_disk: true, cache_text_encoder_outputs_to_disk: true, future_custom_key: '<script>bad</script>'});
   assert.equal(row(a, 'learning_rate'), '0');
   assert.equal(row(a, 'seed'), '0');
-  assert.equal(row(a, 'gradient_checkpointing'), '关闭');
-  assert.equal(row(a, 'cache_latents'), '关闭');
-  assert.equal(row(a, 'cache_latents_to_disk'), '开启');
-  assert.equal(row(a, 'cache_text_encoder_outputs_to_disk'), '开启');
+  assert.equal(row(a, 'gradient_checkpointing'), a.t('monitor.paramDisabled'));
+  assert.equal(row(a, 'cache_latents'), a.t('monitor.paramDisabled'));
+  assert.equal(row(a, 'cache_latents_to_disk'), a.t('monitor.paramEnabled'));
+  assert.equal(row(a, 'cache_text_encoder_outputs_to_disk'), a.t('monitor.paramEnabled'));
   assert.equal(row(a, 'network_dim'), undefined);
   assert.ok(a._monitorParamModel(translate(a)).rows.some(item => item.key === 'future_custom_key'));
 });
@@ -83,8 +83,8 @@ test('all parameters are lazy, escaped, searchable in translated labels, keys an
   a.filterMonitorParams = () => {};
   a.toggleMonitorParams(details);
   assert.ok(body.html.includes('&lt;img onerror=&quot;bad()&quot;&gt;'));
-  assert.ok(body.html.includes('关闭'));
-  assert.ok(body.html.includes('基础学习率'));
+  assert.ok(body.html.includes(a.t('monitor.paramDisabled')));
+  assert.ok(body.html.includes(a.t('field.learning_rate')));
   assert.ok(body.html.includes('learning_rate'));
   assert.ok(body.html.includes('0.0001'));
   a.toggleMonitorParams(details);

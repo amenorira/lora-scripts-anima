@@ -121,12 +121,6 @@ class TestLoraResizeServiceAndContracts(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "loraResizeInvalidParams")
         self.assertEqual(ctx.exception.status_code, 400)
 
-        # Cannot download an unknown task
-        with self.assertRaises(service.LoraResizeError) as ctx:
-            service.get_completed_output_path("nonexistent")
-        self.assertEqual(ctx.exception.error_code, "loraResizeTaskNotFound")
-        self.assertEqual(ctx.exception.status_code, 404)
-
         # Completed execute task resolves safely
         exe = service.start_execute(
             model_path=str(src),

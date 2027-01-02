@@ -29,13 +29,23 @@ venv/Scripts/python.exe -B tools/dev/run_tests.py discover -s tests -t . --durat
 
 ## Windows 启动器
 
-仅在修改启动器或更新流程时，手动运行 3 项备份、更新保护和失败恢复检查，需要 Windows、Git 与 PowerShell：
+仅在修改启动器或更新流程时，手动运行 4 项备份、更新保护、自动重启更新和失败恢复检查，需要 Windows、Git 与 PowerShell：
 
 ```bash
 venv/Scripts/python.exe -B tools/dev/check_windows_bootstrap.py
 ```
 
 Git/MSYS 的 `NtCreateDirectoryObject` / `0xC0000022` 表示子进程创建系统对象被拒绝，应排查执行环境权限；它与 PyTorch 编译缓存目录无关。
+
+## 手动桌面布局回归
+
+修改桌面端布局、主题或弹窗样式时，可手动启动本地布局测试页（不加入默认自动化发现）：
+
+```bash
+venv/Scripts/python.exe -B tools/dev/check_caption_layout.py
+```
+
+启动后在浏览器打开 `http://127.0.0.1:12336/__caption_layout_test/`（对应 `tools/dev/caption-layout.test.html`）或 `http://127.0.0.1:12336/__desktop_layout_test/`（对应 `tools/dev/desktop-layout.test.html`）查看各项布局检查结果。
 
 ## 测试产物
 

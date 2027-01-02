@@ -334,5 +334,40 @@ class LaunchUtilsRocmTests(unittest.TestCase):
             self.assertEqual(os.environ["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"], "0")
 
 
+class SkipRuntimeSyncTests(unittest.TestCase):
+    def test_ensure_runtime_skip_sync_keeps_compatible_cuda_torch(self):
+        for args, env, ver, cuda in (
+            (["--skip-runtime-sync"], {}, "2.9.1+cu128", "12.8"),
+            ([], {"ANIMA_SKIP_RUNTIME_SYNC": "1"}, "2.10.0+cu126", "12.6"),
+        ):
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch.object(ensure_runtime, "detect_host_gpus", return_value=NVIDIA_HOST),
+                patch.object(ensure_runtime, "package_version", return_value=ver),
+                patch.object(ensure_runtime, "_probe_cuda_torch", return_value=(ver, cuda)),
+                patch.object(ensure_runtime, "pip") as pip_mock,
+            ):
+                os.environ.pop(rp.ENV_GPU_BACKEND, None)
+                self.assertEqual(ensure_runtime.main(args), 0)
+            pip_mock.assert_not_called()
+
+    def test_ensure_runtime_skip_sync_still_upgrades_old_or_cpu_torch(self):
+        for probe in (("2.8.0+cu124", "12.4"), ("2.9.1+cpu", None)):
+            with (
+                self.subTest(probe=probe), tempfile.TemporaryDirectory() as tmp,
+                patch.dict(os.environ, {}, clear=False),
+                patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
+                patch.object(ensure_runtime, "detect_host_gpus", return_value=NVIDIA_HOST),
+                patch.object(ensure_runtime, "_probe_cuda_torch", return_value=probe),
+                patch.object(ensure_runtime, "package_version", return_value=probe[0]),
+                patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
+                patch.object(ensure_runtime, "sync_triton"),
+                patch.object(ensure_runtime, "sync_optional_packages", return_value=[]),
+            ):
+                os.environ.pop(rp.ENV_GPU_BACKEND, None)
+                self.assertEqual(ensure_runtime.main(["--skip-runtime-sync"]), 0)
+            pip_mock.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

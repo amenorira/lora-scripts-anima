@@ -205,3 +205,11 @@ test('model rows render component subfolder dest_path and fallback to rel_path',
   assert.match(html, /class="env-file-dest">models\/diffusion_models\/anima-base-v1\.0\.safetensors</);
   assert.match(html, /class="env-file-dest">models\/vae\/qwen_image_vae\.safetensors</);
 });
+
+test('components-render escapes repository attributes to prevent attribute injection', () => {
+  const { window } = loadFrontend(['shared/utils', 'environment/components-render'], { window: {} });
+  const env = composeMixins(window.utilsMixin, window.environmentComponentsRenderMixin);
+  const details = env._renderCoreRepositoryDetails(k => k, { repo: 'org/repo" onmouseover="alert(1)', local_commit: 'abc1234' }, 'org/repo');
+  assert.doesNotMatch(details, /onmouseover="alert/);
+  assert.match(details, /https:\/\/github\.com\/org\/repo%22%20onmouseover%3D%22alert\(1\)/);
+});

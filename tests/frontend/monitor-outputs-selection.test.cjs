@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, readRepo } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, deferred, response, readRepo } = require('./helpers.cjs');
 
 const dictionary = JSON.parse(readRepo('frontend/i18n/en-US.json'));
 
@@ -438,4 +438,296 @@ test('outputs checkpoint sorting places final at end of progression, separates s
   // Finished live run can resume directly from a resumable state without switching to history mode.
   app.resumeFromOutputState('m-000004-state', 400);
   assert.deepEqual(reused, [['output/run_live', null, 'D:\\out\\run_live\\m-000004-state', 400]]);
+});
+
+test('state checkpoint sorting uses saved steps and keeps epoch-only saves together at the end', () => {
+  const { window } = loadFrontend('monitor/outputs');
+  const app = composeMixins(window.monitorOutputsMixin, {
+    outputStateSortKey: 'step',
+    outputFiles: [
+      { name: 'epoch2', ckpt_epoch: 2, ckpt_step: 240 }, { name: 'legacy3', ckpt_epoch: 3 },
+      { name: 'step100', ckpt_step: 100 }, { name: 'legacy1', ckpt_epoch: 1 },
+      { name: 'unknown' }, { name: 'step0', ckpt_step: 0 },
+    ].map(file => ({ category: 'state', ...file })),
+  });
+  const order = () => Array.from(app._sortedOutputs().states, row => row.name);
+  app.outputStateSortDir = 'asc';
+  assert.deepEqual(order(), ['step0', 'step100', 'epoch2', 'legacy1', 'legacy3', 'unknown']);
+  app.outputStateSortDir = 'desc';
+  assert.deepEqual(order(), ['epoch2', 'step100', 'step0', 'legacy3', 'legacy1', 'unknown']);
+});
+
+test('loadOutputFiles aborts silently on run reset and moves to loadFailed on timeout', async () => {
+  const requests = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const { window } = loadFrontend(['shared/utils', 'monitor/logs', 'monitor/core'], {
+    window: {},
+    document: { getElementById: () => null },
+    AbortController, URLSearchParams,
+    setTimeout(fn, ms) { const id = nextTimerId++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(url, options = {}) {
+      const req = deferred();
+      const signal = options.signal;
+      if (signal) {
+        const onAbort = () => { const err = new Error('aborted'); err.name = 'AbortError'; req.reject(err); };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+      requests.push({ url, signal, ...req });
+      return req.promise;
+    },
+  });
+  const app = composeMixins(window.utilsMixin, window.monitorCoreMixin, {
+    selectedRunDir: 'output/run-1', runDetailData: {},
+    renderDashboard() {}, toast() {}, t: key => key,
+  });
+
+  // In-flight outputs fetch aborted by _resetOutputFilesForRun stays silent.
+  const first = app.loadOutputFiles();
+  assert.equal(requests.length, 1);
+  assert.equal(app.outputFilesLoading, true);
+  app._resetOutputFilesForRun('output/run-2');
+  assert.equal(requests[0].signal.aborted, true);
+  await first;
+  assert.equal(app.outputFilesLoading, false);
+  assert.equal(app.outputFilesError, '');
+  assert.equal(app._outputFilesLoaded, false);
+  assert.equal(app._outputFilesAbort, null);
+  assert.equal(timers.size, 0);
+
+  // Timeout on next run moves out of loading into loadFailed and marks loaded.
+  app.selectedRunDir = 'output/run-2';
+  const second = app.loadOutputFiles();
+  assert.equal(requests.length, 2);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].ms, 30000);
+  for (const [id, entry] of Array.from(timers.entries())) {
+    timers.delete(id);
+    entry.fn();
+  }
+  assert.equal(requests[1].signal.aborted, true);
+  await second;
+  assert.equal(app.outputFilesLoading, false);
+  assert.equal(app.outputFilesError, 'loadFailed');
+  assert.equal(app._outputFilesLoaded, true);
+  assert.equal(app._outputFilesAbort, null);
+  assert.equal(timers.size, 0);
+});
+
+test('_isOutputRunActive normalizes Windows backslashes and trailing slashes', () => {
+  const { window } = loadFrontend(['monitor/outputs']);
+  const app = composeMixins(window.monitorOutputsMixin, {
+    selectedRunDir: 'output/run_1/',
+    runDetailData: { state: 'FINISHED' },
+    trainingActive: true,
+    monitorData: { run_dir: 'output\\run_1' },
+  });
+  assert.equal(app._isOutputRunActive(), true);
+});
+
+test('monitor _outputRowHtml safely escapes data-path and numeric ckpt_step', () => {
+  const { window } = loadFrontend(['shared/utils', 'monitor/artifacts/render'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  const renderer = composeMixins(window.utilsMixin, window.monitorArtifactsRenderMixin, {
+    outputFilesSelected: {},
+    outputCanReveal: true,
+    selectedRunDir: '/run',
+    _fileIconSvg: () => '',
+    _formatFileTime: () => '',
+    t: k => k,
+  });
+  const rowHtml = renderer._outputRowHtml(
+    { path: "a'b.safetensors", name: "a'b", size: 10, mtime: 1, category: 'state', resumable: true, ckpt_step: "1);alert(1)//" },
+    false, k => k, '',
+  );
+  assert.match(rowHtml, /data-path="a&#39;b\.safetensors"/);
+  assert.match(rowHtml, /\$el\.closest\('\.output-item'\)\.dataset\.path,null\)/);
+  assert.doesNotMatch(rowHtml, /alert\(1\)/);
+});
+
+function outputProtectionFixture() {
+  const confirms = [];
+  const fetchCalls = [];
+  const toasts = [];
+  const downloads = [];
+  const errors = [];
+  const files = [
+    { name: 'a.safetensors', path: 'a.safetensors', category: 'model', size: 2 * 1024 ** 3 },
+    { name: 'b.safetensors', path: 'b.safetensors', category: 'model', size: 1024 ** 3 },
+    { name: 'task_meta.json', path: 'task_meta.json', category: 'config', size: 512 * 1024 ** 2, deletable: false },
+  ];
+  let remaining = files;
+  const { window } = loadFrontend(['shared/utils', 'monitor/outputs', 'monitor/artifacts/render'], {
+    window: { location: { protocol: 'https:', host: 'host', hostname: 'host', pathname: '/p/' } },
+    URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    document: { baseURI: 'https://host/p/' },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, method: opts?.method || 'GET', body: opts?.body });
+      if (url.includes('/outputs/delete')) {
+        const deleted = JSON.parse(opts.body).files.filter(path => !errors.some(e => e.file === path));
+        remaining = remaining.filter(f => !deleted.includes(f.path));
+        return { ok: true, json: async () => ({ status: 'success', deleted, errors }) };
+      }
+      return response(remaining);
+    },
+  });
+  window.triggerSafeDownload = url => downloads.push(url);
+  const app = composeMixins(window.utilsMixin, window.monitorOutputsMixin, window.monitorArtifactsRenderMixin, {
+    selectedRunDir: null,
+    monitorData: { state: 'RUNNING', run_dir: 'output/run_1', artifact_available: true },
+    trainingActive: true,
+    outputFiles: files, outputFilesSelected: {},
+    _outputFilesRunDir: 'output/run_1', _outputFilesRequestSeq: 0,
+    _outputCountVersion: 0, outputFilesVersion: 0,
+    _outputFilesLoaded: true,
+    outputFilesLoading: false,
+    outputFilesError: '',
+    outputSearch: '',
+    outputFilter: 'all',
+    escapeJsString: s => String(s || ''),
+    get currentOutputRunDir() { return 'output/run_1'; },
+    currentArtifactData() { return this.runDetailData || this.monitorData; },
+    renderDashboard() {},
+    t: translate,
+    toast: (msg, type, opts) => toasts.push({ msg, type, opts }),
+    openConfirm(opts) { confirms.push(opts); },
+  });
+  return { app, confirms, fetchCalls, downloads, toasts, errors };
+}
+
+function parseOutputsDom(html) {
+  const { dashboardEl } = createDomHarness();
+  dashboardEl.innerHTML = html;
+  return dashboardEl;
+}
+
+test('running outputs are protected and confirmed deletion refreshes the file list', async () => {
+  const { app, confirms, fetchCalls, toasts, errors } = outputProtectionFixture();
+  app.outputFilesSelected = { 'a.safetensors': true };
+  app.deleteSelectedOutputs();
+  assert.equal(confirms.length, 0);
+
+  // While RUNNING: selected bytes shown, delete button hidden.
+  const runningDom = parseOutputsDom(app._renderOutputsTab(k => app.t('monitor.' + k)));
+  assert.match(runningDom.textContent, /2\.0 GB/);
+  assert.equal(runningDom.querySelector('#outputDeleteSelected'), null);
+
+  // When FINISHED: delete button appears and invokes openConfirm; cancelling leaves outputs untouched, confirming POSTs delete.
+  app.trainingActive = false;
+  app.monitorData.state = 'FINISHED';
+  const finishedDom = parseOutputsDom(app._renderOutputsTab(k => app.t('monitor.' + k)));
+  assert.ok(finishedDom.querySelector('#outputDeleteSelected'));
+
+  // Cancelled path: openConfirm called, onConfirm NOT invoked -> no delete fetch, selection intact.
+  app.deleteSelectedOutputs();
+  assert.equal(confirms.length, 1);
+  assert.equal(confirms[0].tone, 'danger');
+  assert.match(confirms[0].message, /2\.0 GB/);
+  assert.equal(confirms[0].details, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(confirms[0].fields)), [{ label: 'Files to delete', items: ['a.safetensors'] }]);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(app.outputFilesSelected['a.safetensors'], true);
+
+  // Confirmed path: invoking onConfirm sends POST delete and clears selection.
+  await confirms[0].onConfirm();
+
+  const delCall = fetchCalls.find(c => c.url === '/p/api/monitor/outputs/delete');
+  assert.ok(delCall);
+  assert.deepEqual(JSON.parse(delCall.body), { run_dir: 'output/run_1', files: ['a.safetensors'] });
+  assert.equal(app.outputFilesSelected['a.safetensors'], undefined);
+  assert.equal(toasts.at(-1).type, 'success');
+  assert.equal(app.outputFilesLoading, false);
+  assert.deepEqual(app.outputFiles.map(f => f.path), ['b.safetensors', 'task_meta.json']);
+
+  // Verify all selected files (>20) are passed without truncation via fields[].items.
+  const manyFiles = Array.from({ length: 25 }, (_, i) => ({
+    name: `ckpt_${i}.safetensors`, path: `ckpt_${i}.safetensors`, category: 'model', size: 1024 * 1024,
+  }));
+  app.outputFiles = manyFiles;
+  app.outputFilesSelected = Object.fromEntries(manyFiles.map(f => [f.path, true]));
+  app.deleteSelectedOutputs();
+  assert.equal(confirms.length, 2);
+  assert.equal(confirms[1].details, undefined);
+  assert.equal(confirms[1].fields[0].label, 'Files to delete');
+  assert.equal(confirms[1].fields[0].items.length, 25);
+  assert.deepEqual(Array.from(confirms[1].fields[0].items), manyFiles.map(f => f.path));
+
+  errors.push({ file: 'b.safetensors', error: 'Permission denied' });
+  await app._performDeleteOutputs('output/run_1', ['b.safetensors']);
+  assert.equal(toasts.at(-1).type, 'warning');
+  assert.equal(toasts.at(-1).opts.details, 'b.safetensors: Permission denied');
+});
+
+test('select-all includes task_meta.json in downloads but excludes it from deletion', async () => {
+  const { app, confirms, fetchCalls, downloads } = outputProtectionFixture();
+  app.trainingActive = false;
+  app.selectedRunDir = 'output/run_1';
+  app.runDetailData = { state: 'FINISHED', run_dir: app.selectedRunDir, artifact_available: true };
+  app.monitorData = { state: 'IDLE', run_dir: '' };
+
+  app.selectAllOutputFiles();
+  assert.deepEqual(Array.from(app.selectedOutputFiles), ['a.safetensors', 'b.safetensors', 'task_meta.json']);
+  assert.equal(app.selectedOutputBytes, (3 * 1024 + 512) * 1024 * 1024);
+
+  // Download selected still includes all selected items including task_meta.json.
+  await app.downloadSelectedOutputs();
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0], /path=task_meta\.json/);
+  assert.match(downloads[0], /path=a\.safetensors/);
+  assert.match(downloads[0], /path=b\.safetensors/);
+
+  // Deletable getters exclude task_meta.json.
+  assert.deepEqual(Array.from(app.deletableSelectedOutputFiles), ['a.safetensors', 'b.safetensors']);
+  assert.equal(app.deletableSelectedOutputBytes, 3 * 1024 * 1024 * 1024);
+
+  const mixedDom = parseOutputsDom(app._renderOutputsTab(k => app.t('monitor.' + k)));
+  const mixedDeleteBtn = mixedDom.querySelector('#outputDeleteSelected');
+  assert.ok(mixedDeleteBtn);
+  assert.equal(mixedDeleteBtn.disabled, false);
+
+  // Confirm dialog and POST payload only include deletable files and their total size.
+  app.deleteSelectedOutputs();
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0].message, /2/);
+  assert.match(confirms[0].message, /3\.0 GB/);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(confirms[0].fields)),
+    [{ label: 'Files to delete', items: ['a.safetensors', 'b.safetensors'] }],
+  );
+  await confirms[0].onConfirm();
+
+  const delCall = fetchCalls.find(c => c.url === '/p/api/monitor/outputs/delete');
+  assert.ok(delCall);
+  assert.deepEqual(JSON.parse(delCall.body), {
+    run_dir: 'output/run_1',
+    files: ['a.safetensors', 'b.safetensors'],
+  });
+
+  // When ONLY task_meta.json is selected (including fallback without explicit deletable flag):
+  // #outputDeleteSelected is disabled, #outputDownload stays enabled, and no delete request is sent.
+  app.outputFiles = [
+    { name: 'task_meta.json', path: 'task_meta.json', category: 'config', size: 1024 },
+  ];
+  app.outputFilesSelected = { 'task_meta.json': true };
+  assert.equal(app._isOutputItemDeletable({ rel_path: 'task_meta.json' }), false);
+  assert.deepEqual(Array.from(app.selectedOutputFiles), ['task_meta.json']);
+  assert.deepEqual(Array.from(app.deletableSelectedOutputFiles), []);
+  assert.equal(app.deletableSelectedOutputBytes, 0);
+
+  const metaOnlyDom = parseOutputsDom(app._renderOutputsTab(k => app.t('monitor.' + k)));
+  const metaOnlyDeleteBtn = metaOnlyDom.querySelector('#outputDeleteSelected');
+  const metaOnlyDownloadBtn = metaOnlyDom.querySelector('#outputDownload');
+  assert.ok(metaOnlyDeleteBtn);
+  assert.equal(metaOnlyDeleteBtn.disabled, true);
+  assert.ok(metaOnlyDownloadBtn);
+  assert.equal(metaOnlyDownloadBtn.disabled, false);
+
+  const fetchCountBefore = fetchCalls.length;
+  app.deleteSelectedOutputs();
+  assert.equal(confirms.length, 1);
+  assert.equal(fetchCalls.length, fetchCountBefore);
 });

@@ -226,54 +226,61 @@ class LogIndexFastPathTests(unittest.TestCase):
             self.assertTrue(acquired, "Full-file search must not hold index.lock during disk scan")
             self.assertEqual(result_holder["res"]["match_indices"], [1])
 
-    def test_consecutive_identical_warnings_keep_deduped_count_after_incremental_append(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "train_warn_dedup.log"
-            index = LogIndex()
+    def test_incremental_warning_dedup_across_repeated_aab_and_lycoris_lines(self):
+        cases = (
+            (
+                "identical_then_repeat_after_info",
+                (
+                    b"2026-12-12 10:00:01 WARNING  same warning dataset.py:42\n"
+                    b"2026-12-12 10:00:02 WARNING  same warning dataset.py:42\n"
+                    b"2026-12-12 10:00:03 WARNING  same warning dataset.py:42\n"
+                ),
+                (1, 3),
+                b"2026-12-12 10:00:05 WARNING  same warning dataset.py:42\n",
+                (2, 4),
+            ),
+            (
+                "aab_followed_by_info",
+                (
+                    b"2026-12-12 10:00:01 WARNING  warn alpha dataset.py:1\n"
+                    b"2026-12-12 10:00:02 WARNING  warn alpha dataset.py:1\n"
+                    b"2026-12-12 10:00:03 WARNING  warn beta dataset.py:2\n"
+                ),
+                (2, 3),
+                None,
+                None,
+            ),
+            (
+                "lycoris_warning_dedup",
+                (
+                    b"2026-11-01 21:38:15|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
+                    b"2026-11-01 21:38:16|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
+                    b"2026-11-01 21:38:17|[LyCORIS]-WARNING: UNet: No modules matched\n"
+                ),
+                (2, 3),
+                None,
+                None,
+            ),
+        )
+        for name, initial, expected_count_lines, trailing_warn, expected_after_repeat in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / f"train_{name}.log"
+                index = LogIndex()
+                path.write_bytes(initial)
+                res1 = indexed_slice(path, 0, 20, "", False, index=index)
+                self.assertEqual((res1["warn_count"], res1["warn_lines"], res1["error_count"]), (*expected_count_lines, 0))
 
-            path.write_bytes(
-                b"2026-12-12 10:00:01 WARNING  same warning dataset.py:42\n"
-                b"2026-12-12 10:00:02 WARNING  same warning dataset.py:42\n"
-                b"2026-12-12 10:00:03 WARNING  same warning dataset.py:42\n"
-            )
-            res1 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res1["warn_count"], 1)
-            self.assertEqual(res1["warn_lines"], 3)
+                # Appending INFO forces incremental rescan of trailing rows and must preserve dedup counts.
+                with path.open("ab") as handle:
+                    handle.write(b"2026-12-12 10:00:04 INFO     step ok train.py:10\n")
+                res2 = indexed_slice(path, 0, 20, "", False, index=index)
+                self.assertEqual((res2["warn_count"], res2["warn_lines"], res2["error_count"]), (*expected_count_lines, 0))
 
-            # Appending an INFO line re-scans the last 2 rows and must keep warn_count == 1.
-            with path.open("ab") as handle:
-                handle.write(b"2026-12-12 10:00:04 INFO     step ok train.py:10\n")
-            res2 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res2["warn_count"], 1)
-            self.assertEqual(res2["warn_lines"], 3)
-
-            # A new identical warning after the INFO line starts a second distinct warning event.
-            with path.open("ab") as handle:
-                handle.write(b"2026-12-12 10:00:05 WARNING  same warning dataset.py:42\n")
-            res3 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res3["warn_count"], 2)
-            self.assertEqual(res3["warn_lines"], 4)
-
-    def test_warning_dedup_aab_followed_by_info_keeps_exact_count(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "train_warn_aab.log"
-            index = LogIndex()
-
-            path.write_bytes(
-                b"2026-12-12 10:00:01 WARNING  warn alpha dataset.py:1\n"
-                b"2026-12-12 10:00:02 WARNING  warn alpha dataset.py:1\n"
-                b"2026-12-12 10:00:03 WARNING  warn beta dataset.py:2\n"
-            )
-            res1 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res1["warn_count"], 2)
-            self.assertEqual(res1["warn_lines"], 3)
-
-            # Appending INFO forces incremental rescan from row 1 (second alpha), which must still dedupe against row 0.
-            with path.open("ab") as handle:
-                handle.write(b"2026-12-12 10:00:04 INFO     step ok train.py:10\n")
-            res2 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res2["warn_count"], 2)
-            self.assertEqual(res2["warn_lines"], 3)
+                if trailing_warn is not None:
+                    with path.open("ab") as handle:
+                        handle.write(trailing_warn)
+                    res3 = indexed_slice(path, 0, 20, "", False, index=index)
+                    self.assertEqual((res3["warn_count"], res3["warn_lines"]), expected_after_repeat)
 
     def test_lockfree_search_does_not_poison_cache_when_trailing_line_is_continued(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -337,30 +344,7 @@ class LogIndexFastPathTests(unittest.TestCase):
             # Only the batched prefix up to MAX_SEARCH_MATCHES plus the 20-line page slice should be decoded.
             self.assertLess(decoded_rows, log_index_mod.MAX_SEARCH_MATCHES + log_index_mod._SPARSE_SEARCH_BATCH + 100)
 
-    def test_lycoris_warning_classification_and_incremental_dedup(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "train_lycoris.log"
-            index = LogIndex()
-
-            path.write_bytes(
-                b"2026-11-01 21:38:15|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
-                b"2026-11-01 21:38:16|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
-                b"2026-11-01 21:38:17|[LyCORIS]-WARNING: UNet: No modules matched\n"
-            )
-            res1 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res1["warn_count"], 2)
-            self.assertEqual(res1["warn_lines"], 3)
-            self.assertEqual(res1["error_count"], 0)
-
-            # Appending an INFO line forces rescan from row 1 and must preserve dedup against row 0.
-            with path.open("ab") as handle:
-                handle.write(b"2026-11-01 21:38:18 INFO     ready train.py:10\n")
-            res2 = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res2["warn_count"], 2)
-            self.assertEqual(res2["warn_lines"], 3)
-            self.assertEqual(res2["error_count"], 0)
-
-    def test_python_and_glog_warnings_are_classified_without_false_errors(self):
+    def test_python_glog_and_lycoris_warnings_are_classified_without_false_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "train_misc_warns.log"
             index = LogIndex()
@@ -371,14 +355,15 @@ class LogIndexFastPathTests(unittest.TestCase):
                 b"UserWarning:\n"
                 b"  W1212 13:20:30.835000 30414 venv/lib/python3.12/site-packages/torch/_inductor/utils.py:1717] [0/0] Not enough SMs\n"
                 b"See W1212 13:20:30.835000 in prose should not match\n"
+                b"2026-11-01 21:38:15|[LyCORIS]-WARNING: Text Encoder: No modules matched\n"
                 b"2026-12-12 10:00:00 INFO     mean ar error: 0.012 train.py:5\n"
             )
             res = indexed_slice(path, 0, 20, "", False, index=index)
-            self.assertEqual(res["warn_count"], 4)
-            self.assertEqual(res["warn_lines"], 4)
+            self.assertEqual(res["warn_count"], 5)
+            self.assertEqual(res["warn_lines"], 5)
             self.assertEqual(res["error_count"], 0)
             warn_slice = indexed_slice(path, 0, 20, "", False, index=index, level="warn")
-            self.assertEqual(warn_slice["line_numbers"], [1, 3, 4, 5])
+            self.assertEqual(warn_slice["line_numbers"], [1, 3, 4, 5, 7])
 
     def test_standalone_error_variants_and_info_lines_stay_clean(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -413,7 +398,6 @@ class LogIndexFastPathTests(unittest.TestCase):
             res1 = indexed_slice(path, 0, 20, "", False, index=index)
             self.assertEqual(res1["error_count"], 2)
             self.assertEqual(res1["error_lines"], 3)
-            self.assertEqual(len(index.error_summaries), 2)
             self.assertEqual(res1["error_line"], 3)
             self.assertEqual(res1["error_headline"], "second failure")
 
@@ -423,7 +407,6 @@ class LogIndexFastPathTests(unittest.TestCase):
             res2 = indexed_slice(path, 0, 20, "", False, index=index)
             self.assertEqual(res2["error_count"], 2)
             self.assertEqual(res2["error_lines"], 3)
-            self.assertEqual(len(index.error_summaries), 2)
             self.assertEqual(res2["error_line"], 3)
             self.assertEqual(res2["error_headline"], "second failure")
 
@@ -434,31 +417,15 @@ class LogIndexFastPathTests(unittest.TestCase):
             self.assertEqual(res3["error_count"], 3)
             self.assertEqual(res3["error_lines"], 4)
 
-    def test_deep_traceback_keeps_single_event_and_upgrades_anchor_headline(self):
-        lines = [
+    def test_deep_and_merged_tracebacks_keep_single_event_and_upgrade_anchor_headline(self):
+        deep_lines = [
             "2026-12-12 10:00:00 INFO     starting train.py:1\n",
             "Traceback (most recent call last):\n",
+            *[f'  File "mod_{i}.py", line {i + 1}, in fn_{i}\n' for i in range(48)],
+            "ValueError: deep stack failure\n",
+            "2026-12-12 10:00:05 INFO     done train.py:99\n",
         ]
-        for i in range(48):
-            lines.append(f'  File "mod_{i}.py", line {i + 1}, in fn_{i}\n')
-        lines.append("ValueError: deep stack failure\n")
-        lines.append("2026-12-12 10:00:05 INFO     done train.py:99\n")
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "train_deep_tb.log"
-            index = LogIndex()
-            path.write_text("".join(lines), encoding="utf-8")
-
-            res = indexed_slice(path, 0, 100, "", False, index=index)
-            self.assertEqual(res["error_count"], 1)
-            self.assertEqual(res["error_lines"], 50)
-            self.assertEqual(res["error_line"], 2)
-            self.assertEqual(res["error_headline"], "ValueError: deep stack failure")
-            self.assertEqual(len(index.error_summaries), 1)
-            self.assertEqual(index.error_summaries[0], (1, "ValueError: deep stack failure"))
-
-    def test_error_line_followed_immediately_by_traceback_upgrades_merged_anchor(self):
-        lines = [
+        merged_lines = [
             "2026-12-12 10:00:00 ERROR    Training crashed train.py:10\n",
             "Traceback (most recent call last):\n",
             '  File "train.py", line 12, in run\n',
@@ -466,18 +433,20 @@ class LogIndexFastPathTests(unittest.TestCase):
             "RuntimeError: CUDA out of memory\n",
             "2026-12-12 10:00:05 INFO     cleanup train.py:20\n",
         ]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "train_err_tb.log"
-            index = LogIndex()
-            path.write_text("".join(lines), encoding="utf-8")
-
-            res = indexed_slice(path, 0, 50, "", False, index=index)
-            self.assertEqual(res["error_count"], 1)
-            self.assertEqual(res["error_lines"], 5)
-            self.assertEqual(res["error_line"], 1)
-            self.assertEqual(res["error_headline"], "RuntimeError: CUDA out of memory")
-            self.assertEqual(len(index.error_summaries), 1)
-            self.assertEqual(index.error_summaries[0], (0, "RuntimeError: CUDA out of memory"))
+        cases = (
+            ("deep_traceback", deep_lines, 50, 2, "ValueError: deep stack failure"),
+            ("error_followed_by_traceback", merged_lines, 5, 1, "RuntimeError: CUDA out of memory"),
+        )
+        for name, lines, expected_error_lines, expected_anchor_line, expected_headline in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / f"train_{name}.log"
+                index = LogIndex()
+                path.write_text("".join(lines), encoding="utf-8")
+                res = indexed_slice(path, 0, 100, "", False, index=index)
+                self.assertEqual(res["error_count"], 1)
+                self.assertEqual(res["error_lines"], expected_error_lines)
+                self.assertEqual(res["error_line"], expected_anchor_line)
+                self.assertEqual(res["error_headline"], expected_headline)
 
     def test_anchor_line_positions_across_dense_sparse_out_of_range_and_empty_pools(self):
         warn_lines = {5, 25, 50, 75, 95}
@@ -531,6 +500,49 @@ class LogIndexFastPathTests(unittest.TestCase):
             eof = indexed_slice(path, 5, 10, "", False, index=index, level="warn")
             self.assertEqual(eof["offset"], 5)
             self.assertEqual(eof["lines"], [])
+
+    def test_live_log_cursor_keeps_overwrites_and_resets(self):
+        from backend.monitor.monitor import TaskMonitor
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "train_tail.log"
+            log.write_bytes(b"log\n" * 1100 + b"open frame")
+            monitor = TaskMonitor()
+            with mock.patch("backend.monitor.monitor.find_train_log_path", return_value=log):
+                initial = monitor._read_log_delta("tail")
+                self.assertEqual((initial["total"], len(initial["lines"])), (1101, 1000))
+                self.assertTrue(initial["truncated"])
+                with log.open("ab") as stream:
+                    stream.write(b" completed\nnext\n")
+                delta = monitor._read_log_delta("tail")
+                self.assertEqual((delta["offset"], delta["lines"]), (1100, ["open frame completed", "next"]))
+                log.write_bytes(b"replacement\n")
+                reset = monitor._read_log_delta("tail")
+                self.assertTrue(reset["reset"])
+                self.assertEqual((reset["offset"], reset["lines"]), (0, ["replacement"]))
+
+    def test_truncated_log_resets_stream_after_path_cache_expires(self):
+        from backend.monitor import log_files
+        from backend.monitor.monitor import TaskMonitor
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            task_id = "11223344-abcd"
+            log = output / "train_11223344.log"
+            log.write_text("training\n", encoding="utf-8")
+            monitor = TaskMonitor()
+            with (mock.patch.object(log_files, "OUTPUT_DIR", output),
+                  mock.patch.object(log_files, "_log_file_cache", {}),
+                  mock.patch.object(log_files.time, "time", return_value=100) as clock):
+                monitor._read_log_delta(task_id, output)
+                generation = log_files.read_log_slice(log)["generation"]
+                clock.return_value += log_files._LOG_FILE_CACHE_TTL + 1
+                log.write_bytes(b"")
+                delta = monitor._read_log_delta(task_id, output)
+                self.assertIsNotNone(delta)
+                self.assertEqual((delta["reset"], delta["total"], delta["lines"]), (True, 0, []))
+                self.assertGreater(log_files.read_log_slice(log)["generation"], generation)
+                self.assertIsNone(monitor._read_log_delta(task_id, output))
 
 
 if __name__ == "__main__":

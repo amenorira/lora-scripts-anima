@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {loadFrontend, composeMixins, deferred} = require('./helpers.cjs');
+const {loadFrontend, composeMixins, deferred, createMemoryStorage} = require('./helpers.cjs');
 
 test('generation stops when named captions have no selected candidate', async () => {
   const {window} = loadFrontend('regularization/index', {window:{}});
@@ -93,4 +93,90 @@ test('terminal log refresh starts a fresh read while an older read is pending', 
     await first;
     assert.deepEqual(app.regLogs, ['final']);
   }
+});
+
+test('regularization numeric fields defer min clamping until commit', () => {
+  const { window } = loadFrontend(['regularization/index'], {
+    window: {},
+    localStorage: createMemoryStorage(),
+  });
+  const app = composeMixins(window.regularizationMixin, {
+    regRunning: false,
+    regBusy: false,
+    regDefaults: { width: 1024 },
+    regSettings: { width: 1024 },
+    _regFields: { width: { key: 'width', type: 'number', min: 256, max: 2048, step: 64 } },
+    _regUndo: {},
+    regChanged() {},
+    regNormalizeModelSettings() {},
+    _regLoaded: false,
+  });
+
+  app.regSetField('width', '5', { commit: false });
+  assert.equal(app.regSettings.width, 5);
+  app.regSetField('width', '51', { commit: false });
+  assert.equal(app.regSettings.width, 51);
+  app.regSetField('width', '512', { commit: false });
+  assert.equal(app.regSettings.width, 512);
+  app.regSetField('width', '5', { commit: true });
+  assert.equal(app.regSettings.width, 256);
+});
+
+test('regularization picker target provides localized label and invalidates on value change', () => {
+  const { window } = loadFrontend(['regularization/index'], { window: {}, localStorage: createMemoryStorage() });
+  const app = composeMixins(window.regularizationMixin, {
+    currentRoute: 'regularization',
+    regRunning: false,
+    regSettings: { source_dir: '/old' },
+    t: k => `tr:${k}`,
+    regSetField(k, v) { this.regSettings[k] = v; },
+  });
+  const target = app.regPickerTarget('source_dir');
+  assert.equal(target.label, 'tr:regularization.source_dir');
+  assert.equal(target.getValue(), '/old');
+  assert.equal(target.isCurrent(), true);
+  app.regSettings.source_dir = '/changed';
+  assert.equal(target.isCurrent(), false);
+  target.setValue('/picked');
+  assert.equal(app.regSettings.source_dir, '/picked');
+});
+
+test('regularization settings restore enforces types, enums and rejects array or corrupt JSON', () => {
+  const storage = createMemoryStorage();
+  const { window } = loadFrontend(['shared/utils', 'regularization/index'], { window: {}, localStorage: storage });
+  const initWith = raw => {
+    storage.clear();
+    storage.setItem('anima-reg-prompt-defaults-v1', '1');
+    if (raw !== undefined) storage.setItem('anima-reg-settings', raw);
+    const app = composeMixins(window.regularizationMixin, {
+      regMetadata: {
+        defaults: { model_type: 'anima', sampler: 'euler', caption_candidate: '', extra_positive: '', steps: 20 },
+        fields: { model_type: { enum: ['anima', 'sdxl'] }, sampler: { enum: ['euler', 'euler_a'] } },
+      },
+      regSettings: {},
+    });
+    app.regInitSettings();
+    return app.regSettings;
+  };
+  const valid = initWith('{"model_type":"sdxl","sampler":"euler_a","caption_candidate":"long","steps":28}');
+  assert.deepEqual(
+    { model_type: valid.model_type, sampler: valid.sampler, caption_candidate: valid.caption_candidate, steps: valid.steps },
+    { model_type: 'sdxl', sampler: 'euler_a', caption_candidate: 'long', steps: 28 },
+  );
+  const badTypes = initWith('{"extra_positive":123,"steps":true,"unknown":"x"}');
+  assert.equal(badTypes.extra_positive, 'masterpiece, best quality, score_7');
+  assert.equal(badTypes.steps, 20);
+  assert.equal('unknown' in badTypes, false);
+  const emptyNumber = initWith('{"steps":""}');
+  assert.equal(emptyNumber.steps, '');
+  const badEnum = initWith('{"model_type":"invalid","sampler":"bad","caption_candidate":"nope"}');
+  assert.equal(badEnum.model_type, 'anima');
+  assert.equal(badEnum.sampler, 'euler');
+  assert.equal(badEnum.caption_candidate, '');
+  const arrayJson = initWith('["not","an","object"]');
+  assert.equal(arrayJson.model_type, 'anima');
+  assert.equal(arrayJson.sampler, 'euler');
+  const corrupt = initWith('{broken json');
+  assert.equal(corrupt.model_type, 'anima');
+  assert.equal(corrupt.sampler, 'euler');
 });

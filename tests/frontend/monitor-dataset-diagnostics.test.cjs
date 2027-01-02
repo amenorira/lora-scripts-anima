@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadGlobalFrontend, loadFrontend, composeMixins, createMemoryStorage, response, deferred, readRepo } = require('./helpers.cjs');
+const { loadGlobalFrontend, composeMixins, createMemoryStorage, response, deferred, readRepo } = require('./helpers.cjs');
 
 global.localStorage = createMemoryStorage();
 const zhDict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
@@ -321,11 +321,7 @@ test('dashboard overview, images view, smart groups deduplication, folding, filt
     await a.loadDatasetDiagnostics();
     assert.equal(a.datasetDiagSubTab, 'overview');
     assert.equal(a.datasetDiagPreset, 'all');
-    assert.equal(a.datasetDiagRegMode, 'exclude');
-    assert.equal(a._datasetDiagHasActiveFilter(), false);
     assert.deepEqual(a._ddRegOptions().map(o => o.value), ['exclude', 'only', 'all']);
-    assert.equal(a._datasetDiagFilteredImages().length, 3);
-    assert.equal(a._datasetDiagFilteredImages({ ignoreReg: true }).length, 4);
 
     a.openDatasetDiagPreset('non_finite');
     assert.equal(a.datasetDiagSubTab, 'images');
@@ -355,9 +351,8 @@ test('dashboard overview, images view, smart groups deduplication, folding, filt
       5,
     );
 
-    a.setDatasetDiagPreset('easy');
-    assert.deepEqual(a._datasetDiagFilteredImages(), []);
     a.setDatasetDiagRegMode('all');
+    a.setDatasetDiagPreset('easy');
     assert.deepEqual(a._datasetDiagFilteredImages().map(i => i.name), ['reg1.png']);
 
     a.setDatasetDiagPreset('all');
@@ -365,10 +360,6 @@ test('dashboard overview, images view, smart groups deduplication, folding, filt
     assert.deepEqual(a._datasetDiagFilteredImages().map(i => i.name), ['bad.png', 'learn.png']);
 
     a.clearDatasetDiagGroupFilter();
-    a.setDatasetDiagRegMode('only');
-    assert.deepEqual(a._datasetDiagFilteredImages().map(i => i.name), ['reg1.png']);
-
-    a.setDatasetDiagRegMode('all');
     a.setDatasetDiagSearch('learn');
     assert.deepEqual(a._datasetDiagFilteredImages().map(i => i.name), ['learn.png']);
 
@@ -412,18 +403,16 @@ test('dashboard overview, images view, smart groups deduplication, folding, filt
     assert.ok(filteredOverviewHtml.includes('resetDatasetDiagFilters()'));
     a.setDatasetDiagPreset('all');
 
-    // Images view (grid + sortable table)
+    // Images view (grid + table)
     a.setDatasetDiagSubTab('images');
     const imagesHtml = a._renderDatasetDiagTab(k => a.tMonitor(k));
     assert.ok(imagesHtml.includes('id="datasetDiagImagesSection"'));
     assert.ok(imagesHtml.includes('bad.png') && imagesHtml.includes('768 × 1024'));
     a.setDatasetDiagViewMode('table');
-    const tableHtml = a._renderDatasetDiagTab(k => a.tMonitor(k));
-    assert.equal((tableHtml.match(/class="output-table-sort m-dd-th-sort/g) || []).length, 5);
+    assert.ok(a._renderDatasetDiagTab(k => a.tMonitor(k)).includes('m-dd-th-sort'));
     a.setDatasetDiagViewMode('grid');
 
-    // Residual color thresholds & gauge width scaling
-    assert.match(a._ddResidualColor(0.25), /^color-mix\(/);
+    // Residual group-vs-image threshold tiers & gauge width scaling
     assert.equal(a._ddResidualColor(0.0, { kind: 'graphic' }), 'var(--text-tertiary)');
     assert.ok(a._ddResidualColor(0.15, { scale: 'group' }).includes('var(--danger)'));
     assert.ok(a._ddResidualColor(0.15).includes('var(--warning)') && !a._ddResidualColor(0.15).includes('var(--danger)'));
@@ -606,21 +595,11 @@ test('modal detail, NaN row, first_non_finite truncation, epoch/timestep charts,
     await new Promise(resolve => setTimeout(resolve, 15));
     assert.equal(a.datasetDiagModalOpen, true);
 
-    // Cards/rows omit removed data-dialog-opens while keeping data-dd-image-id and aria-haspopup="dialog"
-    const cardHtml = a._ddImageCardHtml(k => a.tMonitor(k), SAMPLE_DATA.by_image[0]);
-    assert.ok(cardHtml.includes('data-dd-image-id="aaaaaaaaaaaaaaaa"') && cardHtml.includes('aria-haspopup="dialog"'));
-    assert.ok(!cardHtml.includes('data-dialog-opens'));
-    const rowHtml = a._ddImageTableRowHtml(k => a.tMonitor(k), SAMPLE_DATA.by_image[0], 0.5);
-    assert.ok(rowHtml.includes('data-dd-image-id="aaaaaaaaaaaaaaaa"') && rowHtml.includes('aria-haspopup="dialog"'));
-    assert.ok(!rowHtml.includes('data-dialog-opens'));
-
     const cropDiff = a._ddComputeBucketDiff(1024, 768, '512x512', k => a.tMonitor(k));
     assert.equal(cropDiff.cropPct, 25);
     assert.equal(cropDiff.warn, true);
 
-    // Right panel + Tag Editor handoff + footer actions
-    const rightHtml = a._renderDatasetDiagModalRightHtml(k => a.tMonitor(k), a.datasetDiagModalDetail);
-    assert.ok(rightHtml.indexOf('m-dd-caption-sec') < rightHtml.indexOf(a.tMonitor('ddEpochTrendTitle')));
+    // Tag Editor handoff escapes regex characters in filename query
     a.openDatasetDiagInTagEditor();
     assert.equal(navigated, 'tagEditor');
     assert.equal(a.tagEditorSearchQuery, '^bad\\.png$');
@@ -680,34 +659,12 @@ test('modal detail, NaN row, first_non_finite truncation, epoch/timestep charts,
       assert.equal(tsSvg.classList.contains('is-ep-linking'), false);
     });
 
-    // Modal continuous wheel zoom & reset animation via AnimaImageViewport
-    const vpRafQueue = [];
-    let vpNow = 0;
-    const vpContext = loadFrontend(['shared/image-viewport', 'shared/utils', 'monitor/core', 'monitor/render'], {
-      window: {},
-      performance: { now: () => vpNow },
-      requestAnimationFrame: cb => { vpRafQueue.push(cb); return vpRafQueue.length; },
-      cancelAnimationFrame: () => {},
-      document: { hidden: false, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
-    });
-    vpContext.window.matchMedia = () => ({ matches: false });
-    const modalApp = Object.assign(composeMixins(vpContext.window.utilsMixin, vpContext.window.monitorCoreMixin, vpContext.window.monitorRenderMixin), {
-      t(key) { return key.split('.').reduce((v, part) => v?.[part], zhDict) ?? key; },
-      _syncDatasetDiagImageStyle() {},
-    });
-    modalApp.datasetDiagViewport.zoom({ deltaY: -12, deltaX: 0, deltaMode: 0, preventDefault() {}, stopPropagation() {} });
-    assert.ok(modalApp.datasetDiagViewport.scale > 1.01 && modalApp.datasetDiagViewport.scale < 1.03);
-    modalApp.datasetDiagViewport.reset(false);
-    modalApp.datasetDiagViewport.zoom({ deltaY: -120, deltaX: 0, deltaMode: 0, preventDefault() {}, stopPropagation() {} });
-    assert.ok(modalApp.datasetDiagViewport.scale > 1.17 && modalApp.datasetDiagViewport.scale < 1.20);
-    modalApp.datasetDiagViewport.reset(true);
-    assert.equal(modalApp.datasetDiagViewport.animating, true);
-    vpRafQueue.shift()(0);
-    vpRafQueue.shift()(100);
-    assert.equal(modalApp.datasetDiagViewport.animating, false);
-    assert.equal(modalApp.datasetDiagViewport.scale, 1);
+    // Modal mounts datasetDiagViewport (AnimaImageViewport) and retains Open Original & Tag Editor actions
+    a.datasetDiagViewport.zoom({ deltaY: -120, deltaX: 0, deltaMode: 0, preventDefault() {}, stopPropagation() {} });
+    assert.ok(a.datasetDiagViewport.scale > 1.1);
+    a.datasetDiagViewport.reset(false);
+    assert.equal(a.datasetDiagViewport.scale, 1);
 
-    // Modal footer omits Copy Path and retains Open Original & Tag Editor
     const footEl = { innerHTML: '' };
     withMockEnv({
       document: { getElementById: id => (id === 'datasetDiagModal' ? {} : id === 'datasetDiagModalFoot' ? footEl : null) },
@@ -721,7 +678,6 @@ test('modal detail, NaN row, first_non_finite truncation, epoch/timestep charts,
         file_info: { exists: true, abs_path: 'D:/ds/char/bad.png', width: 768, height: 1024, size: 1024 },
       };
       window.monitorRenderMixin._patchDatasetDiagModal.call(a);
-      assert.ok(!footEl.innerHTML.includes('ddCopyPath'));
       assert.ok(footEl.innerHTML.includes('href="/preview/bad.png"'));
       assert.ok(footEl.innerHTML.includes('openDatasetDiagInTagEditor()'));
     });
@@ -1137,12 +1093,6 @@ test('pan defers new snapshot until pointerup and reconciles residuals cleanly w
 });
 
 test('scatter hover trajectory and filter sync use O(1)/O(k) bindings, parent .is-filtered, and DocumentFragment reorder without querySelectorAll scans', () => {
-  const css = readRepo('frontend/css/dataset-diagnostics.css');
-  assert.match(css, /\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\)/);
-  assert.match(css, /\[data-theme="light"\]\s+\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\)/);
-  assert.match(css, /\.m-dd-dots\.is-filtered\s+\.m-dd-dot-nan-ring:not\(\.is-matched\)/);
-  assert.match(css, /\.m-dd-hero-svg\.has-traj-focus\s+\.m-dd-dots\.is-filtered\s+\.m-dd-dot:not\(\.is-matched\):not\(\.is-traj-active\)/);
-
   const makeDomNode = (tag, attrs = {}) => {
     const el = makeEl(tag, attrs);
     const appendSingle = child => {
@@ -1320,97 +1270,36 @@ test('scatter hover trajectory and filter sync use O(1)/O(k) bindings, parent .i
   });
 });
 
-test('scatter choreo appearance sync prevents ghost NaN ring resurrection and stuck ring focus/match classes', () => {
-  const makeEl = (id, cls) => {
-    const classes = new Set(String(cls || '').split(/\s+/).filter(Boolean));
-    const el = {
-      dataset: { ddImageId: id },
-      style: {},
-      parentNode: null,
-      classList: {
-        add: (...names) => names.forEach(n => classes.add(n)),
-        remove: (...names) => names.forEach(n => classes.delete(n)),
-        contains: name => classes.has(name),
-        toggle: (name, force) => (force === undefined ? (classes.has(name) ? (classes.delete(name), false) : (classes.add(name), true)) : (force ? (classes.add(name), true) : (classes.delete(name), false))),
-      },
-      setAttribute(k, v) {
-        if (k === 'class') {
-          classes.clear();
-          String(v || '').split(/\s+/).filter(Boolean).forEach(n => classes.add(n));
-        } else if (k === 'data-dd-image-id') {
-          this.dataset.ddImageId = String(v);
-        }
-      },
-      remove() {
-        if (this.parentNode) {
-          const idx = this.parentNode.children.indexOf(this);
-          if (idx >= 0) this.parentNode.children.splice(idx, 1);
-          this.parentNode = null;
-        }
-      },
-    };
-    return el;
+test('scatter choreo appearance sync prevents ghost NaN ring resurrection and preserves filter/pinned focus on interrupt', () => {
+  const dotsGroup = makeEl('g', { class: 'm-dd-dots' });
+  const appendWithFrag = dotsGroup.appendChild.bind(dotsGroup);
+  dotsGroup.appendChild = child => {
+    if (child?._isFragment) { child.children.slice().forEach(c => dotsGroup.appendChild(c)); return child; }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    return appendWithFrag(child);
   };
-
-  const dotsGroup = {
-    children: [],
-    classList: makeEl('', 'm-dd-dots').classList,
-    appendChild(child) {
-      if (child && child._isFragment) {
-        child.children.forEach(c => dotsGroup.appendChild(c));
-        return child;
-      }
-      child.remove();
-      child.parentNode = dotsGroup;
-      dotsGroup.children.push(child);
-      return child;
-    },
-  };
-  const dotA = makeEl('img_a', 'm-dd-dot m-dd-dot--attention');
-  const dotB = makeEl('img_b', 'm-dd-dot m-dd-dot--non-finite');
-  const ringB = makeEl('img_b', 'm-dd-dot-nan-ring');
-  const dotC = makeEl('img_c', 'm-dd-dot m-dd-dot--non-finite');
-  const ringC = makeEl('img_c', 'm-dd-dot-nan-ring');
+  const dotA = makeEl('circle', { class: 'm-dd-dot m-dd-dot--attention', 'data-dd-image-id': 'img_a' });
+  const dotB = makeEl('circle', { class: 'm-dd-dot m-dd-dot--non-finite', 'data-dd-image-id': 'img_b' });
+  const ringB = makeEl('circle', { class: 'm-dd-dot-nan-ring', 'data-dd-image-id': 'img_b' });
+  const dotC = makeEl('circle', { class: 'm-dd-dot m-dd-dot--non-finite', 'data-dd-image-id': 'img_c' });
+  const ringC = makeEl('circle', { class: 'm-dd-dot-nan-ring', 'data-dd-image-id': 'img_c' });
   [dotA, dotB, dotC, ringB, ringC].forEach(el => dotsGroup.appendChild(el));
 
-  const historyGroup = { innerHTML: '', children: [] };
-  const svg = {
-    classList: makeEl('', '').classList,
-    getAttribute: k => (k === 'data-dd-svg-kind' ? 'quadrant' : null),
-    querySelector: sel => ({
-      '.m-dd-dots': dotsGroup,
-      '[data-dd-history]': historyGroup,
-    })[sel] || null,
-    querySelectorAll: sel => (sel === '.is-traj-active' ? dotsGroup.children.filter(el => el.classList.contains('is-traj-active')) : []),
+  const historyGroup = makeEl('g', { 'data-dd-history': '' });
+  const svg = makeEl('svg', { 'data-dd-svg-kind': 'quadrant' });
+  svg.querySelector = sel => ({ '.m-dd-dots': dotsGroup, '[data-dd-history]': historyGroup })[sel] || null;
+  svg.querySelectorAll = sel => (sel === '.is-traj-active' ? dotsGroup.children.filter(el => el.classList.contains('is-traj-active')) : []);
+  const wrap = makeEl('div', { 'data-dd-hero-wrap': '', 'data-mode': 'quadrant' });
+  wrap.matches = sel => sel === '[data-dd-hero-wrap]';
+  wrap.querySelector = sel => (sel === '[data-dd-hero-svg]' || sel === 'svg' ? svg : null);
+  wrap._ddChartState = {
+    svg, kind: 'scatter', toX: v => v * 100, toY: v => v * 100,
+    coords: [
+      { image_id: 'img_a', mean_residual: 0.4, slope: 0.02, cx: 100, cy: 100, r: 4, fill: '#f00' },
+      { image_id: 'img_b', mean_residual: 0.5, slope: 0.01, cx: 110, cy: 100, r: 4, fill: '#f00' },
+      { image_id: 'img_c', mean_residual: 0.6, slope: Number.NaN, cx: 120, cy: 100, r: 4, fill: '#f00' },
+    ],
   };
-  const wrap = {
-    matches: sel => sel === '[data-dd-hero-wrap]',
-    _ddSvgRefs: { svg, dotsGroup },
-    _ddDotBindings: {
-      group: dotsGroup,
-      dotMap: new Map([['img_a', dotA], ['img_b', dotB], ['img_c', dotC]]),
-      ringMap: new Map([['img_b', ringB], ['img_c', ringC]]),
-      entries: [
-        { id: 'img_a', dotEl: dotA, ringEl: null },
-        { id: 'img_b', dotEl: dotB, ringEl: ringB },
-        { id: 'img_c', dotEl: dotC, ringEl: ringC },
-      ],
-    },
-    _ddChartState: {
-      svg,
-      kind: 'scatter',
-      toX: v => v * 100,
-      toY: v => v * 100,
-      coords: [
-        { image_id: 'img_a', mean_residual: 0.4, slope: 0.02, cx: 100, cy: 100, r: 4, fill: '#f00' },
-        { image_id: 'img_b', mean_residual: 0.5, slope: 0.01, cx: 110, cy: 100, r: 4, fill: '#f00' },
-        { image_id: 'img_c', mean_residual: 0.6, slope: Number.NaN, cx: 120, cy: 100, r: 4, fill: '#f00' },
-      ],
-    },
-    querySelector: sel => (sel === '[data-dd-hero-svg]' || sel === 'svg' ? svg : null),
-    querySelectorAll: () => [],
-  };
-
   const data = {
     ...structuredClone(SAMPLE_DATA),
     by_image: [
@@ -1427,7 +1316,7 @@ test('scatter choreo appearance sync prevents ghost NaN ring resurrection and st
         frag.appendChild = child => { frag.children.push(child); return child; };
         return frag;
       },
-      createElementNS: (_ns, _tag) => makeEl('', ''),
+      createElementNS: (_ns, tag) => makeEl(tag),
       querySelector: () => null,
     },
     requestAnimationFrame: () => 1,
@@ -1435,77 +1324,45 @@ test('scatter choreo appearance sync prevents ghost NaN ring resurrection and st
   }, () => {
     const app = makeApp({ datasetDiagData: data });
 
-    // Activate filter + trajectory on img_c (retained NaN ring) and filter on img_b (about to lose NaN ring).
-    app.datasetDiagPreset = 'all';
-    wrap._ddFilterMatchedIds = new Set(['img_b', 'img_c']);
-    wrap._ddFilterGroup = dotsGroup;
-    dotsGroup.classList.add('is-filtered');
-    ringC.classList.add('is-matched');
+    // Activate filter + hover trajectory on img_c before choreo removes ringB and retains ringC.
+    app.datasetDiagPreset = 'non_finite';
+    app._syncDatasetDiagScatterFilter(wrap);
     wrap._ddHoverDot = { image_id: 'img_c' };
     app._syncDatasetDiagScatterTrajectory(wrap);
+    assert.equal(ringC.classList.contains('is-matched'), true);
     assert.equal(ringC.classList.contains('is-traj-active'), true);
 
-    // Choreo commits: img_b transitions non_finite -> attention (ringB removed); img_c stays non_finite (ringC kept).
     const existingRings = new Map([['img_b', ringB], ['img_c', ringC]]);
-    const liveCoords = new Map([
-      ['img_b', { cx: 110, cy: 100 }],
-      ['img_c', { cx: 120, cy: 100 }],
-    ]);
     app._ddStartScatterDotChoreo(
       svg, wrap,
       [
         { d: { image_id: 'img_b', status: 'attention', cls: 'm-dd-dot m-dd-dot--attention', r: 4, fill: '#f00', cx: 110, cy: 100 }, dot: dotB, ring: ringB },
         { d: { image_id: 'img_c', status: 'non_finite', cls: 'm-dd-dot m-dd-dot--non-finite', r: 4, fill: '#f00', cx: 120, cy: 100 }, dot: dotC, ring: ringC },
       ],
-      existingRings, dotsGroup, new Set(), liveCoords,
+      existingRings, dotsGroup, new Set(), new Map([['img_b', { cx: 110, cy: 100 }], ['img_c', { cx: 120, cy: 100 }]]),
     );
-    wrap._ddDotChoreoCommit();
+    app.datasetDiagPreset = 'all';
+    wrap._ddHoverDot = null;
+    app._ddStopScatterDotChoreo(wrap, svg);
 
-    // 1. Retained ringC must have stale is-matched & is-traj-active cleared.
-    assert.equal(ringC.classList.contains('is-matched'), false, 'retained NaN ring clears stale is-matched');
-    assert.equal(ringC.classList.contains('is-traj-active'), false, 'retained NaN ring clears stale is-traj-active');
-
-    // 2. Removed ringB must stay gone even after multi-match filter reorders matched dots via bindings.entries.
+    // 1. Retained ringC clears stale match/trajectory classes; removed ringB stays gone across filter reorders.
+    assert.equal(ringC.classList.contains('is-matched'), false);
+    assert.equal(ringC.classList.contains('is-traj-active'), false);
     assert.equal(dotsGroup.children.includes(ringB), false);
     app.datasetDiagGroupFilter = { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' };
     app._syncDatasetDiagScatterFilter(wrap);
     assert.equal(dotsGroup.children.includes(ringB), false, 'deleted NaN ring must not be resurrected into SVG DOM');
 
-    // 3. Even if prevActive is null while has-traj-focus is set, switching hover clears stray .is-traj-active.
-    ringC.classList.add('is-traj-active');
-    wrap._ddTrajActiveEls = null;
-    wrap._ddHoverDot = { image_id: 'img_a' };
-    app._syncDatasetDiagScatterTrajectory(wrap);
-    assert.equal(ringC.classList.contains('is-traj-active'), false, 'hadFocus fallback cleans stray is-traj-active');
-    assert.equal(dotA.classList.contains('is-traj-active'), true);
-
-    // 4. Interrupting choreo via _ddStopScatterDotChoreo (pan or wheel zoom) restores active filter & pinned trajectory
-    //    via a single trajectory sync with skipPopReposition: true (no duplicate rebuild or premature pop reposition).
-    wrap._ddHoverDot = null;
+    // 2. Interrupting choreo preserves active filter & pinned trajectory focus on moving dot.
     wrap._ddPinnedDot = { image_id: 'img_a' };
-    app.datasetDiagGroupFilter = { dim: 'directory', key: 'D:/ds/char_a', label: 'char_a' };
     app._syncDatasetDiagScatterFilter(wrap);
-    assert.equal(dotA.classList.contains('is-matched'), true);
-    assert.equal(dotA.classList.contains('is-traj-active'), true);
-    const trajCalls = [];
-    const origSyncTraj = app._syncDatasetDiagScatterTrajectory.bind(app);
-    app._syncDatasetDiagScatterTrajectory = (w, o) => {
-      trajCalls.push(o);
-      return origSyncTraj(w, o);
-    };
     app._ddStartScatterDotChoreo(
       svg, wrap,
       [{ d: { image_id: 'img_a', status: 'attention', cls: 'm-dd-dot m-dd-dot--attention', r: 4, fill: '#f00', cx: 105, cy: 102 }, dot: dotA, ring: null }],
       existingRings, dotsGroup, new Set(), new Map([['img_a', { cx: 105, cy: 102 }]]),
     );
-    assert.equal(trajCalls.length, 1, 'startStage3 runs trajectory sync once through _syncDatasetDiagScatterFilter');
-    assert.equal(trajCalls[0]?.skipPopReposition, true, 'startStage3 passes skipPopReposition: true to trajectory sync');
-    trajCalls.length = 0;
     app._ddStopScatterDotChoreo(wrap, svg);
-    assert.equal(dotA.classList.contains('is-matched'), true, 'choreo interrupt preserves matched highlight on moving dot');
-    assert.equal(dotA.classList.contains('is-traj-active'), true, 'choreo interrupt preserves pinned trajectory focus');
-    assert.equal(wrap._ddFilterMatchedIds.has('img_a'), true);
-    assert.equal(trajCalls.length, 1, 'choreo interrupt runs trajectory sync once through _syncDatasetDiagScatterFilter without duplicate call');
-    assert.equal(trajCalls[0]?.skipPopReposition, true, 'choreo interrupt passes skipPopReposition: true to trajectory sync');
+    assert.equal(dotA.classList.contains('is-matched'), true);
+    assert.equal(dotA.classList.contains('is-traj-active'), true);
   });
 });

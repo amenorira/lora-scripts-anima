@@ -3,13 +3,14 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import torch
 from PIL import Image
 
 from backend import constants
 from backend.regularization import planning, service, storage, worker
+from backend.tasks import TaskManager
 
 
 class FakeRunner:
@@ -172,6 +173,61 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(by_index[1]["image_version"], f"{st1.st_mtime_ns}-{st1.st_size}")
         self.assertEqual(by_index[2]["image_version"], f"{st2.st_mtime_ns}-{st2.st_size}")
         self.assertEqual(by_index[3]["image_version"], "")
+
+    def test_regularization_resolves_hf_endpoint_outside_lock_before_launch(self):
+        lock_depth = 0
+        lock_states: list[bool] = []
+
+        class _TrackedLock:
+            def __enter__(self):
+                nonlocal lock_depth
+                lock_depth += 1
+                return self
+
+            def __exit__(self, *args):
+                nonlocal lock_depth
+                lock_depth -= 1
+
+        def fake_prepare_env():
+            lock_states.append(lock_depth > 0)
+            return {"HF_ENDPOINT": "https://hf-mirror.com"}
+
+        # start(), resume(), and mutate(regenerate) resolve env outside _lock; mutate(exclude) skips it.
+        with patch.object(service, "_lock", _TrackedLock()), \
+             patch.object(service, "recover"), \
+             patch.object(service, "_prepare_worker_env", side_effect=fake_prepare_env) as prep:
+            with self.assertRaises(ValueError):
+                service.start("missing-token")
+            with self.assertRaises(ValueError):
+                service.resume("bad/key")
+            with self.assertRaises(ValueError):
+                service.mutate("bad/key", 1, "exclude")
+            with self.assertRaises(ValueError):
+                service.mutate("bad/key", 1, "regenerate")
+        self.assertEqual(prep.call_count, 3)
+        self.assertEqual(lock_states, [False, False, False])
+
+        # _launch applies pre-resolved worker_env onto task.environ before execute.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = TaskManager()
+            task = manager.reserve_task()
+            proc = Mock()
+            proc.pid = 1234
+            proc.args = ["trainer"]
+            proc.returncode = 0
+            proc.communicate.return_value = (b"", b"")
+            proc.wait.return_value = 0
+            manifest = {"task_id": "prev", "items": [], "settings": {}, "master_seed": 1}
+            with patch.object(service.storage, "save_manifest"), \
+                 patch.object(service.threading, "Thread"), \
+                 patch("psutil.Process", return_value=Mock(create_time=Mock(return_value=1.0))), \
+                 patch("backend.tasks.subprocess.Popen", return_value=proc):
+                service._launch(task, root, manifest, {"HF_ENDPOINT": "https://hf-mirror.com", "KEEP": "1"})
+            self.assertEqual(task.environ.get("HF_ENDPOINT"), "https://hf-mirror.com")
+            self.assertEqual(task.environ.get("KEEP"), "1")
+            self.assertEqual(task.environ.get("PYTHONUNBUFFERED"), "1")
+            service._tasks.pop(task.task_id, None)
 
 
 if __name__ == "__main__":

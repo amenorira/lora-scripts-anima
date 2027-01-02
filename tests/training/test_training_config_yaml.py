@@ -169,40 +169,6 @@ class TrainingConfigYamlTests(unittest.TestCase):
                 parse_training_config_text(raw_sample)
             self.assertIsNone(syntax_ctx.exception.code)
 
-    def test_krea2_yaml_v2_round_trip_preserves_amecore_fields(self):
-        document = build_training_config(
-            {
-                "model_train_type": "krea2-lora",
-                "pretrained_model_name_or_path": "./models/krea2_raw_bf16.safetensors",
-                "vae": "./models/qwen_image_vae.safetensors",
-                "text_encoder": "./models/qwen3vl_4b_bf16.safetensors",
-                "network_module": "amecore.lora_krea2",
-                "network_dim": 32,
-                "network_alpha": 32,
-                "krea_target_mode": "custom",
-                "krea_target_include": r"blocks\.0\.attn\..*",
-                "krea_target_exclude": r".*\.gate$",
-                "fp8_scaled": True,
-                "timestep_sampling": "krea2_shift",
-                "min_timestep": 100,
-                "max_timestep": 900,
-                "preserve_distribution_shape": True,
-                "optimizer_type": "AdamW8bit",
-                "lr_scheduler": "constant",
-            },
-            profile_id="krea2-lora",
-        )
-        content = dump_training_config(document)
-        restored = extract_training_form(parse_training_config_text(content))
-        self.assertEqual(restored["model_train_type"], "krea2-lora")
-        self.assertEqual(restored["network_module"], "amecore.lora_krea2")
-        self.assertEqual(restored["krea_target_mode"], "custom")
-        self.assertEqual(restored["krea_target_include"], r"blocks\.0\.attn\..*")
-        self.assertEqual(restored["krea_target_exclude"], r".*\.gate$")
-        self.assertIs(restored["fp8_scaled"], True)
-        self.assertEqual(restored["timestep_sampling"], "krea2_shift")
-        self.assertIs(restored["preserve_distribution_shape"], True)
-
     def test_export_config_returns_coded_errors(self):
         import asyncio
         import json

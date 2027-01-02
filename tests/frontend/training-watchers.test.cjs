@@ -319,18 +319,12 @@ test('showConditionalFields skips redundant updateToml when visibility is unchan
 });
 
 test('closed lycorisDialog does not recompute preview bindings and renders panel lazily on open', () => {
-  const indexHtml = readRepo('frontend/index.html');
-  const dialogMatch = indexHtml.match(/<dialog id="lycorisDialog"[\s\S]*?<\/dialog>/);
-  assert.ok(dialogMatch, 'lycorisDialog exists in index.html');
-  const dialogHtml = dialogMatch[0];
-  assert.ok(dialogHtml.includes('x-effect="if (lycorisModalOpen) { lycorisModalMounted = true; _ensureLycorisPanel(); }"'));
-  assert.ok(dialogHtml.includes('@dialog-after-close="if (!lycorisModalOpen) lycorisModalMounted = false"'));
-  assert.ok(dialogHtml.includes('x-html="lycorisModalMounted ? lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true }) : \'\'"'));
-  assert.ok(dialogHtml.includes('x-html="lycorisModalMounted ? lycorisConfigPreviewHtml() : \'\'"'));
-  assert.ok(dialogHtml.includes('x-show="lycorisModalMounted && lycorisConfigNotes()"'));
-  assert.ok(dialogHtml.includes('x-html="lycorisModalMounted ? shapeEstimateMetricsHtml() : \'\'"'));
-  assert.ok(dialogHtml.includes('<div class="lycoris-form-scroll" id="lycorisConfigContent"></div>'),
-    '#lycorisConfigContent stays outside x-if to preserve scroll and exit animation');
+  const dialogHtml = readRepo('frontend/index.html').match(/<dialog\b[^>]*\bid="lycorisDialog"[\s\S]*?<\/dialog>/)?.[0] || '';
+  assert.match(dialogHtml, /@dialog-after-close="[^"]*lycorisModalMounted\s*=\s*false/);
+  assert.match(dialogHtml, /\bid="lycorisConfigContent"/);
+  for (const fn of ['lycorisSummaryHtml', 'lycorisConfigPreviewHtml', 'lycorisConfigNotes', 'shapeEstimateMetricsHtml']) {
+    assert.match(dialogHtml, new RegExp(`lycorisModalMounted[^"]*${fn}`));
+  }
 
   // Verify with real Alpine reactivity that closed lycorisDialog never recomputes on form edits.
   const microtasks = [];
@@ -418,7 +412,6 @@ test('closed lycorisDialog does not recompute preview bindings and renders panel
   app.renderTrainingForm('anima-lora', null);
   assert.equal(evalCounts.renderLycoris, 0, 'renderTrainingForm does not pre-render LyCORIS panel');
 
-  // Wire the exact dialog expressions into Alpine effects.
   const stops = [
     alpine.effect(() => { if (app.lycorisModalOpen) { app.lycorisModalMounted = true; app._ensureLycorisPanel(); } }),
     alpine.effect(() => (app.lycorisModalMounted ? app.lycorisSummaryHtml({ includeRankAlpha: true, panelOnly: true }) : '')),

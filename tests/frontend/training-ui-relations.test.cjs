@@ -1,6 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, composeMixins, loadFrontend, readRepo, trainingFieldSections, createMemoryStorage } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, composeMixins, loadFrontend, trainingFieldSections, createMemoryStorage } = require('./helpers.cjs');
+
+const STEP_ESTIMATE_TEMPLATES = Object.fromEntries([
+  ['stepsValue', '{steps}'], ['epochsValue', '{epochs}'], ['samplesValue', '{samples}'], ['batchesValue', '{batches}'],
+  ['totalBatchMultiGpu', '{totalBatch},{gpus}'], ['totalBatchHint', '{batch},{accumulation},{totalBatch}'],
+  ['totalBatchHintMultiGpu', '{batch},{accumulation},{gpus},{totalBatch}'], ['imageTerm', '{images},{repeats}'],
+  ['imageExprSingle', '{trainImages},{repeats}'], ['imageExprMulti', '{trainImages},{trainTerms}'],
+  ['regUnusedNote', '{unused}'], ['regExpr', '{regImages},{regTerms},{unusedNote}'],
+  ['sampleSubject', '{samples}'], ['sampleSubjectCombined', '{samples}'],
+  ['bucketExpr', '{sampleSubject},{buckets},{batch}'], ['batchExpr', '{sampleSubject},{batch}'],
+  ['epochExpr', '{batches},{accumulation}'], ['epochExprMultiGpu', '{batches},{gpus},{accumulation}'],
+  ['totalExpr', '{epochs},{steps}'], ['maxStepsExpr', '{epochs}'],
+  ['headerTooltip', '{totalSteps},{stepsPerEpoch},{epochs}'], ['headerTooltipStepsMode', '{totalSteps},{stepsPerEpoch},{epochs}'],
+].map(([k, p]) => [`stepEstimate.${k}`, `${k}(${p})`]));
+const stepEstimateT = key => STEP_ESTIMATE_TEMPLATES[key] || key;
 
 function application(profile, values = {}, globals = {}, { persist = false } = {}) {
   const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/toml', 'training/dataset-repeat', 'training/config-io', 'monitor/history-render'], {
@@ -184,10 +198,8 @@ test('Krea 2 quantization mutual exclusion and LyCORIS bypass/DoRA guards reconc
 });
 
 test('step estimate rows, total batch size and warning states handle single, reg, multi-GPU, max-steps and Krea modes', () => {
-  const dict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
-  const lookup = key => key.split('.').reduce((node, part) => (node ? node[part] : undefined), dict) || key;
   const app = application('anima-lora');
-  app.t = lookup;
+  app.t = stepEstimateT;
   app.locale = 'zh-CN';
 
   // Empty dataset prompt is neutral; real errors trigger warning state.
@@ -212,16 +224,16 @@ test('step estimate rows, total batch size and warning states handle single, reg
     total_steps: 1020,
     duration_mode: 'epochs',
   };
-  assert.equal(app.stepEstimateTotalText(), '1,020 步');
+  assert.equal(app.stepEstimateTotalText(), 'stepsValue(1,020)');
   assert.equal(app.stepEstimateTotalBatchText(), '4');
-  assert.equal(app.stepEstimateTotalBatchHint(), '批次大小 2 × 梯度累积 2 = 4');
+  assert.equal(app.stepEstimateTotalBatchHint(), 'totalBatchHint(2,2,4)');
   const standardRows = app.stepEstimateRows();
   assert.deepEqual(Array.from(standardRows, row => row.key), ['train', 'batches', 'epoch', 'total']);
-  assert.equal(standardRows[0].expr, '训练图 17 张 × 重复 12 次');
-  assert.equal(standardRows[1].expr, '204 样本按宽高比分 15 个桶，每桶按批次大小 2 划分（向上取整）');
+  assert.equal(standardRows[0].expr, 'imageExprSingle(17,12)');
+  assert.equal(standardRows[1].expr, 'bucketExpr(sampleSubject(204),15,2)');
   assert.equal(standardRows[1].op, '=');
   assert.equal(standardRows[3].isTotal, true);
-  assert.equal(standardRows[3].result, '1,020 步');
+  assert.equal(standardRows[3].result, 'stepsValue(1,020)');
 
   // Multi-subset + reg + multi-GPU + max_steps mode.
   app.stepEstimate = {
@@ -242,14 +254,14 @@ test('step estimate rows, total batch size and warning states handle single, reg
     total_steps: 1200,
     duration_mode: 'steps',
   };
-  assert.equal(app.stepEstimateEpochsLabel(), '约合轮数');
-  assert.equal(app.stepEstimateTotalBatchText(), '8（2 张 GPU）');
+  assert.equal(app.stepEstimateEpochsLabel(), 'stepEstimate.metricApproxEpochs');
+  assert.equal(app.stepEstimateTotalBatchText(), 'totalBatchMultiGpu(8,2)');
   const regRows = app.stepEstimateRows();
   assert.deepEqual(Array.from(regRows, row => row.key), ['train', 'reg', 'batches', 'epoch', 'total']);
-  assert.match(regRows[1].expr, /另有 10 张未使用/);
-  assert.match(regRows[2].expr, /^合计 400 样本/);
-  assert.match(regRows[3].expr, /÷ 2 张 GPU ÷ 梯度累积 2/);
-  assert.match(regRows[4].expr, /按最大训练步数停止/);
+  assert.equal(regRows[1].expr, 'regExpr(210,imageTerm(210,1),regUnusedNote(10))');
+  assert.equal(regRows[2].expr, 'batchExpr(sampleSubjectCombined(400),2)');
+  assert.equal(regRows[3].expr, 'epochExprMultiGpu(200,2,2)');
+  assert.equal(regRows[4].expr, 'maxStepsExpr(24)');
 
   // Krea 2 (ameCORE) uses unified exact DreamBooth batch operator.
   app.stepEstimate = {
@@ -880,7 +892,7 @@ test('AdaFactor turning off relative_step clears user warmup_init, unlocks enabl
   assert.ok(krea._lastConfigImportAdjustedFields.some(i => i.key === 'adafactor_warmup_init' && i.to === false));
 });
 
-test('Krea 2 timestep preview (krea2_shift, logsnr, preserve_distribution_shape) and ameCORE environment row render cleanly', () => {
+test('Krea 2 timestep preview renders krea2_shift, logsnr, and preserve_distribution_shape cleanly', () => {
   const { window: tsWin } = loadFrontend(['training/timestep-model']);
   const kreaShift = tsWin.TrainingTimestepPreview.build({
     model_train_type: 'krea2-lora',
@@ -919,46 +931,9 @@ test('Krea 2 timestep preview (krea2_shift, logsnr, preserve_distribution_shape)
   assert.equal(preservedRange.rangeCard, '200–800');
   assert.ok(preservedRange.noteKeys.includes('timestepPreview.rangePreserveNote'));
   assert.ok(preservedRange.percentile10 >= 200 && preservedRange.percentile90 <= 800);
-
-  const { window: envWin } = loadFrontend(['shared/utils', 'environment/render', 'environment/components-render']);
-  const env = Object.assign(
-    composeMixins(envWin.utilsMixin, envWin.environmentRenderMixin, envWin.environmentComponentsRenderMixin),
-    {
-      trainingCores: {
-        engines: [{
-          id: 'amecore',
-          label: 'ameCORE',
-          available: true,
-          builtin: true,
-          version: { version: '26.1230.54325', repo: 'amenorira/lora-scripts-anima' },
-        }],
-        profiles: [{ id: 'krea2-lora', engine_id: 'amecore', label: 'Krea 2 LoRA' }],
-      },
-      trainingCoresError: null,
-      _envOpenCards: { amecore: true },
-      _envCardOpen: k => k === 'amecore',
-    },
-  );
-  const html = env._renderAmecoreRow(k => k);
-  assert.match(html, /ameCORE/);
-  assert.match(html, /<span class="env-row-version"><code>v26\.1230\.54325<\/code><\/span>/);
-  assert.match(html, /<dt>amecoreFullNameLabel<\/dt><dd>ame(?:&#39;|&#x27;|')s Composable Optimized Runtime Engine<\/dd>/);
-  assert.match(
-    html,
-    /<dt>repositoryLabel<\/dt><dd><a href="https:\/\/github\.com\/amenorira\/lora-scripts-anima"[^>]*class="env-link">amenorira\/lora-scripts-anima &#8599;<\/a><\/dd>/,
-  );
-  assert.equal((html.match(/<dt>/g) || []).length, 2);
-  assert.doesNotMatch(html, /coreBuiltin|coreProfiles|amecoreTypeLabel|Krea 2 LoRA|musubi/i);
-
-  // 无版本号时不渲染空 env-row-version
-  env.trainingCores.engines[0].version = { version: null, repo: 'amenorira/lora-scripts-anima' };
-  const noVerHtml = env._renderAmecoreRow(k => k);
-  assert.doesNotMatch(noVerHtml, /env-row-version/);
 });
 
 test('preview header step summary reflects states and focusStepEstimate expands collapsed section and highlights panel', () => {
-  const dict = JSON.parse(readRepo('frontend/i18n/zh-CN.json'));
-  const lookup = key => key.split('.').reduce((node, part) => (node ? node[part] : undefined), dict) || key;
   const classes = new Set();
   const scrollCalls = [];
   const focusCalls = [];
@@ -991,7 +966,7 @@ test('preview header step summary reflects states and focusStepEstimate expands 
       querySelectorAll: () => [],
     },
   });
-  app.t = lookup;
+  app.t = stepEstimateT;
   app.locale = 'zh-CN';
 
   // Idle empty dataset hides header entry.
@@ -1002,14 +977,14 @@ test('preview header step summary reflects states and focusStepEstimate expands 
   app.stepEstimateLoading = true;
   app.stepEstimateError = null;
   assert.equal(app.stepEstimateHeaderVisible(), true);
-  assert.equal(app.stepEstimateHeaderStatusText(), '计算中…');
+  assert.equal(app.stepEstimateHeaderStatusText(), 'stepEstimate.headerCalculating');
 
   // Warning error displays error state.
   app.stepEstimateLoading = false;
   app._setStepEstimateError('stepEstimate.errors.noValidImageFolder');
   assert.equal(app.stepEstimateHeaderVisible(), true);
-  assert.equal(app.stepEstimateHeaderStatusText(), '步数异常');
-  assert.match(app.stepEstimateHeaderTooltip(), /未找到有效图片目录/);
+  assert.equal(app.stepEstimateHeaderStatusText(), 'stepEstimate.headerError');
+  assert.equal(app.stepEstimateHeaderTooltip(), 'stepEstimate.errors.noValidImageFolder\nstepEstimate.headerJumpHint');
 
   // Ready estimate formats numbers and adapts tooltip to duration_mode.
   app.stepEstimateError = null;
@@ -1022,10 +997,16 @@ test('preview header step summary reflects states and focusStepEstimate expands 
   assert.equal(app.stepEstimateHeaderVisible(), true);
   assert.equal(app.stepEstimateHeaderStepsNum(), '12,480');
   assert.equal(app.stepEstimateHeaderEpochsNum(), '30');
-  assert.match(app.stepEstimateHeaderTooltip(), /预计总步数 12,480 步（每轮 416 步，共 30 轮）/);
+  assert.equal(
+    app.stepEstimateHeaderTooltip(),
+    'headerTooltip(stepsValue(12,480),stepsValue(416),epochsValue(30))\nstepEstimate.headerJumpHint',
+  );
 
   app.stepEstimate.duration_mode = 'steps';
-  assert.match(app.stepEstimateHeaderTooltip(), /目标总步数 12,480 步（每轮 416 步，约合 30 轮）/);
+  assert.equal(
+    app.stepEstimateHeaderTooltip(),
+    'headerTooltipStepsMode(stepsValue(12,480),stepsValue(416),epochsValue(30))\nstepEstimate.headerJumpHint',
+  );
 
   // Jumping expands collapsed training section, scrolls, focuses and highlights panel.
   app._sectionCollapsed = { training: true };
@@ -1081,4 +1062,114 @@ test('Krea 2 hides invalid fields, removes wandb, and hides inline preview field
     const def = kreaByKey.get(key);
     assert.equal(krea._evalShowIfCond(def.showIf), false, `${key} should hide when sample_prompts is set`);
   }
+});
+
+test('numeric fields defer min clamping until commit while still enforcing max', () => {
+  const { window } = loadFrontend(['training/field-relations']);
+  const app = composeMixins(window.trainingFieldRelations, {
+    form: { min_bucket_reso: 512 },
+    findFieldDef: () => ({ key: 'min_bucket_reso', type: 'number', min: 64, max: 2048, step: 64 }),
+    _numberConstraints: field => field,
+    _fieldReadonlyState: () => ({ locked: false, reasonKey: '' }),
+  });
+
+  // Live typing preserves intermediate values below min
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512, { commit: false }).value, 5);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '51', 5, { commit: false }).value, 51);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '512', 51, { commit: false }).value, 512);
+  // Max is still enforced while typing
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '9999', 512, { commit: false }).value, 2048);
+  // Commit (blur / programmatic) enforces min
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512, { commit: true }).value, 64);
+  assert.equal(app._normalizeTrainingFieldEdit('min_bucket_reso', '5', 512).value, 64);
+});
+
+test('number field blur with onlyIfChanged does not overwrite field source when value is unchanged', () => {
+  const { window } = loadFrontend(['training/field-relations']);
+  const markedSources = [];
+  const app = composeMixins(window.trainingFieldRelations, {
+    form: { lr_scheduler_timescale: 100 },
+    findFieldDef: () => ({ key: 'lr_scheduler_timescale', type: 'number', min: 1, max: 10000, step: 1 }),
+    _numberConstraints: field => field,
+    _fieldReadonlyState: () => ({ locked: false, reasonKey: '' }),
+    _setFieldSource: (k, s) => markedSources.push([k, s]),
+    _persistProfileFieldSources() { markedSources.push(['persist', true]); },
+    _reconcileTrainingForm() { markedSources.push(['reconcile', true]); },
+  });
+  app.setField('lr_scheduler_timescale', '100', { commit: true, onlyIfChanged: true });
+  assert.equal(markedSources.length, 0);
+  // Numeric-string equivalence must also be treated as unchanged
+  app.form.lr_scheduler_timescale = '100';
+  app.setField('lr_scheduler_timescale', '100', { commit: true, onlyIfChanged: true });
+  assert.equal(markedSources.length, 0);
+});
+
+test('field-renderer prevents template expression and attribute injection', () => {
+  const { window: win } = loadFrontend(['shared/utils', 'training/field-renderer'], {
+    btoa,
+    window: {
+      TRAIN_GROUP_MAP: { 'anima-lora': 'anima' },
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+    },
+  });
+  const payload = "');window.__xss=1;('";
+  const scope = Object.assign(Object.create(null), win.utilsMixin, win.trainingFieldRenderer, {
+    form: { model_train_type: 'anima-lora', test_sel: payload, test_dim: "a'\"\\b" },
+    formDefaults: { test_sel: '', test_dim: "a'\"\\b" },
+    t: k => k,
+    trainingText: k => k,
+    trainingI18nAttrs: () => '',
+    _resolveFieldHintText: () => '',
+    _resolveFieldHintKey: () => '',
+    _lycorisMainFormConditions: () => null,
+    _fieldLayoutParentKey: () => null,
+    _renderOutputNameQuickAction: () => '',
+    _renderFieldQuickActions: () => '',
+    _getEnvHint: () => '',
+    _getOutputPathHint: () => '',
+    _numberConstraints: () => ({}),
+    _optimizerAutoValueMap: () => ({}),
+    _trainingSelectConfig: () => ({ options: [{ v: '', l: 'empty' }] }),
+  });
+  const html = scope.renderField({
+    key: 'test_sel',
+    type: 'select',
+    docSlug: "a'\"b",
+    docAnchor: "c\\d'",
+    default: '',
+  });
+  const xData = html.match(/x-data="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let capturedSelectValue = null;
+  let xssRan = false;
+  const runXData = new Function('animaSelect', 'window', `return (${xData});`);
+  runXData((_cfg, value) => { capturedSelectValue = value; }, { set __xss(_) { xssRan = true; } });
+  assert.equal(xssRan, false);
+  assert.equal(capturedSelectValue, payload);
+  const docClick = html.match(/@click\.stop="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+  let capturedDocArgs = null;
+  new Function('openFieldDoc', docClick)((slug, anchor) => { capturedDocArgs = [slug, anchor]; });
+  assert.deepEqual(capturedDocArgs, ["a'\"b", "c\\d'"]);
+
+  // Verify test_dim actually renders and evaluates :class with a dangerous default payload.
+  const dimHtml = scope.renderField({ key: 'test_dim', type: 'text', default: payload });
+  assert.match(dimHtml, /data-field-row="test_dim"/);
+  const dimClassExpr = dimHtml.match(/:class="([^"]+)"/)[1]
+    .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let dimXssRan = false;
+  const dimClassResult = new Function('form', 'formDefaults', 'window', `return (${dimClassExpr});`)(
+    { test_dim: payload },
+    { test_dim: payload },
+    {
+      FILLED_INDICATOR_KEYS: new Set(['test_dim']),
+      DEFAULT_DIM_KEYS: new Set(['test_dim']),
+      set __xss(_) { dimXssRan = true; },
+    },
+  );
+  assert.equal(dimXssRan, false);
+  assert.equal(typeof dimClassResult, 'object');
+  assert.equal(dimClassResult['field-filled'], false);
+  assert.equal(dimClassResult['field-changed'], false);
 });

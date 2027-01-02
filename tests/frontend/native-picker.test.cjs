@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, composeMixins, deferred, response, readRepo } = require('./helpers.cjs');
+const { loadFrontend, composeMixins, deferred, response, createMemoryStorage } = require('./helpers.cjs');
 
 test('duplicate native picker clicks are ignored without invalidating pending pick or toasting', async () => {
   const first = deferred();
@@ -63,8 +63,13 @@ test('pickNativePath handles busy response from another tab silently', async () 
   assert.equal(toasts.length, 0);
 });
 
-test('app init hides native picker on remote origin without fetching availability', () => {
-  const src = readRepo('frontend/js/app/index.js');
-  assert.match(src, /window\.isRemoteOrigin\(\)/);
-  assert.match(src, /this\.localPickerAvailable\s*=\s*false/);
+test('app init hides native picker on remote origin without fetching availability', async () => {
+  const urls = []; let factory;
+  const win = { location: { protocol: 'https:', host: 'demo.trycloudflare.com', hostname: 'demo.trycloudflare.com', pathname: '/', hash: '#home', href: 'https://demo.trycloudflare.com/#home' }, history: { state: {}, replaceState() {} }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
+  loadFrontend('app/index', { window: win, document: { title: '', baseURI: win.location.href, getElementById: () => null, addEventListener: (t, cb) => t === 'alpine:init' && cb() }, Alpine: { data: (_n, cb) => { factory = cb; } }, I18N: { getLocale: () => 'en-US' }, ROUTE_CONFIG: { home: { title: 'Home' } }, localStorage: createMemoryStorage(), URL, fetch: async u => (urls.push(String(u)), response({ available: true })), setTimeout, clearTimeout });
+  win.composeAppMixins = () => {};
+  const app = Object.assign(factory(), { localPickerAvailable: true, t: k => k, resolveTheme() {}, loadUISettings() {}, startRealtime() {}, buildRouteContent() {}, _initPanelResizer() {} });
+  app.init(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.localPickerAvailable, false);
+  assert.equal(urls.some(u => u.includes('/api/file_picker_available')), false);
 });

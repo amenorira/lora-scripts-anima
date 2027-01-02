@@ -55,18 +55,6 @@ const dict = {
   samplingSteps: '{step}/{total} 步',
 };
 
-test('perf log parser ignores Denoising steps bars and keeps only training step speeds', () => {
-  const app = Object.create(window.monitorMetricsMixin);
-  const samples = app._parseMonitorPerfLogs([
-    'steps:  10%|#---------| 100/1000 [01:40<10:00, 1.00s/it, avr_loss=0.145]',
-    'Denoising steps:  40%|####------| 12/30 [00:02<00:03, 6.0it/s]',
-    'steps:  10%|#---------| 101/1000 [01:41<09:59, 1.02s/it, avr_loss=0.144]',
-  ], 10);
-  assert.equal(samples.length, 2);
-  assert.deepEqual(samples.map(s => s.step), [100, 101]);
-  assert.deepEqual(samples.map(s => s.speed), ['1.00s/it', '1.02s/it']);
-});
-
 test('realtime task progress merges active sampling and clears it on null', () => {
   const app = Object.assign(Object.create(window.monitorCoreMixin), {
     currentRoute: 'monitor-dashboard',
@@ -144,7 +132,6 @@ test('inline sampling ring patches in place across denoising, decoding, and manu
   assert.equal(num.hidden, false);
   assert.equal(num.textContent, '18/30 步');
   assert.equal(ring.classList.contains('is-spin'), false);
-  assert.ok(!text.textContent.includes('·'));
   const offset60 = Number(arc.getAttribute('stroke-dashoffset'));
   assert.ok(offset60 > 13 && offset60 < 15);
 

@@ -497,3 +497,15 @@ test('x-path-label shares one ResizeObserver and batches DOM reads and writes ac
   cleanups.forEach(fn => fn());
   assert.equal(observers[0].targets.size, 0, 'cleanup unobserves every input from shared ResizeObserver');
 });
+
+test('file picker filter matches subdirectory path', () => {
+  const fp = loadFrontend(['file-picker/index']).window.trainingFilePicker;
+  const fpApp = composeMixins(fp, {
+    _pickerFilter: 'sdxl/',
+    _pickerFiles: [
+      { name: 'a.safetensors', path: 'models/sdxl/a.safetensors' },
+      { name: 'b.safetensors', path: 'models/anima/b.safetensors' },
+    ],
+  });
+  assert.deepEqual(Array.from(fpApp.filteredPickerFiles, f => f.name), ['a.safetensors']);
+});

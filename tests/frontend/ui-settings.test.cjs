@@ -69,30 +69,11 @@ test('setDownloadSource persists valid values, flushes ui-state immediately, nor
   assert.equal(getFlushCalls(), 2);
 });
 
-test('Settings page uses animaSelect with reactive options, external sync, and backend option values', () => {
-  const html = readRepo('frontend/index.html');
-  const sectionMatch = html.match(/<section aria-labelledby="settingsDownloadsTitle">[\s\S]*?<\/section>/);
-  assert.ok(sectionMatch, 'expected settingsDownloadsTitle section');
-  const section = sectionMatch[0];
-  assert.match(section, /<label[^>]*for="downloadSourceSelect"[^>]*@click\.stop[^>]*x-text="t\('settings\.downloadSource'\)"/);
-  assert.match(section, /<div class="anima-select"/);
-  assert.match(section, /x-data="animaSelect\(\(\) => \(\{ options: \[[\s\S]*?\] \}\), downloadSource, \{ align: 'right', minWidth: 168 \}\)"/);
-  assert.match(section, /x-effect="value = downloadSource"/);
-  assert.match(section, /@anima-select-change="setDownloadSource\(\$event\.detail\.value\)"/);
-  assert.match(section, /id="downloadSourceSelect"[^>]*class="anima-select-trigger"[^>]*:aria-label="t\('settings\.downloadSource'\) \+ '：' \+ selectedLabel"[^>]*aria-describedby="downloadSourceSettingDesc"[^>]*aria-haspopup="listbox"/);
-  assert.match(section, /<template x-if="open" x-workspace-part="select-menu"><\/template>/);
-  assert.deepEqual(
-    [...section.matchAll(/\{\s*v:\s*'([^']+)'/g)].map(m => m[1]),
-    ['auto', 'huggingface', 'modelscope', 'hf-mirror'],
-  );
-  assert.doesNotMatch(section, /<select\b/);
-});
-
 test('unset theme defaults to comfy in boot script and app state', () => {
   const { app } = createSettingsApp();
   assert.equal(app.theme, 'comfy');
   assert.equal(app.resolvedTheme, 'comfy');
-
-  const html = readRepo('frontend/index.html');
-  assert.match(html, /localStorage\.getItem\('anima-theme'\)\s*\|\|\s*'comfy'/);
+  const attrs = {}, script = readRepo('frontend/index.html').match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/i)?.[1];
+  require('node:vm').runInNewContext(script, { window: { matchMedia: () => ({ matches: true }) }, document: { documentElement: { lang: '', setAttribute: (k, v) => { attrs[k] = v; }, style: { setProperty() {} } } }, localStorage: createMemoryStorage(), navigator: { language: 'en-US' } });
+  assert.equal(attrs['data-theme'], 'comfy');
 });

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { TRAINING_CORE_SCRIPTS, ROOT, loadFrontend, trainingFieldSections } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, ROOT, loadFrontend, composeMixins, trainingFieldSections } = require('./helpers.cjs');
 
 function application(profile, values = {}) {
   const { window: w } = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS,
@@ -190,4 +190,108 @@ test('focused _shapeEstimatePayload matches _collectTrainingPayload subset acros
     assert.deepEqual({ ...actual }, expected, `${profile} payload mismatch`);
     assert.equal(JSON.stringify(actual), JSON.stringify(expected), `${profile} signature mismatch`);
   }
+});
+
+test('training _cancelPendingPreviewTimers releases timers, aborts in-flight shape estimate, and avoids empty follow-up on leave', async () => {
+  const clearedTimers = [];
+  const cancelledIdle = [];
+  const { window: trWin } = loadFrontend([
+    ...TRAINING_CORE_SCRIPTS, 'training/shape-preview',
+  ], {
+    window: { cancelIdleCallback: id => cancelledIdle.push(id) },
+    document: { getElementById: id => id === 'trainFormContent' ? { childElementCount: 1 } : null },
+    clearTimeout: id => clearedTimers.push(id),
+    AbortController,
+  });
+  let shapeRescheduled = 0;
+  let aborted = 0;
+  const trApp = composeMixins(trWin.trainingShapePreviewMixin, trWin.trainingCoreMixin, {
+    _shapeEstimateTimer: 11,
+    _shapeEstimateSignature: '{"dim":16}',
+    _shapeEstimateBusy: false,
+    shapeEstimateLoading: true,
+    _tomlDebounceTimer: 22,
+    _tomlPreviewIdleHandle: 33,
+    _trainFormMountedRoute: 'train-basic',
+    _trainFormLocale: 'en-US',
+    locale: 'en-US',
+    form: {},
+    systemCapabilities: {},
+    buildSectionNav() {},
+    refreshTrainingRealtimeState() {},
+    scheduleStepEstimate() {},
+    scheduleShapeEstimate() { shapeRescheduled++; },
+    scheduleOutputPathInfo() {},
+    $nextTick() {},
+    scheduleKreaDitFormatCheck() {},
+  });
+  trApp._cancelPendingPreviewTimers();
+  assert.deepEqual(clearedTimers, [11, 22]);
+  assert.deepEqual(cancelledIdle, [33]);
+  assert.equal(trApp._shapeEstimateSignature, '');
+  assert.equal(trApp.shapeEstimateLoading, false);
+  trApp._shapeEstimateTimer = 44;
+  trApp._shapeEstimateBusy = true;
+  trApp.shapeEstimateLoading = true;
+  trApp._shapeEstimateSignature = '{"dim":32}';
+  trApp._shapeEstimateAbort = { abort() { aborted++; } };
+  trApp._cancelPendingPreviewTimers();
+  assert.equal(aborted, 1);
+  assert.equal(trApp._shapeEstimateAbort, null);
+  assert.equal(trApp._shapeEstimateSignature, '');
+  assert.equal(trApp.shapeEstimateLoading, false);
+  assert.equal(trApp._resumeTrainForm('train-basic'), true);
+  assert.equal(shapeRescheduled, 1);
+
+  // Full cancellation race: req1 in flight + second edit + suspendTrainForm must never send an empty-body follow-up.
+  const fetchCalls = [];
+  let resolveFirst;
+  const { window: raceWin } = loadFrontend([
+    ...TRAINING_CORE_SCRIPTS, 'training/shape-preview',
+  ], {
+    window: { animaUrl: p => p },
+    document: { getElementById: () => null },
+    AbortController,
+    setTimeout: (cb, ms) => (ms === 15000 ? 999 : 123),
+    clearTimeout() {},
+    fetch: async (_url, opts) => {
+      fetchCalls.push({ body: opts.body, signal: opts.signal });
+      if (fetchCalls.length === 1) {
+        await new Promise(resolve => { resolveFirst = resolve; });
+        return { ok: true, json: async () => ({ status: 'success', data: { groups: [] } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { groups: [{ id: 'g1', name: 'blocks.*.self_attn.q_proj' }] } }) };
+    },
+  });
+  const raceApp = composeMixins(raceWin.trainingShapePreviewMixin, raceWin.trainingCoreMixin, {
+    form: { model_train_type: 'anima-lora', network_dim: 16 },
+    _shapeEstimatePayload() { return { model_train_type: this.form.model_train_type, network_dim: this.form.network_dim }; },
+    t: k => k,
+  });
+  raceApp.scheduleShapeEstimate(true);
+  const req1 = raceApp.refreshShapeEstimate();
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(raceApp._shapeEstimateBusy, true);
+  // Second edit queues a newer revision while req1 is still in flight.
+  raceApp.form.network_dim = 32;
+  raceApp.scheduleShapeEstimate();
+  assert.equal(raceApp._shapeEstimateRevision, 2);
+  // Leaving the page cancels the pending timer and aborts req1.
+  raceApp._cancelPendingPreviewTimers();
+  assert.equal(fetchCalls[0].signal.aborted, true);
+  assert.equal(raceApp.shapeEstimateLoading, false);
+  assert.equal(raceApp._shapeEstimateSignature, '');
+  // Settling req1 must NOT spawn an empty-body follow-up or set an error.
+  resolveFirst();
+  await req1;
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(raceApp.shapeEstimateError, '');
+  assert.equal(raceApp.shapeEstimateLoading, false);
+  // Returning to the training page reschedules cleanly with the valid payload.
+  raceApp.scheduleShapeEstimate();
+  await raceApp.refreshShapeEstimate();
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1].body, JSON.stringify({ model_train_type: 'anima-lora', network_dim: 32 }));
+  assert.equal(raceApp.shapeEstimateError, '');
+  assert.equal(raceApp.shapeEstimateLoading, false);
 });

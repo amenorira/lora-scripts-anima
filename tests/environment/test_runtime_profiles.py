@@ -120,6 +120,25 @@ class VersionMatchAndFormattingTests(unittest.TestCase):
         self.assertFalse(rp.torch_version_matches_profile("2.9.1+rocm7.2", "0.24.1+rocm7.2", "rocm_win"))
         self.assertFalse(rp.torch_version_matches_profile(None, "0.24.1+rocm7.2.1", "rocm_win"))
 
+    def test_resolve_onnxruntime_spec_cpu_uses_plain_onnxruntime(self):
+        pkg, pinned, spec = rp.resolve_onnxruntime_spec("cpu", platform_name="linux", env_version="")
+        self.assertEqual((pkg, pinned, spec), ("onnxruntime", None, "onnxruntime"))
+
+    def test_install_plan_formats_vram_gb_and_warns_on_low_disk_space(self):
+        host = _host([
+            {"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None},
+        ])
+        with patch.object(rp, "_disk_free_info", return_value=(9.4, "D:")):
+            low_text = rp.format_install_plan(host, rp.CUDA130_PROFILE, use_color=False)
+        self.assertIn("24 GB", low_text)
+        self.assertIn("9.4 GB", low_text)
+        self.assertIn("15+", low_text)
+
+        with patch.object(rp, "_disk_free_info", return_value=(40.0, "D:")):
+            ok_text = rp.format_install_plan(host, rp.CUDA130_PROFILE, use_color=False)
+        self.assertIn("24 GB", ok_text)
+        self.assertNotIn("15+", ok_text)
+
 
 class HostDetectionAndCLITests(unittest.TestCase):
     def test_windows_host_probe_prefers_registry_without_spawning_subprocesses(self):

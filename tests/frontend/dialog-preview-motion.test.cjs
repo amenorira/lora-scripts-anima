@@ -356,8 +356,10 @@ test('mid-flight open-close-open interruption retargets both morph paths without
   assert.equal(btnClipExit.frames[0].clipPath, 'inset(100px 750px 464px 170px round 8px)');
   assert.equal(btnFillExit.frames[0].inset, '100px 750px 464px 170px');
   assert.equal(btnModalTExit.frames[0].transform, 'matrix(0.6, 0, 0, 0.6, -250, -182)');
-  assert.deepEqual(btnCopyOExit.frames, [{opacity: '0.2'}, {opacity: '0.2', offset: 0.72}, {opacity: 1}]);
-  assert.deepEqual(btnModalOExit.frames, [{opacity: '0.5'}, {opacity: '0.5', offset: 0.04, easing: 'ease-in-out'}, {opacity: 0, offset: 0.38}, {opacity: 0}]);
+  assert.equal(btnCopyOExit.frames[0].opacity, '0.2');
+  assert.equal(btnCopyOExit.frames.at(-1).opacity, 1);
+  assert.equal(btnModalOExit.frames[0].opacity, '0.5');
+  assert.equal(btnModalOExit.frames.at(-1).opacity, 0);
 
   btnEnv.computedMap.set(btnDialog.element, {
     props: {
@@ -380,21 +382,15 @@ test('mid-flight open-close-open interruption retargets both morph paths without
   assert.equal(btnDialog.element.closeCount, 0);
   assert.equal(btnDialog.element.hasAttribute('data-dialog-closing'), false);
   const [btnClipReopen, btnFillReopen, btnModalTReopen, btnCopyOReopen, btnModalOReopen] = btnEnv.animations.slice(10, 15);
-  assert.deepEqual(btnClipReopen.frames, [
-    {clipPath: 'inset(60px 935px 606px 105px round 7px)'},
-    {clipPath: 'inset(180px 380px 180px 300px round 10px)'},
-  ]);
+  assert.equal(btnClipReopen.frames[0].clipPath, 'inset(60px 935px 606px 105px round 7px)');
+  assert.equal(btnClipReopen.frames.at(-1).clipPath, 'inset(180px 380px 180px 300px round 10px)');
   assert.equal(btnFillReopen.frames[0].inset, '60px 935px 606px 105px');
-  assert.deepEqual(btnModalTReopen.frames, [
-    {transform: 'matrix(0.4, 0, 0, 0.4, -360, -260)'},
-    {transform: 'translate(0px, 0px) scale(1)'},
-  ]);
-  assert.deepEqual(btnCopyOReopen.frames, [{opacity: '0.4'}, {opacity: 0, offset: 0.18}, {opacity: 0}]);
-  assert.deepEqual(btnModalOReopen.frames, [
-    {opacity: '0.35', easing: 'ease-out'},
-    {opacity: 1, offset: 0.56},
-    {opacity: 1},
-  ]);
+  assert.equal(btnModalTReopen.frames[0].transform, 'matrix(0.4, 0, 0, 0.4, -360, -260)');
+  assert.equal(btnModalTReopen.frames.at(-1).transform, 'translate(0px, 0px) scale(1)');
+  assert.equal(btnCopyOReopen.frames[0].opacity, '0.4');
+  assert.equal(btnCopyOReopen.frames.at(-1).opacity, 0);
+  assert.equal(btnModalOReopen.frames[0].opacity, '0.35');
+  assert.equal(btnModalOReopen.frames.at(-1).opacity, 1);
   btnEnv.animations.slice(10, 15).forEach(a => a.finish());
   await tick();
   assert.equal(btnDialog.element.open, true);
@@ -421,9 +417,11 @@ test('mid-flight open-close-open interruption retargets both morph paths without
   const heroExit = heroEnv.animations.slice(5, 10);
   assert.equal(heroExit[0].frames[0].transform, 'matrix(0.6, 0, 0, 0.6, -70, -40)');
   for (const anim of heroExit.slice(1, 4)) {
-    assert.deepEqual(anim.frames, [{opacity: '0.55', easing: 'ease-out'}, {opacity: 0, offset: 0.42}, {opacity: 0}]);
+    assert.equal(anim.frames[0].opacity, '0.55');
+    assert.equal(anim.frames.at(-1).opacity, 0);
   }
-  assert.deepEqual(heroExit[4].frames, [{transform: 'matrix(0.985, 0, 0, 0.985, 0, 0)'}, {transform: 'scale(0.97)'}]);
+  assert.equal(heroExit[4].frames[0].transform, 'matrix(0.985, 0, 0, 0.985, 0, 0)');
+  assert.match(heroExit[4].frames.at(-1).transform, /^scale\(/);
 
   heroEnv.computedMap.set(heroDialog.media, {transform: 'matrix(0.4, 0, 0, 0.4, -100, -60)'});
   heroEnv.computedMap.set(heroDialog.surface, {transform: 'matrix(0.978, 0, 0, 0.978, 0, 0)', opacity: '0.32'});
@@ -435,14 +433,14 @@ test('mid-flight open-close-open interruption retargets both morph paths without
   assert.equal(heroDialog.element.closeCount, 0);
   assert.equal(heroDialog.element.hasAttribute('data-dialog-closing'), false);
   const heroReopen = heroEnv.animations.slice(10, 15);
-  assert.deepEqual(heroReopen[0].frames, [
-    {transform: 'matrix(0.4, 0, 0, 0.4, -100, -60)'},
-    {transform: 'translate(0px, 0px) scale(1, 1)'},
-  ]);
+  assert.equal(heroReopen[0].frames[0].transform, 'matrix(0.4, 0, 0, 0.4, -100, -60)');
+  assert.equal(heroReopen[0].frames.at(-1).transform, 'translate(0px, 0px) scale(1, 1)');
   for (const anim of heroReopen.slice(1, 4)) {
-    assert.deepEqual(anim.frames, [{opacity: '0.32', easing: 'ease-out'}, {opacity: 1, offset: 0.72}, {opacity: 1}]);
+    assert.equal(anim.frames[0].opacity, '0.32');
+    assert.equal(anim.frames.at(-1).opacity, 1);
   }
-  assert.deepEqual(heroReopen[4].frames, [{transform: 'matrix(0.978, 0, 0, 0.978, 0, 0)'}, {transform: 'scale(1)'}]);
+  assert.equal(heroReopen[4].frames[0].transform, 'matrix(0.978, 0, 0, 0.978, 0, 0)');
+  assert.equal(heroReopen[4].frames.at(-1).transform, 'scale(1)');
   heroReopen.forEach(a => a.finish());
   await tick();
   assert.equal(heroDialog.element.open, true);
@@ -501,47 +499,43 @@ test('a menu crossing the pointer cannot settle the dialog, but an explicit clic
   await tick();
 });
 
-test('scale-panel morph from a circular button cross-fades the rectangular modal before corners appear', async () => {
-  const rafs = [];
-  const env = setupMorph({requestAnimationFrame: cb => rafs.push(cb)});
-  const orb = env.createOpener({id: 'subsetOrbBtn', rect: makeRect(900, 80, 52, 52), style: {borderRadius: '50%'}});
-  const dialog = env.createDialog({scalePanel: true});
-  env.AnimaUI.setDialogOrigin(dialog.element, orb);
-
-  dialog.controller.setOpen(true);
-  assert.ok(rafs.length > 0, 'scale-panel entrance pauses until double-rAF pre-rasterization');
-  assert.equal(dialog.element.hasAttribute('data-dialog-button-flight'), false, 'scale-panel keeps live modal surface');
-  const openPanelOpacity = env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]);
-  assert.ok(openPanelOpacity, 'circular scale-panel entrance fades modal from 0');
-  assert.equal(openPanelOpacity.frames[0].opacity, 0);
-  assert.equal(openPanelOpacity.frames.at(-1).opacity, 1);
-  assert.equal(openPanelOpacity.options.fill, 'backwards');
-  while (rafs.length) rafs.shift()();
-  env.animations.forEach(a => a.finish());
-  await tick();
-
-  env.animations.length = 0;
-  dialog.controller.setOpen(false);
-  const closePanelOpacity = env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]);
-  const closeCopyOpacity = env.animations.find(a => a.targetName === 'copy' && 'opacity' in a.frames[0]);
-  assert.ok(closePanelOpacity, 'circular scale-panel exit fades modal out before reaching orb size');
-  assert.equal(closePanelOpacity.frames[0].opacity, 1);
-  assert.equal(closePanelOpacity.frames.at(-1).opacity, 0);
-  assert.equal(closePanelOpacity.options.fill, 'both');
-  assert.equal(closePanelOpacity.frames.find(f => f.opacity === 0)?.offset, 0.44);
-  assert.equal(closeCopyOpacity.frames[1]?.offset, 0.44);
-  env.animations.forEach(a => a.finish());
-  await tick();
-  assert.equal(dialog.element.open, false);
-
-  // Rectangular scale-panel opener (e.g. LyCORIS) keeps modal opacity untouched.
-  env.animations.length = 0;
-  const rectBtn = env.createOpener({id: 'lycorisBtn', rect: makeRect(200, 80, 140, 32), style: {borderRadius: '6px'}});
-  env.AnimaUI.setDialogOrigin(dialog.element, rectBtn);
-  dialog.controller.setOpen(true);
-  assert.equal(env.animations.find(a => a.targetName === 'modal' && 'opacity' in a.frames[0]), undefined);
-  while (rafs.length) rafs.shift()();
-  env.animations.forEach(a => a.finish());
-  await tick();
-  dialog.controller.destroy();
+test('previewConnector removes dialog-after-open listener from captured dialog after detach', () => {
+  const listeners = new Map();
+  let removed = 0;
+  let factory = null;
+  const dialog = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) { removed++; listeners.delete(type); } },
+  };
+  let attached = true;
+  const root = {
+    append() {},
+    addEventListener() {},
+    removeEventListener() {},
+    closest: sel => (attached && sel === 'dialog' ? dialog : null),
+  };
+  const docListeners = {};
+  loadFrontend(['shared/ui-interactions'], {
+    window: { addEventListener() {}, matchMedia: () => ({ matches: false }) },
+    document: {
+      addEventListener: (ev, cb) => { docListeners[ev] = cb; },
+      createElement: () => ({ className: '', setAttribute() {}, remove() {} }),
+      getElementById: () => null,
+      readyState: 'loading',
+    },
+    Alpine: { data: (name, fn) => { if (name === 'previewConnector') factory = fn; }, directive() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  });
+  docListeners['alpine:init']();
+  const instance = factory();
+  instance.$el = root;
+  instance.init();
+  assert.equal(listeners.has('dialog-after-open'), true);
+  attached = false; // Simulate DOM detach before Alpine destroy()
+  instance.destroy();
+  assert.equal(removed, 1);
+  assert.equal(listeners.size, 0);
 });

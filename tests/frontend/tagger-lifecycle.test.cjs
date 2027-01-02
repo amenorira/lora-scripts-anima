@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {loadFrontend, composeMixins, response, deferred} = require('./helpers.cjs');
+const {loadFrontend, composeMixins, response, deferred, createMemoryStorage} = require('./helpers.cjs');
 
 test('local task creation response stays attached to the initiating source mode', async()=>{
   const pending=deferred(), storage=new Map([['anima-tagger-task-id','old-local-task']]);
@@ -298,4 +298,51 @@ test('folder batch mode skips /items polling during restore and progress while k
     '/api/tagger/tasks/folder-task/status',
     '/api/tagger/tasks/folder-task/retry',
   ]);
+});
+
+test('tagger releases blob previews on source switch/reset and never writes "null" storage key', () => {
+  const revoked = [];
+  const storage = createMemoryStorage();
+  let releaseCalls = 0;
+  const { window } = loadFrontend(['tagger/sources', 'tagger/tasks'], {
+    window: {},
+    URL: { revokeObjectURL: url => revoked.push(url), createObjectURL: () => 'blob:new' },
+    localStorage: storage,
+  });
+  const app = composeMixins(window.taggerSourcesMixin, window.taggerTasksMixin, {
+    taggerRunning: false,
+    taggerSourceMode: 'api-single',
+    taggerSource: null,
+    taggerSourcePath: '',
+    taggerItems: [],
+    taggerSelectedIndex: 0,
+    taggerResultText: '',
+    taggerResultCategories: {},
+    taggerCategoryState: {},
+    _taggerLoadedResultKey: '',
+    _taggerTasks: {},
+    _taggerModeStates: { single: { previewObjectUrl: 'blob:mode-old', source: {}, items: [] } },
+    taggerViewport: { reset() {} },
+    _releaseTaggerPreview() { releaseCalls++; },
+    _clearTaggerTask() {},
+    _clearStoredTaggerResult() {},
+    _setTaggerRealtimeTask() {},
+    _pruneTaggerTasks() {},
+    _taggerTaskStorageKey: mode => (mode === 'api-single' ? null : 'anima-tagger-task-id'),
+    saveTaggerSettings() {},
+    taggerHasActiveTask: () => false,
+  });
+
+  app.setTaggerSource({ path: '/a.png', items: [] }, { preservePreview: true });
+  assert.equal(releaseCalls, 0);
+  app.setTaggerSource({ path: '/b.png', items: [] });
+  assert.equal(releaseCalls, 1);
+
+  app.attachTaggerTask('task-1', 'api-single');
+  assert.equal(storage.getItem('null'), null);
+
+  app.resetRealtimeTaggerState();
+  assert.equal(releaseCalls, 2);
+  assert.deepEqual(revoked, ['blob:mode-old']);
+  assert.equal(app._taggerModeStates.single.previewObjectUrl, '');
 });

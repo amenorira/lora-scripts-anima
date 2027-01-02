@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makeLoraResizeHarness } = require('./lora-resize-helpers.cjs');
+const { loadFrontend, composeMixins, createMemoryStorage } = require('./helpers.cjs');
 
 test('loraResizeApplyPreset persists dynamic_method even when dynamic_param already matches default', () => {
   const { app, localStorage } = makeLoraResizeHarness();
@@ -36,4 +37,28 @@ test('output directory survives reload unless legacy settings explicitly request
   const sameDir = (await load({ ...legacy, same_dir_as_source: true })).app.loraResizeSettings;
   assert.equal(sameDir.output_dir, '');
   assert.equal(sameDir.new_rank, 16);
+});
+
+test('lora-resize settings restore rejects injected enums, invalid types, and array JSON', () => {
+  const storage = createMemoryStorage();
+  const { window } = loadFrontend(['shared/utils', 'lora-resize/settings'], { window: {}, localStorage: storage });
+  const lrz = composeMixins(window.loraResizeSettingsMixin, {
+    loraResizeSettingsDefaults: { dynamic_method: 'sv_fro', save_precision: '', device: 'cpu', model: '', output_filename: '', output_dir: '', new_rank: 16 },
+    loraResizeSettings: {},
+  });
+
+  storage.setItem('anima-lora-resize-settings', JSON.stringify({ dynamic_method: "');alert(1);//", save_precision: 'bf16', device: 'cuda:9' }));
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }, { id: 'cuda:0' }] });
+  assert.equal(lrz.loraResizeSettings.dynamic_method, 'sv_fro');
+  assert.equal(lrz.loraResizeSettings.save_precision, 'bf16');
+  assert.equal(lrz.loraResizeSettings.device, 'cpu');
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+
+  storage.setItem('anima-lora-resize-settings', '["bad"]');
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
+
+  storage.setItem('anima-lora-resize-settings', '{"new_rank":"oops"}');
+  lrz._loraResizeRestoreSettings({ gpu_available: true, devices: [{ id: 'cpu' }] });
+  assert.equal(lrz.loraResizeSettings.new_rank, 16);
 });

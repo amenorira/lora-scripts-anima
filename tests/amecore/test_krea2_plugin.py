@@ -543,10 +543,10 @@ class TestKrea2Sampling(unittest.TestCase):
                 self.assertTrue(torch.isfinite(out).all())
 
 
-@unittest.skipUnless(torch.cuda.is_available(), "CUDA 不可用，跳过 GPU 量化与 BlockSwap 实测")
-class TestKrea2CudaQuantAndBlockSwap(unittest.TestCase):
-    """在真实 CUDA 设备上验证 Scaled FP8、动态 ConvRot INT8、带前缀预量化 ComfyUI INT8 与 H2D-only BlockSwap。"""
+class TestKrea2QuantAndBlockSwap(unittest.TestCase):
+    """验证 Krea 2 量化探测/dtype 对齐、Scaled FP8、动态/预量化 ConvRot INT8、H2D-only BlockSwap 与缓存态实时 dropout。"""
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA 不可用，跳过 GPU 量化与 BlockSwap 实测")
     def test_prefixed_comfy_prequant_convrot_fp8_and_blockswap(self) -> None:
         device = torch.device("cuda")
         dtype = torch.bfloat16
@@ -778,10 +778,9 @@ class TestKrea2CudaQuantAndBlockSwap(unittest.TestCase):
         self.assertEqual(int8_sd["blocks.0.attn.wq.scale_weight"].dtype, torch.float32)
         self.assertEqual(int8_sd["first.weight"].dtype, torch.float16)
 
-        if not torch.cuda.is_available():
-            return
-
-        # 2) BF16 checkpoint 在 fp8_scaled / convrot_int8 模式下以 fp16 与 fp32 加载并真实前向，无 dtype mismatch
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA 不可用，跳过 GPU 量化 FP16/FP32 前向实测")
+    def test_cuda_quantized_dit_casts_unquantized_layers_for_fp16_and_fp32_forward(self) -> None:
+        # BF16 checkpoint 在 fp8_scaled / convrot_int8 模式下以 fp16 与 fp32 加载并真实前向，无 dtype mismatch
         device = torch.device("cuda")
         plugin = Krea2ModelPlugin()
         mmdit_cfg = _tiny_mmdit_config(layers=2, features=256, txtdim=256, heads=4, kvheads=2)

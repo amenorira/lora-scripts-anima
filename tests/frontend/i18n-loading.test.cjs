@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadFrontend, deferred } = require('./helpers.cjs');
+const { loadFrontend, deferred, createMemoryStorage } = require('./helpers.cjs');
 
 function runtime(saved = 'en-US') {
   const requests = [], events = [], scripts = [];
@@ -77,4 +77,26 @@ test('startup uses the loaded locale and falls back to English when it fails', a
   await new Promise(setImmediate);
   fallback.respond('en-US'); await fallback.i18n.ready;
   assert.equal(fallback.context.document.documentElement.lang, 'en-US');
+});
+
+test('i18n startup fetches only the active locale JSON without preloading unused locales', async () => {
+  const fetched = [];
+  const storage = createMemoryStorage();
+  storage.setItem('anima-locale', 'zh-CN');
+  const { window } = loadFrontend(['shared/i18n'], {
+    window: { dispatchEvent() {} },
+    document: { documentElement: { lang: 'zh-CN' } },
+    navigator: { language: 'zh-CN' },
+    localStorage: storage,
+    CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+    fetch: async url => {
+      fetched.push(url);
+      return { ok: true, json: async () => ({ common: { ok: 'OK' } }) };
+    },
+  });
+  await window.I18N.ready;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fetched, ['/anima-ui/i18n/zh-CN.json']);
+  await window.I18N.setLocale('en-US');
+  assert.deepEqual(fetched, ['/anima-ui/i18n/zh-CN.json', '/anima-ui/i18n/en-US.json']);
 });

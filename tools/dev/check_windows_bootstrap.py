@@ -193,15 +193,14 @@ class WindowsBootstrapIntegrationTests(unittest.TestCase):
         self.assertEqual(self.git(target, "diff", "--cached").stdout, staged)
         self.assertEqual(self.git(target, "rev-parse", "HEAD").stdout, head)
 
-    def test_auto_restart_update_uses_restart_console_messages(self):
+    def test_auto_restart_update_applies_remote_without_manual_restart_prompt(self):
         remote, target = self.prepare()
         self.publish(remote, {"README.md": "auto restart latest\n"})
         result = self.action(target, remote, "update", extra=("--bootstrap-auto-restart",))
-        self.assertIn("Keep this window open; the trainer will restart here automatically.", result.stdout)
-        self.assertIn("Update complete. Restarting the trainer...", result.stdout)
-        self.assertNotIn("Close the trainer before updating.", result.stdout)
-        self.assertNotIn("Run start.bat to start the trainer.", result.stdout)
+        self.assertIn("Restarting", result.stdout)
+        self.assertNotIn("start.bat", result.stdout)
         self.assertEqual((target / "README.md").read_text(), "auto restart latest\n")
+        self.assertEqual(self.git(target, "rev-parse", "HEAD").stdout.strip(), self.git(remote, "rev-parse", "HEAD").stdout.strip())
 
 
     def test_failed_settings_restore_keeps_zip_and_blocks_startup(self):

@@ -878,3 +878,55 @@ test('backendStatusGpu handles multi-GPU labels, single GPU, negative indices, n
   assert.equal(gpu.shortLabel, 'GPU');
   assert.equal(gpu.vramGrade, 'ok');
 });
+
+test('realtime skips freshness check when hidden and clears disconnectedTimer on auth expiry', () => {
+  const cleared = [];
+  const doc = { hidden: true, baseURI: 'http://127.0.0.1:12333/' };
+  const { window } = loadFrontend(['shared/realtime'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: doc,
+    URL,
+    WebSocket: { OPEN: 1, CONNECTING: 0 },
+    clearInterval: id => cleared.push(id),
+    clearTimeout() {},
+  });
+  let stateChanged = 0;
+  const app = composeMixins(window.realtimeMixin, {
+    realtimeReady: true,
+    _realtimeAuthBlocked: false,
+    _realtimeLastMessageAt: 0,
+    _disconnectedTimer: 77,
+    _setRealtimeState() { stateChanged++; },
+    _stopRealtimePing() {},
+    setPreviewMediaPaused() {},
+    toast() {},
+    t: k => k,
+  });
+  app._checkRealtimeFreshness();
+  assert.equal(stateChanged, 0);
+  app._handleRealtimeAuthRequired();
+  assert.ok(cleared.includes(77));
+  assert.equal(app._disconnectedTimer, null);
+});
+
+test('formatBytes modes and syncRealtimeTopic owner forwarding behave consistently', () => {
+  const { window } = loadFrontend(['shared/utils']);
+  assert.equal(window.formatBytes(-5, { mode: 'fixed1' }), '0 B');
+  assert.equal(window.formatBytes(1536, { mode: 'fixed1' }), '1.5 KB');
+  assert.equal(window.formatBytes(5, { mode: 'adaptive' }), '5.00 B');
+  assert.equal(window.formatBytes(512.4, { mode: 'adaptive' }), '512 B');
+  assert.equal(window.formatBytes(0, { mode: 'compact' }), '');
+  assert.equal(window.formatBytes(100, { mode: 'compact' }), '1 KB');
+  assert.equal(window.formatBytes(1048576, { mode: 'dict' }), '1.0 MB');
+  assert.equal(window.formatBytes(0), '0 B');
+  assert.equal(window.formatBytes(-1), '—');
+
+  const events = [];
+  const ctx = {
+    realtimeSubscribe: (...args) => events.push(['sub', ...args]),
+    realtimeUnsubscribe: (...args) => events.push(['unsub', ...args]),
+  };
+  window.syncRealtimeTopic(ctx, '_topic', 'task:1');
+  window.syncRealtimeTopic(ctx, '_topic', 'task:2', null, 'ownerA');
+  assert.deepEqual(events, [['sub', 'task:1'], ['unsub', 'task:1', 'ownerA'], ['sub', 'task:2', 'ownerA']]);
+});

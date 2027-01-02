@@ -58,3 +58,16 @@ test('pointer writes use the latest position once per frame and flush the final 
   assert.equal(view.x, 130); assert.equal(frames.size, 0); assert.equal(captures.size, 0);
   stale(100); assert.equal(view.x, 130);
 }));
+
+test('smoothWheel scales fine trackpad deltas proportionally and animated reset settles to 1', () => withAnimationFrames(({tick}) => {
+  const {stage, event} = fixture();
+  const view = window.AnimaImageViewport.create({scale: 1, x: 0, y: 0}, {smoothWheel: true});
+  view.$refs = {viewport: stage};
+  view.zoom({...event, deltaY: -12, deltaX: 0, deltaMode: 0});
+  assert.ok(view.scale > 1.01 && view.scale < 1.03);
+  view.reset(false);
+  view.zoom({...event, deltaY: -120, deltaX: 0, deltaMode: 0});
+  assert.ok(view.scale > 1.17 && view.scale < 1.20);
+  view.reset(true); tick(0); tick(100);
+  assert.equal(view.animating, false); assert.equal(view.scale, 1);
+}));

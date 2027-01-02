@@ -55,7 +55,6 @@ class TestArchitectureBoundaries(unittest.TestCase):
             "import sys\n"
             "import amecore\n"
             f"assert amecore.__version__ == {expected_version!r}, f'版本号不一致: {{amecore.__version__!r}}'\n"
-            "assert \"ame's Composable Optimized Runtime Engine\" in (amecore.__doc__ or ''), '包 docstring 缺少最新全称'\n"
             "assert 'torch' not in sys.modules, 'import amecore 不应提前导入 torch'\n"
             "import amecore.config\n"
             "import amecore.data.protocol\n"

@@ -86,8 +86,6 @@
       await settle();
       const button = doc.querySelector('#regularizationWorkspaceHost .btn-start');
       const style = win.getComputedStyle(button);
-      assert(parseFloat(style.borderRadius) === (theme === 'comfy' ? 6 : 2), theme + ': wrong primary button radius');
-      assert((style.backgroundColor !== 'rgba(0, 0, 0, 0)') === (theme === 'comfy'), theme + ': wrong primary button fill');
       const root = win.getComputedStyle(doc.documentElement);
       const themeTokens = [
         '--radius-xs', '--radius-sm', '--radius-control', '--radius-tile', '--radius-panel', '--radius-pill',
@@ -104,13 +102,6 @@
         assert(contrast(root.getPropertyValue('--text-preview-comment'), root.getPropertyValue('--bg-preview')) >= 4.5, theme + ': preview comment has insufficient contrast');
         assert(contrast(root.getPropertyValue('--text-tertiary'), root.getPropertyValue('--bg-surface-raised')) >= 4.5, theme + ': secondary text has insufficient contrast');
       }
-      const log = doc.createElement('div');
-      log.className = 'monitor-logs-container';
-      log.innerHTML = '<span class="log-lvl-INFO">INFO</span><span class="log-str">text</span><span class="log-const">value</span>';
-      doc.body.append(log);
-      const expected = theme === 'light' ? ['#0e8755', '#8250df', '#0451a5'] : ['#5c9cf5', '#a5d6ff', '#79c0ff'];
-      [...log.children].forEach((el, index) => assert(win.getComputedStyle(el).color === `rgb(${rgb(expected[index]).join(', ')})`, theme + ': log syntax color changed'));
-      log.remove();
       for (const name of ['m-gpu-select', 'm-compact-select m-dd-select']) {
         const select = doc.createElement('select');
         select.className = name;

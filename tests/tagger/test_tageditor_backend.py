@@ -3,10 +3,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from backend.tageditor import routes
-from backend.tageditor.core import build_image_entry, caption_revision, read_caption_snapshot
+from backend.tageditor import dictionary, routes
+from backend.tageditor.core import build_image_entry, caption_revision, read_caption_snapshot, restore_caption_state
 from backend.tageditor.repository import save_caption_transaction, restore_timeline_event
 from backend.tageditor.sessions import DatasetSessionService
 from backend.tageditor.snapshots import create_snapshot, restore_snapshot
@@ -107,6 +108,16 @@ class TagEditorTransactionTests(unittest.TestCase):
                 self.assertEqual(caption.read_text(encoding="utf-8"), "original")
                 self.assertFalse((root / "other.txt").exists())
                 record.assert_not_called()
+
+    def test_tag_editor_rejects_invalid_unicode_without_replacing_original(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "sample.txt"
+            original = "原文\r\n".encode("utf-8")
+            output.write_bytes(original)
+            with self.assertRaises(UnicodeEncodeError):
+                restore_caption_state(output, True, "invalid \ud800")
+            self.assertEqual(output.read_bytes(), original)
+            self.assertEqual(list(output.parent.iterdir()), [output])
 
 
 class TagEditorSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -338,6 +349,26 @@ class TagEditorSnapshotCompatibilityTests(unittest.TestCase):
 
             self.assertEqual(first.read_bytes(), raw_before)
             self.assertEqual(second.read_text(encoding="utf-8"), "changed b")
+
+
+class TagEditorDictionaryTests(unittest.TestCase):
+    def test_remote_info_falls_back_to_mirror_endpoint(self):
+        siblings = [SimpleNamespace(rfilename=p, lfs=SimpleNamespace(sha256=f"sha-{i}"), blob_id=None)
+                    for i, (p, _) in enumerate(dictionary.HF_FILES)]
+        info = SimpleNamespace(sha="abc123", siblings=siblings)
+        def fake_hf_api(endpoint=None):
+            api = MagicMock()
+            if endpoint == "https://huggingface.co":
+                api.dataset_info.side_effect = OSError("timeout")
+            else:
+                api.dataset_info.return_value = info
+            return api
+        with patch.object(dictionary, "resolve_hf_endpoints", return_value=["https://huggingface.co", "https://hf-mirror.com"]), \
+             patch.object(dictionary, "invalidate_hf_cache") as invalidate, \
+             patch.object(dictionary, "HfApi", side_effect=fake_hf_api):
+            sha, hashes = dictionary._remote_info()
+        self.assertEqual((sha, len(hashes)), ("abc123", len(dictionary.HF_FILES)))
+        invalidate.assert_called_once()
 
 
 if __name__ == "__main__":

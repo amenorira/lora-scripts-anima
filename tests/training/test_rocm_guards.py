@@ -7,12 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.server.routes import environment as env_routes
 from backend.server.routes import system as system_routes
 from backend.training.core_registry import get_profile
 from backend.training.execution import sd_scripts_preflight, supervisor
@@ -75,11 +74,10 @@ def _cuda_caps() -> dict:
     }
 
 
-class SystemAndEnvironmentApiTests(unittest.TestCase):
+class SystemCapabilitiesApiTests(unittest.TestCase):
     def setUp(self) -> None:
         app = FastAPI()
         app.include_router(system_routes.router, prefix="/api")
-        app.include_router(env_routes.router, prefix="/api")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -92,75 +90,11 @@ class SystemAndEnvironmentApiTests(unittest.TestCase):
             self.assertEqual(self.client.get(url).json()["platform"], "linux")
             probe.assert_called_once()
 
-    def test_refresh_packages_and_training_cores_stay_lightweight(self) -> None:
-        from backend.training import core_registry
-
+    def test_refresh_packages_forwards_flag_without_force_refresh(self) -> None:
         with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=_rocm_linux_caps()) as get_caps:
             resp = self.client.get("/api/system/capabilities?refresh_packages=true")
         self.assertEqual((resp.status_code, resp.json()["platform"]), (200, "linux"))
         get_caps.assert_called_once_with(force_refresh=False, refresh_packages=True)
-
-        payload = core_registry.profile_payload()
-        engine_map = {engine["id"]: engine for engine in payload["engines"]}
-        self.assertIn("amecore", engine_map)
-        self.assertTrue(engine_map["amecore"]["builtin"])
-        self.assertTrue(engine_map["amecore"]["available"])
-
-        # Untagged CUDA wheel (e.g. PyPI Linux torch 2.12.1) keeps --index-url on xformers_install.
-        fake_status = {"can_install": True, "env": {"cuda_ver": "13.0"}}
-        with patch.object(env_routes, "_xformers_status_sync", return_value=fake_status), \
-             patch.object(env_routes, "package_version", return_value="2.12.1"), \
-             patch.object(env_routes._xformers_jobs, "start", new_callable=AsyncMock, return_value={"success": True}) as start_mock:
-            self.assertTrue(asyncio.run(env_routes.xformers_install())["success"])
-        self.assertIn("https://download.pytorch.org/whl/cu130", start_mock.call_args.kwargs["cmd"])
-
-    def test_xformers_and_triton_routes_block_install_on_rocm(self) -> None:
-        win_rocm = _rocm_win_caps()
-        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=win_rocm), \
-             patch.object(env_routes, "package_version", side_effect=lambda name: "2.9.1+rocm7.2.1" if name == "torch" else None), \
-             patch.object(env_routes._xformers_jobs, "start", new_callable=AsyncMock) as xf_start, \
-             patch.object(env_routes._triton_jobs, "start", new_callable=AsyncMock) as tr_start:
-            xf_status = self.client.get("/api/xformers/status").json()
-            self.assertEqual(xf_status["backend"], "rocm")
-            self.assertEqual(xf_status["backend_label"], "ROCm 7.2.1")
-            self.assertFalse(xf_status["can_install"])
-            self.assertEqual(xf_status["reason"], "rocm_unsupported")
-
-            xf_install = self.client.post("/api/xformers/install").json()
-            self.assertFalse(xf_install["success"])
-            self.assertEqual(xf_install["reason"], "rocm_unsupported")
-            xf_start.assert_not_awaited()
-
-            tr_status = self.client.get("/api/triton/status").json()
-            self.assertFalse(tr_status["installed"])
-            self.assertFalse(tr_status["can_install"])
-            self.assertEqual(tr_status["reason"], "rocm_windows_unsupported")
-
-            tr_install = self.client.post("/api/triton/install").json()
-            self.assertFalse(tr_install["success"])
-            self.assertEqual(tr_install["reason"], "rocm_windows_unsupported")
-            tr_start.assert_not_awaited()
-
-    def test_triton_route_recognizes_pytorch_triton_rocm_and_blocks_overwrite_on_linux(self) -> None:
-        linux_rocm = _rocm_linux_caps(triton_installed=True)
-
-        def fake_pkg_ver(name: str):
-            return "3.7.0" if name == "pytorch-triton-rocm" else None
-
-        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=linux_rocm), \
-             patch.object(env_routes.sys, "platform", "linux"), \
-             patch.object(env_routes, "package_version", side_effect=fake_pkg_ver), \
-             patch.object(env_routes._triton_jobs, "start", new_callable=AsyncMock) as tr_start:
-            tr_status = self.client.get("/api/triton/status").json()
-            self.assertTrue(tr_status["installed"])
-            self.assertEqual(tr_status["package"], "pytorch-triton-rocm")
-            self.assertFalse(tr_status["can_install"])
-            self.assertEqual(tr_status["reason"], "bundled_with_rocm")
-
-            tr_install = self.client.post("/api/triton/install").json()
-            self.assertFalse(tr_install["success"])
-            self.assertEqual(tr_install["reason"], "bundled_with_rocm")
-            tr_start.assert_not_awaited()
 
 
 class SupervisorRocmGuardsTests(unittest.TestCase):
@@ -325,56 +259,39 @@ class PreflightRocmGuardsTests(unittest.TestCase):
             self.assertTrue(settings.config.get("fp8_base"))
             self.assertTrue(any("xformers" in w.lower() for w in settings.warnings))
 
-    def test_krea2_preflight_rocm_guards_and_fp8_scaled_allowed(self) -> None:
+    def test_krea2_preflight_fp8_scaled_allowed_and_int8_bwd_guards(self) -> None:
         win_rocm = _rocm_win_caps(multi_gpu=False, bnb_avail=False, triton_installed=False)
+        residual = _rocm_win_caps(triton_installed=True)
         p_sub, p_est = self._mock_step_estimator()
         with tempfile.TemporaryDirectory() as td, \
-             patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm), \
              patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=self._inline_to_thread), \
              patch.object(supervisor, "is_rocm_backend", return_value=True), \
              p_sub, p_est:
             root = Path(td)
-            # 1. Windows ROCm multi-GPU blocked
-            cfg_mgpu = self._krea2_base_cfg(root, optimizer_type="AdamW")
-            settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_mgpu, [0, 1], get_profile("krea2-lora")))
-            self.assertIsNone(settings)
-            self.assertIn("Windows ROCm", err["message"])
+            subsets = [{"is_reg": False, "image_count": 1, "image_paths": [str(root / "train" / "1_subject" / "a.png")]}]
 
-            # 2. bitsandbytes 8-bit blocked with AdamW / AdaFactor suggestion
-            cfg_bnb = self._krea2_base_cfg(root, optimizer_type="AdamW8bit")
-            settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_bnb, [0], get_profile("krea2-lora")))
-            self.assertIsNone(settings)
-            self.assertIn("AdamW", err["message"])
-
-            # 3. Explicit lycoris tilelang blocked on ROCm
-            cfg_tile = self._krea2_base_cfg(
-                root, optimizer_type="AdamW", network_module="lycoris.kohya", lycoris_kernel_backend="tilelang",
-            )
-            settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_tile, [0], get_profile("krea2-lora")))
-            self.assertIsNone(settings)
-            self.assertIn("tilelang", err["message"])
-
-            # 4. Safe ROCm config with AdamW + fp8_scaled passes!
+            # 1. Safe ROCm config with AdamW + fp8_scaled passes!
             cfg_ok = self._krea2_base_cfg(
                 root, optimizer_type="AdamW", fp8_scaled=True, convrot_int8=False, convrot_int8_bwd="bf16",
             )
-            settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_ok, [0], get_profile("krea2-lora")))
+            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
+                settings, err = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_ok, [0], get_profile("krea2-lora")))
             self.assertIsNone(err)
             self.assertTrue(settings.config.get("fp8_scaled"))
 
-            # 5. convrot_int8_bwd=int8 without Triton is blocked during check_input_files
+            # 2. convrot_int8_bwd=int8 is blocked both when Triton is absent and when residual Triton metadata exists on Windows ROCm.
             cfg_bwd = self._krea2_base_cfg(
-                root, optimizer_type="AdamW", convrot_int8=True, convrot_int8_bwd="int8",
+                root, optimizer_type="AdamW", compile=False, convrot_int8=True, convrot_int8_bwd="int8",
             )
-            threads, err = self._run_inline(
-                sd_scripts_preflight.check_input_files(
-                    cfg_bwd, "krea2-lora",
-                    subsets=[{"is_reg": False, "image_count": 1, "image_paths": [str(root / "train" / "1_subject" / "a.png")]}],
-                )
-            )
-            self.assertIsNone(threads)
-            self.assertIsNotNone(err)
-            self.assertIn("Triton", err["message"])
+            for label, caps in (("win_rocm_no_triton", win_rocm), ("win_rocm_residual_triton", residual)):
+                with self.subTest(case=label), \
+                     patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=caps):
+                    threads, err = self._run_inline(
+                        sd_scripts_preflight.check_input_files(dict(cfg_bwd), "krea2-lora", subsets=subsets)
+                    )
+                self.assertIsNone(threads)
+                self.assertIsNotNone(err)
+                self.assertIn("Triton", err["message"])
 
     def test_cuda_preflight_unaffected_for_adamw8bit(self) -> None:
         cuda = _cuda_caps()
@@ -433,45 +350,6 @@ class PreflightRocmGuardsTests(unittest.TestCase):
                 settings_linux, err_linux = self._run_inline(sd_scripts_preflight.prepare_settings(cfg_linux, [0], get_profile("anima-lora")))
                 self.assertIsNone(err_linux)
                 self.assertIsNotNone(settings_linux)
-
-        # 4. Krea 2 compile (inductor) blocked on Windows ROCm without Triton, allowed on Linux ROCm with Triton.
-        with tempfile.TemporaryDirectory() as td, \
-             patch.object(sd_scripts_preflight, "_settled_to_thread", side_effect=self._inline_to_thread):
-            root = Path(td)
-            krea_cfg = self._krea2_base_cfg(
-                root, optimizer_type="AdamW", compile=True, compile_backend="inductor",
-            )
-            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=win_rocm):
-                settings_win, err_win = self._run_inline(
-                    sd_scripts_preflight.prepare_settings(dict(krea_cfg), [0], get_profile("krea2-lora"))
-                )
-                self.assertIsNone(settings_win)
-                self.assertEqual(err_win["data"]["errorCode"], "compileTritonUnsupported")
-
-            p_sub, p_est = self._mock_step_estimator()
-            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=linux_rocm), \
-                 patch.object(supervisor, "is_rocm_backend", return_value=True), \
-                 p_sub, p_est:
-                settings_linux, err_linux = self._run_inline(
-                    sd_scripts_preflight.prepare_settings(dict(krea_cfg), [0], get_profile("krea2-lora"))
-                )
-                self.assertIsNone(err_linux)
-                self.assertIsNotNone(settings_linux)
-
-            with patch.object(sd_scripts_preflight, "get_accelerator_capabilities", return_value=residual):
-                _, err_res = self._run_inline(
-                    sd_scripts_preflight.prepare_settings(dict(krea_cfg), [0], get_profile("krea2-lora"))
-                )
-                self.assertEqual(err_res["data"]["errorCode"], "compileTritonUnsupported")
-                _, err_bwd = self._run_inline(
-                    sd_scripts_preflight.check_input_files(
-                        {**krea_cfg, "compile": False, "convrot_int8": True, "convrot_int8_bwd": "int8"},
-                        "krea2-lora",
-                        subsets=[{"is_reg": False, "image_count": 1, "image_paths": [str(root / "train" / "1_subject" / "a.png")]}],
-                    )
-                )
-                self.assertIsNotNone(err_bwd)
-                self.assertIn("Triton", err_bwd["message"])
 
 
 if __name__ == "__main__":

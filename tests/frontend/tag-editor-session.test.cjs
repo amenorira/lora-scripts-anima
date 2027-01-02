@@ -212,16 +212,24 @@ test('filtered bulk selection uses one caption snapshot and rejects edits betwee
   await assert.rejects(request, { name: 'AbortError' });
 });
 
-test('tagEditorCleanup resets snapshot refresh feedback and aborted timeline loading state', async () => {
+test('tagEditorCleanup releases ResizeObserver, resets snapshot refresh feedback, aborts timeline, and re-inits layout on reload', async () => {
   const clearedTimers = [];
+  let roDisconnected = 0;
+  let layoutInited = 0;
   const { app, context, pending } = fixture();
   let timerSeq = 0;
   context.setTimeout = () => ++timerSeq;
   context.clearTimeout = id => clearedTimers.push(id);
   Object.assign(app, context.window.utilsMixin, {
+    _teLoadEpoch: 0,
     tagEditorDir: '/dataset',
     tagEditorLoadedDir: '/dataset',
+    _teGridResizeObserver: { disconnect() { roDisconnected++; } },
+    tagEditorInitLayout() { layoutInited++; },
     _teClearInlineLookupTimer() {},
+    tagEditorCancelQuickRemove() {},
+    tagEditorClosePanelMenu() {},
+    finishProgress() {},
     _teStopExternalRefresh() {},
     _teCancelPageFetch() {},
     _teCloseSession() {},
@@ -241,6 +249,8 @@ test('tagEditorCleanup resets snapshot refresh feedback and aborted timeline loa
   assert.equal(pending.length, 1);
 
   app.tagEditorCleanup();
+  assert.equal(roDisconnected, 1);
+  assert.equal(app._teGridResizeObserver, null);
   assert.ok(clearedTimers.includes(1));
   assert.equal(app._tagEditorSnapshotRefreshFeedbackTimer, null);
   assert.equal(app.tagEditorSnapshotRefreshFeedback, false);
@@ -254,8 +264,12 @@ test('tagEditorCleanup resets snapshot refresh feedback and aborted timeline loa
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.tagEditorSnapshotLoading, false);
 
-  // Refresh must remain usable on subsequent re-entry instead of staying locked out.
+  // Refresh must remain usable on subsequent re-entry instead of staying locked out,
+  // and loading re-initializes the grid layout.
   app.tagEditorRefreshSnapshots();
   assert.equal(pending.length, 2);
   assert.equal(app.tagEditorSnapshotLoading, true);
+  app.tagEditorDir = '';
+  await app.tagEditorLoad('');
+  assert.equal(layoutInited, 1);
 });

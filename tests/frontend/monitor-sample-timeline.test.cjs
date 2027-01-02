@@ -43,10 +43,6 @@ test('passive overview scrolling pauses following without scanning cards or movi
   }
 });
 
-const timelineDrags = [
-  {start: 'startPreviewViewTimelineDrag', move: 'movePreviewViewTimelineDrag', end: 'endPreviewViewTimelineDrag', suppress: 'suppressPreviewViewTimelineClick', state: '_previewViewTimelineDrag', flag: '_previewViewTimelineSuppressClick'},
-];
-
 function dragRail(width = 600, initial = 100) {
   const classes = new Set(); let captured = false, left = initial;
   return {clientWidth: 300, scrollWidth: width, classes,
@@ -58,24 +54,22 @@ function dragRail(width = 600, initial = 100) {
 }
 
 test('dragging viewer timeline images pans the rail without changing the sample and suppresses its trailing click', () => {
-  for (const methods of timelineDrags) {
-    const value = app([image('step-1'), image('step-2')]);
-    value.sampleBatchId = 'step-2'; value.previewStep = 1; value.sampleExpandedBatchId = 'step-1';
-    const rail = dragRail();
-    value[methods.start]({currentTarget: rail, target: {tagName: 'IMG'}, button: 0, pointerId: 1, clientX: 140});
-    rail.getBoundingClientRect = () => {throw new Error('moving an active drag must not measure layout');};
-    value[methods.move]({currentTarget: rail, pointerId: 1, clientX: 60, preventDefault() {}});
-    assert.equal(rail.scrollLeft, 180); assert.equal(rail.hasPointerCapture(), true);
-    assert.equal(rail.classes.has('is-dragging'), true);
-    value[methods.end]({currentTarget: rail, pointerId: 1});
-    assert.equal(rail.hasPointerCapture(), false); assert.equal(rail.classes.has('is-dragging'), false);
-    assert.equal(value[methods.state], null); assert.equal(value[methods.flag], true);
-    let cancelled = false;
-    value[methods.suppress]({preventDefault() {cancelled = true;}, stopImmediatePropagation() {}});
-    assert.equal(cancelled, true);
-    assert.equal(value.sampleBatchId, 'step-2'); assert.equal(value.previewStep, 1);
-    assert.equal(value.sampleExpandedBatchId, 'step-1', 'dragging a rail does not collapse its expanded group');
-  }
+  const value = app([image('step-1'), image('step-2')]);
+  value.sampleBatchId = 'step-2'; value.previewStep = 1; value.sampleExpandedBatchId = 'step-1';
+  const rail = dragRail();
+  value.startPreviewViewTimelineDrag({currentTarget: rail, target: {tagName: 'IMG'}, button: 0, pointerId: 1, clientX: 140});
+  rail.getBoundingClientRect = () => {throw new Error('moving an active drag must not measure layout');};
+  value.movePreviewViewTimelineDrag({currentTarget: rail, pointerId: 1, clientX: 60, preventDefault() {}});
+  assert.equal(rail.scrollLeft, 180); assert.equal(rail.hasPointerCapture(), true);
+  assert.equal(rail.classes.has('is-dragging'), true);
+  value.endPreviewViewTimelineDrag({currentTarget: rail, pointerId: 1});
+  assert.equal(rail.hasPointerCapture(), false); assert.equal(rail.classes.has('is-dragging'), false);
+  assert.equal(value._previewViewTimelineDrag, null); assert.equal(value._previewViewTimelineSuppressClick, true);
+  let cancelled = false;
+  value.suppressPreviewViewTimelineClick({preventDefault() {cancelled = true;}, stopImmediatePropagation() {}});
+  assert.equal(cancelled, true);
+  assert.equal(value.sampleBatchId, 'step-2'); assert.equal(value.previewStep, 1);
+  assert.equal(value.sampleExpandedBatchId, 'step-1', 'dragging a rail does not collapse its expanded group');
 });
 
 test('new-sample action keeps the current prompt when it is absent from the newest batch', () => {
@@ -349,4 +343,170 @@ test('window blur releases an unfinished cover press and resumes pending snapsho
     fixture.restore();
     assert.equal(windowEvents.size, 0);
   } finally {fixture.restore(); window.addEventListener = oldAdd; window.removeEventListener = oldRemove;}
+});
+
+function hitLayerFixture() {
+  const selected = [], opened = [], animations = [], cards = [];
+  const value = composeMixins(window.monitorPreviewsMixin, window.monitorArtifactsRenderMixin, {
+    previews: [{path: 'p0'}, {path: 'p1'}], selectSampleImage(index) {selected.push(index);},
+    openPreviewLightbox(index) {opened.push(index);},
+  });
+  const rect = left => ({left, right: left + 90, top: 10, bottom: 110, width: 90, height: 100});
+  for (let index = 0; index < 2; index++) {
+    const card = {left: index * 120, paintedLeft: null, opacity: '1', running: new Set()};
+    const group = {dataset: {batchId: 'b' + index}};
+    card.visual = {
+      classList: {contains: () => false}, getBoundingClientRect: () => rect(card.paintedLeft ?? card.left),
+      getAnimations: () => [...card.running], animate(frames, timing) {
+        let finish;
+        const animation = {
+          frames, timing, finished: new Promise(resolve => {finish = resolve;}),
+          cancel() {card.running.delete(animation); if (card.owner === animation) card.paintedLeft = null; finish();},
+          finish() {card.running.delete(animation); if (card.owner === animation) card.paintedLeft = null; finish();},
+        };
+        card.owner = animation; card.running.add(animation); animations.push(animation); return animation;
+      },
+    };
+    card.button = {
+      dataset: {previewPath: 'p' + index, previewIndex: String(index)},
+      closest: selector => selector === '.preview-grid-item[data-preview-index]' ? card.button : selector === '.m-sample-batch' ? group : null,
+      querySelector: () => card.visual,
+      animate() {throw new Error('interactive button must never animate');},
+      getAnimations() {throw new Error('interactive button must not be animation-managed');},
+    };
+    card.tile = {
+      dataset: {sampleTileKey: 'p' + index, batchId: 'b' + index}, querySelector: () => card.button,
+      animate() {throw new Error('grid tile must never animate');},
+      getAnimations() {throw new Error('grid tile must not be animation-managed');},
+      getBoundingClientRect() {throw new Error('FLIP must capture the painted visual, not its final hit box');},
+    };
+    cards.push(card);
+  }
+  const grid = {
+    clientWidth: 500, clientHeight: 400, getBoundingClientRect: () => ({left: 0, right: 500, top: 0, bottom: 400}),
+    contains: node => cards.some(card => card.button === node),
+    querySelectorAll: selector => selector === '.m-sample-tile' ? cards.map(card => card.tile) : cards.map(card => card.visual),
+  };
+  const previousStyle = window.getComputedStyle, previousMatch = window.matchMedia;
+  window.getComputedStyle = node => node === grid ? {getPropertyValue: () => '200ms'} : {opacity: cards.find(card => card.visual === node)?.opacity || '1'};
+  window.matchMedia = () => ({matches: false});
+  const press = (target, x, detail = 1) => {
+    value.sampleGridPointerDown({target, currentTarget: grid, button: 0, pointerId: 1, clientX: x, clientY: 50});
+    value.sampleGridPointerUp({pointerId: 1, clientX: x, clientY: 50});
+    value.sampleGridClick({target, currentTarget: grid, button: 0, detail, pointerId: 1, clientX: x, clientY: 50});
+  };
+  const motion = () => {grid._sampleGridMotion = {items: [...value._captureSampleLayout(grid).values()], animations: new Set([{}])};};
+  return {
+    value, cards, grid, selected, opened, animations, press, motion,
+    restore() {window.getComputedStyle = previousStyle; window.matchMedia = previousMatch;},
+  };
+}
+
+test('animation-time presses follow the visible card across another slot and grid gaps, while vacated slots stay blank', () => {
+  const f = hitLayerFixture(), {cards, grid, value} = f;
+  try {
+    cards[0].paintedLeft = 120; cards[1].paintedLeft = 300; f.motion();
+    f.press(cards[1].button, 140);
+    assert.deepEqual(f.selected, [0], 'the visible first card wins over the second card static slot');
+    cards[0].paintedLeft = 220;
+    f.press(grid, 240);
+    assert.deepEqual(f.selected, [0, 0], 'a visual passing over a native grid gap remains clickable');
+    f.press(cards[0].button, 20);
+    assert.deepEqual(f.selected, [0, 0], 'the old invisible slot cannot activate the moved card');
+    assert.equal(value._sampleGridLastAction, null);
+  } finally {f.restore();}
+});
+
+test('double-click requires two effective clicks on the same file, independent of animation-time native targets', () => {
+  const f = hitLayerFixture(), {cards, value, grid} = f;
+  try {
+    cards[0].paintedLeft = 120; cards[1].paintedLeft = 300; f.motion();
+    f.press(cards[1].button, 140, 1); f.press(cards[1].button, 140, 2);
+    value.sampleGridDoubleClick({target: cards[1].button, button: 0, detail: 2});
+    assert.deepEqual(f.opened, [0]);
+    grid._sampleGridMotion = null;
+    f.press(cards[0].button, 20, 1); f.press(cards[1].button, 140, 2);
+    value.sampleGridDoubleClick({target: grid, button: 0, detail: 2});
+    assert.deepEqual(f.opened, [0], 'different cards sharing the grid cannot create a semantic double-click');
+    value._sampleGridLastAction = {kind: 'batch', id: 'b0', clickDetail: 1};
+    f.press(cards[0].button, 20, 2);
+    value.sampleGridDoubleClick({target: grid, button: 0, detail: 2});
+    assert.deepEqual(f.opened, [0], 'expanding a cover then clicking its new image is not an image double-click');
+  } finally {f.restore();}
+});
+
+const close = (actual, expected) => assert(Math.abs(actual - expected) < 0.00001, `${actual} != ${expected}`);
+
+function layoutGridFixture() {
+  let columns = 6, cardWidth = 180, scroll = 2160;
+  const groups = [], items = [];
+  const grid = {
+    isConnected: true, clientHeight: 600, scrollLeft: 0,
+    get clientWidth() {return columns * (cardWidth + 12);},
+    get scrollHeight() {return Math.ceil(items.length / columns) * (cardWidth + 48);},
+    get scrollTop() {return Math.max(0, Math.min(this.scrollHeight - this.clientHeight, scroll));},
+    set scrollTop(value) {scroll = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, value));},
+    getBoundingClientRect() {return {top: 100, bottom: 700, left: 0, right: this.clientWidth};},
+    contains: item => items.includes(item),
+    querySelectorAll: selector => selector === '.m-sample-batch' ? groups : items,
+    querySelector: () => null,
+  };
+  for (let index = 0; index < 80; index++) {
+    const group = {dataset: {batchId: 'b' + index}, querySelectorAll: () => [item], querySelector: () => item};
+    const item = {
+      dataset: {previewPath: 'p' + index, sampleTileKey: 't' + index, batchId: 'b' + index},
+      classList: {contains: () => false}, getAnimations: () => [], closest: () => group,
+      getBoundingClientRect() {
+        const top = 100 + Math.floor(index / columns) * (cardWidth + 48) - grid.scrollTop, left = (index % columns) * (cardWidth + 12);
+        return {top, bottom: top + cardWidth + 36, left, right: left + cardWidth, width: cardWidth, height: cardWidth + 36};
+      },
+    };
+    item.querySelector = () => ({querySelector: () => item});
+    groups.push(group); items.push(item);
+  }
+  return {grid, items, setColumns(value, width = cardWidth) {columns = value; cardWidth = width;}};
+}
+
+test('reflow retains a visible selected card or the browsing anchor and repeated toggles do not drift', () => {
+  const {grid, items, setColumns} = layoutGridFixture(), layout = window.AnimaSampleLayout;
+  const selected = layout.captureAnchor(grid, items[61]);
+  setColumns(4); const selectedResult = layout.restoreAnchor(grid, selected);
+  close(items[61].getBoundingClientRect().top - 100, selected.offset);
+  setColumns(6); layout.restoreAnchor(grid, selectedResult);
+  grid.scrollTop = 2160;
+  let anchor = layout.captureAnchor(grid, items[0]);
+  const original = {...anchor}, originalScroll = grid.scrollTop;
+  for (let count = 0; count < 5; count++) {
+    setColumns(4); anchor = layout.restoreAnchor(grid, anchor);
+    anchor = layout.captureAnchor(grid, null, anchor);
+    assert.equal(anchor.key, original.key);
+    setColumns(6); anchor = layout.restoreAnchor(grid, anchor);
+    close(grid.scrollTop, originalScroll);
+    anchor = layout.captureAnchor(grid, null, anchor);
+  }
+  const remembered = layout.restoreAnchor(grid, anchor);
+  grid.scrollTop += 600;
+  assert.notEqual(layout.captureAnchor(grid, null, remembered).key, original.key, 'manual scrolling releases the cached semantic anchor');
+});
+
+test('only a stationary primary press on workspace background clears the preview', () => {
+  const previousDocument = global.document;
+  const {grid} = layoutGridFixture(), handlers = new Map();
+  const panel = {querySelector: () => grid, contains: () => true};
+  global.document = {getElementById: () => null, addEventListener: (type, handler) => handlers.set(type, handler), removeEventListener() {}};
+  const value = composeMixins(window.monitorPreviewsMixin, window.monitorArtifactsRenderMixin);
+  try {
+    value._connectSampleExpansionUI(panel);
+    const event = {target: grid, button: 0, pointerId: 1, clientX: 30, clientY: 120};
+    for (const kind of ['click', 'drag', 'image', 'secondary', 'cancel', 'scrollbar']) {
+      value.sampleSidebarOpen = true;
+      handlers.get('pointerdown')({...event, target: kind === 'image' ? {} : grid,
+        button: kind === 'secondary' ? 2 : 0, clientX: kind === 'scrollbar' ? grid.clientWidth + 1 : 30});
+      if (kind === 'drag') handlers.get('pointermove')({...event, clientX: 50});
+      if (kind === 'cancel') handlers.get('pointercancel')(event);
+      handlers.get('click')(event);
+      assert.equal(value.sampleSidebarOpen, kind !== 'click', kind);
+      assert.equal(value.sampleSidebarVisible, true, kind);
+    }
+  } finally {value._disconnectSampleExpansionUI(); global.document = previousDocument;}
 });

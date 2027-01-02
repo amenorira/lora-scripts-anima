@@ -107,8 +107,12 @@ class HistoryTests(CrossDriveSandbox):
                                  f"/proxy/api/monitor/preview-metadata?run_dir={quote(run_dir, safe='')}"
                                  f"&path={quote(item['path'])}&v={item['version']}")
 
+    @staticmethod
+    def _write_state_zip(path: Path) -> None:
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("archive/data.pkl", "placeholder")
+
     def test_moved_state_only_run_can_resume_after_an_unrecorded_exit(self):
-        import torch
         from backend.monitor.artifacts import list_output_files
 
         run = self.make_run(task_id="moved-task")
@@ -127,7 +131,7 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(meta.read_bytes(), original)
 
         for name in ("pytorch_model.bin", "optimizer.bin", "random_states_0.pkl"):
-            torch.save({}, state / name)
+            self._write_state_zip(state / name)
 
         def detail():
             return asyncio.run(routes.monitor_run_detail("output/demo"))["data"]
@@ -156,8 +160,6 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(run_registry.load_run_record(run)["artifact_path"], self.external)
 
     def test_fsdp_checkpoints_can_be_viewed_and_downloaded_from_moved_runs(self):
-        import torch
-
         self.external.rmdir()
         for layout, files in {
             "full": ("pytorch_model_fsdp.bin", "optimizer.bin"),
@@ -169,7 +171,7 @@ class HistoryTests(CrossDriveSandbox):
                 state = run / "demo-state"
                 state.mkdir()
                 for name in (*files, "random_states_0.pkl"):
-                    torch.save({}, state / name)
+                    self._write_state_zip(state / name)
                 control = run / "log" / ".run-control"
                 control.mkdir(parents=True)
                 (control / "status.json").write_text(json.dumps({"schema_version": 1, "last_state": {"path": str(state)}}))
@@ -195,8 +197,6 @@ class HistoryTests(CrossDriveSandbox):
                         self.assertEqual(archive.read(file.relative_to(run).as_posix()), file.read_bytes())
 
     def test_deleting_history_from_local_fallback_keeps_original_disk_excluded(self):
-        import torch
-
         run = self.make_run()
         self._write_config(self.autosave / "demo.toml", self.external)
         offline = self.external.with_name("disconnected")
@@ -204,7 +204,7 @@ class HistoryTests(CrossDriveSandbox):
         state = run / "demo-state"
         state.mkdir()
         for name in ("random_states_0.pkl", "pytorch_model.bin", "optimizer.bin"):
-            torch.save({}, state / name)
+            self._write_state_zip(state / name)
         self.assertEqual(run_registry.load_run_record(run)["artifact_path"], run)
         log = run / "train_demo.log"
         log.touch()
@@ -327,11 +327,7 @@ class HistoryTests(CrossDriveSandbox):
         self.assertEqual(payload["error_code"], "monitorDownloadFailed")
         self.assertIn(blocked.name, payload["message"])
 
-    def test_history_lru_sizes_and_result_json_cache_semantics(self):
-        self.assertEqual(run_registry._read_config_revision.cache_info().maxsize, 512)
-        self.assertEqual(run_registry._read_meta_revision.cache_info().maxsize, 512)
-        self.assertEqual(history._read_result_revision.cache_info().maxsize, 512)
-
+    def test_result_json_cache_semantics_prevent_mutation_and_invalidate_on_change(self):
         run = self.make_run("cached_result")
         result_file = run / "result.json"
         payload = {"status": "completed", "duration_str": "0:05:00", "nested": {"tags": ["a"]}}

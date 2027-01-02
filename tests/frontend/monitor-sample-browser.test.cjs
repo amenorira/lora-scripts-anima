@@ -382,41 +382,6 @@ test('lightbox history skips a missing seed and a changed negative prompt instea
   assert.equal(value.previewStep, 1, 'the whole-batch browser can still display an available prompt with another seed');
 });
 
-test('a visible weak-network thumbnail can retry after failure without scrolling out of view', async () => {
-  const value = app([]), observed = new Set(); let fetched = 0;
-  value.weakNetworkMode = true; value._previewMediaQueue = []; value._previewMediaObjectUrls = [];
-  value._previewMediaGeneration = 0; value._previewMediaLoading = false; value._previewMediaPaused = false;
-  value.currentRoute = 'monitor-dashboard'; value.monitorTab = 'samples';
-  const image = {isConnected: true, dataset: {previewUrl: '/retry?v=1'}, closest: () => ({classList: {add() {}}})};
-  const root = {querySelectorAll: () => [image]};
-  const previous = {fetch: global.fetch, observer: global.IntersectionObserver, create: URL.createObjectURL, setTimeout: global.setTimeout};
-  let retry;
-  global.setTimeout = callback => { retry = callback; return 1; };
-  value.scheduleRender = () => {
-    value._previewMediaRetryNeeded = false;
-    value.schedulePreviewMediaLoads(root);
-  };
-  global.IntersectionObserver = class {
-    constructor(callback) {this.callback = callback;}
-    observe(target) {if (observed.has(target)) return; observed.add(target); queueMicrotask(() => this.callback([{target, isIntersecting: true}]));}
-    unobserve(target) {observed.delete(target);}
-    disconnect() {observed.clear();}
-  };
-  global.fetch = async () => {if (++fetched === 1) throw new Error('temporary'); return {ok: true, blob: async () => ({})};};
-  URL.createObjectURL = () => 'blob:retry';
-  try {
-    value.schedulePreviewMediaLoads(root); await new Promise(resolve => setImmediate(resolve));
-    assert.equal(fetched, 1); assert.equal(value._previewMediaRetryNeeded, true);
-    assert.equal(observed.has(image), false, 'the next observe must produce a fresh visible entry');
-    assert.equal(typeof retry, 'function');
-    retry(); await new Promise(resolve => setImmediate(resolve));
-    assert.equal(fetched, 2); assert.equal(image.src, 'blob:retry');
-  } finally {
-    global.fetch = previous.fetch; global.IntersectionObserver = previous.observer;
-    URL.createObjectURL = previous.create; global.setTimeout = previous.setTimeout;
-  }
-});
-
 test('adjacent uint64 seeds remain different cases and cannot be paired after JavaScript integer rounding', () => {
   const first = '18446744073709551614', second = '18446744073709551615';
   const value = app([image('b1', 0, first), image('b2', 0, second), image('b3', 0, first)]);

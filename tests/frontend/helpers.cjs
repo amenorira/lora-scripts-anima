@@ -9,8 +9,14 @@ const readFrontend = name => readRepo(`frontend/js/${name.replace(/\.js$/, '')}.
 
 let fieldSections;
 function trainingFieldSections() {
+  if (fieldSections) return fieldSections;
+  const preexported = process.env.ANIMA_TEST_FIELD_SECTIONS_PATH;
+  if (preexported && fs.existsSync(preexported)) {
+    fieldSections = JSON.parse(fs.readFileSync(preexported, 'utf8'));
+    return fieldSections;
+  }
   const executable = path.join(ROOT, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  fieldSections ||= JSON.parse(execFileSync(executable, ['-B', '-X', 'utf8', '-c', [
+  fieldSections = JSON.parse(execFileSync(executable, ['-B', '-X', 'utf8', '-c', [
     'import json',
     'from tools.runtime_paths import configure_test_paths',
     'configure_test_paths()',

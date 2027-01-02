@@ -83,27 +83,13 @@ class IsolatedBundleTests(unittest.TestCase):
         import re
         import sys
         from tools import ensure_runtime, moss_acceleration
-        from tools.runtime_profiles import CUDA130_PROFILE, resolve_onnxruntime_spec
+        from tools.runtime_profiles import CUDA130_PROFILE
 
         self.assertEqual(moss_acceleration.BASELINE["torch"], CUDA130_PROFILE.torch)
         self.assertEqual(
             ensure_runtime.baseline_triton_spec(),
             CUDA130_PROFILE.triton_version_spec(sys.platform),
         )
-        # Pure CPU backend must select onnxruntime rather than onnxruntime-gpu.
-        pkg, pinned, spec = resolve_onnxruntime_spec("cpu", platform_name="linux", env_version="")
-        self.assertEqual((pkg, pinned, spec), ("onnxruntime", None, "onnxruntime"))
-
-        # uv pip command uses --no-config and appends unsafe-best-match when both indexes are given.
-        cmd = ensure_runtime._build_uv_pip_command(
-            "uv",
-            ("install", "demo"),
-            index_url="https://primary.example/simple",
-            extra_index_url="https://extra.example/simple",
-        )
-        self.assertIn("--no-config", cmd)
-        self.assertIn("--index-strategy", cmd)
-        self.assertIn("unsafe-best-match", cmd)
 
         # Prebuilt wheel manifest ABI tags must stay aligned with CUDA130_PROFILE.torch major.minor.
         torch_mm = ".".join(CUDA130_PROFILE.torch.split(".")[:2])

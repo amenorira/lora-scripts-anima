@@ -125,12 +125,18 @@ class TensorBoardAssetsCacheAndProxyTests(unittest.TestCase):
                 for member in ("index.html", "index.js", "anima-theme.css", "anima-theme.js"):
                     self.assertEqual(z1.read(member), z2.read(member))
 
-    def test_write_cached_bundle_absorbs_unlink_oserror_on_cleanup(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            cache_path = Path(tmp) / "tensorboard" / "assets-test.zip"
+            # Replace/unlink OSErrors during cache write must not raise or corrupt an existing valid bundle.
+            intact = cache_path.read_bytes()
             with patch("backend.tensorboard.assets.os.replace", side_effect=PermissionError("locked")), \
                  patch.object(Path, "unlink", side_effect=PermissionError("still locked")):
-                tb_assets._write_cached_bundle(cache_path, b"bundle-bytes")
+                tb_assets._write_cached_bundle(cache_path, b"new-bundle-bytes")
+            self.assertEqual(cache_path.read_bytes(), intact)
+
+            missing_target = Path(tmp) / "tensorboard" / "assets-never-written.zip"
+            with patch("backend.tensorboard.assets.os.replace", side_effect=PermissionError("locked")), \
+                 patch.object(Path, "unlink", side_effect=PermissionError("still locked")):
+                tb_assets._write_cached_bundle(missing_target, b"bundle-bytes")
+            self.assertFalse(missing_target.exists())
 
     def test_proxy_coalesces_starting_tensorboard_and_falls_back_to_503(self) -> None:
         app = FastAPI()
@@ -380,46 +386,29 @@ class StartupWarmupManagerTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_calibrate_git_version_uses_and_updates_fastpath_cache(self) -> None:
+    def test_calibrate_git_version_updates_env_only_for_git_repo_and_real_versions(self) -> None:
         from backend import launch_utils
         from backend.server.startup_warmup import _calibrate_git_version
-        from tools import startup_fastpath as sf
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sha = "08b16647" + "0" * 32
-            (root / ".git" / "refs" / "heads").mkdir(parents=True)
-            (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            (root / ".git" / "refs" / "heads" / "main").write_text(sha + "\n", encoding="utf-8")
-            (root / "VERSION").write_text("27.101.7a521\n", encoding="utf-8")
+            with patch.object(constants, "REPO_ROOT", root), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ANIMA_VERSION", None)
+                # Without .git, calibration skips app_version and leaves ANIMA_VERSION unset.
+                with patch.object(launch_utils, "app_version") as ver_mock:
+                    self.assertIsNone(_calibrate_git_version())
+                ver_mock.assert_not_called()
+                self.assertNotIn("ANIMA_VERSION", os.environ)
 
-            with patch.object(constants, "REPO_ROOT", root), \
-                 patch.dict(os.environ, {}, clear=False):
-                # 1) 命中与 VERSION 一致的快启动缓存时，不启动 git 子进程
-                launch_utils._GIT_TAG_CACHE.pop(str(root), None)
-                sf.record_git_version_cache(root, "v27.101.7a521-1-g08b16647")
-                with patch.object(launch_utils, "git_tag", side_effect=AssertionError("must hit cache")):
-                    self.assertEqual(_calibrate_git_version(), "v27.101.7a521-1-g08b16647")
-                    self.assertEqual(os.environ.get("ANIMA_VERSION"), "v27.101.7a521-1-g08b16647")
+                (root / ".git").mkdir()
+                for placeholder in ("<none>", "dev", ""):
+                    with patch.object(launch_utils, "app_version", return_value=placeholder):
+                        self.assertIsNone(_calibrate_git_version())
+                    self.assertNotIn("ANIMA_VERSION", os.environ)
 
-                # 2) 冷缓存且 git describe 因 --no-tags 返回旧 tag 时，必须按 VERSION 校准后再写缓存和 ANIMA_VERSION
-                launch_utils._GIT_TAG_CACHE.pop(str(root), None)
-                sf.record_git_version_cache(root, "v27.101.00001-7-g08b16647")
-                with patch.object(launch_utils, "git_tag", return_value="v27.101.00001-7-g08b16647"):
+                with patch.object(launch_utils, "app_version", return_value="v27.101.7a521-g08b16647"):
                     self.assertEqual(_calibrate_git_version(), "v27.101.7a521-g08b16647")
-                self.assertEqual(sf.read_cached_git_version(root), "v27.101.7a521-g08b16647")
                 self.assertEqual(os.environ.get("ANIMA_VERSION"), "v27.101.7a521-g08b16647")
-
-    def test_terminate_process_absorbs_second_timeout_after_kill(self) -> None:
-        from backend.server.startup_warmup import _terminate_process
-
-        proc = MagicMock()
-        proc.poll.return_value = None
-        proc.wait.side_effect = subprocess.TimeoutExpired(cmd="probe", timeout=2.0)
-        _terminate_process(proc)
-        proc.terminate.assert_called_once()
-        proc.kill.assert_called_once()
-        self.assertEqual(proc.wait.call_count, 2)
 
     def test_terminate_process_uses_kill_proc_tree_and_cleans_real_venv_tree(self) -> None:
         import psutil
@@ -432,19 +421,26 @@ class StartupWarmupManagerTests(unittest.TestCase):
         with patch("backend.tasks.kill_proc_tree") as kill_tree:
             _terminate_process(proc)
         kill_tree.assert_called_once_with(12345)
-        proc.wait.assert_called_once_with(timeout=2.0)
+        proc.wait.assert_called_once()
         proc.terminate.assert_not_called()
         proc.kill.assert_not_called()
 
-        # 2) Falls back to terminate() when kill_proc_tree fails.
+        # 2) Falls back to terminate() when kill_proc_tree fails, and absorbs a second timeout after kill().
         proc2 = MagicMock(pid=12346)
         proc2.poll.return_value = None
         proc2.wait.return_value = 0
         with patch("backend.tasks.kill_proc_tree", side_effect=RuntimeError("boom")):
             _terminate_process(proc2)
         proc2.terminate.assert_called_once()
-        proc2.wait.assert_called_once_with(timeout=2.0)
         proc2.kill.assert_not_called()
+
+        proc3 = MagicMock(pid=12347)
+        proc3.poll.return_value = None
+        proc3.wait.side_effect = subprocess.TimeoutExpired(cmd="probe", timeout=2.0)
+        with patch("backend.tasks.kill_proc_tree", side_effect=RuntimeError("boom")):
+            _terminate_process(proc3)
+        proc3.terminate.assert_called_once()
+        proc3.kill.assert_called_once()
 
         # 3) Real subprocess (including Windows venv outer stub + inner python.exe) exits completely.
         kwargs: dict = {
@@ -635,95 +631,54 @@ class TensorBoardLifecycleTests(unittest.TestCase):
         self.assertEqual(captured.get("env", {}).get("ANIMA_TB_WATCH_STDIN"), "1")
 
     def test_cleanup_closes_stdin_gracefully_and_falls_back_to_kill_proc_tree(self) -> None:
-        # 1) Graceful EOF exit: closes stdin first, waits, never invokes kill_proc_tree or kill().
-        events: list[str] = []
+        def _run_cleanup(proc, *, kill_tree_err=None):
+            svc = TensorBoardService()
+            svc.process = proc
+            with patch("backend.tasks.kill_proc_tree", side_effect=kill_tree_err) as kill_tree:
+                _drive_coroutine_sync(svc._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+            self.assertIsNone(svc.process)
+            return kill_tree
+
+        # 1) Graceful EOF exit: closes stdin, waits, never invokes kill_proc_tree or kill().
         state = {"rc": None}
-        proc = MagicMock(pid=43210)
-        proc.stdin = MagicMock()
-        proc.stdin.close.side_effect = lambda: events.append("stdin.close")
+        proc = MagicMock(pid=43210, stdin=MagicMock())
         proc.poll.side_effect = lambda: state["rc"]
-
-        def fake_wait(timeout=None):
-            events.append(f"wait:{timeout}")
-            state["rc"] = 0
-            return 0
-
-        proc.wait.side_effect = fake_wait
-        svc = TensorBoardService()
-        svc.process = proc
-        with patch("backend.tasks.kill_proc_tree") as kill_tree:
-            _drive_coroutine_sync(svc._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
-        self.assertEqual(events, ["stdin.close", "wait:3"])
-        kill_tree.assert_not_called()
+        proc.wait.side_effect = lambda timeout=None: (state.__setitem__("rc", 0), 0)[1]
+        kt = _run_cleanup(proc)
+        proc.stdin.close.assert_called_once()
+        proc.wait.assert_called_once()
+        kt.assert_not_called()
         proc.kill.assert_not_called()
-        self.assertIsNone(svc.process)
 
-        # 2) Wait timeout -> falls back to kill_proc_tree(pid) and reaps without proc.kill().
-        proc2 = MagicMock(pid=43211)
-        proc2.stdin = MagicMock()
+        # 2) Wait timeout -> falls back to kill_proc_tree(pid) without proc.kill().
+        proc2 = MagicMock(pid=43211, stdin=MagicMock())
         proc2.poll.return_value = None
         proc2.wait.side_effect = [subprocess.TimeoutExpired(cmd="tb", timeout=3), 0]
-        svc2 = TensorBoardService()
-        svc2.process = proc2
-        with patch("backend.tasks.kill_proc_tree") as kill_tree:
-            _drive_coroutine_sync(svc2._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        _run_cleanup(proc2).assert_called_once_with(43211)
         proc2.stdin.close.assert_called_once()
-        kill_tree.assert_called_once_with(43211)
         proc2.kill.assert_not_called()
-        self.assertEqual(proc2.wait.call_count, 2)
-        self.assertIsNone(svc2.process)
 
-        # 3) kill_proc_tree failure -> falls back to proc.kill() + wait(timeout=2) without raising.
-        proc3 = MagicMock(pid=43212)
-        proc3.stdin = MagicMock()
+        # 3) kill_proc_tree failure -> falls back to proc.kill() without raising.
+        proc3 = MagicMock(pid=43212, stdin=MagicMock())
         proc3.poll.return_value = None
-        proc3.wait.side_effect = [
-            subprocess.TimeoutExpired(cmd="tb", timeout=3),
-            subprocess.TimeoutExpired(cmd="tb", timeout=2),
-        ]
-        svc3 = TensorBoardService()
-        svc3.process = proc3
-        with patch("backend.tasks.kill_proc_tree", side_effect=RuntimeError("psutil failed")) as kill_tree:
-            _drive_coroutine_sync(svc3._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        proc3.wait.side_effect = [subprocess.TimeoutExpired(cmd="tb", timeout=3), subprocess.TimeoutExpired(cmd="tb", timeout=2)]
+        _run_cleanup(proc3, kill_tree_err=RuntimeError("psutil failed")).assert_called_once_with(43212)
         proc3.stdin.close.assert_called_once()
-        kill_tree.assert_called_once_with(43212)
         proc3.kill.assert_called_once()
-        self.assertEqual(proc3.wait.call_count, 2)
-        self.assertIsNone(svc3.process)
 
-        # 4) Already-exited process still closes stdin (no handle leak); stdin=None and close OSError are safe.
-        proc4 = MagicMock(pid=43213)
-        proc4.stdin = MagicMock()
+        # 4) Already-exited still closes stdin; stdin=None and stdin.close() OSError are safe.
+        proc4 = MagicMock(pid=43213, stdin=MagicMock())
         proc4.poll.return_value = 1
-        svc4 = TensorBoardService()
-        svc4.process = proc4
-        with patch("backend.tasks.kill_proc_tree") as kill_tree:
-            _drive_coroutine_sync(svc4._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
+        _run_cleanup(proc4).assert_not_called()
         proc4.stdin.close.assert_called_once()
         proc4.wait.assert_not_called()
-        kill_tree.assert_not_called()
-        self.assertIsNone(svc4.process)
 
-        proc5 = MagicMock(pid=43214)
-        proc5.stdin = None
-        proc5.poll.side_effect = [None, 0]
-        proc5.wait.return_value = 0
-        svc5 = TensorBoardService()
-        svc5.process = proc5
-        _drive_coroutine_sync(svc5._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
-        proc5.wait.assert_called_once_with(timeout=3)
-        self.assertIsNone(svc5.process)
-
-        proc6 = MagicMock(pid=43215)
-        proc6.stdin = MagicMock()
-        proc6.stdin.close.side_effect = OSError("broken pipe")
-        proc6.poll.side_effect = [None, 0]
-        proc6.wait.return_value = 0
-        svc6 = TensorBoardService()
-        svc6.process = proc6
-        _drive_coroutine_sync(svc6._cleanup(), "backend.tensorboard.service.asyncio.to_thread")
-        proc6.wait.assert_called_once_with(timeout=3)
-        self.assertIsNone(svc6.process)
+        for pid, stdin_obj in ((43214, None), (43215, MagicMock(close=MagicMock(side_effect=OSError("broken pipe"))))):
+            p = MagicMock(pid=pid, stdin=stdin_obj)
+            p.poll.side_effect = [None, 0]
+            p.wait.return_value = 0
+            _run_cleanup(p)
+            p.wait.assert_called_once()
 
 
 if __name__ == "__main__":

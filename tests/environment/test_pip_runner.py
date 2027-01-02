@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from tools import network_mirror as nm
 from tools import pip_runner as pr
-from tools import runtime_profiles as rp
 
 _MIB = 1024 * 1024
 
@@ -415,19 +414,6 @@ class PipRunnerTests(unittest.TestCase):
         self.assertEqual(events[0]["stage"], "probing")
         self.assertEqual(events[-1]["stage"], "error")
         self.assertEqual(events[-1]["error_code"], "environmentInstallAllSourcesUnreachable")
-
-    def test_install_plan_formats_vram_gb_and_warns_on_low_disk_space(self):
-        host = {
-            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576}],
-            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
-        }
-        with patch.object(rp, "_disk_free_info", return_value=(9.4, "D:")):
-            text = rp.format_install_plan(host, rp.CUDA130_PROFILE, use_color=False)
-        self.assertNotIn("====", text)
-        self.assertIn("24 GB", text)
-        self.assertIn("9.4 GB free", text)
-        self.assertIn("recommended 15+ GB", text)
-        self.assertIn("Install Plan / 安装清单", text)
 
 
 if __name__ == "__main__":

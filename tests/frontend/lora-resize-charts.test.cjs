@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makeLoraResizeHarness } = require('./lora-resize-helpers.cjs');
+const { loadFrontend, composeMixins, createMemoryStorage } = require('./helpers.cjs');
 
 test('fixed-mode spectrum click on conv2d layer updates new_conv_rank when set independently', () => {
   const { app, toasts } = makeLoraResizeHarness();
@@ -100,4 +101,65 @@ test('Chart A drag skips localStorage writes and flushes final position on point
   assert.equal(app.loraResizeTradeoffDragging, false);
   assert.equal(app.loraResizeSettings.new_rank, 12);
   assert.ok(localStorage.getItem('anima-lora-resize-settings').includes('"new_rank":12'));
+});
+
+test('lora-resize memoizes presets and Distribution SVG while syncing selection in place', () => {
+  let simCalls = 0;
+  let distCalls = 0;
+  const { window } = loadFrontend(['lora-resize/settings', 'lora-resize/interactions', 'lora-resize/simulation'], {
+    window: {
+      loraResizeMath: {
+        simulateModel() { simCalls++; return { sizeReductionPercent: 25, avgFroRetained: 0.98 }; },
+      },
+      loraResizeCharts: {
+        renderDistributionChart() { distCalls++; return '<svg><g data-layer-name="a"></g><g data-layer-name="b"></g></svg>'; },
+      },
+    },
+    localStorage: createMemoryStorage(),
+  });
+  const app = composeMixins(window.loraResizeSettingsMixin, window.loraResizeInteractionsMixin, window.loraResizeSimulationMixin, {
+    loraResizeAnalysis: { analysis_id: 'aid-1', path: '/m.safetensors', layers: [{ name: 'a' }, { name: 'b' }] },
+    loraResizeSettings: { dynamic_method: 'sv_fro', dynamic_param: 0.98, new_rank: 16, new_conv_rank: 0, save_precision: 'fp16', model: '/m.safetensors' },
+    loraResizeSimulation: { estimatedSizeBytes: 1000, avgFroRetained: 0.98 },
+    loraResizeTradeoffSweep: null,
+    loraResizeDistView: 'rank',
+    loraResizeDistSort: 'index',
+    loraResizeSelectedLayerName: 'a',
+    loraResizeTradeoffDragging: false,
+    locale: 'zh-CN',
+    localeRevision: 0,
+    _loraResizeEffectiveNumericSettings: () => ({ new_rank: 16, new_conv_rank: 0 }),
+    loraResizeT: k => k,
+    loraResizeFormatPct: v => `${(v * 100).toFixed(1)}%`,
+    loraResizeSortedDistLayers: () => [{ name: 'a' }, { name: 'b' }],
+    _loraResizeMatchesCurrentModel: () => true,
+    t: k => k,
+    loraResizeGroupLabel: g => g,
+  });
+
+  app.loraResizePresetItems();
+  app.loraResizePresetItems();
+  assert.equal(simCalls, 3); // mild/balanced/compact computed once
+
+  app.loraResizeDistributionHtml();
+  app.loraResizeSelectedLayerName = 'b';
+  app.loraResizeDistributionHtml();
+  assert.equal(distCalls, 1);
+
+  const nodes = [
+    { dataset: { layerName: 'a' }, active: true, classList: { toggle(_, v) { this.owner.active = v; } } },
+    { dataset: { layerName: 'b' }, active: false, classList: { toggle(_, v) { this.owner.active = v; } } },
+  ];
+  nodes[0].classList.owner = nodes[0];
+  nodes[1].classList.owner = nodes[1];
+  app.loraResizeSyncDistSelection({ querySelectorAll: () => nodes });
+  assert.equal(nodes[0].active, false);
+  assert.equal(nodes[1].active, true);
+
+  // Re-analysis invalidates both caches
+  app.loraResizeSetAnalysis({ analysis_id: 'aid-2', path: '/m.safetensors', layers: [{ name: 'a' }, { name: 'b' }] });
+  app.loraResizePresetItems();
+  app.loraResizeDistributionHtml();
+  assert.equal(simCalls, 6);
+  assert.equal(distCalls, 2);
 });

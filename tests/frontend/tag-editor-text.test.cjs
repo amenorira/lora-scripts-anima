@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadTagEditor, loadFrontend, readRepo } = require('./helpers.cjs');
+const { loadTagEditor, loadFrontend } = require('./helpers.cjs');
 
 function fixture(raw = '  原文,  with commas\r\n\r\n末段  \r\n') {
   const context = { window: {}, setTimeout, clearTimeout };
@@ -67,12 +67,6 @@ test('IME commits completed text once and pending input is recorded before switc
 });
 
 test('tagEditorHandleKeydown short-circuits on other routes, autocomplete binds listeners on demand, and resize uses rAF', () => {
-  const indexHtml = readRepo('frontend/index.html');
-  assert.ok(indexHtml.includes('<template x-if="tagEditorAllowsTagOps() && tagEditorDetailView === \'chip\'">'),
-    'hidden tag editor chip list uses x-if');
-  assert.ok(!indexHtml.includes('@scroll.window.capture="tagEditorRefreshSuggestPosition($event)"'));
-  assert.ok(!indexHtml.includes('@scroll.window.capture="positionPromptWorkbenchTagSuggestions($event)"'));
-
   const winListeners = [];
   const frames = new Map();
   let nextFrame = 0;

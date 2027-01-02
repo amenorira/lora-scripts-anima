@@ -89,7 +89,6 @@ class DatasetDiagnosticsTests(CrossDriveSandbox):
                 json.dumps({"step": 1, "epoch": 1, "image": str(img), "timestep": 0.5, "loss": 0.3, "width": 512, "height": 512}),
             ],
         )
-        run_krea = self._create_run("api_krea", profile="krea2-lora")
         run_legacy = self._create_run("api_legacy", profile="sdxl-lora")
 
         test_app = FastAPI()
@@ -125,10 +124,7 @@ class DatasetDiagnosticsTests(CrossDriveSandbox):
                 404,
             )
 
-            # Unsupported & legacy states
-            krea_data = client.get("/api/monitor/dataset-diagnostics", params={"run_dir": "output/api_krea"}).json()["data"]
-            self.assertEqual((krea_data["available"], krea_data["reason"]), (False, "not_recorded"))
-
+            # Legacy run without loss.jsonl reports not_recorded
             legacy_data = client.get("/api/monitor/dataset-diagnostics", params={"run_dir": "output/api_legacy"}).json()["data"]
             self.assertEqual((legacy_data["available"], legacy_data["reason"]), (False, "not_recorded"))
 

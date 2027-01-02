@@ -295,5 +295,28 @@ class HardwareMonitorProviderTests(unittest.TestCase):
                 self.assertEqual(info_linux["ram_used_gb"], 4.0)
 
 
+class HardwareCgroupMemoryTests(unittest.TestCase):
+    def test_cgroup_v2_finite_limit_overrides_bare_metal_host_ram(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            v2 = Path(td) / "v2"
+            v1 = Path(td) / "v1"
+            v2.mkdir()
+            limit = 16 * 1024**3
+            used = 4 * 1024**3
+            (v2 / "memory.max").write_text(f"{limit}\n", encoding="utf-8")
+            (v2 / "memory.current").write_text(f"{used}\n", encoding="utf-8")
+
+            res = hardware._read_cgroup_memory(v2_dir=v2, v1_dir=v1, host_total=128 * 1024**3)
+            self.assertEqual(res, (used, limit))
+
+            # Unlimited ("max") returns None
+            (v2 / "memory.max").write_text("max\n", encoding="utf-8")
+            self.assertIsNone(hardware._read_cgroup_memory(v2_dir=v2, v1_dir=v1, host_total=128 * 1024**3))
+
+            # Limit >= host_total returns None
+            (v2 / "memory.max").write_text(f"{256 * 1024**3}\n", encoding="utf-8")
+            self.assertIsNone(hardware._read_cgroup_memory(v2_dir=v2, v1_dir=v1, host_total=128 * 1024**3))
+
+
 if __name__ == "__main__":
     unittest.main()

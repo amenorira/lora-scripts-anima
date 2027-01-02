@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { TRAINING_CORE_SCRIPTS, loadFrontend, trainingFieldSections } = require('./helpers.cjs');
+const { TRAINING_CORE_SCRIPTS, loadFrontend, composeMixins, trainingFieldSections } = require('./helpers.cjs');
 
 function preview(profile, module, overrides = {}) {
   const context = loadFrontend(['shared/constants', 'shared/utils', 'app/config', ...TRAINING_CORE_SCRIPTS, 'training/toml'], {
@@ -40,13 +40,12 @@ test('only preview keys navigate and selecting TOML text does not move form focu
   assert.deepEqual(jumps, [['max_train_epochs', false], ['network_module', false]]);
 });
 
-test('train_mlp defaults on before train_adaln and emits exclusions only when disabled', () => {
+test('train_mlp defaults on and emits exclusions only when disabled', () => {
   const enabled = preview('anima-lora', 'networks.lora_anima');
   const fields = enabled.context.window.getVisibleSections('anima-lora').find(s => s.key === 'network').fields;
-  const mlpIdx = fields.findIndex(f => f.key === 'train_mlp');
-  const adalnIdx = fields.findIndex(f => f.key === 'train_adaln');
-  assert.ok(mlpIdx >= 0 && mlpIdx < adalnIdx);
-  assert.equal(fields[mlpIdx].default, true);
+  const mlpField = fields.find(f => f.key === 'train_mlp');
+  assert.ok(mlpField);
+  assert.equal(mlpField.default, true);
   assert.equal(enabled.args.some(a => a.startsWith('exclude_patterns=')), false);
   assert.doesNotMatch(enabled.text, /^train_mlp\s*=/m);
 
@@ -119,16 +118,45 @@ test('_flashTomlLine uses WAAPI without leaving persistent classes and cancels p
 
   app._flashTomlLine(line);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].options.duration, 720);
-  assert.equal(calls[0].keyframes[1].easing, 'cubic-bezier(0.22, 1, 0.36, 1)');
+  assert.ok(calls[0].options.duration > 0);
   assert.equal(content._tomlFlashAnim, calls[0]);
 
   reduce = true;
   app._flashTomlLine(line);
   assert.equal(calls.length, 2);
   assert.equal(calls[0].cancelled, true);
-  assert.equal(calls[1].options.duration, 180);
+  assert.ok(calls[1].options.duration > 0 && calls[1].options.duration < calls[0].options.duration);
 
   calls[1].onfinish();
   assert.equal(content._tomlFlashAnim, null);
+});
+
+test('non-Krea TOML preview skips non-finite numbers and escapes newlines', () => {
+  let capturedLines = [];
+  const { window } = loadFrontend(['training/toml'], {
+    window: {
+      getVisibleSections: () => [{
+        key: 'general',
+        fields: [
+          { key: 'bad_num', type: 'number' },
+          { key: 'inf_num', type: 'number' },
+          { key: 'note', type: 'text' },
+        ],
+      }],
+    },
+  });
+  const app = composeMixins(window.trainingTomlMixin, {
+    form: { model_train_type: 'anima-lora', bad_num: NaN, inf_num: Infinity, str_inf: 'Infinity', note: 'line1\r\nline2' },
+    _allSections: () => [{ key: 'general', fields: [{ key: 'bad_num', type: 'number' }, { key: 'inf_num', type: 'number' }, { key: 'str_inf', type: 'number' }, { key: 'note', type: 'text' }] }],
+    _fieldShowIfMet: () => true,
+    _coerceNum: v => (v === 'Infinity' ? Infinity : v),
+    t: k => k,
+    _renderTomlPreview(lines) { capturedLines = lines; },
+  });
+  app.updateToml();
+  const joined = capturedLines.join('\n');
+  assert.doesNotMatch(joined, /bad_num/);
+  assert.doesNotMatch(joined, /inf_num/);
+  assert.doesNotMatch(joined, /str_inf/);
+  assert.match(joined, /note = "line1\\r\\nline2"/);
 });

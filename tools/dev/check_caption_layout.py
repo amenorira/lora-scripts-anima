@@ -29,12 +29,12 @@ test_app = FastAPI(lifespan=lifespan)
 
 @test_app.get('/__caption_layout_test/')
 async def layout_test():
-    return FileResponse(ROOT / 'tests/frontend/caption-layout.test.html')
+    return FileResponse(ROOT / 'tools/dev/caption-layout.test.html')
 
 
 @test_app.get('/__desktop_layout_test/')
 async def desktop_layout_test():
-    return FileResponse(ROOT / 'tests/frontend/desktop-layout.test.html')
+    return FileResponse(ROOT / 'tools/dev/desktop-layout.test.html')
 
 
 test_app.mount('/', app)

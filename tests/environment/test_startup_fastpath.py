@@ -377,11 +377,10 @@ class StartupFastpathTests(unittest.TestCase):
                 rec.assert_not_called()
                 inv.assert_not_called()
 
-    def test_run_pip_delegates_install_to_isolated_pip_runner(self):
+    def test_run_pip_delegates_index_variants_to_isolated_pip_runner(self):
         from tools import pip_runner as pr
 
         for cmd in (
-            "install demo-pkg",
             "install --extra-index-url https://download.pytorch.org/whl/cu130 demo-pkg",
             "install -i https://download.pytorch.org/whl/cu130 demo-pkg",
             "install --no-index --find-links /tmp demo-pkg",
@@ -393,23 +392,33 @@ class StartupFastpathTests(unittest.TestCase):
                 runner.assert_called_once()
                 self.assertEqual(runner.call_args.kwargs["interactive"], False)
 
-        # Host pip.ini / PIP_INDEX_URL never leaks into launch_utils.run_pip execution.
-        seen_envs: list[dict[str, str]] = []
-        cands = [nm.IndexCandidate(nm.PYPI_OFFICIAL, 20_000_000.0, is_official=True, reachable=True)]
-        with patch.dict(
-            os.environ,
-            {"PIP_CONFIG_FILE": "C:/host/pip.ini", "PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"},
-            clear=False,
-        ), patch.object(pr, "uv_executable", return_value=None), \
-             patch.object(pr, "get_cached_pypi_sources", return_value=cands), \
-             patch.object(pr, "_exec_command", side_effect=lambda c, *, env, **_kw: (seen_envs.append(dict(env)), (0, ""))[1]), \
-             patch.object(launch_utils, "invalidate_fast_env_cache"):
-            launch_utils.run_pip("install --no-index --find-links /tmp demo-pkg", desc="demo")
-            launch_utils.run_pip("install demo-pkg", desc="demo")
-        self.assertEqual(seen_envs[0]["PIP_CONFIG_FILE"], os.devnull)
-        self.assertNotIn("PIP_INDEX_URL", seen_envs[0])
-        self.assertEqual(seen_envs[1]["PIP_CONFIG_FILE"], os.devnull)
-        self.assertEqual(seen_envs[1]["PIP_INDEX_URL"], nm.PYPI_OFFICIAL)
+    def test_check_environment_checks_separate_output_and_models_mounts(self):
+        from types import SimpleNamespace
+        from backend import constants
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            ws, out, models = base / "ws", base / "drive_out", base / "drive_models"
+            for d in (ws, out, models):
+                d.mkdir()
+            devs = {str(ws): 1, str(out): 2, str(models): 3}
+            frees = {str(ws): 50 * 1024**3, str(out): 5 * 1024**3, str(models): 20 * 1024**3}
+
+            with patch.object(launch_utils, "_ENV_CHECKED", False), \
+                 patch.object(launch_utils, "base_dir_path", return_value=ws), \
+                 patch.object(constants, "OUTPUT_DIR", out), \
+                 patch.object(constants, "SD_MODELS_DIR", models), \
+                 patch.object(launch_utils.os, "stat", side_effect=lambda p, **_kw: SimpleNamespace(st_dev=devs[str(p)])), \
+                 patch.object(launch_utils.shutil, "disk_usage", side_effect=lambda p: SimpleNamespace(free=frees[str(p)], total=100 * 1024**3, used=0)), \
+                 patch.object(launch_utils.log, "error") as log_err, \
+                 patch.object(launch_utils.log, "warning") as log_warn:
+                free_gb = launch_utils.check_environment()
+
+            self.assertEqual(free_gb, 50)
+            self.assertEqual(log_err.call_count, 1)
+            self.assertIn("output", str(log_err.call_args))
+            self.assertEqual(log_warn.call_count, 1)
+            self.assertIn("models", str(log_warn.call_args))
 
     def test_is_runtime_baseline_healthy_enforces_profile_and_avoids_torch_import(self):
         from tools import ensure_runtime as er

@@ -537,21 +537,13 @@ class TrainingActivityAndEpochTests(unittest.TestCase):
         st = parse_activity_update(["[ameCORE] prepare optimizer, data loader / 准备优化器与数据加载器"], state=st)
         self.assertEqual(st["phase"], "preparing_optimizer")
 
-        # Integrated sampling -> finish handoff
-        inst = monitor.TaskMonitor()
-        inst._last_progress["k2"] = {"step": 100}
-        samp, _ = inst._advance_sampling_progress(
-            "k2",
-            {"lines": ["[ameCORE] generating sample images at step: 100 / 开始生成预览样图", "prompt: cat", "Sampling: 100%|##########| 8/8 [00:02<00:00]"], "reset": False},
-            {},
-            {"step": 100},
-        )
+        # Bilingual ameCORE sampling start reaches decoding, and structured epoch lines clear activity/sampling.
+        samp, _ = parse_sampling_update([
+            "[ameCORE] generating sample images at step: 100 / 开始生成预览样图",
+            "prompt: cat",
+            "Sampling: 100%|##########| 8/8 [00:02<00:00]",
+        ])
         self.assertEqual(samp["phase"], "decoding")
-        inst._last_progress["k2"]["sampling"] = samp
-        samp2, _ = inst._advance_sampling_progress("k2", {"lines": ["steps:  10%|#---------| 101/1000 [01:40<10:00, 1.00s/it]"], "reset": False}, {}, {"step": 101})
-        self.assertIsNone(samp2)
-
-        # Structured ameCORE epoch line clears activity and exits sampling without waiting for the next step bar
         for epoch_line in (
             "2026-12-31 08:54:03 INFO     epoch 2/10  loop.py:790",
             "[12/31/26 08:54:03] INFO     epoch 2/10  loop.py:790",

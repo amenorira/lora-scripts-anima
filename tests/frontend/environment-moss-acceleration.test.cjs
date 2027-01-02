@@ -106,3 +106,24 @@ test('environment load runs in parallel, refreshes without waiting on dict updat
   assert.equal(app.animaModelProgress, null);
   dictCheck.resolve();
 });
+
+test('mossAccelInstall guards duplicate clicks and disallowed installs', async () => {
+  let fetches = 0;
+  const { window } = loadFrontend(['environment/components'], {
+    window: {},
+    fetch: async () => { fetches++; return { ok: true, json: async () => ({ success: true, job_id: 'j1' }) }; },
+  });
+  const app = composeMixins(window.environmentComponentsMixin, {
+    mossAccelBusy: true,
+    mossAccelStatus: { can_install: true },
+    _envForceOpen() {},
+    startProgress() {},
+    renderEnvironment() {},
+  });
+  await app.mossAccelInstall();
+  assert.equal(fetches, 0);
+  app.mossAccelBusy = false;
+  app.mossAccelStatus = { can_install: false };
+  await app.mossAccelInstall();
+  assert.equal(fetches, 0);
+});

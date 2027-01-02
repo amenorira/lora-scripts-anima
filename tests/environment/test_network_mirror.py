@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tools import network_mirror as nm
-from tools import pip_runner as pr
 
 _MIB = 1024 * 1024
 _PROXY_ENV_KEYS = ("ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
@@ -378,29 +377,6 @@ class NetworkMirrorTests(unittest.TestCase):
         self.assertTrue(py_res[0].probe_skipped)
         self.assertEqual(pt_res[0].url, "https://download.pytorch.org/whl/cu130")
         self.assertTrue(pt_res[0].probe_skipped)
-
-    def test_web_ui_pip_install_failover_and_host_isolation(self):
-        from backend.server.routes import environment as route
-
-        cands = [
-            nm.IndexCandidate(nm.PYPI_MIRRORS[0], 18.0 * _MIB, is_official=False, reachable=True),
-            nm.IndexCandidate(nm.PYPI_OFFICIAL, 12.0 * _MIB, is_official=True, reachable=True),
-            nm.IndexCandidate(nm.PYPI_MIRRORS[1], 10.0 * _MIB, is_official=False, reachable=True),
-        ]
-        seen_envs: list[dict[str, str]] = []
-
-        def fake_exec(cmd, *, env, emit=None, **_kw):
-            seen_envs.append(dict(env))
-            return (0 if len(seen_envs) == 2 else 1), "timed out"
-
-        with patch.dict(os.environ, {"PIP_INDEX_URL": "http://mirrors.aliyun.com/pypi/simple"}, clear=False), \
-             patch.object(pr, "get_cached_pypi_sources", return_value=None), \
-             patch.object(pr, "resolve_pypi_sources", return_value=cands), \
-             patch.object(pr, "_exec_command", side_effect=fake_exec):
-            code = route._pip_install(Mock(), ["pip", "install", "example"])
-        self.assertEqual(code, 0)
-        self.assertEqual([e.get("PIP_INDEX_URL") for e in seen_envs], [nm.PYPI_MIRRORS[0], nm.PYPI_OFFICIAL])
-        self.assertTrue(all(e.get("PIP_CONFIG_FILE") == os.devnull for e in seen_envs))
 
     def test_probe_url_rejects_html_and_wrong_prefix_accepts_json_byte(self):
         cases = [

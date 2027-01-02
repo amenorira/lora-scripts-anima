@@ -218,3 +218,33 @@ test('index assets and workspace templates exist on disk', () => {
     assert.ok(fs.existsSync(path.join(templatesDir, name)), `JS references missing template: ${name}`);
   }
 });
+
+test('triggerSafeDownload keeps concurrent iframes alive instead of removing the previous one', () => {
+  const appended = [];
+  let removedCount = 0;
+  const { window } = loadFrontend(['shared/net'], {
+    window: { location: { protocol: 'http:', host: '127.0.0.1:12333', hostname: '127.0.0.1', pathname: '/' } },
+    document: {
+      baseURI: 'http://127.0.0.1:12333/',
+      createElement: () => ({
+        contentDocument: { URL: 'about:blank' },
+        remove() { removedCount++; },
+      }),
+      body: { appendChild: el => appended.push(el) },
+    },
+    URL,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  const f1 = window.triggerSafeDownload('/api/a', { frameId: 'dl' });
+  const f2 = window.triggerSafeDownload('/api/b', { frameId: 'dl' });
+  assert.equal(appended.length, 2);
+  assert.notEqual(f1.id, f2.id);
+  assert.equal(removedCount, 0);
+  // about:blank initial load must NOT remove the iframe before the real response arrives
+  f1.onload();
+  assert.equal(removedCount, 0);
+  f1.contentDocument.URL = 'http://127.0.0.1:12333/api/a';
+  f1.onload();
+  assert.equal(removedCount, 1);
+});

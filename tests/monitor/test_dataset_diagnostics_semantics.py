@@ -108,24 +108,7 @@ class DatasetDiagnosticsSemanticsTests(CrossDriveSandbox):
         self.assertEqual(result["path"], str(metadata))
         self.assertFalse(result["editor_safe"])
 
-    def test_different_subset_caption_sources_are_ambiguous(self):
-        folder = self.root / "train" / "1_person"
-        folder.mkdir(parents=True)
-        image = folder / "person.png"
-        image.touch()
-        record = self._record(caption_extension=".txt")
-        (Path(record["run_path"]) / "dataset.toml").write_text(
-            f'[[datasets]]\n[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = ".txt"\n'
-            f'[[datasets]]\n[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = ".caption"\n',
-            encoding="utf-8",
-        )
-        result = diagnostics._read_caption_preview(
-            image, record=record, rows=[_row(image, 1, 1, dataset=0), _row(image, 1, 1, dataset=1)]
-        )
-        self.assertEqual(result["source"], "ambiguous")
-        self.assertFalse(result["editor_safe"])
-
-    def test_subset_index_selects_correct_extension_when_directory_is_reused(self):
+    def test_reused_directory_selects_subset_extension_and_marks_conflicting_sources_ambiguous(self):
         folder = self.root / "train" / "1_person"
         folder.mkdir(parents=True)
         image = folder / "person.png"
@@ -133,6 +116,8 @@ class DatasetDiagnosticsSemanticsTests(CrossDriveSandbox):
         image.with_suffix(".txt").write_text("first", encoding="utf-8")
         image.with_suffix(".caption").write_text("second", encoding="utf-8")
         record = self._record(caption_extension=".txt")
+
+        # Reused directory across subsets within one dataset: selects by subset index, ambiguous when mixed.
         (Path(record["run_path"]) / "dataset.toml").write_text(
             f'[[datasets]]\n[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = "txt"\n'
             f'[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = ".caption"\n',
@@ -140,11 +125,24 @@ class DatasetDiagnosticsSemanticsTests(CrossDriveSandbox):
         )
         first = diagnostics._read_caption_preview(image, record=record, rows=[_row(image, 1, 1, subset=0)])
         second = diagnostics._read_caption_preview(image, record=record, rows=[_row(image, 1, 1, subset=1)])
-        both = diagnostics._read_caption_preview(
+        both_subsets = diagnostics._read_caption_preview(
             image, record=record, rows=[_row(image, 1, 1, subset=0), _row(image, 1, 1, subset=1)]
         )
         self.assertEqual((first["text"], second["text"]), ("first", "second"))
-        self.assertEqual(both["source"], "ambiguous")
+        self.assertEqual(both_subsets["source"], "ambiguous")
+        self.assertFalse(both_subsets["editor_safe"])
+
+        # Reused directory across separate datasets with different caption extensions is also ambiguous.
+        (Path(record["run_path"]) / "dataset.toml").write_text(
+            f'[[datasets]]\n[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = ".txt"\n'
+            f'[[datasets]]\n[[datasets.subsets]]\nimage_dir = {json.dumps(folder.as_posix())}\ncaption_extension = ".caption"\n',
+            encoding="utf-8",
+        )
+        both_datasets = diagnostics._read_caption_preview(
+            image, record=record, rows=[_row(image, 1, 1, dataset=0), _row(image, 1, 1, dataset=1)]
+        )
+        self.assertEqual(both_datasets["source"], "ambiguous")
+        self.assertFalse(both_datasets["editor_safe"])
 
     def test_manifest_alignment_accounts_for_skipped_subsets(self):
         folder = self.root / "train" / "1_person"

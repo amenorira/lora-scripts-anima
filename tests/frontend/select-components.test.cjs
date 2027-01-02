@@ -230,3 +230,65 @@ test('single global outside-click handler respects opt-in popups, runs animated 
   assert.equal(menu.open, false);
   assert.equal(unregisterCalls, 1);
 });
+
+test('animaSelect cleans up on cancelled exit animation and selects last option on ArrowUp with no active index', () => {
+  let activeAnim = null;
+  let capturedMenu = null;
+  let factory = null;
+  const listeners = {};
+  loadFrontend(['shared/anima-select'], {
+    window: {
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '' }),
+      AnimaUI: { unregisterPopup() {}, settleDialog() {}, registerPopup() {} },
+    },
+    Alpine: { data: (name, fn) => { if (name === 'animaSelect') factory = fn; } },
+    document: { activeElement: null, addEventListener: (ev, cb) => { listeners[ev] = cb; } },
+    getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '' }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  });
+  listeners['alpine:init']();
+  const sel = factory({ options: [{ v: 'a', l: 'A' }, { v: 'b', l: 'B' }, { v: 'c', l: 'C' }] }, '');
+  capturedMenu = {
+    inert: false,
+    animate() {
+      activeAnim = { onfinish: null, oncancel: null, cancel() { this.oncancel?.(); } };
+      return activeAnim;
+    },
+  };
+  sel._rootElement = {
+    querySelector: s => (s.includes('menu') ? capturedMenu : { setAttribute() {}, focus() {} }),
+  };
+  sel.open = true;
+  sel.close();
+  assert.equal(sel.open, true);
+  activeAnim.oncancel();
+  assert.equal(sel.open, false);
+  assert.equal(sel._closeAnimation, null);
+
+  sel.open = true;
+  sel.activeIndex = -1;
+  sel.positioned = false;
+  sel.onKeydown({
+    key: 'ArrowUp',
+    isComposing: false,
+    target: { disabled: false, closest: s => s.includes('trigger') },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(sel.activeIndex, 2);
+});
+
+test('previewSelectHtml validates binding expressions and blocks template injection', () => {
+  const { window } = loadFrontend(['shared/utils', 'shared/anima-select'], {
+    window: { Alpine: { data() {} } },
+    document: { addEventListener() {} },
+  });
+  const validZeroArg = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', 'mode', '_sampleLossOptions()');
+  assert.match(validZeroArg, /\$watch\('mode'/);
+  assert.match(validZeroArg, /\$watch\('_sampleLossOptions\(\)'/);
+  const injected = window.previewSelectHtml([{ value: 'a', label: 'A' }], 'a', 'lbl', 'id', "x');alert(1);//", 'bad(1)');
+  assert.doesNotMatch(injected, /\$watch\(/);
+  assert.doesNotMatch(injected, /alert\(1\)/);
+});

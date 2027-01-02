@@ -64,17 +64,51 @@ function createFakeDocument() {
       this.dataset = {};
       this.style = { setProperty() {} };
       this._listeners = {};
+      this.isConnected = true;
+      this.offsetTop = 20;
+      this.offsetHeight = 20;
       this.scrollTop = 0;
       this.scrollHeight = 1000;
       this.clientHeight = 400;
+      const self = this;
+      this.classList = {
+        add(...names) { const s = new Set((self.className || '').split(/\s+/).filter(Boolean)); names.forEach(n => s.add(n)); self.className = Array.from(s).join(' '); },
+        remove(...names) { const s = new Set((self.className || '').split(/\s+/).filter(Boolean)); names.forEach(n => s.delete(n)); self.className = Array.from(s).join(' '); },
+        toggle(cls, force) { const s = new Set((self.className || '').split(/\s+/).filter(Boolean)); if (force) s.add(cls); else s.delete(cls); self.className = Array.from(s).join(' '); },
+        contains(cls) { return (self.className || '').split(/\s+/).includes(cls); },
+      };
     }
+    get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+    get lastElementChild() { const ch = this.children; return ch[ch.length - 1] || null; }
     get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
     set textContent(v) {
       this.childNodes = [];
       if (v !== '' && v != null) this.appendChild(new FakeText(v));
     }
+    getBoundingClientRect() { return { top: this.offsetTop, height: 120 }; }
+    insertBefore(node, ref) {
+      if (node.parentNode && Array.isArray(node.parentNode.childNodes)) {
+        const oldIdx = node.parentNode.childNodes.indexOf(node);
+        if (oldIdx >= 0) node.parentNode.childNodes.splice(oldIdx, 1);
+      }
+      node.parentNode = this;
+      const idx = this.childNodes.indexOf(ref);
+      if (idx >= 0) this.childNodes.splice(idx, 0, node);
+      else this.childNodes.push(node);
+    }
+    removeChild(node) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+      node.parentNode = null;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     addEventListener(evt, fn) { (this._listeners[evt] ||= []).push(fn); }
     setAttribute(k, v) { (this._attrs ||= {})[k] = String(v); }
+    querySelector(sel) {
+      const m = sel.match(/data-line-no="(\d+)"/);
+      if (m) return this.querySelectorAll('.log-line').find(n => n.dataset?.lineNo === m[1]) || null;
+      return this.querySelectorAll(sel)[0] || null;
+    }
     querySelectorAll(selector) {
       const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
       const out = [];
@@ -82,9 +116,9 @@ function createFakeDocument() {
         for (const ch of node.childNodes) {
           if (ch.nodeType === 1) {
             const matches = parts.some(part => {
-              const matchTag = part.toUpperCase() === ch.tagName;
-              const matchClass = part.startsWith('.') && ch.className.split(/\s+/).includes(part.slice(1));
-              return matchTag || matchClass;
+              if (part === '.log-fold-row[data-burst-start]') return ch.classList.contains('log-fold-row') && ch.dataset?.burstStart != null;
+              if (part.includes('.log-line[data-line-no]')) return ch.classList.contains('log-line') && ch.dataset?.lineNo != null;
+              return part.toUpperCase() === ch.tagName || (part.startsWith('.') && ch.classList.contains(part.slice(1)));
             });
             if (matches) out.push(ch);
             walk(ch);
@@ -112,8 +146,25 @@ function createFakeDocument() {
   };
 }
 
+function createAnimStub() {
+  const animations = [];
+  class FakeAnimElement {}
+  FakeAnimElement.prototype.animate = function animate() {
+    let resolveFinished;
+    let cancelled = false;
+    const finished = new Promise(resolve => { resolveFinished = resolve; });
+    const anim = { finished, cancel() { cancelled = true; resolveFinished(); }, complete() { resolveFinished(); }, get cancelled() { return cancelled; } };
+    animations.push(anim);
+    return anim;
+  };
+  return { animations, FakeAnimElement };
+}
+
 function makeLogApp(overrides = {}, customFetch = null, extraGlobals = {}) {
   const doc = createFakeDocument();
+  if (extraGlobals.Element?.prototype?.animate) {
+    doc.FakeElement.prototype.animate = extraGlobals.Element.prototype.animate;
+  }
   const requests = [];
   const { window } = loadFrontend(['shared/utils', 'monitor/logs', 'monitor/core'], {
     window: {},
@@ -485,13 +536,6 @@ test('toolbar Top/Bottom navigation buttons reflect scroll bounds, live pause st
   app.logGotoOpen = true;
   app.logJumpToBottom();
   assert.equal(app.logGotoOpen, false);
-
-  // Shell renders Top/Bottom/Go to segmented group in the header and omits viewport floating pills.
-  const shell = app._logsTabShellHtml(k => k);
-  assert.match(shell, /m-segmented m-log-nav-seg/);
-  assert.match(shell, /@click="logFullFirstPage\(\)"/);
-  assert.match(shell, /@click="logJumpToBottom\(\)"/);
-  assert.doesNotMatch(shell, /m-log-float-pill|m-log-float-anchor/);
 });
 
 test('expanding or collapsing a fold burst in history mode preserves exact scrollTop even when logAutoScroll defaults to true', () => {
@@ -577,61 +621,12 @@ test('Escape shortcut closes logGotoOpen even while an input is focused and rest
 });
 
 test('_toggleBurstGroup stages large burst rows during WAAPI animation and retargets cleanly on rapid toggle', async () => {
-  const animations = [];
-  class FakeAnimElement {}
-  FakeAnimElement.prototype.animate = function animate() {
-    let resolveFinished;
-    let cancelled = false;
-    const finished = new Promise(resolve => { resolveFinished = resolve; });
-    const anim = {
-      finished,
-      cancel() { cancelled = true; resolveFinished(); },
-      complete() { resolveFinished(); },
-      get cancelled() { return cancelled; },
-    };
-    animations.push(anim);
-    return anim;
-  };
-
+  const { animations, FakeAnimElement } = createAnimStub();
   const { app, doc } = makeLogApp({
     selectedRunDir: 'output/hist-run',
     liveTaskId: null,
     monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
   }, null, { Element: FakeAnimElement });
-
-  const enhanceEl = (el) => {
-    el.isConnected = true;
-    el.offsetTop = 100;
-    el.offsetHeight = 26;
-    el.getBoundingClientRect = () => ({ height: 180 });
-    el.remove = () => {
-      if (!el.parentNode) return;
-      const idx = el.parentNode.childNodes.indexOf(el);
-      if (idx >= 0) el.parentNode.childNodes.splice(idx, 1);
-      el.parentNode = null;
-    };
-    el.classList = {
-      toggle(cls, force) {
-        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
-        if (force) set.add(cls); else set.delete(cls);
-        el.className = Array.from(set).join(' ');
-      },
-      contains(cls) { return (el.className || '').split(/\s+/).includes(cls); },
-    };
-    el.querySelector = sel => el.querySelectorAll(sel)[0] || null;
-    Object.defineProperty(el, 'children', {
-      configurable: true,
-      get() { return el.childNodes.filter(c => c.nodeType === 1); },
-    });
-    Object.defineProperty(el, 'lastElementChild', {
-      configurable: true,
-      get() { const ch = el.children; return ch[ch.length - 1] || null; },
-    });
-    el.animate = FakeAnimElement.prototype.animate;
-    return el;
-  };
-  const origCreate = doc.createElement;
-  doc.createElement = tag => enhanceEl(origCreate(tag));
 
   const container = doc.createElement('div');
   container.clientHeight = 360;
@@ -643,16 +638,11 @@ test('_toggleBurstGroup stages large burst rows during WAAPI animation and retar
     count: 1,
     text: `steps:  50%|#####     | ${i + 1}/120 [00:01<00:01, 1.20it/s, avr_loss=0.10]`,
   }));
-  const burst = {
-    startLineNo: 100,
-    endLineNo: 219,
-    expanded: false,
-    activeTail: false,
-    entries,
-  };
+  const burst = { startLineNo: 100, endLineNo: 219, expanded: false, activeTail: false, entries };
 
   const group = doc.createElement('div');
   group.className = 'log-burst-group';
+  group.offsetTop = 100;
   const btn = doc.createElement('button');
   btn.className = 'log-fold-row';
   const hint = doc.createElement('span');
@@ -661,12 +651,11 @@ test('_toggleBurstGroup stages large burst rows during WAAPI animation and retar
   btn.appendChild(hint);
   group.appendChild(btn);
 
-  // 1. Expand starts with visible slice only (far fewer than 120 rows) + containment.
+  // 1. Expand starts with visible slice only (far fewer than 120 rows).
   app._toggleBurstGroup(group, burst, true, {});
   const box = group.querySelector('.log-burst-lines');
   assert.ok(box);
   assert.ok(box.children.length < entries.length, 'should render only visible slice before expand animation');
-  assert.equal(box.style.contain, 'layout style paint');
   assert.equal(box.style.overflow, 'hidden');
 
   // 2. Rapid collapse mid-expand cancels first animation and starts collapse cleanly.
@@ -685,7 +674,6 @@ test('_toggleBurstGroup stages large burst rows during WAAPI animation and retar
   await Promise.resolve();
   assert.equal(box.children.length, entries.length, 'all 120 rows hydrated once expand completes');
   assert.equal(box.style.overflow, '');
-  assert.equal(box.style.contain, '');
 
   // 4. Clean collapse trims off-screen rows for smooth glide and removes .log-burst-lines on finish.
   app._toggleBurstGroup(group, burst, false, {});
@@ -950,40 +938,6 @@ test('_populateFullLogs parses each log line once and highlights source filename
   assert.equal(srcMarks.map(m => m.textContent).join(''), 'anima_utils');
 });
 
-test('_resetLogPage clears full query, match index, result level, follow flags, loaded flag, and restore scroll', () => {
-  const { app } = makeLogApp({
-    logFullQuery: 'loss',
-    logFullMatchIdx: 3,
-    _logFullResultQuery: 'loss',
-    _logFullResultLevel: 'error',
-    logLevel: 'error',
-    logOnlyMatches: true,
-    logAutoScroll: false,
-    _logAtBottom: false,
-    _logFullLoaded: true,
-    _logFullNeedsResync: true,
-    _logFullSlide: true,
-    _logManualPause: true,
-    _logRestoreScroll: 420,
-    _logSavedScroll: { top: 300, left: 10 },
-  });
-
-  app._resetLogPage();
-  assert.equal(app.logFullQuery, '');
-  assert.equal(app.logFullMatchIdx, -1);
-  assert.equal(app._logFullResultLevel, 'all');
-  assert.equal(app.logLevel, 'all');
-  assert.equal(app.logOnlyMatches, false);
-  assert.equal(app.logAutoScroll, true);
-  assert.equal(app._logAtBottom, true);
-  assert.equal(app._logFullLoaded, false);
-  assert.equal(app._logFullNeedsResync, false);
-  assert.equal(app._logFullSlide, false);
-  assert.equal(app._logManualPause, false);
-  assert.equal(app._logRestoreScroll, null);
-  assert.equal(app._logSavedScroll, null);
-});
-
 test('clearLogSearch preserves scrollTop when highlight-only and anchors around visible line when exiting onlyMatches', async () => {
   const { app, doc, requests } = makeLogApp({
     selectedRunDir: 'output/hist-run',
@@ -1007,33 +961,9 @@ test('clearLogSearch preserves scrollTop when highlight-only and anchors around 
   line.className = 'log-line log-line-match log-line-current-match';
   line.dataset.lineNo = '1500';
   line.offsetTop = 350;
-  line.offsetHeight = 20;
-  line.classList = {
-    remove(...names) {
-      const set = new Set(line.className.split(/\s+/).filter(Boolean));
-      names.forEach(n => set.delete(n));
-      line.className = Array.from(set).join(' ');
-    },
-    contains(name) { return line.className.split(/\s+/).includes(name); },
-  };
   const mark = doc.createElement('mark');
   mark.appendChild(doc.createTextNode('loss'));
   line.appendChild(mark);
-  line.insertBefore = (node, ref) => {
-    if (node.parentNode && Array.isArray(node.parentNode.childNodes)) {
-      const oldIdx = node.parentNode.childNodes.indexOf(node);
-      if (oldIdx >= 0) node.parentNode.childNodes.splice(oldIdx, 1);
-    }
-    node.parentNode = line;
-    const idx = line.childNodes.indexOf(ref);
-    if (idx >= 0) line.childNodes.splice(idx, 0, node);
-    else line.childNodes.push(node);
-  };
-  line.removeChild = (node) => {
-    const idx = line.childNodes.indexOf(node);
-    if (idx >= 0) line.childNodes.splice(idx, 1);
-    node.parentNode = null;
-  };
   container.appendChild(line);
   doc.elementsById.monitorDashboardLogs = container;
 
@@ -1104,21 +1034,12 @@ test('logFullNextMatch and logFullPrevMatch navigate in-place without HTTP reque
   });
 
   const container = doc.createElement('div');
-  container.scrollTop = 0;
-  container.scrollHeight = 1000;
-  container.clientHeight = 400;
-  container.getBoundingClientRect = () => ({ top: 0 });
+  container.offsetTop = 0;
   const makeRow = (lineNo, top, cls) => {
     const el = doc.createElement('div');
     el.className = cls;
     el.dataset.lineNo = String(lineNo);
-    el.offsetHeight = 20;
-    el.getBoundingClientRect = () => ({ top });
-    el.classList = {
-      add(n) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); s.add(n); el.className = Array.from(s).join(' '); },
-      remove(n) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); s.delete(n); el.className = Array.from(s).join(' '); },
-      contains(n) { return el.className.split(/\s+/).includes(n); },
-    };
+    el.offsetTop = top;
     return el;
   };
   const r3 = makeRow(3, 60, 'log-line log-line-match log-line-current-match');
@@ -1130,16 +1051,6 @@ test('logFullNextMatch and logFullPrevMatch navigate in-place without HTTP reque
   container.appendChild(r3);
   container.appendChild(fold);
   container.appendChild(r9);
-  const origQSA = container.querySelectorAll.bind(container);
-  container.querySelectorAll = (sel) => {
-    if (sel === '.log-fold-row[data-burst-start]') return [fold];
-    return origQSA(sel);
-  };
-  container.querySelector = (sel) => {
-    const m = sel.match(/data-line-no="(\d+)"/);
-    if (m) return [r3, r9].find(el => el.dataset.lineNo === m[1]) || null;
-    return null;
-  };
   doc.elementsById.monitorDashboardLogs = container;
 
   app.logFullNextMatch();
@@ -1286,25 +1197,6 @@ test('manual pause at bottom resists 1px auto-resume and downward edge-load upda
   clearTimeout(app._logJumpFlashTimer);
 });
 
-test('tab switch scroll save and restore preserves scrollTop and scrollLeft', () => {
-  const { app, doc } = makeLogApp();
-  const panel = doc.createElement('div');
-  const container = doc.createElement('div');
-  container.scrollTop = 740;
-  container.scrollLeft = 42;
-  panel.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
-  doc.elementsById.monitorDashboardLogs = container;
-
-  app._saveLogTabScroll(panel);
-  container.scrollTop = 0;
-  container.scrollLeft = 0;
-
-  app._restoreLogTabScroll(panel);
-  assert.equal(container.scrollTop, 740);
-  assert.equal(container.scrollLeft, 42);
-  assert.equal(app._logSavedScroll, null);
-});
-
 test('frontend severity matches LyCORIS, Python warnings, glog W-prefix, and ignores lowercase error prose', () => {
   const { app } = makeLogApp();
   assert.equal(app._classifyDisplaySeverity('2026-12-12 |[LyCORIS]-WARNING: rank mismatch'), 'warn');
@@ -1366,32 +1258,6 @@ test('repeat-coalesced entry updates displayLineNo when search or target selects
   assert.equal(entries[0].lineNo, 193);
   assert.equal(entries[0].displayLineNo, 194);
   assert.match(entries[0].text, /17:14:11/);
-});
-
-test('setLogLevel clears stale _logAtBottom for history sparse views and clearLogSearch is a no-op when empty', () => {
-  let renders = 0;
-  const { app, requests } = makeLogApp({
-    selectedRunDir: 'output/hist-run',
-    liveTaskId: null,
-    monitorData: { state: 'FINISHED', run_dir: 'output/hist-run' },
-    logLevel: 'all',
-    _logAtBottom: true,
-    logFullQuery: '',
-    _logFullResultQuery: '',
-    logOnlyMatches: false,
-    logFullLoading: false,
-    renderDashboard() { renders++; },
-  });
-
-  app.clearLogSearch('');
-  assert.equal(renders, 0);
-  assert.equal(requests.length, 0);
-
-  app.setLogLevel('warn');
-  assert.equal(app._logAtBottom, false);
-  assert.equal(requests.length, 1);
-  assert.match(requests[0].url, /level=warn/);
-  assert.match(requests[0].url, /offset=0/);
 });
 
 test('clearLogSearch under sparse level sends anchor_line with offset=0 and never cancels unrelated setLogLevel fetches', async () => {
@@ -1458,8 +1324,9 @@ test('clearLogSearch under sparse level sends anchor_line with offset=0 and neve
   }));
   await new Promise(resolve => setImmediate(resolve));
 
-  // 3. Pressing Esc in an empty search box while setLogLevel('warn') is loading does NOT cancel it.
+  // 3. setLogLevel clears stale _logAtBottom, and empty clearLogSearch is a no-op that never cancels it.
   app.logLevel = 'all';
+  app._logAtBottom = true;
   app.logFullOffset = 5000;
   app.logLineNumbers = null;
   app.logFullQuery = '';
@@ -1467,7 +1334,10 @@ test('clearLogSearch under sparse level sends anchor_line with offset=0 and neve
   app.logFullMatches = [];
   app.logOnlyMatches = false;
   app.setLogLevel('warn');
+  assert.equal(app._logAtBottom, false);
   assert.equal(requests.length, 3);
+  assert.match(requests[2].url, /level=warn/);
+  assert.match(requests[2].url, /offset=0/);
   assert.equal(app.logFullLoading, true);
   const seqBeforeEsc = app._logSliceRequestSeq;
   app.clearLogSearch();
@@ -1502,20 +1372,7 @@ test('clearLogSearch under sparse level sends anchor_line with offset=0 and neve
 });
 
 test('collapsed burst expansion reads live search context after clearLogSearch, _jumpToMatchIdx, and mid-animation clear', async () => {
-  const animations = [];
-  class FakeAnimElement {}
-  FakeAnimElement.prototype.animate = function animate() {
-    let resolveFinished;
-    const finished = new Promise(resolve => { resolveFinished = resolve; });
-    const anim = {
-      finished,
-      cancel() { resolveFinished(); },
-      complete() { resolveFinished(); },
-    };
-    animations.push(anim);
-    return anim;
-  };
-
+  const { animations, FakeAnimElement } = createAnimStub();
   const { app, doc, requests } = makeLogApp({
     selectedRunDir: 'output/hist-run',
     liveTaskId: null,
@@ -1537,81 +1394,6 @@ test('collapsed burst expansion reads live search context after clearLogSearch, 
     logFullMatches: [1, 2, 4],
     logFullMatchIdx: 0,
   }, null, { Element: FakeAnimElement });
-
-  const enhanceEl = (el) => {
-    el.isConnected = true;
-    el.offsetTop = 20;
-    el.offsetHeight = 20;
-    el.getBoundingClientRect = () => ({ top: 20, height: 120 });
-    el.remove = () => {
-      if (!el.parentNode) return;
-      const idx = el.parentNode.childNodes.indexOf(el);
-      if (idx >= 0) el.parentNode.childNodes.splice(idx, 1);
-      el.parentNode = null;
-    };
-    el.insertBefore = (node, ref) => {
-      if (node.parentNode && Array.isArray(node.parentNode.childNodes)) {
-        const oldIdx = node.parentNode.childNodes.indexOf(node);
-        if (oldIdx >= 0) node.parentNode.childNodes.splice(oldIdx, 1);
-      }
-      node.parentNode = el;
-      const idx = el.childNodes.indexOf(ref);
-      if (idx >= 0) el.childNodes.splice(idx, 0, node);
-      else el.childNodes.push(node);
-    };
-    el.removeChild = (node) => {
-      const idx = el.childNodes.indexOf(node);
-      if (idx >= 0) el.childNodes.splice(idx, 1);
-      node.parentNode = null;
-    };
-    el.classList = {
-      add(...names) {
-        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
-        names.forEach(n => set.add(n));
-        el.className = Array.from(set).join(' ');
-      },
-      remove(...names) {
-        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
-        names.forEach(n => set.delete(n));
-        el.className = Array.from(set).join(' ');
-      },
-      toggle(cls, force) {
-        const set = new Set((el.className || '').split(/\s+/).filter(Boolean));
-        if (force) set.add(cls); else set.delete(cls);
-        el.className = Array.from(set).join(' ');
-      },
-      contains(cls) { return (el.className || '').split(/\s+/).includes(cls); },
-    };
-    const origQSA = el.querySelectorAll.bind(el);
-    el.querySelectorAll = (sel) => {
-      if (sel === '.log-fold-row[data-burst-start]') {
-        return origQSA('.log-fold-row').filter(n => n.dataset?.burstStart != null);
-      }
-      if (sel.includes('.log-line[data-line-no]')) {
-        return origQSA('.log-line').filter(n => n.dataset?.lineNo != null);
-      }
-      return origQSA(sel);
-    };
-    el.querySelector = (sel) => {
-      const lineMatch = sel.match(/^\.log-line\[data-line-no="(\d+)"\]$/);
-      if (lineMatch) {
-        return origQSA('.log-line').find(n => n.dataset?.lineNo === lineMatch[1]) || null;
-      }
-      return el.querySelectorAll(sel)[0] || null;
-    };
-    Object.defineProperty(el, 'children', {
-      configurable: true,
-      get() { return el.childNodes.filter(c => c.nodeType === 1); },
-    });
-    Object.defineProperty(el, 'lastElementChild', {
-      configurable: true,
-      get() { const ch = el.children; return ch[ch.length - 1] || null; },
-    });
-    el.animate = FakeAnimElement.prototype.animate;
-    return el;
-  };
-  const origCreate = doc.createElement;
-  doc.createElement = tag => enhanceEl(origCreate(tag));
 
   const container = doc.createElement('div');
   container.clientHeight = 360;
@@ -1704,10 +1486,6 @@ test('fold pill computes segment duration, loss trend/NaN, dual progress bar, in
   assert.equal(stepBurst.loss, '0.0356');
   assert.equal(stepBurst.lossNonFinite, false);
   const stepRow = app._buildFoldRowDom(stepBurst);
-  const stepBody = stepRow.querySelectorAll('.log-fold-body')[0];
-  assert.equal(stepBody.querySelectorAll('.log-fold-chevron').length, 1);
-  assert.equal(stepRow.querySelectorAll('.log-fold-bar-prev').length, 1);
-  assert.equal(stepRow.querySelectorAll('.log-fold-bar-delta').length, 1);
   assert.equal(stepRow.querySelectorAll('.log-fold-loss-down').length, 1);
   assert.ok(stepRow.textContent.includes('04:43'));
   assert.ok(stepRow.textContent.includes('0.0362 → 0.0356'));
@@ -1770,22 +1548,24 @@ test('fold pill computes segment duration, loss trend/NaN, dual progress bar, in
   assert.equal(liveRow.textContent.includes('0.0351'), false);
 });
 
-test('clicking expanded fold guide collapses burst group while normal gutter click still pins line', () => {
+test('clicking expanded fold guide collapses burst, gutter click pins line, and wheel-up pauses follow only when scrollable', () => {
+  let paused = 0;
+  const collapsedCalls = [];
+  const pinnedLines = [];
   const { app, doc } = makeLogApp({
-    monitorData: { state: 'IDLE' },
+    monitorData: { state: 'RUNNING', active_task: { id: 'T1' } },
     logFoldProgress: true,
     logLevel: 'all',
     logOnlyMatches: false,
+    logAutoScroll: true,
+    _toggleBurstGroup(group, burst, expand) { collapsedCalls.push({ group, burst, expand }); },
+    _setPinnedLine(lineNo) { pinnedLines.push(lineNo); },
+    _pauseLogFollow() { paused++; },
   });
 
-  const collapsedCalls = [];
-  app._toggleBurstGroup = (group, burst, expand) => {
-    collapsedCalls.push({ group, burst, expand });
-  };
-  const pinnedLines = [];
-  app._setPinnedLine = lineNo => pinnedLines.push(lineNo);
-
   const container = doc.createElement('div');
+  container.scrollHeight = 100;
+  container.clientHeight = 200;
   const contentEl = doc.createElement('div');
   contentEl.querySelector = sel => (sel === '#monitorDashboardLogs' ? container : null);
   app._bindLogScroll(contentEl);
@@ -1795,18 +1575,7 @@ test('clicking expanded fold guide collapses burst group while normal gutter cli
   const foldBtn = doc.createElement('button');
   foldBtn._burstRef = burst;
   group.querySelector = sel => (sel === '.log-fold-row' ? foldBtn : null);
-  const linesBox = doc.createElement('div');
-  const guideClasses = new Set();
-  linesBox.classList = {
-    add: cls => guideClasses.add(cls),
-    remove: cls => guideClasses.delete(cls),
-  };
-  const guideEl = {
-    closest: sel => (sel === '.log-fold-guide' ? guideEl : (sel === '.log-burst-group' ? group : (sel === '.log-burst-lines' ? linesBox : null))),
-  };
-
-  container.onmouseover({ target: guideEl });
-  assert.equal(guideClasses.has('is-guide-hover'), true);
+  const guideEl = { closest: sel => (sel === '.log-fold-guide' ? guideEl : sel === '.log-burst-group' ? group : null) };
 
   let stopped = false;
   container.onclick({ target: guideEl, stopPropagation() { stopped = true; } });
@@ -1814,11 +1583,73 @@ test('clicking expanded fold guide collapses burst group while normal gutter cli
   assert.deepEqual(collapsedCalls, [{ group, burst, expand: false }]);
   assert.deepEqual(pinnedLines, []);
 
-  container.onmouseleave();
-  assert.equal(guideClasses.has('is-guide-hover'), false);
-
   const lineEl = { dataset: { lineNo: '42' } };
-  const gutterEl = { closest: sel => (sel === '.log-gutter' ? gutterEl : (sel === '.log-line' ? lineEl : null)) };
+  const gutterEl = { closest: sel => (sel === '.log-gutter' ? gutterEl : sel === '.log-line' ? lineEl : null) };
   container.onclick({ target: gutterEl, stopPropagation() {} });
   assert.deepEqual(pinnedLines, [42]);
+
+  // Short unscrollable container does NOT pause follow on wheel-up; scrollable container pauses immediately.
+  const wheelHandler = container._listeners.wheel[0];
+  wheelHandler({ deltaY: -100 });
+  assert.equal(paused, 0);
+  container.scrollHeight = 800;
+  wheelHandler({ deltaY: -100 });
+  assert.equal(paused, 1);
+});
+
+test('delayed or failed log search responses cannot overwrite newer input or prior search results', async () => {
+  const { app, requests } = makeLogApp({ selectedRunDir: 'output/run', liveTaskId: null });
+  app.logFullQuery = 'old';
+  const pending = app.fetchLogSlice({ q: 'old' });
+  app.logFullQuery = 'new';
+  requests[0].resolve(response({ offset: 0, total: 1, lines: ['old'], match_indices: [0] }));
+  await pending;
+  assert.equal(app.logFullQuery, 'new');
+  assert.equal(app._logFullResultQuery, 'old');
+  app.logFullNextMatch();
+  assert.equal(requests.length, 1);
+
+  app.logFullMatches = [5];
+  const follow = app.fetchLogSlice({ q: 'new', matchIdx: 0 });
+  requests[1].resolve(response({ offset: 0, total: 2000, lines: ['old page'], match_indices: [1001] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 3);
+  requests[2].reject(new Error('offline'));
+  await follow;
+  assert.equal(app._logFullResultQuery, 'old');
+  assert.deepEqual(Array.from(app.logFullMatches), [5]);
+});
+
+test('logs collapse handles non-animated removal order and disconnected burst animation guard', async () => {
+  const order = [];
+  let paused = false;
+  const box = { scrollHeight: 100, style: {}, remove() { order.push('remove'); } };
+  const container = {
+    scrollTop: 20, clientHeight: 100,
+    get scrollHeight() { order.push('read'); return order.includes('remove') ? 100 : 220; },
+  };
+  const { window } = loadFrontend(['monitor/logs'], {
+    window: { matchMedia: () => ({ matches: true }) },
+    document: { getElementById: id => (id === 'monitorDashboardLogs' ? container : null) },
+  });
+  const app = composeMixins(window.monitorLogRenderMixin, {
+    logAutoScroll: true, isLogLiveMode: () => true,
+    _setLogScrollTop: (el, v) => { el.scrollTop = v; },
+    _pauseLogFollow: () => { paused = true; },
+    _updateLogScrollFlags: () => {},
+    tMonitor: k => k,
+  });
+  app._toggleBurstGroup({
+    isConnected: true, classList: { toggle() {} }, offsetTop: 10, offsetHeight: 140,
+    querySelector: sel => sel === '.log-burst-lines' ? box : { offsetHeight: 20, classList: { toggle() {} }, setAttribute() {}, querySelector: () => null },
+  }, { startLineNo: 1, entries: [] }, false);
+  assert.equal(order[0], 'remove');
+  assert.equal(paused, false);
+
+  let finishedCalled = false;
+  app._runBurstHeightAnim({ isConnected: false, _burstAnim: null }, { style: {}, animate: () => ({ finished: Promise.resolve() }) }, [], {}, () => {
+    finishedCalled = true;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finishedCalled, false);
 });

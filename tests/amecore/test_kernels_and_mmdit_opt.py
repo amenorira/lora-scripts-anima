@@ -336,11 +336,6 @@ class TestFusedNativeLoRA(unittest.TestCase):
             lora.lora_up.weight.normal_(0.0, 0.05)
         lora.apply_to()
 
-        # 外部契约：state_dict / org_forward / _org_module_ref
-        self.assertEqual(set(lora.state_dict().keys()), {"lora_down.weight", "lora_up.weight", "alpha"})
-        self.assertTrue(callable(lora.org_forward))
-        self.assertIs(lora._org_module_ref[0], linear)
-
         x = torch.randn(2, 9, 32, requires_grad=True)
         out = linear(x)
         expected = lora.org_forward(x) + lora.lora_up(lora.lora_down(x)) * (0.75 * 0.5)

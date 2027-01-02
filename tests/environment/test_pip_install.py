@@ -1,5 +1,4 @@
 import asyncio
-from contextlib import nullcontext
 import os
 import sys
 import threading
@@ -7,11 +6,24 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from backend.core import install_jobs
 from backend.server.routes import environment as route
 from backend.tasks import TaskManager
 from tools import network_mirror as nm
 from tools import pip_runner as pr
+
+
+def _rocm_caps(*, label: str, triton: dict) -> dict:
+    return {
+        "backend": "rocm", "backend_label": label,
+        "capabilities": {
+            "xformers": {"supported": False, "can_install": False, "reason": "rocm_unsupported"},
+            "triton": triton,
+        },
+    }
 
 
 class PipInstallTests(unittest.TestCase):
@@ -135,3 +147,76 @@ class PipInstallTests(unittest.TestCase):
                 self.assertNotEqual(tid, loop_tid, f"{label} ran on the asyncio event loop thread")
 
         asyncio.run(scenario())
+
+    def test_untagged_cuda_wheel_keeps_index_url_on_xformers_install(self):
+        fake_status = {"can_install": True, "env": {"cuda_ver": "13.0"}}
+        with patch.object(route, "_xformers_status_sync", return_value=fake_status), \
+             patch.object(route, "package_version", return_value="2.12.1"), \
+             patch.object(route._xformers_jobs, "start", new_callable=AsyncMock, return_value={"success": True}) as start_mock:
+            self.assertTrue(asyncio.run(route.xformers_install())["success"])
+        self.assertIn("https://download.pytorch.org/whl/cu130", start_mock.call_args.kwargs["cmd"])
+
+
+class InstallJobTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.manager = TaskManager()
+        self.jobs = install_jobs.InstallJobs("test")
+        self.enterContext(patch.object(install_jobs, "tm", self.manager))
+        self.register = self.enterContext(patch.object(install_jobs.realtime_tasks, "register", new_callable=AsyncMock))
+        self.unregister = self.enterContext(patch.object(install_jobs.realtime_tasks, "unregister"))
+
+    async def test_failed_launch_or_registration_releases_reservation(self):
+        for failure in ("registration", "thread", "cancelled"):
+            with self.subTest(failure=failure):
+                error = asyncio.CancelledError() if failure == "cancelled" else RuntimeError("cannot start")
+                self.register.side_effect = error if failure != "thread" else None
+                with patch.object(install_jobs.threading, "Thread") as thread:
+                    if failure == "thread":
+                        thread.return_value.start.side_effect = error
+                    with self.assertRaises(type(error)):
+                        await self.jobs.start(Mock())
+                self.unregister.assert_called_with(self.register.call_args.args[0])
+                snapshot = self.register.call_args.args[2]()
+                self.assertTrue(snapshot["done"])
+                self.assertFalse(snapshot["success"])
+                self.assertTrue(self.manager.claim_external("next"))
+                self.manager.release_external("next")
+
+
+class RocmInstallRouteGuardTests(unittest.TestCase):
+    def setUp(self):
+        app = FastAPI()
+        app.include_router(route.router, prefix="/api")
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def test_xformers_and_triton_routes_block_install_on_rocm(self):
+        win_rocm = _rocm_caps(label="ROCm 7.2.1", triton={"supported": False, "can_install": False, "reason": "rocm_windows_unsupported"})
+        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=win_rocm), \
+             patch.object(route, "package_version", side_effect=lambda n: "2.9.1+rocm7.2.1" if n == "torch" else None), \
+             patch.object(route._xformers_jobs, "start", new_callable=AsyncMock) as xf_start, \
+             patch.object(route._triton_jobs, "start", new_callable=AsyncMock) as tr_start:
+            xf_st = self.client.get("/api/xformers/status").json()
+            self.assertEqual((xf_st["backend"], xf_st["backend_label"], xf_st["can_install"], xf_st["reason"]),
+                             ("rocm", "ROCm 7.2.1", False, "rocm_unsupported"))
+            xf_in = self.client.post("/api/xformers/install").json()
+            self.assertEqual((xf_in["success"], xf_in["reason"]), (False, "rocm_unsupported"))
+            tr_st = self.client.get("/api/triton/status").json()
+            self.assertEqual((tr_st["installed"], tr_st["can_install"], tr_st["reason"]), (False, False, "rocm_windows_unsupported"))
+            tr_in = self.client.post("/api/triton/install").json()
+            self.assertEqual((tr_in["success"], tr_in["reason"]), (False, "rocm_windows_unsupported"))
+            xf_start.assert_not_awaited()
+            tr_start.assert_not_awaited()
+
+    def test_triton_route_recognizes_pytorch_triton_rocm_and_blocks_overwrite_on_linux(self):
+        linux_rocm = _rocm_caps(label="ROCm 7.2", triton={"supported": True, "can_install": False, "reason": "bundled_with_rocm"})
+        with patch("backend.utils.accelerator.get_accelerator_capabilities", return_value=linux_rocm), \
+             patch.object(route.sys, "platform", "linux"), \
+             patch.object(route, "package_version", side_effect=lambda n: "3.7.0" if n == "pytorch-triton-rocm" else None), \
+             patch.object(route._triton_jobs, "start", new_callable=AsyncMock) as tr_start:
+            tr_st = self.client.get("/api/triton/status").json()
+            self.assertEqual((tr_st["installed"], tr_st["package"], tr_st["can_install"], tr_st["reason"]),
+                             (True, "pytorch-triton-rocm", False, "bundled_with_rocm"))
+            tr_in = self.client.post("/api/triton/install").json()
+            self.assertEqual((tr_in["success"], tr_in["reason"]), (False, "bundled_with_rocm"))
+            tr_start.assert_not_awaited()

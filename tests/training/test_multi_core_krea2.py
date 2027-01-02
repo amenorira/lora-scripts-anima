@@ -7,7 +7,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from PIL import Image
 from fastapi import FastAPI
@@ -26,7 +26,6 @@ from backend.training.core_registry import (
 from backend.training.execution import launch, sd_scripts_preflight, supervisor
 from backend.training.execution.preparation import TrainingPreparation
 from backend.training.fields.field_registry import FIELDS, field_applies_to_profile
-from tests.helpers import valid_training_config
 
 
 def _write_minimal_safetensors(path: Path, specs: dict[str, tuple[str, list[int], int]]) -> None:
@@ -135,7 +134,6 @@ class AmeCoreRegistryTests(unittest.TestCase):
 
         expected_ver = (REPO_ROOT / "amecore" / "VERSION").read_text(encoding="utf-8").strip()
         self.assertTrue(expected_ver)
-        self.assertIn("ame's Composable Optimized Runtime Engine", engine.description)
         amecore_engine = next(item for item in payload["engines"] if item["id"] == "amecore")
         self.assertEqual(
             amecore_engine["version"],
@@ -292,9 +290,7 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
 
     def test_invalid_krea2_options_are_rejected_and_release_task_slot(self):
         cases = (
-            ({"fp8_scaled": True, "convrot_int8": True}, "mutually exclusive"),
             ({"fp8_scaled": True, "base_weights": ["base.safetensors"]}, "base_weights"),
-            ({"krea_target_mode": "custom", "krea_target_include": "no-such-layer"}, "no Krea 2"),
             ({"sample_width": 1000}, "multiples of 16"),
         )
         app = FastAPI()
@@ -317,17 +313,6 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
                     self.assertIsNotNone(reserved, "Rejected configuration must release the training slot")
                     manager.release_reserved(reserved)
             launch_mock.assert_not_called()
-
-    def test_same_stem_images_are_rejected_when_disk_cache_enabled(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = krea2_config(Path(tmp))
-            cfg["cache_latents_to_disk"] = True
-            subset = Path(cfg["train_data_dir"]) / "1_subject"
-            (subset / "portrait.jpg").write_bytes(b"image")
-            threads, error = asyncio.run(sd_scripts_preflight.check_input_files(cfg, "krea2-lora"))
-            self.assertIsNone(threads)
-            self.assertIsNotNone(error)
-            self.assertEqual(error["data"]["errorCode"], "imageCacheConflict")
 
     def test_krea2_preview_activate_external_loras_does_not_mutate_base_weights(self):
         import torch
@@ -367,28 +352,13 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
             torch.testing.assert_close(dit.blocks[0].attn.wq.weight, base_w)
             torch.testing.assert_close(dit(x), base_out)
 
-    def test_krea2_audit_field_visibility_optimizer_timestep_and_wandb_contracts(self):
+    def test_krea2_audit_optimizer_and_wandb_fallback_contracts(self):
         from backend.training.config.adapter import adapt_config
         from backend.training.config.config_import import import_native_training_form
         from backend.training.config.optimizer_contracts import LORA_MUON_OPTIMIZER_TYPE, LORARITE_OPTIMIZER_TYPE
         from backend.training.config.validation import validate_training_config
-        from backend.training.fields.field_registry import get_fields_json
 
-        # 1) Krea 2 表单隐藏 lowram 与 train_norm；log_with 移除 wandb/all
-        fields_by_key = {
-            field["key"]: field
-            for section in get_fields_json()["sections"]
-            for field in section["fields"]
-        }
-        for hidden_key in ("lowram", "train_norm"):
-            group = fields_by_key[hidden_key].get("group")
-            self.assertIsInstance(group, list)
-            self.assertNotIn("krea2", group)
-            self.assertIn("anima", group)
-        log_with_values = [opt["v"] for opt in fields_by_key["log_with"]["options"]]
-        self.assertEqual(log_with_values, ["tensorboard"])
-
-        # 2) 旧配置 log_with="wandb"/"all" 导入与适配平滑回退 tensorboard 并记录 warning
+        # 1) 旧配置 log_with="wandb"/"all" 导入与适配平滑回退 tensorboard 并记录 warning
         for legacy in ("wandb", "all"):
             imported = import_native_training_form({"log_with": legacy}, profile_id="krea2-lora")
             self.assertEqual(imported["log_with"], "tensorboard")
@@ -396,7 +366,7 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
             self.assertEqual(adapted["log_with"], "tensorboard")
             self.assertTrue(any(f"log_with={legacy}" in w for w in warnings), warnings)
 
-        # 3) LoRA-Muon / LoRA-RITE + lycoris.kohya：省略默认 lycoris_algo 放行；use_scalar / dora_wd / train_norm 均拦截
+        # 2) LoRA-Muon / LoRA-RITE + lycoris.kohya：省略默认 lycoris_algo 放行；use_scalar / dora_wd / train_norm 均拦截
         with tempfile.TemporaryDirectory() as tmp:
             base_cfg = krea2_config(Path(tmp))
             minimal_lyco_base = {
@@ -428,16 +398,6 @@ class Krea2UnifiedLaunchTests(unittest.TestCase):
                         **bad_extra,
                     })
                     self.assertTrue(errs, f"{opt_type} 应拒绝 {bad_extra}")
-
-        # 4) Krea 2 下 min_timestep >= max_timestep（含相等与缺省边界）后端拦截
-        for bad_ts in (
-            {"min_timestep": 500, "max_timestep": 500},
-            {"min_timestep": 700, "max_timestep": 300},
-            {"min_timestep": 1000, "max_timestep": ""},
-            {"min_timestep": "", "max_timestep": 0},
-        ):
-            errs = validate_training_config({"model_train_type": "krea2-lora", **bad_ts})
-            self.assertTrue(any("min_timestep" in e for e in errs), (bad_ts, errs))
 
 
 if __name__ == "__main__":

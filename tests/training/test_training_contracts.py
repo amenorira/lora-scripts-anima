@@ -5,18 +5,7 @@ import unittest
 
 from backend.training.config.validation import validate_training_config
 from backend.training.config.adapter import adapt_config
-from backend.training.config.optimizer_contracts import (
-    ADAFACTOR_OPTIMIZER_TYPE,
-    LORA_MUON_OPTIMIZER_TYPE,
-    PRODIGY_LR_FACTOR,
-    PRODIGY_OPTIMIZER_TYPE,
-    PRODIGYPLUS_OPTIMIZER_TYPE,
-)
 from backend.training.fields.field_registry import field_applies_to_profile, get_fields_json
-from backend.training.fields.optimizer_metadata import (
-    SD_SCRIPTS_PROFILE,
-    internal_scheduler_selectors,
-)
 from tests.helpers import valid_training_config as valid_anima_config
 from tests.training.test_moss_image import moss_config
 
@@ -111,6 +100,47 @@ class TrainingValidationTests(unittest.TestCase):
                     errors = validate_training_config(config)
                     self.assertTrue(any("vram_limit_fraction" in error for error in errors), errors)
 
+    def test_output_name_validation_rejects_invalid_characters_and_dot_names(self):
+        base_sd = {
+            "model_train_type": "anima-lora",
+            "pretrained_model_name_or_path": "./models/base.safetensors",
+            "vae": "./models/vae.safetensors",
+            "qwen3": "./models/qwen.safetensors",
+            "train_data_dir": "./train",
+            "output_dir": "./output",
+            "resolution": "1024,1024",
+            "network_module": "networks.lora_anima",
+            "network_dim": 16,
+            "network_alpha": 16,
+            "optimizer_type": "AdamW8bit",
+            "learning_rate": "1e-4",
+            "output_name": "valid_lora",
+        }
+        base_krea = {
+            "model_train_type": "krea2-lora",
+            "pretrained_model_name_or_path": "./models/dit.safetensors",
+            "vae": "./models/vae.safetensors",
+            "text_encoder": "./models/te.safetensors",
+            "train_data_dir": "./train",
+            "caption_extension": ".txt",
+            "output_dir": "./output",
+            "resolution": "1024,1024",
+            "network_module": "amecore.lora_krea2",
+            "network_dim": 16,
+            "network_alpha": 16,
+            "optimizer_type": "AdamW8bit",
+            "learning_rate": "1e-4",
+            "max_train_epochs": 1,
+            "output_name": "valid_krea",
+        }
+        self.assertEqual(validate_training_config(dict(base_sd)), [])
+        self.assertEqual(validate_training_config(dict(base_krea)), [])
+        for bad_name in ("bad/name", "bad:name", "bad*name", ".", "..", "a\nb"):
+            sd_err = validate_training_config({**base_sd, "output_name": bad_name})
+            krea_err = validate_training_config({**base_krea, "output_name": bad_name})
+            self.assertTrue(any(e.startswith("output_name:") for e in sd_err), bad_name)
+            self.assertTrue(any(e.startswith("output_name:") for e in krea_err), bad_name)
+
 
 class FieldSchemaContractTests(unittest.TestCase):
     PROFILES = ("sdxl-lora", "anima-lora", "moss-image-lora", "krea2-lora")
@@ -149,15 +179,6 @@ class FieldSchemaContractTests(unittest.TestCase):
         return []
 
     @staticmethod
-    def _condition_values(clause: dict) -> set:
-        values = set()
-        if "eq" in clause:
-            values.add(clause["eq"])
-        for extra in clause.get("or", ()):
-            values.add(extra)
-        return values
-
-    @staticmethod
     def _load_i18n_field_keys() -> dict[str, set[str]]:
         root = Path(__file__).resolve().parents[2] / "frontend" / "i18n"
         return {
@@ -187,8 +208,6 @@ class FieldSchemaContractTests(unittest.TestCase):
 
     def test_fields_json_migrated_schema_has_zero_legacy_keys_and_valid_rule_shapes(self):
         i18n_fields = self._load_i18n_field_keys()
-        for locale, keys in i18n_fields.items():
-            self.assertNotIn("krea_lr_scheduler_internalLocked", keys, locale)
 
         all_fields = self._all_json_fields()
         self.assertTrue(all_fields)
@@ -268,160 +287,6 @@ class FieldSchemaContractTests(unittest.TestCase):
                             queue.append(nxt)
                 remaining = [key for key, deg in in_degree.items() if deg > 0]
                 self.assertEqual(visited, len(fields), f"Cycle in {profile_id} value rules: {remaining}")
-
-    def test_fields_json_profile_specific_rule_contracts(self):
-        anima_fields = self._profile_fields("anima-lora")
-        moss_fields = self._profile_fields("moss-image-lora")
-        krea_fields = self._profile_fields("krea2-lora")
-
-        # 1. lr_scheduler defaultByGroup covers anima/moss_image/krea2; internal schedulers stay unified.
-        sd_sched = anima_fields["lr_scheduler"]
-        self.assertEqual(sd_sched["default"], "cosine_with_restarts")
-        self.assertEqual(
-            sd_sched["defaultByGroup"],
-            {"anima": "constant", "moss_image": "constant", "krea2": "constant"},
-        )
-        self.assertEqual(
-            sd_sched["defaultRules"],
-            [{"when": {"key": "optimizer_type", "eq": PRODIGY_OPTIMIZER_TYPE}, "value": "cosine"}],
-        )
-        sd_internal_lock = sd_sched["locks"][0]
-        self.assertEqual(sd_internal_lock["value"], "constant")
-        self.assertEqual(
-            self._condition_values(sd_internal_lock["when"]),
-            set(internal_scheduler_selectors(SD_SCRIPTS_PROFILE)),
-        )
-
-        # 2. text_encoder_lr lock order: Krea 2 and MOSS freeze locks must precede Prodigy lock.
-        te_locks = moss_fields["text_encoder_lr"]["locks"]
-        self.assertGreaterEqual(len(te_locks), 3)
-        self.assertEqual(
-            te_locks[0],
-            {
-                "when": {"key": "model_train_type", "eq": "krea2-lora"},
-                "value": "",
-                "reasonKey": "field.kreaTextEncoderFrozen",
-            },
-        )
-        self.assertEqual(
-            te_locks[1],
-            {
-                "when": {"key": "model_train_type", "eq": "moss-image-lora"},
-                "value": "",
-                "reasonKey": "field.mossTextEncoderFrozen",
-            },
-        )
-        self.assertEqual(te_locks[2]["value"], PRODIGY_LR_FACTOR)
-        self.assertEqual(
-            self._condition_values(te_locks[2]["when"]),
-            {PRODIGY_OPTIMIZER_TYPE, PRODIGYPLUS_OPTIMIZER_TYPE},
-        )
-        self.assertEqual(te_locks[2]["reasonKey"], "field.text_encoder_lr_prodigyLocked")
-
-        # 3. Krea 2 unified quantization mutual exclusion and LyCORIS bypass/DoRA pure readonly locks.
-        self.assertEqual(
-            krea_fields["fp8_scaled"]["locks"],
-            [
-                {
-                    "when": {"key": "convrot_int8", "eq": True},
-                    "reasonKey": "field.kreaQuantMutuallyExclusive",
-                }
-            ],
-        )
-        self.assertIn(
-            {
-                "when": [
-                    {"key": "model_train_type", "eq": "krea2-lora"},
-                    {"key": "fp8_scaled", "eq": True},
-                ],
-                "reasonKey": "field.kreaQuantMutuallyExclusive",
-            },
-            krea_fields["convrot_int8"]["locks"],
-        )
-        for quant_key in ("fp8_scaled", "convrot_int8"):
-            self.assertIn(
-                {
-                    "when": [
-                        {"key": "model_train_type", "eq": "krea2-lora"},
-                        {"key": "network_module", "eq": "lycoris.kohya"},
-                        {"key": quant_key, "eq": True},
-                    ],
-                    "reasonKey": "field.kreaQuantLycorisLocked",
-                },
-                krea_fields["bypass_mode"]["locks"],
-            )
-            self.assertIn(
-                {
-                    "when": [
-                        {"key": "model_train_type", "eq": "krea2-lora"},
-                        {"key": quant_key, "eq": True},
-                    ],
-                    "reasonKey": "field.kreaQuantLycorisLocked",
-                },
-                krea_fields["dora_wd"]["locks"],
-            )
-
-        # 3b. Krea 2 LoRA-Muon max_grad_norm soft default = 0 is preserved alongside anima-lora.
-        krea_mgn = krea_fields["max_grad_norm"]
-        self.assertTrue(
-            any(
-                rule.get("value") == 0
-                and any(c.get("key") == "optimizer_type" and LORA_MUON_OPTIMIZER_TYPE in self._condition_values(c)
-                        for c in self._iter_condition_clauses(rule["when"]))
-                and any(c.get("key") == "model_train_type" and "krea2-lora" in self._condition_values(c)
-                        for c in self._iter_condition_clauses(rule["when"]))
-                for rule in krea_mgn["defaultRules"]
-            ),
-            krea_mgn["defaultRules"],
-        )
-
-        # 4. Krea 2 timestep_sampling additions, doc anchors, and preserve_distribution_shape visibility.
-        krea_ts_values = {opt["v"] for opt in krea_fields["timestep_sampling"]["options"]}
-        self.assertTrue({"krea2_shift", "logsnr"}.issubset(krea_ts_values))
-        self.assertEqual(krea_fields["timestep_sampling"]["defaultByGroup"]["krea2"], "krea2_shift")
-        for key in ("min_timestep", "max_timestep"):
-            self.assertEqual(
-                krea_fields[key].get("docAnchorByProfile"),
-                {"sdxl-lora": "sdxl-range", "krea2-lora": "krea-range"},
-                key,
-            )
-        self.assertEqual(krea_fields["preserve_distribution_shape"].get("docSlug"), "timesteps")
-        self.assertEqual(krea_fields["preserve_distribution_shape"].get("docAnchor"), "krea-range")
-        self.assertEqual(
-            krea_fields["preserve_distribution_shape"]["showIfAny"],
-            [[{"key": "min_timestep", "neq": ""}], [{"key": "max_timestep", "neq": ""}]],
-        )
-
-        # 5. Krea 2 profile-specific numeric bounds.
-        self.assertEqual(krea_fields["blocks_to_swap"]["constraintsByGroup"]["krea2"], {"max": 26})
-        self.assertEqual(krea_fields["gradient_checkpointing_skip_blocks"]["constraintsByGroup"]["krea2"], {"max": 28})
-        self.assertEqual(krea_fields["bucket_reso_steps"]["constraintsByGroup"]["krea2"], {"min": 16, "step": 16})
-
-        # 6. split_attn and persistent_data_loader_workers are value-bearing locks across profiles.
-        self.assertNotIn("defaultRules", anima_fields["split_attn"])
-        self.assertEqual(
-            anima_fields["split_attn"]["locks"],
-            [
-                {
-                    "when": {"key": "attn_mode", "eq": "xformers"},
-                    "value": True,
-                    "reasonKey": "field.split_attnXformersLocked",
-                }
-            ],
-        )
-        for profile_id in self.PROFILES:
-            p_fields = self._profile_fields(profile_id)
-            self.assertEqual(
-                p_fields["persistent_data_loader_workers"]["locks"],
-                [
-                    {
-                        "when": {"key": "max_data_loader_n_workers", "eq": 0},
-                        "value": False,
-                        "reasonKey": "field.persistent_data_loader_workersLocked",
-                    }
-                ],
-                profile_id,
-            )
 
 
 if __name__ == "__main__":

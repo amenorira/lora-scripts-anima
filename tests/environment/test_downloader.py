@@ -563,10 +563,15 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(len(items), len(download_models.MODEL_FILES))
         self.assertTrue(all("filename" in item and "download_size_bytes" in item for item in items))
 
-        pixai = registry.MODEL_SPEC_BY_ID["pixai-tagger-v1.0"]
-        self.assertEqual(pixai.ms_repo, "pixai-labs/pixai-tagger-v1.0")
-        self.assertEqual(set(pixai.file_sha256.keys()), set(pixai.files))
-        self.assertEqual(set(pixai.file_sizes.keys()), set(pixai.files))
+        specs = list(registry.MODEL_SPEC_BY_ID.values())
+        self.assertTrue(any(spec.ms_repo for spec in specs))
+        for spec in specs:
+            self.assertTrue(spec.files)
+            for mapping in (spec.file_sha256, spec.file_sizes):
+                if mapping or spec.ms_repo:
+                    self.assertEqual(set(mapping.keys()), set(spec.files))
+            if spec.ms_repo:
+                self.assertIn("/", spec.ms_repo)
 
     def test_multipart_direct_assembly_reports_progress_verifies_sha_and_cleans_up(self):
         payload = b"abcdefghijkl"
@@ -630,6 +635,7 @@ class DownloaderTests(unittest.TestCase):
                 raise OSError(errno.EXDEV, "Cross-device link")
             return real_replace(src, dst)
 
+        self.assertEqual(dl._staging_prefix(self.dest).parent, Path(self.temp.name) / "cache" / "downloads")
         progress = _Tracked()
         with patch.object(dl, "_COPY_BUF", 3), patch.object(dl, "_REPORT_INTERVAL", 0.0), \
              patch.object(dl, "_head_total", return_value=(6, None)), \
@@ -948,6 +954,17 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(ctx2.exception.errno, errno.ENOSPC)
         head.assert_called_once()
         invalidate2.assert_not_called()
+
+    def test_invalid_multipart_download_does_not_replace_existing_file(self):
+        self.dest.write_bytes(b"previous valid data")
+        def part(_u, path, _s, _e, idx, size, progress, *_rest):
+            path.write_bytes(b"too long")
+            progress[idx] = size
+        with patch.object(dl, "_PART_MIN", 1), patch.object(dl, "_head_total", return_value=(2, None)), \
+             patch.object(dl, "_download_part", side_effect=part):
+            with self.assertRaises(dl.IntegrityError):
+                dl.download_file(["https://example.invalid/meta.csv"], self.dest)
+        self.assertEqual(self.dest.read_bytes(), b"previous valid data")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadGlobalFrontend } = require('./helpers.cjs');
+const { loadFrontend, loadGlobalFrontend, composeMixins } = require('./helpers.cjs');
 
 global.document = { hidden: false, getElementById: () => null, querySelector: () => null };
 loadGlobalFrontend(['shared/utils', 'training/lr-preview', 'monitor/metrics', 'monitor/diagnostics', 'monitor/summary']);
@@ -148,10 +148,11 @@ test('speed samples use the latest log row per step and retain resumed tqdm step
 
   const resumed = view._parseMonitorPerfLogs([
     'steps:   1%| | 5/600 [00:11<21:50,  2.20s/it, avr_loss=0.06]',
+    'Denoising steps:  40%|####------| 12/30 [00:02<00:03, 6.0it/s]',
+    'steps:   1%| | 6/600 [00:13<21:48,  2.22s/it, avr_loss=0.05]',
   ]);
-  assert.equal(resumed.length, 1);
-  assert.equal(resumed[0].step, 5);
-  assert.equal(resumed[0].speedSec, 2.2);
+  assert.equal(resumed.length, 2);
+  assert.deepEqual(resumed.map(s => [s.step, s.speed, s.speedSec]), [[5, '2.20s/it', 2.2], [6, '2.22s/it', 2.22]]);
 
   assert.equal(view._mergeMonitorPerfSamples(updated, initial), updated);
 });
@@ -303,4 +304,52 @@ test('live Loss sparkline advances per batch sample, deduplicates float precisio
   assert.equal(view._easeOutMonitor(0), 0);
   assert.equal(view._easeOutMonitor(1), 1);
   assert.ok(view._easeOutMonitor(0.5) > 0.9);
+});
+
+test('overview ResizeObservers register on panel and disconnect cleanly alongside _ddBindCtrl', () => {
+  let disconnected = 0;
+  let aborted = 0;
+  const observers = [];
+  class FakeRO {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe() {}
+    disconnect() { disconnected++; }
+  }
+  const panel = { _overviewROs: [], querySelector: () => null };
+  const stage = { addEventListener() {}, querySelector: () => null, closest: () => null };
+  const card = {
+    _diagnosticBound: false,
+    addEventListener() {},
+    querySelectorAll: () => [],
+    closest: sel => (sel === '.m-tab-panel[data-tab="overview"]' ? panel : null),
+    querySelector: sel => (sel === '[data-hero-chart-wrap]' ? { querySelector: () => null } : sel === '[data-hero-chart-stage]' ? stage : null),
+  };
+  const grid = { _vizBound: false, addEventListener() {}, querySelector: () => ({}) };
+  const summaryRoot = { _overviewROs: [], querySelector: sel => (sel === '.m-live-metrics' ? grid : null) };
+  const modal = { _ddModalROs: [], _ddBindCtrl: { abort() { aborted++; } } };
+  const { window: isolatedWindow } = loadFrontend(['monitor/render'], {
+    window: { composeAppMixins() {} },
+    ResizeObserver: FakeRO,
+    document: {
+      querySelector: sel => (sel === '.m-tab-panel[data-tab="overview"]' ? panel : null),
+      getElementById: id => (id === 'datasetDiagModalRight' ? modal : null),
+    },
+  });
+  const app = composeMixins(
+    isolatedWindow.monitorDiagnosticsMixin,
+    isolatedWindow.monitorSummaryMixin,
+    isolatedWindow.monitorRenderMixin,
+    { _pauseDatasetDiagCharts() {}, _clearDatasetDiagImagesMarquee() {}, _releaseDatasetDiagImagesSlot() {} },
+  );
+  app._bindDiagnosticInteractions(card);
+  app._bindSummaryVizInteractions(summaryRoot);
+  assert.equal(panel._overviewROs.length, 1);
+  assert.equal(summaryRoot._overviewROs.length, 1);
+  app._disconnectOverviewROs();
+  app._disconnectDatasetDiagUI();
+  assert.equal(disconnected, 1);
+  assert.equal(aborted, 1);
+  assert.equal(modal._ddBindCtrl, null);
+  app._disconnectOverviewROs(summaryRoot);
+  assert.equal(disconnected, 2);
 });

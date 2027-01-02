@@ -51,63 +51,6 @@ def parse_checkpoint(name: str) -> dict | None:
 _LOSS_EPOCH_AVG = "loss/epoch_average"
 
 
-def enrich_model_files_with_loss(files: list[dict], tb_series: list[dict], run_dir: str = "") -> list[dict]:
-    """给 list_output_files 的结果中 model 类文件补充对应 loss。
-
-    优先从 TensorBoard 读取；TB 无数据时回退到解析训练日志（从保存检查点
-    之前的进度行提取 avr_loss/loss）。
-    """
-    if not files:
-        return files
-    # 预取常用 series，避免重复扫描
-    epoch_avg = None
-    step_series = None
-    avg_latest = None
-    if tb_series:
-        for s in tb_series:
-            tag = s.get("tag")
-            if tag == _LOSS_EPOCH_AVG and epoch_avg is None:
-                epoch_avg = s.get("points") or []
-            if tag == "loss/average":
-                avg_latest = s.get("latest")
-            if tag == "loss/average":
-                step_series = s.get("points") or []
-            elif step_series is None and tag == "loss/current":
-                step_series = s.get("points") or []
-
-    for f in files:
-        if f.get("category") != "model":
-            continue
-        ckpt_type = f.get("ckpt_type")
-        loss = None
-        try:
-            if ckpt_type == "epoch" and f.get("ckpt_epoch") is not None and epoch_avg:
-                point = next((p for p in epoch_avg if p["step"] == f["ckpt_epoch"]), None)
-                if point:
-                    loss = point["value"]
-                    f["loss_source"] = _LOSS_EPOCH_AVG
-                    f["loss_step"] = point["step"]
-            elif ckpt_type == "step" and f.get("ckpt_step") is not None:
-                from bisect import bisect_right
-                points = step_series or []
-                idx = bisect_right(points, f["ckpt_step"], key=lambda p: p["step"]) - 1
-                if idx >= 0:
-                    point = points[idx]
-                    loss = point["value"]
-                    f["loss_step"] = point["step"]
-                    f["loss_approximate"] = point["step"] != f["ckpt_step"]
-                    f["loss_source"] = "loss/average" if avg_latest is not None else "loss/current"
-            elif ckpt_type == "final":
-                loss = avg_latest
-                f["loss_source"] = "loss/average"
-        except (KeyError, IndexError, TypeError):
-            loss = None
-        f["ckpt_loss"] = loss
-
-    _apply_log_loss_fallback(files, run_dir)
-    return files
-
-
 def _last_finite_event(events: list) -> Any | None:
     for idx in range(len(events) - 1, -1, -1):
         event = events[idx]
@@ -145,8 +88,8 @@ def _apply_log_loss_fallback(files: list[dict], run_dir: str) -> None:
 def enrich_model_files_with_loss_events(files: list[dict], tb_events: dict[str, list], run_dir: str = "") -> list[dict]:
     """直接基于 TensorBoard 原始 ScalarEvent 给 model 类文件补充对应 loss。
 
-    匹配语义与 :func:`enrich_model_files_with_loss` 保持 100% 一致，但跳过全量
-    dict 序列化，且不被 50000 点窗口截断早期步数。
+    优先使用 TensorBoard 事件（跳过全量 dict 序列化且不被 50000 点窗口截断
+    早期步数）；TensorBoard 无数据时回退解析训练日志中的 avr_loss/loss。
     """
     if not files:
         return files

@@ -1,4 +1,4 @@
-"""Tests for streaming ZIP/ZIP64, storage path env vars, root_path, FUSE fsync/flock, and staging."""
+"""Tests for streaming ZIP/ZIP64, storage path env vars, root_path, and FUSE fsync/flock."""
 from __future__ import annotations
 
 import errno
@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import constants
-from backend.utils import downloader, file_io, zip_stream
+from backend.utils import file_io, zip_stream
 
 
 class StreamingZipTests(unittest.TestCase):
@@ -280,32 +280,6 @@ class FuseSafetyAndOptimizationTests(unittest.TestCase):
                 self.assertEqual(entered, [1, 2])
                 self.assertTrue(lock._flock_disabled)
                 self.assertIsNone(lock.fd)
-
-    def test_downloader_stages_in_local_cache_and_handles_exdev_promote(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_cache = root / "local_cache"
-            dest = root / "remote_models" / "anima.safetensors"
-            with patch.object(constants, "CACHE_DIR", fake_cache):
-                prefix = downloader._staging_prefix(dest)
-                self.assertEqual(prefix.parent, fake_cache / "downloads")
-                partial = Path(f"{prefix}.partial")
-                partial.write_bytes(b"MODEL_BYTES_12345")
-
-                real_replace = os.replace
-                calls = {"n": 0}
-
-                def exdev_first(src, dst):
-                    calls["n"] += 1
-                    if calls["n"] == 1:
-                        raise OSError(errno.EXDEV, "Invalid cross-device link")
-                    return real_replace(src, dst)
-
-                with patch.object(downloader.os, "replace", side_effect=exdev_first):
-                    downloader._promote_file(partial, dest)
-
-                self.assertEqual(dest.read_bytes(), b"MODEL_BYTES_12345")
-                self.assertFalse(partial.exists())
 
 
 if __name__ == "__main__":

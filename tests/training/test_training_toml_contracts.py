@@ -1,12 +1,14 @@
 import asyncio
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 
 import toml
 
 from backend.server.models import TrainingTomlParseRequest
 from backend.server.routes.training import parse_training_toml
+from backend.training.config import toml_writer
 from backend.training.execution.supervisor import _read_run_meta
 
 
@@ -80,6 +82,33 @@ class TrainingTomlParseTests(unittest.TestCase):
                     response = self._parse(content)
                     self.assertEqual(response.status, "fail")
                     self.assertIn(message, response.message)
+
+    def test_toml_writer_round_trip(self):
+        cases = {
+            "paths": {
+                "train": r"D:\datasets\xyz人物", "model": r"C:\models\xl\base.safetensors",
+                "forward": "D:/lora训练/测试用", "trailing": "D:\\data\\",
+                "relative": "./models/anima.safetensors", "unc": r"\\nas\share\x63",
+                "ends_with_x": "D:\\data\\x",
+            },
+            "escapes": {"quote": 'say "hi"', "newline": "a\nb", "tab": "a\tb",
+                        "control": "a\x01b", "backslash_quote": '\\"'},
+            "scalars": {"lr": 2e-5, "big_float": 1000.0, "steps": 2000,
+                        "enabled": True, "disabled": False, "args": ["algo=lokr", "conv_dim=32"]},
+            "empty": {"array": [], "table": {}},
+            "dataset": {
+                "general": {"resolution": [1024, 1024], "enable_bucket": True},
+                "datasets": [{"subsets": [{
+                    "image_dir": r"D:\datasets\xyz人物\10_cat", "num_repeats": 10,
+                    "is_reg": False, "class_tokens": "cat",
+                    "custom_attributes": {"timestep_sampling": {"offset": 0.5}},
+                }]}],
+            },
+        }
+        for name, config in cases.items():
+            for parser in (tomllib, toml):
+                with self.subTest(case=name, parser=parser.__name__):
+                    self.assertEqual(parser.loads(toml_writer.dumps(config)), config)
 
 
 if __name__ == "__main__":

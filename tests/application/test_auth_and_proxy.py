@@ -1,6 +1,7 @@
 from base64 import b64encode
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 import hashlib
+from io import StringIO
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,6 @@ from starlette.websockets import WebSocketDisconnect
 
 from backend import gui
 from backend.server import application, auth, proxy
-from tools import ensure_runtime
 
 
 def _make_digest(credential: str = "user:secret") -> str:
@@ -53,45 +53,46 @@ class AuthHealthzAndWsTokenTests(unittest.TestCase):
             self.assertFalse(auth.verify_ws_token(token, digest))
 
     def test_healthz_unauthenticated_and_ws_token_flow_when_auth_enabled(self):
-        digest = _make_digest("user:secret")
+        credential = "训练员:páss:word"
+        digest = _make_digest(credential)
+        headers = {"Authorization": "basic " + b64encode(credential.encode("utf-8")).decode("ascii")}
+        wrong = _basic_headers("user:wrong")
         with patch.dict(os.environ, ANIMA_AUTH_DIGEST=digest):
             app = runpy.run_path(application.__file__)["app"]
 
         with closing(TestClient(app)) as client:
-            # Unauthenticated / and /api/* still return 401
-            self.assertEqual(client.get("/").status_code, 401)
-            self.assertEqual(client.get("/api/health").status_code, 401)
+            for path in ("/", "/anima-ui/index.html", "/api/docs", "/tensorboard/", "/api/health"):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 401, path)
+                self.assertIn('charset="UTF-8"', resp.headers["WWW-Authenticate"])
             self.assertEqual(client.post("/api/auth/ws-token").status_code, 401)
+            self.assertEqual(client.get("/", headers=wrong).status_code, 401)
 
-            # /healthz is allowed unauthenticated and marked no-store
             hz = client.get("/healthz")
-            self.assertEqual(hz.status_code, 200)
-            self.assertEqual(hz.json(), {"status": "ok"})
-            self.assertEqual(hz.headers.get("cache-control"), "no-store")
+            self.assertEqual((hz.status_code, hz.json(), hz.headers.get("cache-control")), (200, {"status": "ok"}, "no-store"))
 
-            # Authenticated Basic requests return 200 and issue a valid WS token
-            headers = _basic_headers("user:secret")
             self.assertEqual(client.get("/", headers=headers).status_code, 200)
+            self.assertEqual(client.get("/api/health", headers=headers).json()["status"], "ok")
             token_resp = client.post("/api/auth/ws-token", headers=headers)
-            self.assertEqual(token_resp.status_code, 200)
-            self.assertEqual(token_resp.headers.get("cache-control"), "no-store")
+            self.assertEqual((token_resp.status_code, token_resp.headers.get("cache-control")), (200, "no-store"))
             payload = token_resp.json()
-            self.assertTrue(payload["auth_enabled"])
-            self.assertEqual(payload["expires_in"], auth.WS_TOKEN_TTL)
+            self.assertEqual((payload["auth_enabled"], payload["expires_in"]), (True, auth.WS_TOKEN_TTL))
             token = payload["token"]
             self.assertTrue(auth.verify_ws_token(token, digest))
 
-            # WebSocket upgrade with ?token=<valid> succeeds without Authorization header
-            with client.websocket_connect(f"/ws/realtime?token={token}") as ws:
-                ws.send_json({"op": "hello"})
-                self.assertEqual(ws.receive_json()["op"], "ready")
+            for ws_target, ws_hdrs in (("/ws/realtime", headers), (f"/ws/realtime?token={token}", {})):
+                with client.websocket_connect(ws_target, headers=ws_hdrs) as ws:
+                    ws.send_json({"op": "hello"})
+                    self.assertEqual(ws.receive_json()["op"], "ready")
 
-            # WebSocket upgrade with tampered or expired token fails with 1008
             expired_token = auth.issue_ws_token(digest, ttl=-1)
-            for bad_token in ("tampered.token.value", expired_token):
+            for ws_target, ws_hdrs in (
+                ("/ws/realtime", {}), ("/ws/realtime", wrong),
+                ("/ws/realtime?token=tampered.token.value", {}), (f"/ws/realtime?token={expired_token}", {}),
+            ):
                 with self.assertRaises(WebSocketDisconnect) as closed:
-                    with client.websocket_connect(f"/ws/realtime?token={bad_token}"):
-                        self.fail("Tampered or expired WS token should be rejected")
+                    with client.websocket_connect(ws_target, headers=ws_hdrs):
+                        self.fail("Unauthorized WS should be rejected")
                 self.assertEqual(closed.exception.code, 1008)
 
     def test_basic_auth_middleware_matches_healthz_and_ws_token_with_subpath_root_path(self):
@@ -145,16 +146,17 @@ class AuthHealthzAndWsTokenTests(unittest.TestCase):
         }))
         self.assertEqual(bad_prefix_msgs[0]["status"], 401)
 
-        # 3. /proxy/12333/ws/realtime with root_path="/proxy/12333" and valid ?token= is authorized
-        ws_msgs = asyncio.run(run_scope({
-            "type": "websocket",
-            "root_path": "/proxy/12333",
-            "path": "/proxy/12333/ws/realtime",
-            "headers": [],
-            "query_string": f"token={token}&foo=1".encode("ascii"),
-        }))
-        self.assertEqual(ws_msgs[0]["type"], "websocket.accept")
-        self.assertEqual(called_scopes[-1]["query_string"], b"foo=1")
+        # 3. /proxy/12333/ws/realtime with root_path="/proxy/12333" and valid ?token= (incl. percent-encoded key) is authorized
+        for qs in (f"token={token}&foo=1", f"%74oken={token}&foo=1"):
+            ws_msgs = asyncio.run(run_scope({
+                "type": "websocket",
+                "root_path": "/proxy/12333",
+                "path": "/proxy/12333/ws/realtime",
+                "headers": [],
+                "query_string": qs.encode("ascii"),
+            }))
+            self.assertEqual(ws_msgs[0]["type"], "websocket.accept")
+            self.assertEqual(called_scopes[-1]["query_string"], b"foo=1")
 
         # 4. /proxy/12333/ws/realtime without valid token closes with 1008
         ws_denied = asyncio.run(run_scope({
@@ -166,20 +168,42 @@ class AuthHealthzAndWsTokenTests(unittest.TestCase):
         }))
         self.assertEqual(ws_denied[0], {"type": "websocket.close", "code": 1008})
 
-    def test_ws_token_endpoint_when_auth_disabled(self):
-        with patch.dict(os.environ, {}, clear=False):
+    def test_listen_without_auth_allows_normal_access_and_ws_token_endpoint(self):
+        with patch.dict(os.environ, ANIMA_HOST="0.0.0.0", clear=False):
             os.environ.pop("ANIMA_AUTH_DIGEST", None)
             app = runpy.run_path(application.__file__)["app"]
 
         with closing(TestClient(app)) as client:
-            hz = client.get("/healthz")
-            self.assertEqual(hz.status_code, 200)
-            self.assertEqual(hz.json(), {"status": "ok"})
-
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertEqual(client.get("/api/health").json()["status"], "ok")
+            self.assertEqual((client.get("/healthz").status_code, client.get("/healthz").json()), (200, {"status": "ok"}))
             resp = client.post("/api/auth/ws-token")
-            self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.headers.get("cache-control"), "no-store")
-            self.assertEqual(resp.json(), {"token": "", "auth_enabled": False, "expires_in": 0})
+            self.assertEqual((resp.status_code, resp.headers.get("cache-control"), resp.json()),
+                             (200, "no-store", {"token": "", "auth_enabled": False, "expires_in": 0}))
+            with client.websocket_connect("/ws/realtime") as socket:
+                socket.send_json({"op": "hello"})
+                self.assertEqual(socket.receive_json()["op"], "ready")
+
+    def test_dev_auth_allows_cors_preflight_and_checks_api_credentials(self):
+        args = gui.build_parser().parse_args(["--dev", "--auth", "user:secret"])
+        origin, path = "http://localhost:3000", "/api/health"
+        with patch.dict(os.environ, ANIMA_DEV="1", ANIMA_AUTH_DIGEST=args.auth_digest):
+            app = runpy.run_path(application.__file__)["app"]
+        with closing(TestClient(app)) as client:
+            pf_hdrs = {"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "Authorization"}
+            preflight = client.options(path, headers={"Origin": origin, **pf_hdrs})
+            self.assertEqual((preflight.status_code, preflight.headers["access-control-allow-origin"]), (200, origin))
+            self.assertIn("authorization", preflight.headers["access-control-allow-headers"].lower())
+
+            self.assertEqual(client.options(path, headers={"Origin": origin}).status_code, 401)
+            denied = client.get(path, headers={"Origin": origin})
+            self.assertEqual((denied.status_code, denied.headers["access-control-allow-origin"]), (401, origin))
+            allowed = client.get(path, headers={"Origin": origin}, auth=("user", "secret"))
+            self.assertEqual((allowed.status_code, allowed.headers["access-control-allow-origin"], allowed.headers["access-control-allow-credentials"]), (200, origin, "true"))
+
+            evil = {"Origin": "https://evil.example"}
+            self.assertNotIn("access-control-allow-origin", client.options(path, headers={**evil, **pf_hdrs}).headers)
+            self.assertNotIn("access-control-allow-origin", client.get(path, headers=evil, auth=("user", "secret")).headers)
 
 
 class CachePolicyAndStaticRootTests(unittest.TestCase):
@@ -554,23 +578,17 @@ class RootPathAndProxyTests(unittest.TestCase):
                 "headers": [(b"accept-language", accept_language.encode("ascii"))],
             })
 
-        ja_resp = proxy._unavailable(make_request("ja-JP,ja;q=0.9,en-US;q=0.8"), "starting")
-        self.assertEqual(ja_resp.status_code, 503)
-        self.assertIn('<html lang="ja-JP">', ja_resp.body.decode("utf-8"))
-        self.assertIn("TensorBoard を起動しています", ja_resp.body.decode("utf-8"))
-        self.assertIn("再確認", ja_resp.body.decode("utf-8"))
-
-        zh_resp = proxy._unavailable(make_request("zh-CN,zh;q=0.9"), "disabled")
-        self.assertIn('<html lang="zh-CN">', zh_resp.body.decode("utf-8"))
-        self.assertIn("TensorBoard 未启用", zh_resp.body.decode("utf-8"))
-
-        en_resp = proxy._unavailable(make_request("en-US,en;q=0.9"), "failed", detail_key="timeout")
-        self.assertIn('<html lang="en-US">', en_resp.body.decode("utf-8"))
-        self.assertIn("Connection failed or timed out", en_resp.body.decode("utf-8"))
-
-        # Three-letter tags like jav/zha and malformed q=nan must not mismatch ja/zh.
-        fallback_resp = proxy._unavailable(make_request("jav,zha;q=0.9,ja;q=nan"), "starting")
-        self.assertIn('<html lang="en-US">', fallback_resp.body.decode("utf-8"))
+        for accept_lang, state, detail_key, expected_lang in (
+            ("ja-JP,ja;q=0.9,en-US;q=0.8", "starting", None, "ja-JP"),
+            ("zh-CN,zh;q=0.9", "disabled", None, "zh-CN"),
+            ("en-US,en;q=0.9", "failed", "timeout", "en-US"),
+            # Three-letter tags like jav/zha and malformed q=nan must not mismatch ja/zh.
+            ("jav,zha;q=0.9,ja;q=nan", "starting", None, "en-US"),
+        ):
+            with self.subTest(accept_lang=accept_lang, state=state):
+                resp = proxy._unavailable(make_request(accept_lang), state, detail_key=detail_key)
+                self.assertEqual(resp.status_code, 503)
+                self.assertIn(f'<html lang="{expected_lang}">', resp.body.decode("utf-8"))
 
     def test_tensorboard_status_endpoint_reports_state_with_no_store(self):
         from fastapi import FastAPI
@@ -593,27 +611,24 @@ class GuiStartupHardeningTests(unittest.TestCase):
         import backend.constants as constants
 
         args = gui.build_parser().parse_args(["--skip-prepare-environment", *cli_args])
-        base_env = env or {}
         try:
             with (
-                patch.dict(os.environ, base_env, clear=False),
+                patch.dict(os.environ, env or {}, clear=False),
                 patch("backend.user_defaults.ensure_user_defaults"),
                 patch.object(gui, "app_version", return_value="test"),
                 patch.multiple(
-                    gui,
-                    show_step=DEFAULT,
-                    finish_step=DEFAULT,
-                    check_environment=DEFAULT,
-                    _report_optional_accelerators=DEFAULT,
+                    gui, show_step=DEFAULT, finish_step=DEFAULT,
+                    check_environment=DEFAULT, _report_optional_accelerators=DEFAULT,
                 ),
                 patch.object(gui, "check_port_available", return_value=port_available),
                 patch.object(gui, "find_available_ports", return_value=fallback_port) as finder,
                 patch("uvicorn.Config") as config_cls,
                 patch("uvicorn.Server") as server_cls,
+                patch("uvicorn.run") as serve,
             ):
                 server_cls.return_value.started = True
                 gui.launch(args)
-                return config_cls, finder, dict(os.environ)
+                return (serve if "--dev" in cli_args else config_cls), finder, dict(os.environ)
         finally:
             constants.refresh_storage_paths()
 
@@ -656,65 +671,49 @@ class GuiStartupHardeningTests(unittest.TestCase):
             self.assertEqual(kwargs["ws_ping_timeout"], 60.0)
             self.assertEqual(kwargs["timeout_keep_alive"], 65)
 
+    def test_invalid_credentials_fail_without_echoing_the_value(self):
+        for value in ("", "private-value", "private-value:", ":private-value"):
+            with self.subTest(value=value), redirect_stderr(StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    gui.build_parser().parse_args(["--auth", value])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("username:password", error.getvalue())
+                self.assertNotIn("private-value", error.getvalue())
+
+    def test_launch_bind_and_auth_settings(self):
+        cases = [
+            ([], "127.0.0.1", False),
+            (["--listen"], "0.0.0.0", False),
+            (["--host", "192.0.2.1"], "192.0.2.1", False),
+            (["--auth", "user:secret"], "127.0.0.1", True),
+            (["--listen", "--auth", "user:secret"], "0.0.0.0", True),
+            (["--host", "192.0.2.1", "--auth", "user:secret", "--dev"], "192.0.2.1", True),
+        ]
+        for flags, host, authenticated in cases:
+            with self.subTest(flags=flags):
+                target, _, env_after = self._launch_with_mocks(flags, env={"ANIMA_AUTH_DIGEST": "stale"})
+                self.assertEqual((target.call_args.kwargs["host"], env_after["ANIMA_HOST"]), (host, host))
+                self.assertEqual(target.call_args.kwargs.get("reload", False), "--dev" in flags)
+                self.assertEqual("ANIMA_AUTH_DIGEST" in env_after, authenticated)
+                if authenticated:
+                    self.assertEqual(env_after["ANIMA_AUTH_DIGEST"], _make_digest("user:secret"))
+
+    def test_access_notice_uses_the_effective_host(self):
+        for host in ("localhost", "127.0.0.1", "127.0.0.2", "::1"):
+            self.assertIsNone(application._access_notice(host, False))
+        for host in ("0.0.0.0", "::", "192.0.2.1", "trainer.lan"):
+            self.assertIsNotNone(application._access_notice(host, False))
+        self.assertIsNotNone(application._access_notice("127.0.0.1", True))
+        self.assertNotEqual(
+            application._access_notice("0.0.0.0", False),
+            application._access_notice("127.0.0.1", True),
+        )
+
     def test_anima_auth_env_var_hashed_and_cleared(self):
         serve, _, env_after = self._launch_with_mocks([], env={"ANIMA_AUTH": "envuser:envpass"})
         self.assertEqual(env_after["ANIMA_AUTH_DIGEST"], _make_digest("envuser:envpass"))
         self.assertNotIn("ANIMA_AUTH", env_after)
         self.assertEqual(serve.call_args.kwargs["forwarded_allow_ips"], "127.0.0.1")
-
-
-class RequirementsAndRuntimeSyncTests(unittest.TestCase):
-    def test_ensure_runtime_skip_sync_keeps_compatible_cuda_torch(self):
-        nv_host = {
-            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
-            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
-        }
-        with (
-            patch.dict(os.environ, {}, clear=False),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
-            patch.object(ensure_runtime, "package_version", return_value="2.9.1+cu128"),
-            patch.object(ensure_runtime, "_probe_cuda_torch", return_value=("2.9.1+cu128", "12.8")),
-            patch.object(ensure_runtime, "pip") as pip_mock,
-        ):
-            os.environ.pop("ANIMA_GPU_BACKEND", None)
-            rc = ensure_runtime.main(["--skip-runtime-sync"])
-        self.assertEqual(rc, 0)
-        pip_mock.assert_not_called()
-
-        with (
-            patch.dict(os.environ, ANIMA_SKIP_RUNTIME_SYNC="1"),
-            patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
-            patch.object(ensure_runtime, "package_version", return_value="2.10.0+cu126"),
-            patch.object(ensure_runtime, "_probe_cuda_torch", return_value=("2.10.0+cu126", "12.6")),
-            patch.object(ensure_runtime, "pip") as pip_mock,
-        ):
-            os.environ.pop("ANIMA_GPU_BACKEND", None)
-            rc = ensure_runtime.main([])
-        self.assertEqual(rc, 0)
-        pip_mock.assert_not_called()
-
-    def test_ensure_runtime_skip_sync_still_upgrades_old_or_cpu_torch(self):
-        nv_host = {
-            "gpus": [{"name": "NVIDIA GeForce RTX 4090", "vendor": "nvidia", "is_integrated": False, "vram_mb": 24576, "pnp_id": None}],
-            "has_nvidia": True, "has_amd": False, "has_amd_discrete": False, "has_kfd": None,
-        }
-        for probe in (("2.8.0+cu124", "12.4"), ("2.9.1+cpu", None)):
-            with (
-                self.subTest(probe=probe),
-                tempfile.TemporaryDirectory() as tmp,
-                patch.dict(os.environ, {}, clear=False),
-                patch.object(ensure_runtime, "venv_root_for_python", return_value=Path(tmp)),
-                patch.object(ensure_runtime, "detect_host_gpus", return_value=nv_host),
-                patch.object(ensure_runtime, "_probe_cuda_torch", return_value=probe),
-                patch.object(ensure_runtime, "package_version", return_value=probe[0]),
-                patch.object(ensure_runtime, "pip", return_value=0) as pip_mock,
-                patch.object(ensure_runtime, "sync_triton"),
-                patch.object(ensure_runtime, "sync_optional_packages", return_value=[]),
-            ):
-                os.environ.pop("ANIMA_GPU_BACKEND", None)
-                rc = ensure_runtime.main(["--skip-runtime-sync"])
-            self.assertEqual(rc, 0)
-            pip_mock.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadGlobalFrontend, response, deferred } = require('./helpers.cjs');
+const { loadFrontend, loadGlobalFrontend, composeMixins, response, deferred } = require('./helpers.cjs');
 global.document = { getElementById: () => null };
 global.WebSocket = { OPEN: 1 };
 loadGlobalFrontend(['monitor/logs', 'monitor/core', 'monitor/artifacts/render', 'shared/realtime', 'training/run-control']);
@@ -182,4 +182,48 @@ test('handleRealtimeHardware refreshes resource bars directly without scheduling
     if (prevHidden === undefined) delete global.document.hidden;
     else global.document.hidden = prevHidden;
   }
+});
+
+test('resource-bar safely formats partial sys payloads without throwing', () => {
+  const { window: isolatedWindow } = loadFrontend(['monitor/resource-bar']);
+  const bar = composeMixins(isolatedWindow.resourceBar, {
+    esc: s => String(s ?? ''),
+    _resMeterHtml: (_k, _l, _p, _id, text) => text || '',
+  });
+  const html = bar._sysChip({ cpu_name: 'CPU', cpu_pct: 12, ram_pct: 50 }, k => k);
+  assert.match(html, /—/);
+});
+
+test('overlapping handleTaskCompletion title flashes preserve original document.title', () => {
+  const intervals = [];
+  const cleared = [];
+  const doc = { title: 'Dashboard | lora-scripts-anima' };
+  const { window: isolatedWindow } = loadFrontend(['monitor/core'], {
+    window: {},
+    document: doc,
+    setInterval: cb => { const id = intervals.length + 1; intervals.push({ id, cb }); return id; },
+    clearInterval: id => cleared.push(id),
+  });
+  const a = composeMixins(isolatedWindow.monitorCoreMixin, {
+    selectedRunDir: 'output/run',
+    t: k => (k === 'monitor.trainCompleted' ? 'DONE' : k),
+    toast() {},
+    desktopNotifications: false,
+  });
+  a.handleTaskCompletion('RUNNING', 'FINISHED');
+  intervals[0].cb(); // doc.title is now 'DONE'
+  assert.equal(doc.title, 'DONE');
+  // Second completion while title reads 'DONE' must keep original title
+  a.handleTaskCompletion('RUNNING', 'FINISHED');
+  assert.ok(cleared.includes(1));
+  a._clearTitleFlash();
+  assert.equal(doc.title, 'Dashboard | lora-scripts-anima');
+  // Natural completion clears _titleFlashOrig so a later route title is preserved
+  a.handleTaskCompletion('RUNNING', 'FINISHED');
+  for (let i = 0; i < 6; i++) intervals[2].cb();
+  assert.equal(doc.title, 'Dashboard | lora-scripts-anima');
+  doc.title = 'Settings | lora-scripts-anima';
+  a.handleTaskCompletion('RUNNING', 'FINISHED');
+  for (let i = 0; i < 6; i++) intervals[3].cb();
+  assert.equal(doc.title, 'Settings | lora-scripts-anima');
 });
