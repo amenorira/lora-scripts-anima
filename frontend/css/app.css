@@ -2760,20 +2760,6 @@ body.panel-resizing * { cursor: col-resize !important; user-select: none !import
 #tomlPreview .toml-line-empty {
   user-select: none;
 }
-#tomlPreview .toml-line-content.toml-change-flash,
-#tomlPreview .toml-arg-token.toml-change-flash {
-  animation: toml-devtools-change 720ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-@keyframes toml-devtools-change {
-  0%, 14% { background-color: var(--toml-change-flash); }
-  100% { background-color: transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  #tomlPreview .toml-line-content.toml-change-flash,
-  #tomlPreview .toml-arg-token.toml-change-flash {
-    animation-duration: 180ms;
-  }
-}
 
 #trainFormContent { min-height: 400px; contain: style; }
 

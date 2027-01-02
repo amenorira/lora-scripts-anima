@@ -55,12 +55,8 @@
   background: var(--bg-surface); border: 1px solid var(--border-default);
   border-radius: var(--radius-panel);
 }
-/* Hero chip 点击后的定位高亮 */
-.env-flash { animation: env-flash-outline 1.2s var(--ease-out); border-radius: var(--radius-sm); }
-@keyframes env-flash-outline {
-  0% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
-  100% { box-shadow: 0 0 0 2px transparent; }
-}
+/* Hero chip 定位目标圆角（仅补无圆角的布局容器，高亮由 WAAPI 一次性播放） */
+.env-models-wrap[data-env-anchor-target] { border-radius: var(--radius-sm); }
 
 /* ── 页内 Tab（控制面板式：底部细线 + 滑动指示条）────────── */
 .env-tabs {

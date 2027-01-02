@@ -917,10 +917,16 @@ window.docsMixin = {
       this._syncDocsHash(this.docsSelectedSlug, anchor, 'push');
     }
     scroller.scrollTo({ top: targetTop, behavior: useSmoothScroll ? 'smooth' : 'auto' });
-    if (options && options.highlight && !reduceMotion) {
-      target.classList.remove('docs-anchor-flash');
-      void target.offsetWidth;
-      target.classList.add('docs-anchor-flash');
+    if (options && options.highlight && !reduceMotion && typeof target.animate === 'function') {
+      target._docsFlashAnim?.cancel();
+      const anim = target.animate([
+        { backgroundColor: 'var(--accent-soft)', borderRadius: 'var(--radius-control)' },
+        { backgroundColor: 'transparent', borderRadius: 'var(--radius-control)' },
+      ], { duration: 1400, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+      target._docsFlashAnim = anim;
+      anim.onfinish = anim.oncancel = () => {
+        if (target._docsFlashAnim === anim) target._docsFlashAnim = null;
+      };
     }
     this._queueDocsScrollSpyRefresh();
   },

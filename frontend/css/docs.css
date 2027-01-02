@@ -551,16 +551,6 @@
   font-size: 12.5px;
 }
 
-/* Search jump highlight */
-@keyframes docsAnchorFlash {
-  0% { background: var(--accent-soft); }
-  100% { background: transparent; }
-}
-.markdown-body .docs-anchor-flash {
-  border-radius: var(--radius-control);
-  animation: docsAnchorFlash 1.4s var(--ease-out);
-}
-
 /* ── Equations ──────────────────────────────────────────── */
 .markdown-body .doc-equation {
   width: fit-content;

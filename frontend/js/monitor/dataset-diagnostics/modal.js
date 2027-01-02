@@ -2007,11 +2007,18 @@
         this._ddPatchHtml(bodyEl, this._renderDatasetDiagSamplesBodyHtml(t, detail, filter));
         if (filter === 'nan' && highlightNan) {
           const firstNanRow = bodyEl.querySelector('.m-dd-sample-row.is-nan-row');
-          if (firstNanRow) {
+          if (firstNanRow && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches && typeof firstNanRow.animate === 'function') {
             requestAnimationFrame(() => {
-              firstNanRow.classList.remove('is-flash-hit');
-              void firstNanRow.offsetWidth;
-              firstNanRow.classList.add('is-flash-hit');
+              if (!firstNanRow.isConnected) return;
+              firstNanRow._ddFlashAnim?.cancel();
+              const anim = firstNanRow.animate([
+                { backgroundColor: 'color-mix(in srgb, var(--danger) 28%, transparent)' },
+                { backgroundColor: 'color-mix(in srgb, var(--danger) 8%, transparent)' },
+              ], { duration: 720, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+              firstNanRow._ddFlashAnim = anim;
+              anim.onfinish = anim.oncancel = () => {
+                if (firstNanRow._ddFlashAnim === anim) firstNanRow._ddFlashAnim = null;
+              };
             });
           }
         }

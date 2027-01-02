@@ -1303,11 +1303,6 @@ dialog.m-dd-samples-modal {
 .m-dd-sample-row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .m-dd-sample-row.is-nan-row { background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--diag-tone-danger, var(--danger)); }
 .m-dd-sample-row.is-nan-row:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); }
-@keyframes m-dd-row-flash {
-  0% { background: color-mix(in srgb, var(--danger) 28%, transparent); }
-  100% { background: color-mix(in srgb, var(--danger) 8%, transparent); }
-}
-.m-dd-sample-row.is-flash-hit { animation: m-dd-row-flash 720ms var(--ease-out); }
 .m-dd-sample-row:last-child { border-bottom: 0; }
 
 @media (max-height: 679px) {
@@ -1330,6 +1325,6 @@ dialog.m-dd-samples-modal {
   .modal.m-dd-samples-window { width: calc(100vw - 24px); height: calc(100dvh - 36px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .m-dd-hero-svg.is-mode-enter, .m-dd-view-enter, .m-dd-content-enter, .m-dd-dot.is-dot-enter, .m-dd-dot-pulse, .m-dd-live-dot::after, .m-log-mode-indicator > i::after, .m-dd-zoom-reset-btn, .m-dd-scatter-filter-pill, .m-dd-filter-chip, .m-dd-pending-dot, .m-dd-sample-row.is-flash-hit { animation: none !important; }
+  .m-dd-hero-svg.is-mode-enter, .m-dd-view-enter, .m-dd-content-enter, .m-dd-dot.is-dot-enter, .m-dd-dot-pulse, .m-dd-live-dot::after, .m-log-mode-indicator > i::after, .m-dd-zoom-reset-btn, .m-dd-scatter-filter-pill, .m-dd-filter-chip, .m-dd-pending-dot { animation: none !important; }
   .m-dd-hero-svg.is-live-motion :is(.m-dd-dot, .m-dd-dot-nan-ring, .m-dd-axis-group, .m-dd-axis-origin, .m-dd-zone-hit, .m-dd-ts-density-bar, .m-dd-ts-density-sel), .m-dd-groups.is-live-motion :is(.m-dd-gauge-fill, .m-gauge-fill), .m-dd-status-seg, .m-dd-group-dim-body, .m-dd-group-fold-body, .m-dd-folder-body, .m-dd-modal-img { transition: none !important; }
 }

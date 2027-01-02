@@ -724,9 +724,16 @@ window.environmentRenderMixin = {
     const target = el.querySelector('[data-env-anchor-target="' + anchor + '"]');
     if (!target) return;
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    target.classList.remove('env-flash');
-    void target.offsetWidth;
-    target.classList.add('env-flash');
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || typeof target.animate !== 'function') return;
+    target._envFlashAnim?.cancel();
+    const anim = target.animate([
+      { boxShadow: '0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent)' },
+      { boxShadow: '0 0 0 2px transparent' },
+    ], { duration: 1200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    target._envFlashAnim = anim;
+    anim.onfinish = anim.oncancel = () => {
+      if (target._envFlashAnim === anim) target._envFlashAnim = null;
+    };
   },
 
 

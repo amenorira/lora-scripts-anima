@@ -99,3 +99,36 @@ test('all profiles submit raw form fields through the common launch boundary', a
     }
   }
 });
+
+test('_flashTomlLine uses WAAPI without leaving persistent classes and cancels prior flashes', () => {
+  const { app, context } = preview('anima-lora', 'networks.lora_anima');
+  const calls = [];
+  let reduce = false;
+  context.window.matchMedia = () => ({ matches: reduce });
+  const content = {
+    classList: {
+      add() { assert.fail('must not leave persistent flash class on DOM'); },
+    },
+    animate(keyframes, options) {
+      const anim = { keyframes, options, cancelled: false, cancel() { this.cancelled = true; this.oncancel?.(); } };
+      calls.push(anim);
+      return anim;
+    },
+  };
+  const line = { querySelector: sel => sel === '.toml-line-content' ? content : null };
+
+  app._flashTomlLine(line);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.duration, 720);
+  assert.equal(calls[0].keyframes[1].easing, 'cubic-bezier(0.22, 1, 0.36, 1)');
+  assert.equal(content._tomlFlashAnim, calls[0]);
+
+  reduce = true;
+  app._flashTomlLine(line);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cancelled, true);
+  assert.equal(calls[1].options.duration, 180);
+
+  calls[1].onfinish();
+  assert.equal(content._tomlFlashAnim, null);
+});

@@ -306,10 +306,20 @@ window.trainingTomlMixin = {
   _flashTomlLine(line, argKey = '') {
     if (!line || typeof line.querySelector !== 'function') return;
     const content = argKey ? this._tomlArgToken(line, argKey) : line.querySelector('.toml-line-content');
-    if (!content || !content.classList) return;
-    content.classList.remove('toml-change-flash');
-    void content.offsetWidth;
-    content.classList.add('toml-change-flash');
+    if (!content || typeof content.animate !== 'function') return;
+    content._tomlFlashAnim?.cancel();
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const anim = content.animate([
+      { backgroundColor: 'var(--toml-change-flash)', offset: 0 },
+      { backgroundColor: 'var(--toml-change-flash)', offset: 0.14, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { backgroundColor: 'transparent', offset: 1 },
+    ], {
+      duration: reduceMotion ? 180 : 720,
+    });
+    content._tomlFlashAnim = anim;
+    anim.onfinish = anim.oncancel = () => {
+      if (content._tomlFlashAnim === anim) content._tomlFlashAnim = null;
+    };
   },
 
   _scrollTomlPreview(preview, targetTop, onComplete) {
